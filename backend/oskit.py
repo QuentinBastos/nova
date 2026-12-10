@@ -89,44 +89,193 @@ def tool_path(current: str | None = None) -> str:
 
 
 # ====================================================================== notifications
+# Icône planète des notifications (toasts Windows, bulle de repli).
+NOTIFY_ICON = Path(__file__).resolve().parent.parent / "livekit_app" / "public" / "icons" / "nova-192.png"
+
+# Identité d'appli des toasts Windows (AUMID) : le Centre de notifications affiche « Nova » et la planète.
+WIN_AUMID = "Nova.Studio"
+
+
+def _win_powershell() -> str | None:
+    """Windows PowerShell 5.1 (powershell.exe, qui charge les projections WinRT ; pwsh 7 ne le fait pas)."""
+    root = os.environ.get("SystemRoot") or os.environ.get("windir") or r"C:\Windows"
+    exe = Path(root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    if exe.is_file():
+        return str(exe)
+    return shutil.which("powershell")
+
+
 def notifications_available() -> tuple[bool, str]:
     if IS_MAC:
         return bool(shutil.which("osascript")), "Centre de notifications de macOS"
     if IS_WIN:
-        ok = bool(shutil.which("powershell"))
-        return ok, "Notifications de Windows (PowerShell)" if ok else "PowerShell introuvable"
+        ok = bool(_win_powershell())
+        return ok, "Notifications de Windows" if ok else "Windows PowerShell (powershell.exe) introuvable"
     if shutil.which("notify-send"):
         return True, "notify-send (libnotify)"
     return False, "notify-send absent : installe libnotify-bin (Debian/Ubuntu) ou libnotify (Fedora, Arch)"
 
 
+# Toast du Centre de notifications. Tous les textes arrivent par l'environnement et le XML est construit par
+# l'API DOM (CreateTextNode, SetAttribute) : un titre contenant < > & " ' ou $() reste du texte, rien n'est exécuté.
+# Codes de sortie : 0 montré, 3 notifications de Nova coupées par l'utilisateur (pas de repli), autre : échec.
 _WIN_TOAST = r"""
-$Title = $env:NOVA_TITLE; $Text = $env:NOVA_TEXT
-Add-Type -AssemblyName System.Windows.Forms
-$n = New-Object System.Windows.Forms.NotifyIcon
-$n.Icon = [System.Drawing.SystemIcons]::Information
-$n.Visible = $true
-$n.ShowBalloonTip(8000, $Title, $Text, 'Info')
-Start-Sleep -Seconds 9
-$n.Dispose()
+$ErrorActionPreference = 'Stop'
+try {
+    $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+    $null = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime]
+    $null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+    $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier([string]$env:NOVA_AUMID)
+    $setting = ''
+    try { $setting = [string]$notifier.Setting } catch { $setting = '' }
+    if ($setting -eq 'DisabledForApplication' -or $setting -eq 'DisabledForUser' -or $setting -eq 'DisabledByGroupPolicy') {
+        [Console]::Error.WriteLine("notifications coupees : $setting")
+        exit 3
+    }
+    if ($setting -eq 'DisabledByManifest') { throw 'identite Nova.Studio non reconnue' }
+    $xml = [Windows.Data.Xml.Dom.XmlDocument]::new()
+    $toast = $xml.CreateElement('toast')
+    $null = $xml.AppendChild($toast)
+    if ($env:NOVA_URL) {
+        $toast.SetAttribute('activationType', 'protocol')
+        $toast.SetAttribute('launch', [string]$env:NOVA_URL)
+    }
+    $visual = $xml.CreateElement('visual')
+    $null = $toast.AppendChild($visual)
+    $binding = $xml.CreateElement('binding')
+    $binding.SetAttribute('template', 'ToastGeneric')
+    $null = $visual.AppendChild($binding)
+    foreach ($value in @([string]$env:NOVA_TITLE, [string]$env:NOVA_TEXT)) {
+        $line = $xml.CreateElement('text')
+        $null = $line.AppendChild($xml.CreateTextNode($value))
+        $null = $binding.AppendChild($line)
+    }
+    if ($env:NOVA_ICON_URI) {
+        $image = $xml.CreateElement('image')
+        $image.SetAttribute('placement', 'appLogoOverride')
+        $image.SetAttribute('src', [string]$env:NOVA_ICON_URI)
+        $null = $binding.AppendChild($image)
+    }
+    $audio = $xml.CreateElement('audio')
+    if ($env:NOVA_SILENT -eq '1') { $audio.SetAttribute('silent', 'true') }
+    else { $audio.SetAttribute('src', 'ms-winsoundevent:Notification.Default') }
+    $null = $toast.AppendChild($audio)
+    $notifier.Show([Windows.UI.Notifications.ToastNotification]::new($xml))
+    exit 0
+} catch {
+    [Console]::Error.WriteLine("toast impossible : $($_.Exception.Message)")
+    exit 1
+}
 """
 
+# Repli : bulle de la zone de notification (Windows sans Centre de notifications, WinRT absent), avec la planète
+# quand l'image se charge. Même règle : les textes ne viennent que de l'environnement.
+_WIN_BALLOON = r"""
+$ErrorActionPreference = 'Stop'
+try {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $icon = [System.Drawing.SystemIcons]::Information
+    if ($env:NOVA_ICON_PATH -and (Test-Path -LiteralPath $env:NOVA_ICON_PATH)) {
+        try {
+            $source = New-Object System.Drawing.Bitmap -ArgumentList ([string]$env:NOVA_ICON_PATH)
+            $small = New-Object System.Drawing.Bitmap -ArgumentList $source, 32, 32
+            $icon = [System.Drawing.Icon]::FromHandle($small.GetHicon())
+        } catch { $icon = [System.Drawing.SystemIcons]::Information }
+    }
+    $text = [string]$env:NOVA_TEXT
+    if (-not $text) { $text = ' ' }
+    $tray = New-Object System.Windows.Forms.NotifyIcon
+    $tray.Icon = $icon
+    $tray.Text = 'Nova'
+    $tray.Visible = $true
+    $tray.ShowBalloonTip(8000, [string]$env:NOVA_TITLE, $text, [System.Windows.Forms.ToolTipIcon]::None)
+    Start-Sleep -Seconds 9
+    $tray.Dispose()
+    exit 0
+} catch {
+    [Console]::Error.WriteLine("bulle impossible : $($_.Exception.Message)")
+    exit 1
+}
+"""
 
-async def notify(title: str, text: str, sound: str = "Glass") -> bool:
-    """Notification sur la machine maison. Faux (sans erreur) si le système n'en a pas."""
+_win_aumid_done = False
+
+
+def _win_register_aumid() -> bool:
+    """Enregistre l'identité « Nova.Studio » des applis non empaquetées (HKCU\\Software\\Classes\\AppUserModelId),
+    comme le fait aussi scripts/install.ps1 : nom « Nova » et planète dans l'en-tête du toast et dans
+    Paramètres > Notifications. Idempotent, une fois par processus, sans droits administrateur."""
+    global _win_aumid_done
+    if _win_aumid_done:
+        return True
+    try:
+        import winreg  # uniquement sous Windows
+
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, rf"Software\Classes\AppUserModelId\{WIN_AUMID}", 0,
+                                winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "Nova")
+            if NOTIFY_ICON.is_file():
+                winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, str(NOTIFY_ICON))
+    except (ImportError, OSError) as exc:
+        log.warning("Identité de notification Windows non enregistrée : %s", exc)
+        return False
+    _win_aumid_done = True
+    return True
+
+
+def _win_encoded(script: str) -> str:
+    """Script pour -EncodedCommand (UTF-16LE en base64) : aucun guillemet à protéger sur la ligne de commande."""
+    import base64
+
+    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
+async def _notify_windows(title: str, text: str, sound: str | None, url: str | None) -> bool:
+    """Toast du Centre de notifications au nom de « Nova », repli sur une bulle. Vrai si quelque chose s'est affiché."""
+    exe = _win_powershell()
+    if not exe:
+        return False
+    await asyncio.to_thread(_win_register_aumid)
+    icon = NOTIFY_ICON if NOTIFY_ICON.is_file() else None
+    # Seules les adresses web s'ouvrent au clic : jamais file:, ms-settings: ni un autre protocole.
+    link = url if url and url.lower().startswith(("http://", "https://")) else ""
+    env = {
+        "NOVA_TITLE": title or "Nova",
+        "NOVA_TEXT": text or "",
+        "NOVA_URL": link,
+        "NOVA_AUMID": WIN_AUMID,
+        "NOVA_ICON_URI": icon.as_uri() if icon else "",
+        "NOVA_ICON_PATH": str(icon) if icon else "",
+        "NOVA_SILENT": "" if sound else "1",
+    }
+    base = [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand"]
+    code, out = await run(*base, _win_encoded(_WIN_TOAST), timeout=20, env=env)
+    if code == 0:
+        return True
+    if code == 3:  # l'utilisateur a coupé les notifications de Nova : son choix est respecté, pas de bulle
+        return False
+    log.info("Toast Windows impossible (code %s), repli sur la bulle : %s", code, out.strip()[-300:])
+    code, out = await run(*base, _win_encoded(_WIN_BALLOON), timeout=20, env=env)
+    if code != 0:
+        log.warning("Bulle Windows impossible (code %s) : %s", code, out.strip()[-300:])
+    return code == 0
+
+
+async def notify(title: str, text: str, sound: str = "Glass", url: str | None = None) -> bool:
+    """Notification sur la machine maison. Faux (sans erreur) si le système n'en a pas. `url` : adresse
+    complète du Studio ouverte au clic (Windows pour l'instant)."""
     ok, _ = notifications_available()
     if not ok:
         return False
+    if IS_WIN:
+        return await _notify_windows(title, text, sound, url)
     if IS_MAC:
         # Textes en arguments (accents intacts, aucune injection).
         script = ("on run argv\n"
                   "display notification (item 2 of argv) with title (item 1 of argv) sound name (item 3 of argv)\n"
                   "end run")
         code, _ = await run("osascript", "-e", script, title, text, sound, timeout=10)
-    elif IS_WIN:
-        # Textes dans l'environnement, jamais dans le script : rien n'est interprété.
-        code, _ = await run("powershell", "-NoProfile", "-NonInteractive", "-Command", _WIN_TOAST,
-                            timeout=15, env={"NOVA_TITLE": title, "NOVA_TEXT": text})
     else:
         code, _ = await run("notify-send", "--app-name=Nova", title, text, timeout=10)
     return code == 0
