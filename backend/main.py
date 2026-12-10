@@ -1086,7 +1086,7 @@ async def _work_changed(kind: str) -> None:
 
 class WorkChanged(BaseModel):
     kind: Literal["todo", "ticket"] = "ticket"
-    # Changement de statut fait par un agent (outils jarvis-work / nova-work) : alerte si « bloqué ».
+    # Changement de statut fait par un agent (outils nova-work de Claude Code et Gemini) : alerte si « bloqué ».
     ticket: int | None = None
     status: str | None = None
     actor: str | None = None
