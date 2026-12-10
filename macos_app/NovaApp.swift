@@ -1,10 +1,11 @@
 // Nova : application de la barre des menus macOS (barre de menus, démarrage automatique léger).
 // Aucun serveur IA ou vocal ne démarre au boot : tout se pilote par des interrupteurs dédiés
 // (Studio léger, IA Mac Ollama, Voix LiveKit, PC Fixe WoL/Veille). ⌥Espace ouvre Nova Studio.
-// Compilation : swiftc -parse-as-library -O NovaApp.swift -framework Cocoa -framework Carbon
+// Compilation : swiftc -parse-as-library -O NovaApp.swift -framework Cocoa -framework Carbon -framework UserNotifications
 
 import Carbon.HIToolbox
 import Cocoa
+import UserNotifications
 
 private let studioURL = "http://127.0.0.1:8430/"
 private let backendBase = "http://127.0.0.1:8420"
@@ -32,6 +33,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKeyRef: EventHotKeyRef?
     private var studioProcess: Process?
     private var desktopOnline = false
+    var notifyTask: URLSessionDataTask?   // flux des notifications du backend
+    var notifyBuffer = Data()
     private var desktopLabel = "PC à GPU"   // nom du PC, lu dans /api/status (config de la machine)
 
     static func main() {
@@ -45,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildStatusItem()
         registerHotKey()
+        setupNotifications()
         let pkill = Process()
         pkill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
         pkill.arguments = ["-f", "user-data-dir=\(studioProfile)"]
@@ -102,8 +106,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let dataDir = info["CrAppModeUserDataDir"] as? String ?? ""
             let name = info["CrAppModeShortcutName"] as? String ?? app.deletingPathExtension().lastPathComponent
             let url = info["CrAppModeShortcutURL"] as? String ?? ""
-            // Installée depuis le profil de Nova ou depuis le Chrome principal : même appli (ancien nom Nova).
-            if ["Nova", "Nova"].contains(name) && (dataDir.contains(".nova/chrome-profile") || url.hasPrefix(studioURL)) { return app }
+            // Installée depuis le profil de Nova ou depuis le Chrome principal : même appli.
+            if name == "Nova" && (dataDir.contains(".nova/chrome-profile") || url.hasPrefix(studioURL)) { return app }
         }
         return nil
     }
@@ -156,6 +160,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSLog("Nova : lancement de Chrome impossible (\(error))")
             NSWorkspace.shared.open(URL(string: studioURL)!)
         }
+    }
+
+    /// Ouvre une page précise du Studio dans sa fenêtre d'appli (profil de Nova), sinon le navigateur.
+    func openStudioPage(_ url: URL) {
+        guard FileManager.default.isExecutableFile(atPath: chromeBinary) else {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: chromeBinary)
+        process.arguments = ["--app=\(url.absoluteString)", "--user-data-dir=\(studioProfile)", "--no-first-run",
+                             "--no-default-browser-check"]
+        do { try process.run() } catch { NSWorkspace.shared.open(url) }
     }
 
     // MARK: Barre de menus : clic = Studio, clic droit = switches & contrôle
@@ -457,5 +474,105 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if status != noErr {
             NSLog("Nova : raccourci ⌥Espace indisponible (\(status))")
         }
+    }
+}
+
+// MARK: Notifications du backend (titre, texte, page du Studio), affichées avec l'icône de Nova
+
+extension AppDelegate: UNUserNotificationCenterDelegate, URLSessionDataDelegate {
+    func setupNotifications() {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.requestAuthorization(options: [.alert, .sound]) { [weak self] _, error in
+            if let error { NSLog("Nova : notifications indisponibles (\(error))") }
+            DispatchQueue.main.async { self?.connectNotifyStream() }
+        }
+    }
+
+    /// Écoute GET /api/notify/stream tant que les notifications sont autorisées. Sans écoute (refus,
+    /// backend coupé), le backend retombe sur osascript. Reconnexion automatique.
+    func connectNotifyStream() {
+        guard notifyTask == nil else { return }
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            DispatchQueue.main.async {
+                guard let self, self.notifyTask == nil else { return }
+                let allowed = [.authorized, .provisional].contains(settings.authorizationStatus)
+                guard allowed, var req = backendRequest("/api/notify/stream") else {
+                    self.retryNotifyStream(after: 30)
+                    return
+                }
+                req.timeoutInterval = 60   // le backend envoie un signe de vie toutes les 15 s
+                let config = URLSessionConfiguration.default
+                config.timeoutIntervalForResource = 7 * 24 * 3600
+                let session = URLSession(configuration: config, delegate: self, delegateQueue: .main)
+                self.notifyBuffer = Data()
+                self.notifyTask = session.dataTask(with: req)
+                self.notifyTask?.resume()
+                session.finishTasksAndInvalidate()
+            }
+        }
+    }
+
+    private func retryNotifyStream(after seconds: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in self?.connectNotifyStream() }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        completionHandler((response as? HTTPURLResponse)?.statusCode == 200 ? .allow : .cancel)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        notifyBuffer.append(data)
+        let separator = Data("\n\n".utf8)
+        while let range = notifyBuffer.range(of: separator) {
+            let chunk = notifyBuffer.subdata(in: notifyBuffer.startIndex..<range.lowerBound)
+            notifyBuffer.removeSubrange(notifyBuffer.startIndex..<range.upperBound)
+            guard let text = String(data: chunk, encoding: .utf8) else { continue }
+            for line in text.split(separator: "\n") where line.hasPrefix("data: ") {
+                if let json = line.dropFirst(6).data(using: .utf8),
+                   let event = try? JSONSerialization.jsonObject(with: json) as? [String: Any] {
+                    showNotification(event)
+                }
+            }
+        }
+        if notifyBuffer.count > 1_000_000 { notifyBuffer = Data() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        notifyTask = nil
+        retryNotifyStream(after: 5)
+    }
+
+    private func showNotification(_ event: [String: Any]) {
+        guard event["type"] as? String == "notify", let title = event["title"] as? String else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = event["body"] as? String ?? ""
+        if event["sound"] is String { content.sound = .default }
+        if let url = event["url"] as? String { content.userInfo = ["url": url] }
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request) { error in
+            if let error { NSLog("Nova : notification non affichée (\(error))") }
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
+    }
+
+    /// Clic sur la notification : la page concernée du Studio (ticket, conversation), sinon le Studio.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let link = response.notification.request.content.userInfo["url"] as? String
+        DispatchQueue.main.async { [weak self] in
+            if let link, link.hasPrefix(studioURL), let url = URL(string: link) {
+                self?.openStudioPage(url)
+            } else {
+                self?.toggleStudioWindow()
+            }
+        }
+        completionHandler()
     }
 }

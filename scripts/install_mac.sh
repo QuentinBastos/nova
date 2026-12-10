@@ -9,7 +9,6 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_DIR="$HOME/Applications/Nova.app"
-OLD_APP_DIR="$HOME/Applications/Nova.app"   # ancien nom, retiré à l'installation
 AGENTS="$HOME/Library/LaunchAgents"
 LOGS="$HOME/Library/Logs/Nova"
 DATA="$HOME/.nova"
@@ -40,10 +39,9 @@ build_app() {
   step "Compilation de Nova.app"
   local build; build="$(mktemp -d)"
   swiftc -parse-as-library -O "$REPO/macos_app/NovaApp.swift" \
-    -framework Cocoa -framework Carbon -o "$build/Nova" 2> >(grep -v DVTFilePath >&2)
+    -framework Cocoa -framework Carbon -framework UserNotifications -o "$build/Nova" 2> >(grep -v DVTFilePath >&2)
   pkill -x Nova 2>/dev/null || true
-  pkill -x Nova 2>/dev/null || true
-  rm -rf "$APP_DIR" "$OLD_APP_DIR"
+  rm -rf "$APP_DIR"
   mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
   cp "$build/Nova" "$APP_DIR/Contents/MacOS/Nova"
   cp "$REPO/macos_app/Info.plist" "$APP_DIR/Contents/Info.plist"

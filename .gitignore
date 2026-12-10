@@ -19,3 +19,4 @@ config.local.yaml
 
 # Documents propres à cette installation (journaux, notes) : jamais publiés
 private/
+.claude/worktrees/

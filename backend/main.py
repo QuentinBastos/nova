@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from mcp_servers import macos_tools
 
-from . import alerts, apps_memory, devices, hardware, llm, maintenance, oskit, push, services, setup, updater, work
+from . import alerts, apps_memory, desktop_notify, devices, hardware, llm, maintenance, oskit, push, services, setup, updater, work
 from .agent import Agent, ConfirmBroker
 from .config import settings
 from .desktop import DesktopPower
@@ -109,6 +109,7 @@ async def lifespan(_: FastAPI):
     except Exception:  # noqa: BLE001 - un jeton local en moins ne doit pas empêcher le démarrage
         log.exception("jeton des outils locaux")
     mcp_hub.ask_input = broker.ask_input
+    oskit.desktop_sink = desktop_notify.deliver   # notifications du Mac par Nova.app (icône planète)
     tasks = [
         asyncio.create_task(router.poll_forever(), name="poll"),
         asyncio.create_task(memory.reindex_forever(300), name="reindex"),
@@ -610,6 +611,45 @@ async def post_notify_settings(body: NotifySettings) -> dict[str, Any]:
 async def notify_morning_now() -> dict[str, str]:
     """Envoie le résumé du matin tout de suite (bouton « Essayer » des Réglages)."""
     return await alerts.send_morning()
+
+
+class DesktopNotifyBody(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field(default="", max_length=1000)
+    url: str | None = Field(default=None, max_length=500)
+    sound: str | None = Field(default="Glass", max_length=40)
+
+
+@app.post("/api/notify/desktop")
+async def notify_desktop(body: DesktopNotifyBody, request: Request) -> dict[str, bool]:
+    """Remise d'une notification à Nova.app pour les autres processus locaux (outils MCP)."""
+    if not _native_local(request):
+        raise HTTPException(403, "Réservé aux outils de la machine maison")
+    return {"delivered": desktop_notify.deliver(body.title, body.body, body.url, body.sound)}
+
+
+@app.get("/api/notify/stream")
+async def notify_stream(request: Request) -> StreamingResponse:
+    """Flux des notifications pour Nova.app (machine maison seulement) : elle les affiche avec son icône."""
+    if not _native_local(request):
+        raise HTTPException(403, "Réservé à Nova.app sur la machine maison")
+    queue = desktop_notify.subscribe()
+
+    async def gen() -> AsyncIterator[bytes]:
+        try:
+            yield b": nova\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    ev = await asyncio.wait_for(queue.get(), 15)
+                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8")
+                except TimeoutError:
+                    yield b": keepalive\n\n"
+        finally:
+            desktop_notify.unsubscribe(queue)
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
 
 @app.get("/api/setup")

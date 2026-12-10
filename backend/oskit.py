@@ -18,6 +18,7 @@ import platform
 import re
 import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -113,7 +114,34 @@ def studio_link(url: str | None) -> str | None:
     return url if url.startswith(("http://", "https://")) else STUDIO_URL.rstrip("/") + "/" + url.lstrip("/")
 
 
+# Dans le backend, main.py branche ici la remise à Nova.app (backend/desktop_notify.py). Ailleurs (outils
+# MCP), la notification passe par le backend local, qui la remet à Nova.app s'il l'a à l'écoute.
+desktop_sink: Callable[[str, str, str | None, str | None], bool] | None = None
+_API = os.environ.get("NOVA_API_URL", "http://127.0.0.1:8420")
+
+
+def _post_to_backend(title: str, text: str, sound: str, url: str | None) -> bool:
+    import json
+    import urllib.request
+
+    req = urllib.request.Request(
+        _API.rstrip("/") + "/api/notify/desktop",
+        data=json.dumps({"title": title, "body": text, "url": url, "sound": sound}).encode(),
+        headers={"Content-Type": "application/json", "X-Nova": "1"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=3) as resp:  # noqa: S310 - adresse locale fixe
+            return bool(json.loads(resp.read() or b"{}").get("delivered"))
+    except Exception:  # noqa: BLE001 - backend arrêté : repli osascript
+        return False
+
+
 async def _notify_mac(title: str, text: str, sound: str, url: str | None) -> bool:
+    # 1) Nova.app (icône planète, clic qui ouvre la page) ; 2) osascript (icône de l'Éditeur de script).
+    if desktop_sink is not None:
+        if desktop_sink(title, text, url, sound):
+            return True
+    elif await asyncio.to_thread(_post_to_backend, title, text, sound, url):
+        return True
     # Textes en arguments (accents intacts, aucune injection).
     script = ("on run argv\n"
               "display notification (item 2 of argv) with title (item 1 of argv) sound name (item 3 of argv)\n"

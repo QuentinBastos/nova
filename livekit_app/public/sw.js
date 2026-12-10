@@ -4,6 +4,9 @@ self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
 
 const ICON = '/icons/nova-192.png';
+// Petite icône de la barre d'état d'Android : silhouette blanche sur fond transparent (Android n'en garde que
+// la forme ; une icône en couleurs y devient un carré).
+const BADGE = '/icons/nova-badge.png';
 // Même origine que l'appli : Next relaie /backend/* vers le backend local (next.config.ts).
 const TODO_API = '/backend/api/todos/';
 
@@ -25,7 +28,7 @@ self.addEventListener('push', (event) => {
       body: data.body || '',
       tag: data.tag || undefined,
       icon: ICON,
-      badge: ICON,
+      badge: BADGE,
       data: { url: data.url || '/', todoId },
       // Un rappel de la todo se traite depuis la notification, sans ouvrir l'appli.
       actions:
@@ -63,7 +66,7 @@ async function todoAction(action, notification) {
       body: `${notification.body || 'La tâche'} : Nova est injoignable, réessaie depuis l'appli.`,
       tag: notification.tag || undefined,
       icon: ICON,
-      badge: ICON,
+      badge: BADGE,
       data: { url: (notification.data && notification.data.url) || '/', todoId: null },
     });
   }
