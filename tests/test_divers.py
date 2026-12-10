@@ -80,3 +80,24 @@ def test_alertes(store, monkeypatch):
     assert sent == ["Claude a fini le ticket #7", "Ticket #7 bloqué"]
     with pytest.raises(ValueError):
         alerts.save_settings(morning_time="25h")
+
+
+@pytest.mark.parametrize("sortie, attendu", [(b"on\n", True), (b"off\n", False), (b"unknown\n", None), (b"", None)])
+def test_pc_allume_mais_absent_de_tailscale(monkeypatch, sortie, attendu):
+    """Le relais dit si le PC répond sur le réseau de la maison : « éteint » n'est pas « absent de Tailscale »."""
+    from backend import desktop
+
+    seen = []
+
+    class Proc:
+        async def communicate(self):
+            return sortie, b""
+
+    async def fake_exec(*argv, **kwargs):
+        seen.append(argv)
+        return Proc()
+    monkeypatch.setattr(desktop.asyncio, "create_subprocess_exec", fake_exec)
+    assert asyncio.run(desktop.lan_presence_via_relay("moi@relais", "AA-BB-CC-DD-EE-FF")) is attendu
+    assert "aa:bb:cc:dd:ee:ff" in seen[0][-1]
+    with pytest.raises(ValueError):
+        asyncio.run(desktop.lan_presence_via_relay("moi@relais", "x'; rm -rf ~ #"))

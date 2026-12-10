@@ -82,6 +82,46 @@ async def send_via_ssh_relay(relay: str, mac: str, port: int, addresses: list[st
     return proc.returncode == 0, (err or out).decode(errors="replace").strip()
 
 
+_PRESENCE = """
+import socket, subprocess
+mac = %r
+ips = {l.split()[0] for l in subprocess.run(['ip', 'neigh'], capture_output=True, text=True).stdout.splitlines()
+       if mac in l.lower() and '.' in l.split()[0]}
+up = False
+for ip in ips:
+    for port in (22, 135, 445, 3389, 5357):
+        s = socket.socket(); s.settimeout(1.5)
+        try:
+            s.connect((ip, port)); up = True
+        except ConnectionRefusedError:
+            up = True
+        except OSError:
+            pass
+        finally:
+            s.close()
+        if up: break
+print('on' if up else ('off' if ips else 'unknown'))
+"""
+
+
+async def lan_presence_via_relay(relay: str, mac: str) -> bool | None:
+    """Le PC répond-il sur le réseau de la maison (vu du relais) ? Vrai : son système tourne (une connexion TCP
+    aboutit ou est refusée) ; Faux : connu du relais mais muet ; None : inconnu (relais injoignable, PC jamais vu).
+    Sert à distinguer « éteint » de « allumé mais absent de Tailscale » (session Windows fermée après une mise
+    à jour, Tailscale sans mode sans session)."""
+    magic_packet(mac)  # validation : seule une adresse MAC bien formée entre dans le script distant
+    script = _PRESENCE % mac.lower().replace("-", ":")
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", relay, f"python3 -c {shlex.quote(script)}",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), 25)
+    except (TimeoutError, OSError):
+        return None
+    return {"on": True, "off": False}.get(out.decode(errors="replace").strip())
+
+
 class DesktopPower:
     def __init__(self, router: Router):
         self.router = router
@@ -142,6 +182,12 @@ class DesktopPower:
                     await asyncio.sleep(self.s.wol.poll_interval_s)
                 else:
                     await self._progress(0, "")
+                    if self.s.wol.ssh_relay and shutil.which("ssh") and await lan_presence_via_relay(
+                            self.s.wol.ssh_relay, self.s.wol.mac_address):
+                        return {"ok": False, "awake_offline": True, "error":
+                                "Le PC est allumé (il répond sur le réseau de la maison) mais absent de Tailscale : "
+                                "ouvre une session Windows dessus, ou active une fois le mode sans session "
+                                "(sur le PC : tailscale set --unattended)"}
                     return {"ok": False, "error": f"Le PC n'a pas répondu en {timeout} s : vérifie sur le PC le Wake-on-LAN du "
                                                "BIOS et de la carte réseau, le « démarrage rapide » de Windows "
                                                "(à couper) et le câble Ethernet"}

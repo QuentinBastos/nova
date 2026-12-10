@@ -63,6 +63,14 @@ if (-not $TailscaleIp -or $TailscaleIp -notlike '100.*') {
 }
 $TailscaleIp = $TailscaleIp.Trim()
 Ok "IP Tailscale : $TailscaleIp"
+# Mode sans session : Tailscale reste connecté sans session Windows ouverte. Sans lui, après un redémarrage
+# (mise à jour de Windows la nuit), le PC est allumé mais absent du tailnet : Ollama et l'agent d'alimentation,
+# qui écoutent sur l'adresse Tailscale, ne démarrent pas et Nova croit le PC éteint.
+if (Test-Path $tsExe) {
+    & $tsExe set --unattended=true 2>$null
+    if ($LASTEXITCODE -eq 0) { Ok 'Tailscale reste connecté sans session ouverte (mode unattended)' }
+    else { Warn 'Mode unattended de Tailscale non activé : lance « tailscale set --unattended » sur ce PC' }
+}
 
 # ------------------------------------------------------------------ alimentation et Wake-on-LAN
 Step 'Alimentation : hibernation coupée, veille S3, Wake-on-LAN'
