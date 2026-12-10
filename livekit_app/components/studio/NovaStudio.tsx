@@ -40,6 +40,7 @@ import { AiGuideSection } from './AiGuideSection';
 import { DevicesSection } from './DevicesSection';
 import { DictateButton } from './DictateButton';
 import { DockerWarning } from './DockerWarning';
+import { MaintenanceSection } from './MaintenanceSection';
 import { MemoryPanel } from './MemoryPanel';
 import { NotifySection } from './NotifySection';
 import { SettingsSheet } from './SettingsSheet';
@@ -2087,6 +2088,7 @@ export function NovaStudio() {
       <SettingsSheet open={settingsOpen} onClose={closeSettings}>
         <DevicesSection open={settingsOpen} />
         <NotifySection open={settingsOpen} />
+        <MaintenanceSection open={settingsOpen} />
         <AiGuideSection open={settingsOpen} />
       </SettingsSheet>
 

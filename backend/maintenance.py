@@ -186,7 +186,7 @@ def _git_version() -> str | None:
 
 async def health() -> dict[str, Any]:
     disk = shutil.disk_usage(settings.data_path)
-    sizes = {name: round((settings.data_path / name).stat().st_size / 1e6, 1)
+    sizes = {name: round((settings.data_path / name).stat().st_size / 1e6, 2)
              for name in _DATABASES if (settings.data_path / name).is_file()}
     group = await services.group_status()
     last = backups()
