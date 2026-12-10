@@ -15,6 +15,23 @@ private let voiceLabels = ["com.nova.livekit", "com.nova.voice"]
 private let allServiceLabels = studioLabels + ollamaLabels + voiceLabels
 private let chromeBinary = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
+/// Journal de Nova.app (~/Library/Logs/Nova/app.log), à côté de ceux des services.
+func appLog(_ message: String) {
+    NSLog("Nova : \(message)")
+    let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Nova")
+    let file = dir.appendingPathComponent("app.log")
+    let stamp = ISO8601DateFormatter().string(from: Date())
+    guard let data = "\(stamp) \(message)\n".data(using: .utf8) else { return }
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    if let handle = try? FileHandle(forWritingTo: file) {
+        handle.seekToEndOfFile()
+        handle.write(data)
+        try? handle.close()
+    } else {
+        try? data.write(to: file)
+    }
+}
+
 /// Requête vers le backend avec le jeton des outils locaux (~/.nova/app_token, écrit par le backend).
 private func backendRequest(_ path: String) -> URLRequest? {
     guard let url = URL(string: backendBase + path) else { return nil }
@@ -35,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var desktopOnline = false
     var notifyTask: URLSessionDataTask?   // flux des notifications du backend
     var notifyBuffer = Data()
+    var lastNotifyStatus = -1
     private var desktopLabel = "PC à GPU"   // nom du PC, lu dans /api/status (config de la machine)
 
     static func main() {
@@ -483,8 +501,8 @@ extension AppDelegate: UNUserNotificationCenterDelegate, URLSessionDataDelegate 
     func setupNotifications() {
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        center.requestAuthorization(options: [.alert, .sound]) { [weak self] _, error in
-            if let error { NSLog("Nova : notifications indisponibles (\(error))") }
+        center.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, error in
+            appLog("notifications : \(granted ? "autorisées" : "refusées")\(error.map { " (\($0))" } ?? "")")
             DispatchQueue.main.async { self?.connectNotifyStream() }
         }
     }
@@ -498,6 +516,10 @@ extension AppDelegate: UNUserNotificationCenterDelegate, URLSessionDataDelegate 
                 guard let self, self.notifyTask == nil else { return }
                 let allowed = [.authorized, .provisional].contains(settings.authorizationStatus)
                 guard allowed, var req = backendRequest("/api/notify/stream") else {
+                    if self.lastNotifyStatus != settings.authorizationStatus.rawValue {
+                        self.lastNotifyStatus = settings.authorizationStatus.rawValue
+                        appLog("flux des notifications en attente : autorisation \(settings.authorizationStatus.rawValue)")
+                    }
                     self.retryNotifyStream(after: 30)
                     return
                 }
@@ -519,7 +541,9 @@ extension AppDelegate: UNUserNotificationCenterDelegate, URLSessionDataDelegate 
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        completionHandler((response as? HTTPURLResponse)?.statusCode == 200 ? .allow : .cancel)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        appLog(code == 200 ? "flux des notifications ouvert" : "flux des notifications refusé (HTTP \(code))")
+        completionHandler(code == 200 ? .allow : .cancel)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -553,7 +577,7 @@ extension AppDelegate: UNUserNotificationCenterDelegate, URLSessionDataDelegate 
         if let url = event["url"] as? String { content.userInfo = ["url": url] }
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { error in
-            if let error { NSLog("Nova : notification non affichée (\(error))") }
+            if let error { appLog("notification non affichée (\(error))") }
         }
     }
 

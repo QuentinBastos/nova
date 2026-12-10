@@ -17,6 +17,24 @@ jobs:
       - run: uv run python -c "import backend.main"
       - run: uv run pytest -q
 
+  windows:
+    name: Windows (tests, notification, installateur)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen --group dev
+      - run: uv run python -c "import backend.main"
+      - run: uv run pytest -q
+      - name: Analyse de install.ps1 (PowerShell 5.1)
+        shell: powershell
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\scripts\install.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | ForEach-Object { Write-Host $_ }; exit 1 }
+      - name: Notification de test
+        run: uv run python -c "import asyncio; from backend import oskit; print(oskit.notifications_available()); print('montree :', asyncio.run(oskit.notify('Nova', 'Test de la CI', url='/?view=today')))"
+
   interface:
     name: Interface (types, lint, build)
     runs-on: ubuntu-latest
