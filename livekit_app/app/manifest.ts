@@ -15,6 +15,12 @@ export default function manifest(): MetadataRoute.Manifest {
     background_color: '#000000',
     theme_color: '#000000',
     lang: 'fr',
+    // « Partager » d'Android (lien, texte) : Nova apparaît dans la liste et ouvre /share.
+    share_target: {
+      action: '/share',
+      method: 'GET',
+      params: { title: 'title', text: 'text', url: 'url' },
+    },
     // Menu de l'icône (clic droit dans le Dock, appui long sur Android).
     shortcuts: [
       {

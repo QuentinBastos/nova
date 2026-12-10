@@ -38,6 +38,7 @@ import { Streamdown } from 'streamdown';
 import { type Activity, ActivityBar } from './ActivityBar';
 import { AiGuideSection } from './AiGuideSection';
 import { DevicesSection } from './DevicesSection';
+import { DictateButton } from './DictateButton';
 import { DockerWarning } from './DockerWarning';
 import { MemoryPanel } from './MemoryPanel';
 import { NotifySection } from './NotifySection';
@@ -337,6 +338,9 @@ export function NovaStudio() {
         setActiveCid(null);
         setMessages([]);
         requestAnimationFrame(() => textareaRef.current?.focus());
+        // « Demander à Nova » depuis un partage : la demande attend dans le champ, à relire avant envoi.
+        const prompt = params.get('prompt');
+        if (prompt) setInput(prompt.slice(0, 4000));
       }
     },
     [setView]
@@ -2014,6 +2018,13 @@ export function NovaStudio() {
                   </GlassMenu>
 
                   <span className="flex-1" />
+                  <DictateButton
+                    disabled={streaming}
+                    onText={(t) => {
+                      setInput((cur) => (cur.trim() ? `${cur.trimEnd()} ${t}` : t));
+                      requestAnimationFrame(() => textareaRef.current?.focus());
+                    }}
+                  />
                   {streaming ? (
                     <button
                       onClick={() => {

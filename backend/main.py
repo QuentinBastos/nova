@@ -913,6 +913,34 @@ async def reindex() -> dict[str, Any]:
     return await memory.reindex()
 
 
+class MemoryNote(BaseModel):
+    title: str = Field(default="", max_length=200)
+    text: str = Field(default="", max_length=20000)
+    url: str = Field(default="", max_length=2000)
+
+
+@app.post("/api/memory/note")
+async def memory_note(body: MemoryNote) -> dict[str, Any]:
+    """Note partagée depuis le téléphone (« Partager vers Nova ») : un fichier Markdown dans Partages/ de la
+    mémoire, indexé à la prochaine réindexation."""
+    import re as _re
+
+    title = " ".join((body.title or body.text.split("\n", 1)[0] or body.url or "Note").split())[:120]
+    if not (body.text.strip() or body.url.strip()):
+        raise HTTPException(400, "Rien à garder")
+    slug = _re.sub(r"[^\w-]+", "-", title.lower(), flags=_re.UNICODE).strip("-")[:60] or "note"
+    folder = settings.memory_path / "Partages"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{datetime.now():%Y-%m-%d-%H%M}-{slug}.md"
+    lines = [f"# {title}", "", f"Partagé le {datetime.now():%d/%m/%Y à %H:%M}."]
+    if body.url.strip():
+        lines += ["", f"Lien : {body.url.strip()}"]
+    if body.text.strip() and body.text.strip() != body.url.strip():
+        lines += ["", body.text.strip()]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"ok": True, "path": str(path.relative_to(settings.memory_path))}
+
+
 @app.get("/api/memory/stats")
 async def memory_stats() -> dict[str, Any]:
     return {"dir": str(settings.memory_path), **memory.last_index}
