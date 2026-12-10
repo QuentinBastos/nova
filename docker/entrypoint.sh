@@ -4,6 +4,14 @@
 set -u
 mkdir -p /data/.nova /data/NovaMemory
 chmod 700 /data/.nova
+# Fuseau de la maison (TZ de docker-compose.yml) : /etc/localtime aussi, que Nova lit pour donner le fuseau au
+# téléphone (sinon il resterait en UTC alors que l'heure du backend suit TZ).
+tz="${TZ:-}"; tz="${tz#:}"
+case "$tz" in *..*) tz="" ;; esac
+if [ -n "$tz" ] && [ -f "/usr/share/zoneinfo/$tz" ]; then
+  ln -sf "/usr/share/zoneinfo/$tz" /etc/localtime
+  echo "$tz" > /etc/timezone
+fi
 
 (
   cd /app || exit 1

@@ -19,6 +19,17 @@ function Write-ToLog([scriptblock]$Command) {
     & $Command 2>&1 | ForEach-Object { "$_" } | Add-Content -LiteralPath $Log -Encoding UTF8
 }
 
+# Journal écrit en UTF-16 par une version précédente (redirection « *>> » de Windows PowerShell 5.1) : l'état de
+# santé le lit en UTF-8 et n'y trouvait aucune erreur. On le met de côté une fois, la suite s'écrit en UTF-8.
+try {
+    $Head = New-Object byte[] 2
+    $Fs = [IO.File]::OpenRead($Log)
+    try { $Got = $Fs.Read($Head, 0, 2) } finally { $Fs.Close() }
+    if ($Got -eq 2 -and $Head[0] -eq 0xFF -and $Head[1] -eq 0xFE) {
+        Move-Item -LiteralPath $Log -Destination ($Log -replace '\.log$', '.utf16.log') -Force
+    }
+} catch { }
+
 # Voix : ce lanceur entre dans un objet tâche (job) « tuer à la fermeture ». Quand l'interrupteur arrête la tâche
 # planifiée (schtasks /End ne termine que ce processus), livekit-server ou l'agent vocal s'arrêtent avec lui au
 # lieu de rester orphelins. Réservé à la voix : le backend doit pouvoir lancer des processus qui lui survivent.
@@ -60,19 +71,19 @@ public static class NovaJob {
     }
 }
 '@
-        if (-not [NovaJob]::Enter()) { Add-Content -Path $Log -Value "$(Get-Date -Format s) : objet tâche indisponible, arrêt des processus enfants non garanti" }
+        if (-not [NovaJob]::Enter()) { Add-Content -Path $Log -Encoding UTF8 -Value "$(Get-Date -Format s) : objet tâche indisponible, arrêt des processus enfants non garanti" }
     } catch {
-        Add-Content -Path $Log -Value "$(Get-Date -Format s) : objet tâche indisponible ($($_.Exception.Message))"
+        Add-Content -Path $Log -Encoding UTF8 -Value "$(Get-Date -Format s) : objet tâche indisponible ($($_.Exception.Message))"
     }
 }
 
 while ($true) {
     if ($Name -eq 'agent') {
         Set-Location $Repo
-        & (Join-Path $Repo '.venv\Scripts\python.exe') -m uvicorn backend.main:app --host 127.0.0.1 --port 8420 --no-access-log *>> $Log
+        Write-ToLog { & (Join-Path $Repo '.venv\Scripts\python.exe') -m uvicorn backend.main:app --host 127.0.0.1 --port 8420 --no-access-log }
     } elseif ($Name -eq 'ui') {
         Set-Location (Join-Path $Repo 'livekit_app')
-        & node (Join-Path $Repo 'livekit_app\node_modules\next\dist\bin\next') start -H 127.0.0.1 -p 8430 *>> $Log
+        Write-ToLog { & node (Join-Path $Repo 'livekit_app\node_modules\next\dist\bin\next') start -H 127.0.0.1 -p 8430 }
     } elseif ($Name -eq 'livekit') {
         Set-Location $Repo
         $Server = Join-Path $env:LOCALAPPDATA 'Nova\bin\livekit-server.exe'
@@ -86,6 +97,6 @@ while ($true) {
             Write-ToLog { & (Join-Path $Repo 'voice_agent\.venv\Scripts\python.exe') agent.py start }
         }
     }
-    Add-Content -Path $Log -Value "$(Get-Date -Format s) : $Name arrêté (code $LASTEXITCODE), relance dans 3 s"
+    Add-Content -Path $Log -Encoding UTF8 -Value "$(Get-Date -Format s) : $Name arrêté (code $LASTEXITCODE), relance dans 3 s"
     Start-Sleep -Seconds 3
 }

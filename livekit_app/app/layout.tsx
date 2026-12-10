@@ -1,3 +1,4 @@
+import type { Viewport } from 'next';
 import localFont from 'next/font/local';
 import { ThemeProvider } from '@/components/app/theme-provider';
 import { Toaster } from '@/components/ui/sonner';
@@ -31,6 +32,15 @@ const commitMono = localFont({
   ],
 });
 
+// Exporté plutôt qu'écrit dans <head> : Next ajoute sinon sa propre balise viewport après la nôtre,
+// sans viewport-fit=cover, et sur iPhone les env(safe-area-inset-*) retombent à 0.
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+  themeColor: '#000000',
+};
+
 interface RootLayoutProps {
   children: React.ReactNode;
 }
@@ -45,8 +55,6 @@ export default function RootLayout({ children }: RootLayoutProps) {
       <head>
         <title>Nova</title>
         <meta name="description" content="Assistante locale, tickets et todo" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-        <meta name="theme-color" content="#000000" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
         <meta name="mobile-web-app-capable" content="yes" />
         <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />

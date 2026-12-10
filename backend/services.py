@@ -44,7 +44,9 @@ async def group_status() -> dict[str, dict[str, Any]]:
     result: dict[str, dict[str, Any]] = {}
     for group, names in GROUPS.items():
         if manager is None:
-            result[group] = {"running": False, "all_running": False, "installed": False,
+            # Sans gestionnaire (conteneur Docker) : l'état est inconnu, pas « éteint ». null reste faux pour
+            # l'interface, qui peut afficher « géré hors de Nova ».
+            result[group] = {"running": None, "all_running": None, "installed": False,
                              "manageable": False, "detail": why}
             continue
         states = await asyncio.gather(*(is_running(n) for n in names))

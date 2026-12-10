@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import sqlite3
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -42,8 +43,18 @@ def _copy_db(src: Path, dst: Path) -> None:
         source.backup(target)
 
 
+# Bouton « Sauvegarder » depuis deux appareils, ou pendant la sauvegarde de nuit : les deux partageraient le
+# dossier temporaire du jour et se détruiraient l'une l'autre. Les deux passent par un fil de ce processus.
+_BACKUP_LOCK = threading.Lock()
+
+
 def backup_now() -> dict[str, Any]:
     """Copie du jour (remplace celle du même jour), puis ne garde que les KEEP plus récentes."""
+    with _BACKUP_LOCK:
+        return _backup_now()
+
+
+def _backup_now() -> dict[str, Any]:
     day = datetime.now().strftime("%Y-%m-%d")
     root = backups_dir()
     root.mkdir(parents=True, exist_ok=True)
@@ -68,8 +79,13 @@ def backup_now() -> dict[str, Any]:
     for f in tmp.iterdir():
         os.chmod(f, 0o600)
     final = root / day
-    shutil.rmtree(final, ignore_errors=True)
+    # L'ancienne copie du jour est mise de côté avant d'être supprimée : le dossier du jour ne manque jamais.
+    previous = root / f".{day}.old"
+    shutil.rmtree(previous, ignore_errors=True)
+    if final.exists():
+        final.rename(previous)
     tmp.rename(final)
+    shutil.rmtree(previous, ignore_errors=True)
     old = sorted((p for p in root.iterdir() if p.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.name)),
                  reverse=True)[KEEP:]
     for p in old:
@@ -85,10 +101,13 @@ def backups() -> list[dict[str, Any]]:
         return []
     out = []
     for p in sorted((p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")), reverse=True):
-        files = list(p.iterdir())
-        out.append({"day": p.name, "files": len(files),
-                    "size_mb": round(sum(f.stat().st_size for f in files) / 1e6, 2),
-                    "at": max((f.stat().st_mtime for f in files), default=p.stat().st_mtime)})
+        try:
+            files = list(p.iterdir())
+            out.append({"day": p.name, "files": len(files),
+                        "size_mb": round(sum(f.stat().st_size for f in files) / 1e6, 2),
+                        "at": max((f.stat().st_mtime for f in files), default=p.stat().st_mtime)})
+        except FileNotFoundError:  # remplacée ou purgée pendant la lecture
+            continue
     return out
 
 
@@ -119,33 +138,45 @@ def _log_files() -> dict[str, Path]:
     return out
 
 
-_ERROR = re.compile(r"\b(ERROR|CRITICAL|Traceback|Exception|Error:)\b")
+# Niveaux de journal, traces Python, et messages d'exception (« Error: ENOENT », « ValueError: x »).
+_ERROR = re.compile(r"\b(ERROR|CRITICAL|Traceback)\b|(Error|Exception):(?:\s|$)")
+_STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})")
 
 
 def recent_errors(limit: int = 6, since_h: float = 24) -> list[dict[str, Any]]:
     """Dernières erreurs des journaux (fin des fichiers seulement), des dernières `since_h` heures."""
-    found: list[dict[str, Any]] = []
+    found: list[tuple[str, dict[str, Any]]] = []
     horizon = time.time() - since_h * 3600
     for name, path in _log_files().items():
         try:
-            if path.stat().st_mtime < horizon:
+            mtime = path.stat().st_mtime
+            if mtime < horizon:
                 continue
             with path.open("rb") as fh:
                 fh.seek(max(0, path.stat().st_size - 200_000))
                 lines = fh.read().decode("utf-8", errors="replace").splitlines()
         except OSError:
             continue
+        # Une ligne sans horodatage (suite d'une trace, message d'exception) prend celui de la dernière ligne
+        # horodatée au-dessus : une vieille trace ne passe plus pour récente. Un journal sans aucun horodatage
+        # (interface) n'est borné que par sa date de modification.
+        last: str | None = None
         for line in lines:
-            if _ERROR.search(line) and "All connection attempts failed" not in line:
-                stamp = re.match(r"^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})", line)
-                if stamp:
-                    try:
-                        if datetime.fromisoformat(stamp.group(1).replace(" ", "T")).timestamp() < horizon:
-                            continue
-                    except ValueError:
-                        pass
-                found.append({"service": name, "line": line.strip()[:240], "at": stamp.group(1) if stamp else None})
-    return found[-limit:]
+            stamp = _STAMP.match(line)
+            if stamp:
+                last = stamp.group(1)
+            if not _ERROR.search(line) or "All connection attempts failed" in line:
+                continue
+            if last:
+                try:
+                    if datetime.fromisoformat(last.replace(" ", "T")).timestamp() < horizon:
+                        continue
+                except ValueError:
+                    pass
+            order = (last or datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M:%S")).replace("T", " ")
+            found.append((order, {"service": name, "line": line.strip()[:240], "at": last}))
+    found.sort(key=lambda e: e[0])  # tri stable : dans l'ordre du temps, puis du fichier
+    return [e for _, e in found[-limit:]]
 
 
 _quota_cache: tuple[float, dict[str, Any] | None] = (0.0, None)
@@ -172,16 +203,23 @@ async def github_quota() -> dict[str, Any] | None:
 
 
 def _git_version() -> str | None:
-    head = ROOT / ".git" / "HEAD"
+    git = ROOT / ".git"
     try:
-        ref = head.read_text().strip()
-        if ref.startswith("ref: "):
-            sha = (ROOT / ".git" / ref[5:]).read_text().strip()
-        else:
-            sha = ref
-        return sha[:7]
+        ref = (git / "HEAD").read_text().strip()
+        if not ref.startswith("ref: "):
+            return ref[:7]
+        name = ref[5:]
+        loose = git / name
+        if loose.is_file():
+            return loose.read_text().strip()[:7]
+        # Références empaquetées par git gc / git pack-refs : plus de fichier par branche.
+        for line in (git / "packed-refs").read_text().splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[1] == name:
+                return parts[0][:7]
     except OSError:
-        return None
+        pass
+    return None
 
 
 async def health() -> dict[str, Any]:

@@ -44,6 +44,8 @@ export interface StatusPayload {
       wake_progress?: number;
       wake_stage?: string;
       wol_configured?: boolean;
+      /** Dernier réveil : le PC répond sur le réseau de la maison mais pas sur Tailscale. */
+      awake_offline?: boolean;
     };
     claude?: {
       label: string;

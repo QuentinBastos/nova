@@ -27,6 +27,9 @@ self.addEventListener('push', (event) => {
     self.registration.showNotification(data.title || 'Nova', {
       body: data.body || '',
       tag: data.tag || undefined,
+      // Même étiquette (résumé du matin, ticket #n) : la nouvelle remplace l'ancienne. Sans renotify,
+      // elle arrive sans son ni bandeau. renotify sans étiquette lève une erreur, d'où le garde.
+      renotify: Boolean(data.tag),
       icon: ICON,
       badge: BADGE,
       data: { url: data.url || '/', todoId },
@@ -48,7 +51,11 @@ async function patchTodo(id, body) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
-  if (!r.ok) throw new Error(String(r.status));
+  if (!r.ok) {
+    const err = new Error(String(r.status));
+    err.status = r.status;
+    throw err;
+  }
 }
 
 async function todoAction(action, notification) {
@@ -60,10 +67,21 @@ async function todoAction(action, notification) {
       : { snooze_minutes: 60 }; // heure calculée par le Mac, pas par le téléphone
   try {
     await patchTodo(id, body);
-  } catch {
-    // Le Mac ne répond pas : on le dit plutôt que de laisser croire que c'est fait.
+  } catch (err) {
+    // Nova ne répond pas, ou cet appareil a été retiré : on le dit plutôt que de laisser croire que
+    // c'est fait.
+    const unpaired = Boolean(err && err.status === 401);
+    if (unpaired) {
+      // Appareil retiré : il ne peut plus rien traiter, inutile de recevoir encore des rappels.
+      await self.registration.pushManager
+        .getSubscription()
+        .then((sub) => sub && sub.unsubscribe())
+        .catch(() => {});
+    }
     await self.registration.showNotification('Rappel non mis à jour', {
-      body: `${notification.body || 'La tâche'} : Nova est injoignable, réessaie depuis l'appli.`,
+      body: unpaired
+        ? `${notification.body || 'La tâche'} : cet appareil n'est plus appairé à Nova. Ouvre l'appli et entre un code d'appairage.`
+        : `${notification.body || 'La tâche'} : Nova est injoignable, réessaie depuis l'appli.`,
       tag: notification.tag || undefined,
       icon: ICON,
       badge: BADGE,

@@ -65,20 +65,47 @@ restart() {
   fi
 }
 
+app_rebuild() {  # Nova.app (barre des menus, macOS) : recompilée seulement si macos_app/ a changé
+  [[ -n "${NOVA_UPDATE_NO_RESTART:-}" ]] && return 0   # install_mac.sh --app-only ferme et rouvre l'app
+  [[ "$(uname -s)" == Darwin && -d "$HOME/Applications/Nova.app" ]] || return 0
+  git diff --quiet "$OLD" "$NEW" -- macos_app && return 0
+  status running "Mise à jour de $OLD vers $NEW : recompilation de Nova.app"
+  # swiftc passe avant toute suppression (set -e dans install_mac.sh) : un échec laisse l'ancienne app en place.
+  if bash scripts/install_mac.sh --app-only; then
+    MSG="$MSG (Nova.app recompilée)"
+  else
+    MSG="$MSG ; Nova.app n'a pas été recompilée : lance scripts/install_mac.sh --app-only"
+  fi
+}
+
 status running "Mise à jour de $OLD vers $NEW : dépendances et interface"
 if build; then
-  status ok "Nova est passée de $OLD à $NEW"
+  MSG="Nova est passée de $OLD à $NEW"
+  # Avant restart : relancer le backend peut arrêter ce script. Un échec ici ne fait pas revenir en arrière.
+  app_rebuild
+  status ok "$MSG"
   restart
   exit 0
 fi
 
 echo "!!! échec, retour à $OLD"
 status running "Échec de la mise à jour : retour à $OLD"
+KEPT=""
+# Des fichiers suivis ont pu changer pendant le build (session Claude, édition à la main) : reset --hard les
+# effacerait. On les met de côté dans git stash ; si c'est impossible, pas de retour arrière.
+if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+  if git stash push -q -m "nova-update $(date '+%F %T') : modifications apparues pendant la mise à jour"; then
+    KEPT=" ; modifications locales apparues pendant la mise à jour gardées dans git stash (git stash list)"
+  else
+    status failed "La mise à jour vers $NEW a échoué ; des modifications locales sont apparues, retour arrière non fait (voir logs/update.log)"
+    exit 1   # pas de restart : les services encore lancés sont ceux d'avant la mise à jour
+  fi
+fi
 git reset --hard "$OLD"
 if build; then
-  status rolled_back "La mise à jour vers $NEW a échoué : Nova est restée en $OLD (voir logs/update.log)"
+  status rolled_back "La mise à jour vers $NEW a échoué : Nova est restée en $OLD (voir logs/update.log)$KEPT"
 else
-  status failed "La mise à jour a échoué et le retour à $OLD aussi : voir logs/update.log"
+  status failed "La mise à jour a échoué et le retour à $OLD aussi : voir logs/update.log$KEPT"
 fi
 restart
 exit 1

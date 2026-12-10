@@ -133,10 +133,14 @@ async def _stream_once(
             if resp.status_code >= 400:
                 body = (await resp.aread()).decode("utf-8", "replace")
                 message = _error_message(body)
-                if "think" in message.lower():
+                low = message.lower()
+                # Modèle absent d'abord : son nom peut contenir « think » (qwen3:4b-thinking-2507), et Ollama
+                # répond à think non géré par un 400 « does not support thinking », jamais par un 404.
+                if resp.status_code == 404 or "not found" in low:
+                    raise ModelMissingError(
+                        f"{engine.model} n'est pas installé sur {engine.label} : lance « ollama pull {engine.model} »")
+                if "think" in low:
                     raise _ThinkUnsupported
-                if resp.status_code == 404 or "not found" in message.lower():
-                    raise ModelMissingError(f"{engine.model} absent de {engine.label} : {message}")
                 raise EngineError(f"{engine.label} HTTP {resp.status_code} : {message}")
 
             lines = resp.aiter_lines()

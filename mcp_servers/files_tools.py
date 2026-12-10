@@ -135,6 +135,29 @@ async def files_search(
     return {"query": query, "directory": str(root), "count": len(results), "results": results}
 
 
+def _install_hint(*tools: str) -> str:
+    """Commande d'installation des lecteurs de documents (poppler pour les PDF, tesseract pour l'OCR)."""
+    from backend import oskit
+
+    want = set(tools)
+    if oskit.IS_MAC:
+        pkgs = (["poppler"] if want & {"pdftotext", "pdftoppm"} else []) + (
+            ["tesseract", "tesseract-lang"] if "tesseract" in want else [])
+        return f"brew install {' '.join(pkgs)}"
+    if oskit.IS_WIN:
+        pkgs = (["oschwartz10612.Poppler"] if want & {"pdftotext", "pdftoppm"} else []) + (
+            ["UB-Mannheim.TesseractOCR"] if "tesseract" in want else [])
+        return " ; ".join(f"winget install -e --id {p}" for p in pkgs)
+    pkgs = (["poppler-utils"] if want & {"pdftotext", "pdftoppm"} else []) + (
+        ["tesseract-ocr", "tesseract-ocr-fra"] if "tesseract" in want else [])
+    return f"sudo apt install {' '.join(pkgs)} (ou l'équivalent de la distribution)"
+
+
+# Formats bureautiques (archives zip ou binaires) : lus tels quels, ils ne rendraient que des octets.
+_OFFICE = {".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".odt", ".ods", ".odp", ".pages", ".numbers",
+           ".key", ".zip", ".rtfd"}
+
+
 @tool(group=GROUP, risk="read")
 async def files_read_document(
     path: Annotated[str, Field(description="Chemin du fichier (PDF, texte, code, image scannée…)")],
@@ -152,13 +175,16 @@ async def files_read_document(
 
     if ext == ".pdf":
         method = "pdftotext"
-        if shutil.which("pdftotext"):
-            proc = await asyncio.create_subprocess_exec(
-                "pdftotext", "-layout", str(p), "-",
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            )
-            out, _ = await asyncio.wait_for(proc.communicate(), 30)
-            text = out.decode("utf-8", errors="replace").strip()
+        if not shutil.which("pdftotext"):
+            return {"error": "Lecture des PDF impossible : l'outil pdftotext (poppler) n'est pas installé sur la "
+                             f"machine maison. Pour l'installer : {_install_hint('pdftotext', 'tesseract')}. "
+                             "Ne pas en conclure que le document est vide."}
+        proc = await asyncio.create_subprocess_exec(
+            "pdftotext", "-layout", str(p), "-",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), 30)
+        text = out.decode("utf-8", errors="replace").strip()
         if not text and ocr and shutil.which("pdftoppm") and shutil.which("tesseract"):
             method = "pdf_ocr"
             tmp = p.parent / f".nova_ocr_{p.stem}"
@@ -180,6 +206,13 @@ async def files_read_document(
                 text = "\n\n".join(parts).strip()
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
+        if not text:
+            missing = [t for t in ("pdftoppm", "tesseract") if not shutil.which(t)]
+            why = ("OCR non demandé" if not ocr else
+                   f"OCR impossible, outil absent : {', '.join(missing)} ({_install_hint(*missing)})" if missing
+                   else "aucun texte reconnu, même par l'OCR")
+            return {"path": str(p), "method": method, "chars": 0, "truncated": False, "content": "",
+                    "error": f"Aucun texte extrait de ce PDF ({why}). Ne pas en conclure que le document est vide."}
     elif ext in {".png", ".jpg", ".jpeg", ".webp", ".tiff", ".tif", ".bmp", ".heic"}:
         method = "ocr"
         if ocr and shutil.which("tesseract"):
@@ -188,11 +221,23 @@ async def files_read_document(
                 capture_output=True, text=True, timeout=30,
             )
             text = res.stdout.strip()
+        elif not ocr:
+            return {"error": "Image : le texte ne se lit que par l'OCR (ocr=true)"}
         else:
-            return {"error": "tesseract absent pour l'OCR sur image"}
+            return {"error": f"tesseract absent pour l'OCR sur image. Pour l'installer : {_install_hint('tesseract')}"}
+    elif ext in _OFFICE:
+        return {"error": f"Format {ext} non lu directement : exporte le document en PDF ou en texte."}
     else:
         try:
-            text = p.read_text(encoding="utf-8", errors="replace")
+            with p.open("rb") as f:
+                head = f.read(8192)
+            if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+                # Texte UTF-16 avec BOM (Windows PowerShell 5.1 « > » et Out-File, Bloc-notes « Unicode »)
+                text = p.read_text(encoding="utf-16", errors="replace")
+            elif b"\x00" in head:
+                return {"error": f"Fichier binaire, illisible comme texte : {p.name}"}
+            else:
+                text = p.read_text(encoding="utf-8", errors="replace")
         except PermissionError:
             return {"error": f"Permission refusée sur {p}"}
 
@@ -213,12 +258,26 @@ def files_mkdir(path: Annotated[str, Field(description="Dossier à créer")]) ->
     return {"ok": True, "path": str(p)}
 
 
+def _move_target(src: Path, dst: Path) -> Path:
+    """Chemin réellement écrit : dans le dossier destination s'il existe, sinon la destination elle-même."""
+    return Path(os.path.normpath(dst / src.name if dst.is_dir() else dst))
+
+
 def _confirm_overwrite_moves(args: dict[str, Any], _ctx: dict[str, Any]) -> str | None:
-    ops = args.get("operations") or []
-    for op in ops:
-        dst = expand(str(op.get("dst", "")))
-        if dst.exists() and dst.is_file():
-            return f"Écraser un fichier existant lors du déplacement ({dst.name})"
+    if args.get("dry_run"):
+        return None
+    seen: set[Path] = set()
+    for op in args.get("operations") or []:
+        if isinstance(op, BaseModel):
+            op = op.model_dump()
+        if not isinstance(op, dict):
+            continue
+        target = _move_target(expand(str(op.get("src", ""))), expand(str(op.get("dst", ""))))
+        if target.is_file():
+            return f"Écraser un fichier existant lors du déplacement ({target.name})"
+        if target in seen:
+            return f"Plusieurs éléments du lot vont au même endroit ({target.name})"
+        seen.add(target)
     return None
 
 
@@ -230,13 +289,21 @@ def files_move_batch(
     """Déplace ou renomme un ou plusieurs fichiers/dossiers (ex. trier ~/Downloads)."""
     done: list[dict[str, str]] = []
     errors: list[dict[str, str]] = []
+    # Fichiers déjà présents aux cibles avant le lot : leur écrasement a été annoncé à la confirmation. Un
+    # fichier qu'un déplacement précédent du même lot vient de poser, lui, n'est jamais écrasé.
+    existing = {t for op in operations if (t := _move_target(expand(op.src), expand(op.dst))).is_file()}
+    used: set[Path] = set()
     for op in operations:
         src = expand(op.src)
         dst = expand(op.dst)
         if not src.exists():
             errors.append({"src": str(src), "error": "Source introuvable"})
             continue
-        target = dst / src.name if dst.is_dir() else dst
+        target = _move_target(src, dst)
+        if target in used or (target.is_file() and target not in existing):
+            errors.append({"src": str(src), "error": f"Cible déjà prise par un autre déplacement du lot : {target}"})
+            continue
+        used.add(target)
         if dry_run:
             done.append({"src": str(src), "dst": str(target), "status": "preview"})
             continue

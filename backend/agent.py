@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import fnmatch
 import re
+import shlex
 import time
 import uuid
 from dataclasses import dataclass
@@ -31,6 +33,7 @@ from .llm import EngineError
 from .mcp_hub import _CRITICAL, _READ, McpToolSpec, mcp_hub
 from .memory import MemoryStore
 from .router import Mode, Router
+from .spoken import plain
 
 log = logging.getLogger("nova.agent")
 
@@ -140,8 +143,12 @@ _NOTE = re.compile(r"^\s*(?:note(?:\s+rapide)?|prends?\s+note|retiens)\s*(?:que|
 _TIME = re.compile(r"^\s*(?:quelle\s+heure(?:\s+est[- ]il)?|il\s+est\s+quelle\s+heure|l'heure)\s*\??\s*$", re.I)
 _DATE = re.compile(r"^\s*(?:quel\s+jour(?:\s+sommes[- ]nous|\s+on\s+est)?|quelle\s+(?:est\s+la\s+)?date(?:\s+d'aujourd'hui)?|on\s+est\s+le\s+combien)\s*\??\s*$", re.I)
 _PC = r"(?:le\s+|mon\s+|l['’]\s*)?(?:pc|ordi(?:nateur)?)(?:\s+fixe)?"
-_PC_WAKE = re.compile(rf"^\s*(?:r[ée]veille|r[ée]veiller|r[ée]veil|allume|allumer|d[ée]marre|d[ée]marrer|lance|lancer)\s+{_PC}\b", re.I)
-_PC_SLEEP = re.compile(rf"^\s*(?:(?:mets?|mettre)\s+{_PC}\s+en\s+veille|endors\s+{_PC}|[ée]teins\s+{_PC}|couper?\s+{_PC})\b", re.I)
+# La phrase doit s'arrêter là (politesse et ponctuation finale permises) : « éteins le pc du salon », « allume
+# l'ordinateur portable de Marie » ou une question vont au modèle, qui sait demander lequel.
+_PC_END = r"\s*(?:,?\s*(?:s['’]il\s+te\s+pla[iî]t|stp|svp))?\s*[.!]*\s*$"
+_PC_WAKE = re.compile(rf"^\s*(?:r[ée]veille|r[ée]veiller|allume|allumer|d[ée]marre|d[ée]marrer|lance|lancer)\s+{_PC}{_PC_END}", re.I)
+_PC_SLEEP = re.compile(rf"^\s*(?:(?:mets?|mettre)\s+{_PC}\s+en\s+veille|endors\s+{_PC}|[ée]teins\s+{_PC}|couper?\s+{_PC}){_PC_END}", re.I)
+_BACKGROUND: set[asyncio.Task[Any]] = set()  # tâches lancées par les règles : gardées jusqu'à leur fin
 _CLIPBOARD = re.compile(r"^\s*(?:lis|lire|montre|affiche|qu'y a-t-il dans|que contient)\s+(?:moi\s+)?(?:le\s+)?(?:contenu\s+du\s+)?presse[- ]papiers?\s*\??\s*$", re.I)
 
 
@@ -154,7 +161,21 @@ def _seconds(text: str) -> int | None:
     return int(total) or None
 
 
-async def prefilter(text: str) -> RuleHit | None:
+async def _wake_and_report(power: Any) -> None:
+    """Réveil lancé par la règle locale : l'issue s'affiche en avis, comme pour le bouton de la carte."""
+    result = await power.wake(warmup=True)
+    label = power.s.label
+    if result.get("ok"):
+        if not result.get("already_online"):
+            await power.router.broadcast({"type": "notice", "level": "info",
+                                          "text": f"{label} : réveil terminé en {result.get('boot_s')} s."})
+    elif "déjà en cours" not in str(result.get("error", "")).lower():
+        await power.router.broadcast({"type": "notice", "level": "warn",
+                                      "text": f"Réveil de {label} impossible : {result.get('error')}"})
+        await power.router.broadcast({"type": "wake_progress", "pct": 0, "stage": ""})
+
+
+async def prefilter(text: str, allow_sleep: bool = True) -> RuleHit | None:
     now = datetime.now()
     if _TIME.match(text):
         return RuleHit(f"Il est {now:%H} h {now:%M}.")
@@ -168,17 +189,28 @@ async def prefilter(text: str) -> RuleHit | None:
     if m := _NOTE.match(text):
         path = macos_tools.quick_note(m.group("text"))
         return RuleHit(f"Noté dans « {path.relative_to(macos_tools.MEMORY_ROOT)} ».")
-    # Le PC fixe s'allume et s'endort sans passer par un modèle (qui, lui, ne sait pas où est le PC).
-    if _PC_WAKE.match(text):
+    # Le PC à GPU s'allume et s'endort sans passer par un modèle (qui, lui, ne sait pas où est le PC). Sans PC
+    # configuré, ces phrases vont au modèle : « éteins l'ordinateur » peut alors viser la machine elle-même.
+    if (pc_wake := _PC_WAKE.match(text)) or (allow_sleep and _PC_SLEEP.match(text)):
         power = macos_tools.runtime.desktop_power()
-        if (await power.router.check("desktop", force=True)).online:
-            return RuleHit("Le PC fixe est déjà allumé.")
-        asyncio.create_task(power.wake(warmup=True))
-        return RuleHit("Je réveille le PC fixe. Compte environ 25 secondes, la carte « PC Fixe » suit la progression.")
-    if _PC_SLEEP.match(text):
-        res = await macos_tools.runtime.desktop_power().sleep(force=False)
+        if not power.s.enabled:
+            return None
+        label = power.s.label
+        if pc_wake:
+            power.router.cancel_auto_sleep()  # comme /api/desktop/wake : la veille automatique prévue n'a plus lieu
+            if (await power.router.check("desktop", force=True)).online:
+                return RuleHit(f"{label} est déjà allumé.")
+            if not power.s.wol.mac_address:
+                return RuleHit(f"Réveil de {label} impossible : adresse MAC absente (desktop.wol.mac_address).")
+            if power.waking:
+                return RuleHit(f"Le réveil de {label} est déjà en cours, sa carte suit la progression.")
+            task = asyncio.create_task(_wake_and_report(power))
+            _BACKGROUND.add(task)
+            task.add_done_callback(_BACKGROUND.discard)
+            return RuleHit(f"Je réveille {label}. Compte environ 25 secondes, la carte « {label} » suit la progression.")
+        res = await power.sleep(force=False)
         if res.get("ok"):
-            return RuleHit("Le PC fixe passe en veille. « Réveille le PC » pour le rallumer, de n'importe où.")
+            return RuleHit(f"{label} passe en veille. « Réveille le PC » pour le rallumer, de n'importe où.")
         return RuleHit(f"Pas de mise en veille : {res.get('error') or res.get('reason') or 'le PC est occupé'}.")
     if _CLIPBOARD.match(text):
         data = await macos_tools.clipboard_read()
@@ -217,12 +249,31 @@ _WEB_INTENT = re.compile(
     r"publications?|posts?|navigue\w*|navigateur|site\s+web|sur\s+le\s+site|page\s+web)\b|https?://|\bwww\.|\b\w+\.(?:com|fr|io|app|net|org)\b",
     re.I,
 )
+# Comparé au texte passé par plain() (minuscules, sans accents) : « dossier medical » tapé au téléphone compte.
 _PRIVATE_LOCAL = re.compile(
-    r"\b(mot\s+de\s+passe|mots\s+de\s+passe|bitwarden|fiche\s+de\s+paie|fiches\s+de\s+paie|bulletin\s+de\s+salaire|"
-    r"salaire|impôts?|déclaration\s+d'impôt|iban|rib|carte\s+bancaire|sécu|carte\s+vitale|dossier\s+médical)\b",
-    re.I,
+    # « password » et « identifiant » seuls sont aussi des mots de code (« le hash du password », « un identifiant
+    # unique par ticket ») : comptés avec un possessif ou « de connexion ».
+    r"\b(mots?\s+de\s+passe|(?:mon|mes|ton|tes|son|ses|nos|vos|notre|votre)\s+(?:passwords?|identifiants?)|"
+    r"identifiants?\s+de\s+connexion|mdp|codes?\s+(?:secret|pin|confidentiel)|bitwarden|"
+    r"fiches?\s+de\s+paie|bulletins?\s+de\s+(?:paie|salaire)|salaires?|impots?|declarations?\s+d'impots?|"
+    r"iban|rib|banques?|bancaires?|releves?\s+(?:de\s+comptes?|bancaires?|de\s+banque)|"
+    r"comptes?\s+(?:courant|bancaire|epargne)s?|cartes?\s+(?:bancaire|bleue|de\s+credit)s?|"
+    r"secu|securite\s+sociale|carte\s+vitale|dossiers?\s+medica(?:l|ux)|ordonnances?|mutuelle)\b"
 )
-_PATH = re.compile(r"(?:~|/Users/[^\s/]+)(?:/[\w.@+-]+)+")
+
+
+def is_private(text: str) -> bool:
+    """Données qui restent sur la machine (mots de passe, paie, banque, santé), avec ou sans accents."""
+    return bool(_PRIVATE_LOCAL.search(plain(text)))
+
+
+# Chemin absolu ou sous « ~ », sous macOS, Linux (/home, /root, /data du conteneur) et Windows (C:\…) ; pas
+# la fin d'une adresse web ni « et/ou ».
+_PATH = re.compile(r"(?<![\w:/.~\\-])(?:~|[A-Za-z]:(?=[\\/]))?(?:[\\/][\w.@+-]+)+")
+# Dossiers du système : jamais pris pour un projet (« /usr/local/bin/bw » cité dans une question).
+_SYSTEM_TOP = {"usr", "etc", "bin", "sbin", "dev", "proc", "sys", "System", "Library", "Applications", "Windows",
+               "opt", "var", "private", "tmp", "cores", "nix", "snap", "Program Files", "Program Files (x86)",
+               "ProgramData"}
 
 
 def project_path_in(text: str) -> str | None:
@@ -230,7 +281,9 @@ def project_path_in(text: str) -> str | None:
         path = expand(candidate)
         while path != path.parent and not path.is_dir():
             path = path.parent
-        if path.is_dir() and str(path) not in {"/", str(Path.home())}:
+        # Un dossier de premier niveau (/etc, /opt, C:\) n'est pas un projet, le dossier personnel non plus.
+        if path.is_dir() and len(path.parts) > 2 and path.parts[1] not in _SYSTEM_TOP \
+                and str(path) != str(Path.home()):
             return str(path)
     return None
 
@@ -243,7 +296,7 @@ def classify_cloud_intent(text: str, auto_task_routing: bool, privacy_keep_local
         return "gemini", True
     if not auto_task_routing:
         return None, False
-    if privacy_keep_local and _PRIVATE_LOCAL.search(text):
+    if privacy_keep_local and is_private(text):
         return None, False
     has_path = project_path_in(text) is not None
     if _DEV_STRONG.search(text) and (has_path or len(text) > 140):
@@ -510,7 +563,8 @@ class Agent:
 
         # Étape A : règles locales rapides.
         if mode not in {Mode.CLAUDE, Mode.GEMINI}:
-            hit = await prefilter(text)
+            # Mode Demander : la mise en veille passe par l'outil du modèle, qui demande la validation.
+            hit = await prefilter(text, allow_sleep=self.permission_mode != "ask")
             if hit:
                 await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Règles locales"})
                 await send({"type": "token", "message_id": msg_id, "text": hit.text})
@@ -545,7 +599,7 @@ class Agent:
         if route.local_offline and mode == Mode.AUTO and not await self._ollama_up():
             # IA Mac coupée (souvent pour laisser la RAM à Docker) : Claude prend le relais, sauf
             # pour les données privées, qui ne quittent jamais le Mac.
-            if self.s.router.privacy_keep_local and _PRIVATE_LOCAL.search(text):
+            if self.s.router.privacy_keep_local and is_private(text):
                 reply = ("Cette demande touche des données privées : elle reste sur le Mac. "
                          "Allume l'IA Mac (interrupteur du Studio) et redemande-moi.")
                 await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Routeur"})
@@ -556,7 +610,8 @@ class Agent:
             return cid
 
         if route.desktop_offline:
-            reply = "Le PC fixe est hors ligne. Tu peux le réveiller via le switch Wake-on-LAN, ou passer en mode Auto / Mac / Claude / Gemini."
+            reply = (f"{self.s.desktop.label} est hors ligne. Tu peux le réveiller via le switch Wake-on-LAN, "
+                     "ou passer en mode Auto / Mac / Claude / Gemini.")
             await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Routeur"})
             await send({"type": "token", "message_id": msg_id, "text": reply})
             await send({"type": "desktop_offline"})
@@ -593,6 +648,10 @@ class Agent:
                 return
 
         async def on_event(event: dict[str, Any]) -> None:
+            if event.get("kind") == "session":
+                # Gardée dès le départ : une session coupée (mise à jour, Arrêter, délai) reprend avec --resume.
+                self.memory.set_meta(cid, claude_session=event["session_id"], claude_project=project)
+                return
             await send({"type": "tool", "message_id": msg_id, "name": "claude", "state": "progress", "text": event["text"]})
 
         task = re.sub(_EXPLICIT_CLAUDE, " ", text).strip() or text
@@ -718,6 +777,7 @@ class Agent:
         }
         engine = None
         content, tps = "", None
+        full = ""  # texte affiché aux étapes précédentes (avant les appels d'outils) : enregistré avec la réponse
         await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": first.label, "model": first.model})
 
         token = progress_sink.set(lambda ev: send({**ev, "message_id": msg_id}))
@@ -746,14 +806,14 @@ class Agent:
                 except EngineError as exc:
                     msg = f"Aucun moteur n'a pu répondre : {exc}"
                     await send({"type": "token", "message_id": msg_id, "text": ("\n\n" if content else "") + msg})
-                    await finish(content + msg, "Erreur")
+                    await finish(full + content + ("\n\n" if content else "") + msg, "Erreur")
                     return
 
                 if engine is not None:
                     route.engines = [engine, *[e for e in route.engines if e.key != engine.key]]
 
                 if not tool_calls:
-                    await finish(content, engine.label if engine else "?", engine.model if engine else "", tps)
+                    await finish(full + content, engine.label if engine else "?", engine.model if engine else "", tps)
                     return
 
                 messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
@@ -762,11 +822,12 @@ class Agent:
                     result = await self._execute_tool(fn.get("name", ""), fn.get("arguments") or {}, tool_ctx, msg_id, send)
                     messages.append({"role": "tool", "tool_name": fn.get("name", ""), "content": result})
                 if content:
+                    full += content + "\n\n"
                     await send({"type": "token", "message_id": msg_id, "text": "\n\n"})
 
             note = "\n\n(Arrêt : trop d'étapes d'outils pour une seule demande.)"
             await send({"type": "token", "message_id": msg_id, "text": note})
-            await finish(content + note, engine.label if engine else "?", engine.model if engine else "", tps)
+            await finish(full.rstrip("\n") + note, engine.label if engine else "?", engine.model if engine else "", tps)
         finally:
             progress_sink.reset(token)
 
@@ -811,27 +872,132 @@ class Agent:
         """Politique du Studio appliquée aux outils de Claude Code (via nova-permission)."""
         short = tool_name.split("__")[-1]
         reason: str | None = None
-        if tool_name in _CLAUDE_READ or (tool_name.startswith("mcp__") and _READ.search(short)):
+        command = str(args.get("command", "")) if tool_name == "Bash" else ""
+        url = args.get("url")
+        if (tool_name in _CLAUDE_READ and (secret := _secret_path_in(args))) or (
+                tool_name == "Bash" and (secret := _secret_word_in(command))):
+            # Une clé lue sans validation pourrait partir ensuite dans une adresse web (« cat ~/.ssh/id_ed25519 »).
+            risk, reason = "secret", f"{origin} veut lire un fichier sensible : {secret}"
+        elif tool_name == "WebFetch" or (tool_name.startswith("mcp__") and isinstance(url, str) and url.strip()
+                                          and not _CRITICAL.search(short)):
+            # L'adresse demandée peut emporter des données lues plus tôt (clé, mail) : jamais une lecture libre, ni
+            # par WebFetch ni par le navigateur (mcp__playwright__browser_navigate).
+            risk, reason = "write_local", f"{origin} veut ouvrir {str(url or '')[:200]}"
+        elif tool_name in _CLAUDE_READ or (tool_name.startswith("mcp__") and _READ.search(short)):
             risk = "read"
         elif tool_name.startswith("mcp__") and _CRITICAL.search(short):
             risk = "external_critical"
         elif tool_name == "Bash":
-            risk, reason = "write_local", macos_tools.classify_shell(str(args.get("command", "")))
+            risk, reason = "write_local", macos_tools.classify_shell(command)
         else:
             risk = "write_local"
 
-        destructive = bool(reason and _is_destructive_shell(reason))
+        destructive = bool(reason and _is_destructive_shell(reason, command))
+        # « Toujours » vaut pour cet outil de Claude jusqu'à la fin de la conversation, comme pour run_shell : ni
+        # pour un secret, ni pour une action externe critique, ni pour une commande destructive.
+        key = f"{origin}·{tool_name}"
+        lasting = risk not in {"secret", "external_critical"}
+        allowed = self._session_allowed.setdefault(conversation_id, set()) if conversation_id else set()
+        if lasting and not destructive and key in allowed:
+            return True, ""
         if self.permission_mode == "unrestricted":
             needed = self.confirm_critical_external and (risk == "external_critical" or destructive)
         elif self.permission_mode == "auto":
-            needed = risk == "external_critical" or destructive
+            # Comme run_shell en Auto : toute commande qui n'est pas une lecture seule (réseau compris) est validée.
+            needed = risk == "external_critical" or bool(reason)
         else:
             needed = risk != "read"
         if not needed:
             return True, ""
         dec = await self.broker.ask(f"{origin} · {tool_name}", args, reason or f"{origin} veut lancer {tool_name}", risk=risk,
                                     conversation_id=conversation_id)
+        if dec.approved and getattr(dec, "always_session", False) and lasting and conversation_id:
+            allowed.add(key)
         return dec.approved, "" if dec.approved else "Refusé depuis Nova."
 
 
-_CLAUDE_READ = {"Read", "Glob", "Grep", "LS", "WebSearch", "WebFetch", "TodoWrite", "Task", "NotebookRead"}
+_CLAUDE_READ = {"Read", "Glob", "Grep", "LS", "WebSearch", "TodoWrite", "Task", "NotebookRead"}
+# Fichiers de secrets : leur lecture par Claude passe par une validation, même en mode Auto.
+_SECRET_NAME = re.compile(
+    r"(?:^|[\\/])(?:\.env(?:\.[\w.-]+)?|[\w.-]+\.env|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|[\w.-]+\.(?:pem|key|p12|pfx)|"
+    r"\.netrc|\.npmrc|\.pypirc|credentials(?:\.json)?|config\.local\.yaml|power_token)$",
+    re.I,
+)
+
+
+def _secret_dirs() -> list[Path]:
+    home = Path.home()
+    return [settings.data_path, home / ".ssh", home / ".gnupg", home / ".aws", home / ".config" / "gh",
+            home / "Library" / "Keychains", home / ".password-store"]
+
+
+# Noms types que pourrait viser un motif de fichiers (« *.env », « **/*.pem », « id_* ») passé à Grep.
+_SECRET_SAMPLES = (".env", ".env.local", "cloud.env", "id_rsa", "id_ed25519", "cle.pem", "cle.key", "cert.p12",
+                   ".netrc", ".npmrc", ".pypirc", "credentials", "credentials.json", "config.local.yaml",
+                   "power_token")
+
+
+def _is_secret_path(raw: str) -> bool:
+    raw = raw.strip()
+    if not raw:
+        return False
+    if _SECRET_NAME.search(raw.rstrip("/\\")):
+        return True
+    try:
+        path = expand(raw).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    for folder in _secret_dirs():
+        try:
+            folder = folder.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if path == folder or folder in path.parents:
+            return True
+    return False
+
+
+def _secret_glob(raw: str) -> bool:
+    """Motif de fichiers qui vise des secrets : « *.env » oui, « * » ou « *.py » non."""
+    last = re.split(r"[\\/]", raw.strip())[-1]
+    if not re.sub(r"[*?\[\]{},]", "", last):
+        return False
+    options = [last]
+    while any("{" in o for o in options):  # {env,pem} : chaque variante
+        o = next(o for o in options if "{" in o)
+        m = re.search(r"\{([^{}]*)\}", o)
+        if not m:
+            break
+        options.remove(o)
+        options += [o[:m.start()] + part + o[m.end():] for part in m.group(1).split(",")]
+    return any(fnmatch.fnmatchcase(name, o) for o in options for name in _SECRET_SAMPLES)
+
+
+def _secret_path_in(args: dict[str, Any]) -> str | None:
+    """Premier chemin des arguments d'un outil de lecture de Claude qui vise un secret, sinon None."""
+    for key in ("file_path", "path", "notebook_path", "pattern", "glob"):
+        raw = args.get(key)
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        if _is_secret_path(raw) or (key == "glob" and _secret_glob(raw)):
+            return raw
+    return None
+
+
+def _secret_word_in(command: str) -> str | None:
+    """Premier mot d'une commande Bash qui désigne un secret (« cat ~/.nova/cloud.env », « base64 < .env »)."""
+    if not command.strip():
+        return None
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        words = command.split()
+    for word in words:
+        # « --key-file=~/.ssh/id_rsa » : la valeur après le signe égal compte aussi.
+        for part in {word, word.split("=", 1)[-1]}:
+            if part[:1] in {"/", "~", "$", "."} or "/" in part or _SECRET_NAME.search(part):
+                if _is_secret_path(part):
+                    return word
+    return None

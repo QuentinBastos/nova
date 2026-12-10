@@ -34,6 +34,8 @@ MODELS: list[tuple[str, float, str]] = [
 EMBED_MODEL = ("bge-m3", 1.2)   # recherche dans la mémoire, en plus du modèle de conversation
 
 _cache: tuple[float, dict[str, Any]] | None = None
+_DEDICATED = re.compile(r"NVIDIA|GeForce|Quadro|Tesla|Radeon|AMD/ATI|\bArc\b", re.I)
+_INTEGRATED = re.compile(r"(Radeon|Arc)(\(TM\))? Graphics\b|Radeon Vega|\bVega \d", re.I)
 
 
 async def _gpus() -> list[dict[str, Any]]:
@@ -66,6 +68,15 @@ async def _gpus() -> list[dict[str, Any]]:
                                  "vram_gb": round(int(total) / 1073741824, 1) if total else None})
             except (ValueError, AttributeError, TypeError):
                 pass
+    if not gpus and oskit.IS_LINUX:
+        # Pilote amdgpu sans rocm-smi (Ollama embarque son propre ROCm) : la VRAM est dans sysfs, en octets.
+        for f in sorted(Path("/sys/class/drm").glob("card[0-9]*/device/mem_info_vram_total")):
+            try:
+                gb = round(int(f.read_text().strip()) / 1073741824, 1)
+            except (OSError, ValueError):
+                continue
+            if gb >= 1:
+                gpus.append({"name": "Carte AMD", "vram_gb": gb, "unified": False})
     if not gpus and oskit.IS_LINUX and shutil.which("lspci"):
         code, out = await oskit.run("lspci", timeout=5)
         for line in out.splitlines():
@@ -99,11 +110,18 @@ def recommend(ram_gb: float | None, gpus: list[dict[str, Any]]) -> dict[str, Any
     """Mémoire utilisable par un modèle, puis le plus gros modèle qui y tient."""
     vram = max((g["vram_gb"] or 0 for g in gpus if not g.get("unified")), default=0)
     unified = any(g.get("unified") for g in gpus)
+    # Carte dédiée vue sans sa VRAM (AMD sous Windows, lspci) : ce n'est pas « sans carte graphique ». Une puce
+    # intégrée (Intel UHD, Radeon Graphics d'un Ryzen) ou un adaptateur de base reste « processeur seul ».
+    unknown = any(not g.get("unified") and not g.get("vram_gb") and _DEDICATED.search(g.get("name") or "")
+                  and not _INTEGRATED.search(g.get("name") or "") for g in gpus)
     ram = ram_gb or 0
     if vram >= 4:
         budget, where = vram * 0.9, f"la carte graphique ({vram:g} Go de VRAM)"
     elif unified:
         budget, where = ram * 0.6, f"la mémoire unifiée du Mac ({ram:g} Go, environ 60 % pour le modèle)"
+    elif unknown:
+        budget, where = ram * 0.5, (f"la RAM ({ram:g} Go, environ la moitié pour le modèle), car la mémoire de ta "
+                                    "carte graphique est inconnue")
     else:
         budget, where = ram * 0.5, f"le processeur seul ({ram:g} Go de RAM, environ la moitié pour le modèle, lent)"
     fits = [m for m in MODELS if m[1] <= budget]
@@ -112,7 +130,10 @@ def recommend(ram_gb: float | None, gpus: list[dict[str, Any]]) -> dict[str, Any
                 "reason": f"{where[0].upper()}{where[1:]} : pas assez pour un modèle local confortable. Choisis l'IA cloud (Claude Code).",
                 "alternatives": [{"model": n, "size_gb": s, "note": note} for n, s, note in MODELS]}
     name, size, note = fits[0]
-    slow = " Sans carte graphique, compte quelques mots par seconde." if vram < 4 and not unified else ""
+    slow = ""
+    if vram < 4 and not unified:
+        slow = (" Si ta carte graphique a assez de VRAM, choisis un modèle plus gros à la main." if unknown
+                else " Sans carte graphique, compte quelques mots par seconde.")
     return {"model": name, "size_gb": size, "budget_gb": round(budget, 1),
             "reason": f"Selon {where} : {note}.{slow}",
             "alternatives": [{"model": n, "size_gb": s, "note": note} for n, s, note in MODELS if n != name]}

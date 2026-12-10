@@ -2,7 +2,7 @@
 
 // Réglages > Entretien : version et mise à jour en un clic, état de santé (services, erreurs récentes,
 // quota GitHub, disque), sauvegardes de nuit.
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { AlertTriangle, CheckCircle2, Download, Loader2, RefreshCw, Save } from 'lucide-react';
 import { toast } from 'sonner';
 import { SectionHeader, cx } from './ui';
@@ -30,6 +30,61 @@ type UpdateInfo = {
 };
 type UpdateStatus = { state: string; message?: string; from?: string; to?: string; at?: number };
 
+// Suivi d'une mise à jour, tenu hors du composant : fermer les Réglages démonte la section, et le
+// suivi doit continuer (rechargement de la page à la fin, message d'échec) même feuille fermée.
+let followed: UpdateStatus | null = null;
+let followTimer: number | null = null;
+// Fin de mise à jour déjà vue puis écartée par « Rechercher une mise à jour » : pas remontrée.
+let dismissedAt: number | undefined;
+const followListeners = new Set<() => void>();
+function setFollowed(s: UpdateStatus | null) {
+  followed = s;
+  followListeners.forEach((l) => l());
+}
+function subscribeFollowed(l: () => void) {
+  followListeners.add(l);
+  return () => {
+    followListeners.delete(l);
+  };
+}
+function stopFollow() {
+  if (followTimer !== null) window.clearInterval(followTimer);
+  followTimer = null;
+}
+
+// Pendant la mise à jour, le backend redémarre : les erreurs de lecture sont normales un moment.
+function followUpdate() {
+  stopFollow();
+  const started = Date.now();
+  followTimer = window.setInterval(async () => {
+    try {
+      const r = await fetch('/backend/api/update/status', { cache: 'no-store' });
+      if (r.ok) {
+        const s = (await r.json()) as UpdateStatus;
+        setFollowed(s);
+        if (s.state !== 'running') {
+          stopFollow();
+          if (s.state === 'ok') {
+            toast.success(s.message ?? 'Nova est à jour', { description: 'Rechargement…' });
+            window.setTimeout(() => window.location.reload(), 2500);
+          } else toast.error(s.message ?? 'Mise à jour en échec');
+          return;
+        }
+      }
+    } catch {
+      /* backend en cours de redémarrage */
+    }
+    if (Date.now() - started > 15 * 60 * 1000) {
+      stopFollow();
+      setFollowed({
+        state: 'failed',
+        message:
+          'Pas de nouvelles de la mise à jour depuis 15 min : recharge la page, le détail est dans logs/update.log.',
+      });
+    }
+  }, 3000);
+}
+
 const SERVICE_NAMES: Record<string, string> = {
   studio: 'Studio',
   ollama: 'IA locale',
@@ -40,9 +95,12 @@ export function MaintenanceSection({ open }: { open: boolean }) {
   const [health, setHealth] = useState<Health | null>(null);
   const [upd, setUpd] = useState<UpdateInfo | null>(null);
   const [checking, setChecking] = useState(false);
-  const [running, setRunning] = useState<UpdateStatus | null>(null);
+  const running = useSyncExternalStore(
+    subscribeFollowed,
+    () => followed,
+    () => null
+  );
   const [backingUp, setBackingUp] = useState(false);
-  const poll = useRef<number | null>(null);
 
   const loadHealth = useCallback(async () => {
     try {
@@ -55,18 +113,47 @@ export function MaintenanceSection({ open }: { open: boolean }) {
   useEffect(() => {
     if (open) void loadHealth();
   }, [open, loadHealth]);
-  useEffect(
-    () => () => {
-      if (poll.current) window.clearInterval(poll.current);
-    },
-    []
-  );
+  // À l'ouverture : une mise à jour lancée avant (feuille fermée, page rechargée, autre appareil) est
+  // reprise en cours de route ; un échec récent est montré au lieu de laisser croire qu'il ne s'est rien passé.
+  useEffect(() => {
+    if (!open || followTimer !== null) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const r = await fetch('/backend/api/update/status', { cache: 'no-store' });
+        if (!r.ok || !alive) return;
+        const s = (await r.json()) as UpdateStatus;
+        const age = Date.now() / 1000 - (s.at ?? 0);
+        if (s.state === 'running' && age < 1800) {
+          setFollowed(s);
+          followUpdate();
+        } else if (
+          (s.state === 'failed' || s.state === 'rolled_back') &&
+          age < 3600 &&
+          !followed &&
+          s.at !== dismissedAt
+        ) {
+          setFollowed(s);
+        }
+      } catch {
+        /* hors connexion */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [open]);
 
   const check = async () => {
     setChecking(true);
     try {
       const r = await fetch('/backend/api/update', { cache: 'no-store' });
       setUpd((await r.json()) as UpdateInfo);
+      // Le résultat d'une mise à jour finie (échec, retour arrière) laisse place à la nouvelle vérification.
+      if (followed && followed.state !== 'running') {
+        dismissedAt = followed.at;
+        setFollowed(null);
+      }
     } catch {
       toast.error('Vérification impossible');
     } finally {
@@ -74,40 +161,20 @@ export function MaintenanceSection({ open }: { open: boolean }) {
     }
   };
 
-  // Pendant la mise à jour, le backend redémarre : les erreurs de lecture sont normales un moment.
-  const follow = () => {
-    if (poll.current) window.clearInterval(poll.current);
-    const started = Date.now();
-    poll.current = window.setInterval(async () => {
-      try {
-        const r = await fetch('/backend/api/update/status', { cache: 'no-store' });
-        if (!r.ok) return;
-        const s = (await r.json()) as UpdateStatus;
-        setRunning(s);
-        if (s.state !== 'running') {
-          if (poll.current) window.clearInterval(poll.current);
-          poll.current = null;
-          if (s.state === 'ok') {
-            toast.success(s.message ?? 'Nova est à jour', { description: 'Rechargement…' });
-            window.setTimeout(() => window.location.reload(), 2500);
-          } else toast.error(s.message ?? 'Mise à jour en échec');
-        }
-      } catch {
-        /* backend en cours de redémarrage */
-      }
-      if (Date.now() - started > 15 * 60 * 1000 && poll.current) window.clearInterval(poll.current);
-    }, 3000);
-  };
-
   const startUpdate = async () => {
-    const r = await fetch('/backend/api/update', { method: 'POST' });
-    if (!r.ok) {
-      const body = (await r.json().catch(() => null)) as { detail?: string } | null;
-      toast.error(body?.detail ?? 'Mise à jour impossible');
+    try {
+      const r = await fetch('/backend/api/update', { method: 'POST' });
+      if (!r.ok) {
+        const body = (await r.json().catch(() => null)) as { detail?: string } | null;
+        toast.error(body?.detail ?? 'Mise à jour impossible');
+        return;
+      }
+    } catch {
+      toast.error('Mise à jour impossible : Nova est injoignable');
       return;
     }
-    setRunning({ state: 'running', message: 'Mise à jour lancée' });
-    follow();
+    setFollowed({ state: 'running', message: 'Mise à jour lancée' });
+    followUpdate();
   };
 
   const backupNow = async () => {

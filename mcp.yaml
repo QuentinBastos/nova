@@ -8,6 +8,9 @@
 # risk   : niveau par outil pour les modes Demander / Auto / Sans limite (read par défaut,
 #          sinon déduit du nom : send/delete/post… = external_critical).
 # trust  : Gemini n'attend pas de validation pour ce serveur (sinon ses appels sont refusés en headless).
+# requires     : fichier qui doit exister, sinon le serveur est ignoré.
+# requires_cmd : commande qui doit être dans le PATH, sinon le serveur est ignoré.
+# Versions npm fixées : npx ne télécharge pas d'office la dernière publication ; on monte de version à la main.
 #
 # Placeholders : {python} = l'interpréteur du backend, {repo} = ce dépôt. ~ est développé.
 # Gmail, Drive, Agenda : extension Workspace de Gemini (gemini extensions install …) et
@@ -16,7 +19,8 @@
 servers:
   bitwarden:
     command: npx
-    args: ["-y", "@bitwarden/mcp-server"]
+    args: ["-y", "@bitwarden/mcp-server@2026.7.0"]
+    requires_cmd: bw                    # le serveur appelle la CLI Bitwarden (brew install bitwarden-cli)
     targets: [local]                    # les mots de passe ne quittent jamais la machine
     expose: [status, unlock, list, get]
     risk: {unlock: read, list: secret, get: secret, generate: read}   # unlock : la saisie du mot de passe sert de validation
@@ -32,7 +36,7 @@ servers:
 
   playwright:                           # navigateur persistant (réseaux sociaux, concurrents)
     command: npx
-    args: ["-y", "@playwright/mcp@latest", "--user-data-dir", "~/.nova/browser-profile"]
+    args: ["-y", "@playwright/mcp@0.0.86", "--user-data-dir", "~/.nova/browser-profile"]
     targets: [claude, gemini]
     trust: true
 

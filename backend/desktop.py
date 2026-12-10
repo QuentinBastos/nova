@@ -82,11 +82,25 @@ async def send_via_ssh_relay(relay: str, mac: str, port: int, addresses: list[st
     return proc.returncode == 0, (err or out).decode(errors="replace").strip()
 
 
-_PRESENCE = """
-import socket, subprocess
+# Lancé par python3 sur le relais : Linux (ip neigh) ou macOS / BSD (arp -an, qui écrit les octets sans zéro de
+# tête). Un ping (permis depuis le réseau local par setup_windows.ps1) sert de dernier signe de vie : le pare-feu
+# de Windows jette sans répondre les connexions vers les ports fermés.
+_PRESENCE = r"""
+import re, socket, subprocess, sys
 mac = %r
-ips = {l.split()[0] for l in subprocess.run(['ip', 'neigh'], capture_output=True, text=True).stdout.splitlines()
-       if mac in l.lower() and '.' in l.split()[0]}
+norm = lambda m: ':'.join(p.zfill(2) for p in re.split('[:-]', m.lower()))
+ips = set()
+for cmd in (['ip', 'neigh'], ['arp', '-an']):
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True).stdout
+    except OSError:
+        continue
+    for l in out.splitlines():
+        ip = re.search(r'\b(\d+\.\d+\.\d+\.\d+)\b', l)
+        if ip and any(norm(m) == mac for m in re.findall(r'\b(?:[0-9a-fA-F]{1,2}[:-]){5}[0-9a-fA-F]{1,2}\b', l)):
+            ips.add(ip.group(1))
+    if ips:
+        break
 up = False
 for ip in ips:
     for port in (22, 135, 445, 3389, 5357):
@@ -100,13 +114,21 @@ for ip in ips:
         finally:
             s.close()
         if up: break
+    if not up:
+        try:
+            wait = '-t' if sys.platform == 'darwin' or 'bsd' in sys.platform else '-w'
+            up = subprocess.run(['ping', '-c', '1', wait, '2', ip], capture_output=True).returncode == 0
+        except OSError:
+            pass
+    if up: break
 print('on' if up else ('off' if ips else 'unknown'))
 """
 
 
 async def lan_presence_via_relay(relay: str, mac: str) -> bool | None:
     """Le PC répond-il sur le réseau de la maison (vu du relais) ? Vrai : son système tourne (une connexion TCP
-    aboutit ou est refusée) ; Faux : connu du relais mais muet ; None : inconnu (relais injoignable, PC jamais vu).
+    aboutit ou est refusée, ou il répond au ping) ; Faux : connu du relais mais muet ; None : inconnu (relais
+    injoignable, PC jamais vu).
     Sert à distinguer « éteint » de « allumé mais absent de Tailscale » (session Windows fermée après une mise
     à jour, Tailscale sans mode sans session)."""
     magic_packet(mac)  # validation : seule une adresse MAC bien formée entre dans le script distant

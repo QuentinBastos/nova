@@ -26,6 +26,9 @@ log = logging.getLogger("nova.setup")
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _MAC = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
 _MODEL = re.compile(r"^[A-Za-z0-9_.:/-]{1,80}$")
+# Adresse du PC à GPU : une IPv4 ou un nom (MagicDNS), sans http://, port, chemin ni espace (l'URL est
+# construite autour : http://<adresse>:11434).
+_HOST = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})(?:\.[A-Za-z0-9-]{1,63})*$")
 
 
 class SetupDesktop(BaseModel):
@@ -122,8 +125,9 @@ def state() -> dict[str, Any]:
     }
 
 
-def build_local(body: SetupBody) -> dict[str, Any]:
-    """Traduit les réponses de l'assistant en clés de config.local.yaml (validées ici)."""
+def build_local(body: SetupBody, current_mode: str = "") -> dict[str, Any]:
+    """Traduit les réponses de l'assistant en clés de config.local.yaml (validées ici). `current_mode` : le
+    mode qui tourne vraiment (choisi dans le Studio), à défaut celui du fichier."""
     out: dict[str, Any] = {"user": {"name": body.user_name.strip()}}
     if body.machine_label.strip():
         out["mac"] = {"label": body.machine_label.strip()}
@@ -132,20 +136,26 @@ def build_local(body: SetupBody) -> dict[str, Any]:
             raise ValueError("Nom de modèle invalide")
         out.setdefault("mac", {})["model"] = body.local_model.strip()
     # Le mode actuel est gardé s'il va avec le choix (ex. « PC GPU » ou « Gemini » pour « les deux ») :
-    # relancer l'assistant sans rien changer ne doit rien réécrire.
+    # relancer l'assistant sans rien changer ne change pas de mode. Le PC à GPU désactivé ne peut plus
+    # servir de mode. Toujours écrit : le backend le reprend aussi comme mode mémorisé.
+    current = current_mode or settings.router.default_mode
     same = {"local": {"mac_only", "pc_fixe"}, "cloud": {"claude", "gemini"},
             "both": {"auto", "pc_fixe", "gemini"}}[body.ai]
-    if settings.router.default_mode not in same:
-        out["router"] = {"default_mode": {"local": "mac_only", "cloud": "claude", "both": "auto"}[body.ai]}
+    if current not in same or (current == "pc_fixe" and not body.desktop.enabled):
+        current = {"local": "mac_only", "cloud": "claude", "both": "auto"}[body.ai]
+    out["router"] = {"default_mode": current}
 
     d = body.desktop
     if d.enabled:
-        if not d.tailscale_ip.strip():
+        ip = d.tailscale_ip.strip()
+        if not ip:
             raise ValueError("Adresse du PC à GPU manquante")
+        if not _HOST.match(ip):
+            raise ValueError("Adresse du PC invalide : une IP ou un nom, sans http:// ni port (ex. 100.101.102.103)")
         mac = d.mac_address.strip()
         if mac and not _MAC.match(mac):
             raise ValueError("Adresse MAC invalide (format aa:bb:cc:dd:ee:ff)")
-        desk: dict[str, Any] = {"label": d.label.strip() or "PC à GPU", "tailscale_ip": d.tailscale_ip.strip(),
+        desk: dict[str, Any] = {"label": d.label.strip() or "PC à GPU", "tailscale_ip": ip,
                                 "wol": {"mac_address": mac}}
         if d.model.strip():
             if not _MODEL.match(d.model.strip()):
@@ -162,8 +172,8 @@ def build_local(body: SetupBody) -> dict[str, Any]:
     return out
 
 
-def save(body: SetupBody) -> dict[str, Any]:
-    updates = build_local(body)
+def save(body: SetupBody, current_mode: str = "") -> dict[str, Any]:
+    updates = build_local(body, current_mode)
     if _save_cloud(body):
         updates["gemini"] = {"enabled": True}   # une clé API Gemini remplace la connexion par compte
     merged = deep_merge(_read_yaml(LOCAL_CONFIG_PATH), updates)

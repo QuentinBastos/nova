@@ -93,9 +93,13 @@ def _norm_remind(value: str) -> str:
     if len(value) == 10:
         value += "T09:00"
     try:
-        return datetime.fromisoformat(value).strftime("%Y-%m-%dT%H:%M")
+        dt = datetime.fromisoformat(value)
     except ValueError as exc:
         raise ValueError(f"Rappel illisible : {value} (attendu AAAA-MM-JJ HH:MM)") from exc
+    if dt.tzinfo is not None:
+        # « …Z » ou « …+02:00 » : l'instant réel, ramené à l'heure locale de la machine (celle des rappels).
+        dt = dt.astimezone().replace(tzinfo=None)
+    return dt.strftime("%Y-%m-%dT%H:%M")
 
 
 def todo_add(title: str, notes: str = "", project: str = "perso", priority: str = "normale", due: str = "",
@@ -176,11 +180,16 @@ class TicketsDisabled(RuntimeError):
 async def _run_gh(*args: str, stdin: str | None = None) -> str:
     if not settings.work.enabled and "-R" in args:
         raise TicketsDisabled("Aucun dépôt de tickets configuré (work.github_repo)")
-    proc = await asyncio.create_subprocess_exec(
-        _gh(), *args,
-        stdin=asyncio.subprocess.PIPE if stdin is not None else None,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-    )
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            _gh(), *args,
+            stdin=asyncio.subprocess.PIPE if stdin is not None else None,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+    except OSError as exc:
+        # Les routes traduisent RuntimeError en message lisible (502) ; FileNotFoundError ferait une 500.
+        raise RuntimeError("gh (GitHub CLI) introuvable : installe-le (https://cli.github.com) "
+                           "puis lance « gh auth login »") from exc
     try:
         out, err = await asyncio.wait_for(proc.communicate(stdin.encode() if stdin is not None else None), 30)
     except asyncio.TimeoutError:
@@ -329,6 +338,20 @@ def _load_board_cache() -> tuple[float, list[dict[str, Any]]] | None:
 
 
 _board_raw: tuple[float, list[dict[str, Any]]] | None = _load_board_cache()
+
+
+def _board_file_mtime() -> float:
+    try:
+        return _board_file().stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+# Dernière lecture réussie (survit à un redémarrage par la date du fichier de cache), et, quand GitHub refuse et
+# que l'ancien tableau est servi à la place : (heure de cette dernière lecture, erreur de GitHub). Les routes s'en
+# servent pour dire « GitHub indisponible · tickets de HH:MM » au lieu de présenter l'ancien tableau comme frais.
+_board_ok_at: float = _board_file_mtime()
+board_stale: tuple[float, str] | None = None
 # Génération du tableau : une lecture partie AVANT une écriture ne doit pas ranger son résultat
 # (d'avant l'écriture) comme frais pour 60 s, sinon une carte déplacée revient dans sa colonne.
 _board_gen = 0
@@ -487,7 +510,7 @@ def _writes(fn: Any) -> Any:
 
 
 async def _board_nodes(closed_days: int) -> list[dict[str, Any]]:
-    global _board_raw
+    global _board_raw, _board_ok_at, board_stale
     async with _board_lock:
         if _board_raw and time.time() - _board_raw[0] < BOARD_TTL:
             return _board_raw[1]
@@ -502,11 +525,15 @@ async def _board_nodes(closed_days: int) -> list[dict[str, Any]]:
         gen = _board_gen
         try:
             repo = (await _graphql(q, o=_OWNER, n=_NAME, s=since))["repository"]
-        except RuntimeError:
-            # Quota épuisé ou GitHub en panne : la dernière version connue vaut mieux qu'un tableau vide.
+        except RuntimeError as exc:
+            # Quota épuisé ou GitHub en panne : la dernière version connue vaut mieux qu'un tableau vide,
+            # mais elle est marquée périmée (board_stale) pour que l'interface le dise.
             if _board_raw:
+                board_stale = (_board_ok_at, str(exc) or "GitHub injoignable")
                 return _board_raw[1]
             raise
+        board_stale = None
+        _board_ok_at = time.time()
         closed = [i for i in repo["closed"]["nodes"]
                   if datetime.fromisoformat(i["closedAt"].replace("Z", "+00:00")).timestamp() >= cutoff]
         _board_raw = (time.time() if gen == _board_gen else 0.0, repo["open"]["nodes"] + closed)
@@ -620,7 +647,6 @@ LINK_KINDS = ("parent", "enfant", "bloqué par", "bloque")
 
 
 @_writes
-@_writes
 async def ticket_link(number: int, other: int, kind: str, remove: bool = False) -> dict[str, Any]:
     """Lie deux tickets. kind (vu depuis `number`) : parent (other est le parent), enfant (other est une
     partie / un sous-ticket), bloqué par (other doit finir avant), bloque (number doit finir avant other)."""
@@ -716,43 +742,56 @@ async def ticket_edit(number: int, title: str | None = None, body: str | None = 
     if len(args) > 5:
         await _run_gh(*args)
     if body is not None:
-        await _write_body(number, body)
+        async with _body_lock(number):
+            await _write_body(number, body)
     return await ticket_get(number)
+
+
+# Cocher une étape ou en ajouter relit tout le corps puis le réécrit : deux écritures du même ticket en même temps
+# (deux cases cochées coup sur coup) feraient perdre la première. Un verrou par ticket les met en file dans ce
+# processus (backend, ou serveur MCP nova-work).
+_body_locks: dict[int, asyncio.Lock] = {}
+
+
+def _body_lock(number: int) -> asyncio.Lock:
+    return _body_locks.setdefault(int(number), asyncio.Lock())
 
 
 @_writes
 async def ticket_step(number: int, step: int | str, done: bool = True) -> dict[str, Any]:
     """Coche ou décoche une étape, désignée par son index (0 = la première) ou un bout de son texte."""
-    issue = await _issue(number)
-    lines = (issue.get("body") or "").splitlines()
-    idx, target = -1, None
-    for i, line in enumerate(lines):
-        m = _STEP.match(line)
-        if not m:
-            continue
-        idx += 1
-        if (isinstance(step, int) or str(step).isdigit()) and idx == int(step):
-            target = i
-        elif not str(step).isdigit() and str(step).lower() in m.group(4).lower():
-            target = i
-        if target is not None:
-            break
-    if target is None:
-        raise ValueError(f"Étape « {step} » introuvable dans le ticket {number}")
-    m = _STEP.match(lines[target])
-    assert m
-    lines[target] = f"{m.group(1)}{'x' if done else ' '}{m.group(3)}{m.group(4)}"
-    await _write_body(number, "\n".join(lines))
+    async with _body_lock(number):
+        issue = await _issue(number)
+        lines = (issue.get("body") or "").splitlines()
+        idx, target = -1, None
+        for i, line in enumerate(lines):
+            m = _STEP.match(line)
+            if not m:
+                continue
+            idx += 1
+            if (isinstance(step, int) or str(step).isdigit()) and idx == int(step):
+                target = i
+            elif not str(step).isdigit() and str(step).lower() in m.group(4).lower():
+                target = i
+            if target is not None:
+                break
+        if target is None:
+            raise ValueError(f"Étape « {step} » introuvable dans le ticket {number}")
+        m = _STEP.match(lines[target])
+        assert m
+        lines[target] = f"{m.group(1)}{'x' if done else ' '}{m.group(3)}{m.group(4)}"
+        await _write_body(number, "\n".join(lines))
     return await ticket_get(number)
 
 
 @_writes
 async def ticket_add_steps(number: int, steps: list[str]) -> dict[str, Any]:
-    issue = await _issue(number)
-    body = (issue.get("body") or "").rstrip()
-    if not parse_steps(body):
-        body += "\n\n## Étapes"
-    await _write_body(number, body + "\n" + _steps_md(steps))
+    async with _body_lock(number):
+        issue = await _issue(number)
+        body = (issue.get("body") or "").rstrip()
+        if not parse_steps(body):
+            body += "\n\n## Étapes"
+        await _write_body(number, body + "\n" + _steps_md(steps))
     return await ticket_get(number)
 
 
@@ -784,8 +823,13 @@ def ticket_files(number: int) -> list[dict[str, Any]]:
 
 def _free_name(d: Path, name: str) -> Path:
     name = _SAFE.sub("_", Path(name).name).strip() or "fichier"
-    target = d / name
-    stem, suffix, i = target.stem, target.suffix, 2
+    stem, suffix = Path(name).stem, Path(name).suffix
+    if len(suffix.encode()) > 20:  # « extension » démesurée : elle fait partie du nom
+        stem, suffix = name, ""
+    # 255 octets au plus par nom (APFS, ext4, NTFS) : on coupe sans casser un caractère, avec de la marge pour
+    # l'extension et « (N) ».
+    stem = stem.encode()[:200].decode("utf-8", "ignore").strip() or "fichier"
+    target, i = d / f"{stem}{suffix}", 2
     while target.exists():
         target = d / f"{stem} ({i}){suffix}"
         i += 1

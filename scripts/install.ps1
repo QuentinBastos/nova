@@ -1,8 +1,10 @@
 ﻿# Installation de Nova sur une machine maison Windows 10 ou 11, en une ligne (PowerShell) :
 #
-#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/QuentinBastos/nova/main/scripts/install.ps1)))
+#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/QuentinBastos/nova/main/scripts/install.ps1).TrimStart([char]0xFEFF)))
 #
-# (options à la suite, ex. ... install.ps1))) -Ollama -Tailscale)
+# (options à la suite, ex. ... .TrimStart([char]0xFEFF))) -Ollama -Tailscale)
+# TrimStart retire le BOM UTF-8 du fichier, qu'irm laisse en tête du texte : sans lui, le bloc ne s'analyse pas.
+# Le BOM reste dans le fichier : Windows PowerShell 5.1 en a besoin pour lire les accents avec -File.
 #
 # ou depuis un dépôt cloné :  powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 [options]
 #
@@ -37,7 +39,13 @@ if ($Model) { $Ollama = $true }
 function Step([string]$Text) { Write-Host "`n> $Text" -ForegroundColor Magenta }
 function Ok([string]$Text) { Write-Host "  OK $Text" -ForegroundColor Green }
 function Warn([string]$Text) { Write-Host "  !  $Text" -ForegroundColor Yellow }
-function Die([string]$Text) { Write-Host "`nERREUR : $Text" -ForegroundColor Red; exit 1 }
+# Lancé par -File : exit 1. Lancé en une ligne (bloc de script, $PSCommandPath vide), exit fermerait la console
+# avec le message : on lève une exception, qui arrête l'installation et laisse la fenêtre ouverte.
+function Die([string]$Text) {
+    Write-Host "`nERREUR : $Text" -ForegroundColor Red
+    if ($PSCommandPath) { exit 1 }
+    throw 'Installation de Nova interrompue.'
+}
 
 function Refresh-Path {
     $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
@@ -117,6 +125,33 @@ function Register-NovaTask([string]$Name, [switch]$Disabled) {
     }
 }
 
+# Mise à jour : arrête la version en cours avant uv sync et la construction. Stop-ScheduledTask ne termine que le
+# lanceur PowerShell : python (8420) et node (8430) lui survivraient avec l'ancien code, garderaient les ports (les
+# nouveaux lanceurs échoueraient en boucle) et verrouilleraient les fichiers du .venv.
+function Stop-NovaApp([string]$RepoDir) {
+    try {
+        # Les tâches d'abord : sinon le lanceur relance le processus arrêté 3 s plus tard.
+        foreach ($Name in 'agent', 'ui') { Stop-ScheduledTask -TaskPath '\Nova\' -TaskName $Name -ErrorAction SilentlyContinue }
+        $Ids = @(Get-NetTCPConnection -State Listen -LocalPort 8420, 8430 -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty OwningProcess -Unique)
+        $Procs = @()
+        if ($Ids.Count -gt 0) {
+            $Procs = @(Get-Process -Id $Ids -ErrorAction SilentlyContinue | Where-Object { $_.Name -in 'python', 'node' })
+        }
+        # python.exe du .venv n'est qu'un relais qui lance l'interpréteur de base : il tient lui aussi le .venv.
+        $VenvDir = Join-Path $RepoDir '.venv\'
+        $Procs += @(Get-Process -Name 'python' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -and $_.Path.StartsWith($VenvDir, [StringComparison]::OrdinalIgnoreCase) })
+        if ($Procs.Count -gt 0) {
+            $Procs | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+            Ok 'version en cours arrêtée (backend, interface)'
+        }
+    } catch {
+        Warn "arrêt de la version en cours incomplet : $($_.Exception.Message)"
+    }
+}
+
 # ---------------------------------------------------------------- dépôt
 Step 'Dépôt Nova'
 Ensure-Tool git 'Git.Git' 'git'
@@ -149,6 +184,7 @@ if (Get-Command claude -ErrorAction SilentlyContinue) { Ok 'claude (Claude Code)
 
 # ---------------------------------------------------------------- Python
 Step 'Environnement Python (uv, Python 3.12)'
+Stop-NovaApp $Repo
 $VenvPython = Join-Path $Repo '.venv\Scripts\python.exe'
 # Sans -Voice, une voix déjà installée est gardée (uv sync retire les paquets d'un extra absent).
 $VoiceExtra = $Voice -or ((Test-Path -LiteralPath $VenvPython) -and ((Invoke-Native $VenvPython @('-c', 'import faster_whisper') -Quiet) -eq 0))
@@ -179,9 +215,12 @@ Set-Location (Join-Path $Repo 'livekit_app')
 if (-not (Test-Path '.env.local')) {
     Set-Content -Path '.env.local' -Value "LIVEKIT_URL=ws://127.0.0.1:7880`nLIVEKIT_API_KEY=devkey`nLIVEKIT_API_SECRET=secret`nAGENT_NAME=" -Encoding UTF8
 }
-npx --yes $Pnpm install --frozen-lockfile
+# npx.cmd et non npx : PowerShell choisirait npx.ps1, refusé par la politique d'exécution par défaut (Restricted)
+# quand le script tourne en une ligne, sans -ExecutionPolicy Bypass. (Volta, lui, ne fournit qu'un npx.exe.)
+$Npx = if (Get-Command npx.cmd -ErrorAction SilentlyContinue) { 'npx.cmd' } else { 'npx' }
+& $Npx --yes $Pnpm install --frozen-lockfile
 if ($LASTEXITCODE -ne 0) { Die 'installation des dépendances de l''interface impossible' }
-npx --yes $Pnpm build
+& $Npx --yes $Pnpm build
 if ($LASTEXITCODE -ne 0) { Die 'construction de l''interface impossible' }
 Ok 'livekit_app\.next'
 Set-Location $Repo
@@ -302,6 +341,16 @@ if (-not $NoService) {
         try { Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8430/' -TimeoutSec 2 | Out-Null; $ready = $true; break } catch { Start-Sleep -Seconds 1 }
     }
     if ($ready) { Ok 'interface prête' } else { Warn "l'interface ne répond pas encore : $env:USERPROFILE\.nova\logs\ui.log" }
+} else {
+    Step 'Lancement à la main (une fenêtre PowerShell par commande)'
+    Write-Host "    cd '$Repo' ; .venv\Scripts\python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8420"
+    Write-Host "    cd '$Repo\livekit_app' ; `$env:NOVA_UI_HOST='127.0.0.1' ; node node_modules\next\dist\bin\next start -H 127.0.0.1 -p 8430"
+    if ($Voice) {
+        Write-Host '  Voix (serveur LiveKit local, puis agent vocal) :'
+        Write-Host "    & '$LiveKitExe' --dev --bind 127.0.0.1 --node-ip 127.0.0.1"
+        Write-Host "    cd '$Repo\voice_agent' ; uv run python agent.py start"
+        Write-Host '  (sans tâche planifiée, l''interrupteur Voix de Réglages > Machines reste grisé)'
+    }
 }
 
 if ($Ollama) {
@@ -332,8 +381,12 @@ if ($Tailscale) {
 if (-not $NoOpen -and -not $NoService) { Start-Process 'http://127.0.0.1:8430/' }
 
 Write-Host "`nNova est installée." -ForegroundColor Green
-Write-Host "  Sur cette machine : http://127.0.0.1:8430/  (l'assistant de premier lancement s'ouvre)"
+if ($NoService) {
+    Write-Host "  Sur cette machine : lance le backend et l'interface (commandes ci-dessus), puis ouvre http://127.0.0.1:8430/"
+} else {
+    Write-Host "  Sur cette machine : http://127.0.0.1:8430/  (l'assistant de premier lancement s'ouvre)"
+}
 Write-Host '  Téléphone et autres appareils : Tailscale des deux côtés, relance avec -Tailscale, puis ouvre'
 Write-Host "  https://<nom-de-la-machine>.<tailnet>.ts.net:8430/ et entre le code d'appairage"
 Write-Host "  (Réglages > Appareils, ou : cd $Repo ; .venv\Scripts\python.exe -m backend.devices code)."
-if ($Voice) { Write-Host '  Voix : allume l''interrupteur « Voix » dans Réglages > Machines (tâches \Nova\livekit et \Nova\voice).' }
+if ($Voice -and -not $NoService) { Write-Host '  Voix : allume l''interrupteur « Voix » dans Réglages > Machines (tâches \Nova\livekit et \Nova\voice).' }

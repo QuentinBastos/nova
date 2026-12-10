@@ -1,6 +1,7 @@
 // Notifications de cet appareil (Web Push) : les rappels de la todo arrivent même Studio fermé.
 // Exige un contexte sécurisé : https://<machine>.ts.net:8430 sur le téléphone, ou localhost sur la machine maison.
 import { useCallback, useEffect, useState } from 'react';
+import { androidModel } from '../PairScreen';
 import { API } from './api';
 
 export type PushState = 'unsupported' | 'denied' | 'off' | 'on' | 'busy';
@@ -32,7 +33,7 @@ export function registerNovaWorker(): Promise<ServiceWorkerRegistration | null> 
 function deviceLabel(): string {
   const ua = navigator.userAgent;
   const android = /Android[^;)]*;\s*([^;)]+)/.exec(ua);
-  if (android) return android[1].trim();
+  if (android) return androidModel(android[1]);
   if (/Macintosh/.test(ua)) return 'Mac';
   return navigator.platform || 'Appareil';
 }

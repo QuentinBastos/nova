@@ -81,7 +81,9 @@ export function DevicesSection({ open }: { open: boolean }) {
         urls: data.urls ?? [],
       });
     } catch (e) {
-      toast.error(`Code non créé : ${(e as Error).message}`);
+      toast.error(
+        `Code non créé : ${e instanceof TypeError ? 'Nova est injoignable' : (e as Error).message}`
+      );
     }
   };
 
@@ -92,9 +94,12 @@ export function DevicesSection({ open }: { open: boolean }) {
       return;
     }
     setArmed(null);
-    const r = await fetch(`/backend/api/devices/${encodeURIComponent(d.id)}`, { method: 'DELETE' });
-    if (r.ok) toast.success(`${d.label} retiré`);
-    else toast.error('Retrait impossible');
+    const r = await fetch(`/backend/api/devices/${encodeURIComponent(d.id)}`, {
+      method: 'DELETE',
+    }).catch(() => null);
+    // Le retrait coupe aussi ses notifications : un téléphone perdu ne reçoit plus rien.
+    if (r?.ok) toast.success(`${d.label} retiré, ses notifications sont coupées`);
+    else toast.error(r ? 'Retrait impossible' : 'Retrait impossible : Nova est injoignable');
     void load();
   };
 
@@ -113,10 +118,12 @@ export function DevicesSection({ open }: { open: boolean }) {
   };
 
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  // Studio ouvert sur l'adresse de bouclage et adresse du tailnet inconnue (pas de Tailscale, ou
+  // Docker) : un autre appareil ne peut rien faire de 127.0.0.1, qui le désigne lui-même. Pas de QR.
+  const loopback = /^https?:\/\/(127(\.\d+){3}|localhost|\[::1\])(:\d+)?$/i.test(origin);
+  const openUrl = code ? (code.urls[0] ?? (loopback ? null : `${origin}/`)) : null;
   // QR code : l'adresse à ouvrir, code dans le fragment (#pair=…), jamais envoyé au serveur ni journalisé.
-  const pairUrl = code
-    ? `${(code.urls[0] ?? `${origin}/`).replace(/\/$/, '')}/#pair=${code.code}`
-    : null;
+  const pairUrl = code && openUrl ? `${openUrl.replace(/\/$/, '')}/#pair=${code.code}` : null;
   useEffect(() => {
     if (!pairUrl) {
       setQr(null);
@@ -177,12 +184,22 @@ export function DevicesSection({ open }: { open: boolean }) {
             <p className="text-label font-mono text-[40px] font-semibold tracking-[0.3em]">
               {code.code}
             </p>
-            <p className="text-label-2 text-footnote">
-              Sur le nouvel appareil, ouvre{' '}
-              <span className="text-label break-all select-all">{code.urls[0] ?? origin}</span>
-              {code.urls.length === 0 && ' (ou l’adresse Tailscale de la machine maison)'} et entre
-              ce code, ou scanne le QR code avec l’appareil photo du téléphone. Usage unique.
-            </p>
+            {openUrl ? (
+              <p className="text-label-2 text-footnote">
+                Sur le nouvel appareil, ouvre{' '}
+                <span className="text-label break-all select-all">{openUrl}</span>
+                {code.urls.length === 0 && ' (ou l’adresse Tailscale de la machine maison)'} et
+                entre ce code, ou scanne le QR code avec l’appareil photo du téléphone. Usage
+                unique.
+              </p>
+            ) : (
+              <p className="text-label-2 text-footnote">
+                Adresse Tailscale de la machine maison introuvable : les autres appareils passent
+                par Tailscale (README, « Utiliser Nova depuis le téléphone »). Sur le nouvel
+                appareil, ouvre l’adresse en .ts.net de la machine maison, port 8430, et entre ce
+                code. Usage unique.
+              </p>
+            )}
           </div>
         ) : (
           <button

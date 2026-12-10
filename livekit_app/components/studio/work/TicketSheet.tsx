@@ -28,6 +28,7 @@ import { toast } from 'sonner';
 import { Streamdown } from 'streamdown';
 import type { Activity } from '../ActivityBar';
 import { profileNow, ticketPrompt } from '../profile';
+import { ticketRehypePlugins } from '../safeMarkdown';
 import { GlassMenu, MenuItem, SectionHeader, cx } from '../ui';
 import { LabelChip, Progress } from './Board';
 import { ClaudeSessionList, useClaudeSessions } from './ClaudeSessions';
@@ -1164,7 +1165,7 @@ export function TicketSheet({
                         'max-h-[6lh] overflow-hidden [&_:is(p,ul,ol)]:my-0 [&_:is(p,ul,ol)+:is(p,ul,ol)]:mt-[1lh]'
                     )}
                   >
-                    <Streamdown>{description}</Streamdown>
+                    <Streamdown rehypePlugins={ticketRehypePlugins}>{description}</Streamdown>
                   </div>
                   {(descLong || descOpen) && (
                     <button
@@ -1482,8 +1483,8 @@ export function TicketSheet({
                       onClick={() => fileInput.current?.click()}
                       className="rounded-card border-label-3 text-label-2 hover:text-label text-subhead lg:text-footnote w-full border border-dashed px-4 py-5 text-center transition-colors"
                     >
-                      Dépose une capture, un log, une maquette… (gardé sur le Mac, lisible par
-                      Claude)
+                      Dépose une capture, un log, une maquette… (gardé sur la machine maison,
+                      lisible par Claude)
                     </button>
                   ) : (
                     <ul className="grid grid-cols-2 gap-2">
@@ -1690,7 +1691,7 @@ export function TicketSheet({
                           })}
                         </p>
                         <div className={cx(MARKDOWN, 'mt-1')}>
-                          <Streamdown>{c.body}</Streamdown>
+                          <Streamdown rehypePlugins={ticketRehypePlugins}>{c.body}</Streamdown>
                         </div>
                       </div>
                     ))}

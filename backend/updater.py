@@ -28,7 +28,8 @@ def supported() -> tuple[bool, str]:
     if oskit.IS_WIN:
         return False, "Sous Windows : relance scripts/install.ps1 pour mettre Nova à jour"
     if not (ROOT / ".git").exists():
-        return False, "Installation sans dépôt git (Docker ?) : docker compose build puis up -d"
+        return False, ("Installation sans dépôt git (Docker ?) : sur l'hôte, dans le dossier de Nova, "
+                       "git pull puis docker compose up -d --build")
     if not SCRIPT.is_file():
         return False, "scripts/update.sh introuvable"
     return True, ""
@@ -65,10 +66,15 @@ async def check() -> dict[str, Any]:
     return out
 
 
-def start() -> dict[str, Any]:
+def start(busy: int = 0) -> dict[str, Any]:
+    """`busy` : tours en cours dans le backend (sessions « Confier à Claude » comprises). Le redémarrage de la fin
+    les couperait, et une session qui modifie ce dépôt pendant la mise à jour pourrait perdre son travail."""
     ok, why = supported()
     if not ok:
         raise RuntimeError(why)
+    if busy:
+        raise RuntimeError(f"{busy} tâche{'s' if busy > 1 else ''} en cours (sessions Claude comprises) : "
+                           "attends la fin ou arrête-les avant de mettre à jour, Nova redémarre à la fin")
     current = status()
     if current.get("state") == "running" and time.time() - float(current.get("at") or 0) < 1800:
         raise RuntimeError("Une mise à jour est déjà en cours")

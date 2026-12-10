@@ -4,6 +4,7 @@ import { type ComponentProps, useEffect, useRef } from 'react';
 import { Streamdown } from 'streamdown';
 import { type AgentState, type ReceivedMessage } from '@livekit/components-react';
 import { AgentChatIndicator } from '@/components/agents-ui/agent-chat-indicator';
+import { chatRehypePlugins } from '@/components/studio/safeMarkdown';
 import { Bubble, BubbleContent } from '@/components/ui/bubble';
 import { Marker, MarkerContent, MarkerIcon } from '@/components/ui/marker';
 import { Message, MessageContent } from '@/components/ui/message';
@@ -159,7 +160,7 @@ export function AgentChatTranscript({
                         variant={isUser ? 'secondary' : 'ghost'}
                       >
                         <BubbleContent>
-                          <Streamdown>{message}</Streamdown>
+                          <Streamdown rehypePlugins={chatRehypePlugins}>{message}</Streamdown>
                         </BubbleContent>
                       </Bubble>
                     </MessageContent>

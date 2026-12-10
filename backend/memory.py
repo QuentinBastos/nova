@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import httpx
 import numpy as np
 
 from . import llm
@@ -187,6 +188,7 @@ class MemoryStore:
         for prefix, root in roots:
             if not root.exists():
                 continue
+            root_real = root.resolve()
             for path in root.rglob("*"):
                 rel = path.relative_to(root)
                 if any(part.startswith(".") for part in rel.parts) or not path.is_file():
@@ -194,6 +196,11 @@ class MemoryStore:
                 if prefix == "" and rel.parts and rel.parts[0] in settings.mount_paths:
                     continue
                 if path.suffix.lower() not in INDEXED_SUFFIXES:
+                    continue
+                try:
+                    if not path.resolve().is_relative_to(root_real):
+                        continue   # lien vers un fichier hors de la mémoire : resolve_memory le refuserait
+                except (OSError, RuntimeError):
                     continue
                 stat = path.stat()
                 if stat.st_size <= MAX_FILE_BYTES:
@@ -211,7 +218,7 @@ class MemoryStore:
             for path in removed:
                 self._q("DELETE FROM chunks WHERE path=?", (path,))
                 self._q("DELETE FROM files WHERE path=?", (path,))
-            indexed, errors = 0, 0
+            indexed, errors, unreachable = 0, 0, 0
             for rel in changed:
                 try:
                     text = settings.resolve_memory(rel)[0].read_text(encoding="utf-8", errors="replace")
@@ -223,8 +230,13 @@ class MemoryStore:
                 except Exception as exc:  # noqa: BLE001
                     errors += 1
                     log.warning("Indexation de %s impossible : %s", rel, exc)
-                    if errors >= 3:
-                        break
+                    # Seul un serveur d'embeddings injoignable (ou sans son modèle) arrête la passe : un fichier
+                    # illisible ou refusé ne doit pas bloquer pour toujours ceux qui le suivent.
+                    if isinstance(exc, httpx.TransportError) or (
+                            isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 404):
+                        unreachable += 1
+                        if unreachable >= 3:
+                            break
                     continue
                 with self._lock:
                     # Une erreur au milieu (disque plein) ne doit pas laisser la connexion dans une

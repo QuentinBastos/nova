@@ -13,8 +13,10 @@ Code). Tout en français.
 - [Ce que fait Nova](#ce-que-fait-nova)
 - [Sécurité](#sécurité)
 - [Dépannage](#dépannage)
+- [Entretien](#entretien)
 - [Configuration](#configuration)
 - [Développer](#développer)
+- [Licence](#licence)
 
 Guides : [IA locale, PC à GPU ou cloud](docs/ia-locale.md) ·
 [PC Windows à GPU](windows_node/WINDOWS_SESSION.md)
@@ -131,7 +133,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Ollama -Tailscal
 |---|---|
 | `--ollama` / `-Ollama` | installe Ollama et télécharge le modèle conseillé pour la machine |
 | `--model NOM` / `-Model NOM` | télécharge ce modèle à la place |
-| `--voice` / `-Voice` | installe la voix locale : Whisper (transcription), Kokoro (synthèse), serveur LiveKit et agent vocal (quelques centaines de Mo de modèles) |
+| `--voice` / `-Voice` | installe la voix locale : Whisper (dictée du bouton micro), Kokoro (synthèse), serveur LiveKit et agent vocal, éteints (quelques centaines de Mo de modèles) |
 | `--tailscale` / `-Tailscale` | publie l'interface en HTTPS sur ton tailnet |
 | `--no-open` / `-NoOpen` | n'ouvre pas le navigateur |
 | `--no-service` / `-NoService` | n'enregistre pas de service (lancement à la main) |
@@ -142,14 +144,35 @@ gardée même sans `--voice`.
 **La voix** (Linux, Windows et macOS) : livekit-server vient des releases officielles de GitHub, somme de
 contrôle vérifiée (Linux : `~/.local/bin`, sans sudo ; Windows : `%LOCALAPPDATA%\Nova\bin` ; macOS : Homebrew).
 Ses services (`nova-livekit` et `nova-voice` en systemd utilisateur, tâches `\Nova\livekit` et `\Nova\voice`
-sous Windows, `com.nova.livekit` et `com.nova.voice` sur macOS) sont installés éteints : l'interrupteur Voix de
-Réglages > Machines les allume et les éteint. Journaux : `~/.nova/logs/livekit.log` et `voice.log`. Avec
-`--no-service`, le script affiche les commandes pour la lancer à la main. `voice.stt_device: auto` prend le GPU
-NVIDIA (cuda, avec cuBLAS et cuDNN 9), sinon le GPU Apple, sinon le processeur ; si le GPU échoue, Nova
-repasse seule sur le processeur. Sous Windows, livekit-server peut déclencher une alerte du pare-feu au premier
-lancement : il n'écoute que la machine elle-même.
+sous Windows, `com.nova.livekit` et `com.nova.voice` sur macOS) sont installés éteints. La dictée n'en a pas
+besoin, et le Studio n'a pas de conversation vocale : ils servent à un client LiveKit que tu relies toi-même
+(aucun n'est fourni). Le panneau Machines du Studio affiche une ligne Voix dès qu'elle est installée : son
+interrupteur les allume et les coupe. Sinon : menu « Voix locale » de [Nova.app](#novaapp-macos-facultative) sur
+macOS ; à la main, `systemctl --user enable --now nova-livekit nova-voice` sous Linux et, sous Windows,
+`Enable-ScheduledTask -TaskPath \Nova\ -TaskName livekit` puis `Start-ScheduledTask` avec les mêmes options,
+idem pour `voice`.
+Journaux : `~/.nova/logs/livekit.log` et `voice.log`. Avec `--no-service`, le script affiche les commandes
+pour la lancer à la main. `voice.stt_device: auto` prend le GPU NVIDIA (cuda, avec cuBLAS et cuDNN 9), sinon le
+GPU Apple, sinon le processeur ; si le GPU échoue, Nova repasse seule sur le processeur. Sous Windows,
+livekit-server peut déclencher une alerte du pare-feu au premier lancement : il n'écoute que la machine
+elle-même.
 
 Sur macOS, ne mets pas le dossier dans Bureau, Documents ou Téléchargements : macOS y bloque les services.
+
+#### Nova.app (macOS, facultative)
+
+L'app de la barre des menus affiche les notifications avec la planète de Nova (un clic ouvre la bonne page),
+ouvre le Studio avec ⌥Espace, allume et coupe les services de Nova, dont la voix. `install.sh` ne la construit
+pas : sans elle, les notifications passent par l'Éditeur de script, sans clic. Il faut les outils Xcode
+(`xcode-select --install`, pas besoin de Homebrew), puis, depuis le dossier de Nova :
+
+```bash
+./scripts/install_mac.sh --app-only
+```
+
+Elle s'ouvre ensuite à chaque connexion ; autorise-la dans Réglages Système > Notifications. N'oublie pas
+`--app-only` : sans cette option, `install_mac.sh` refait toute l'installation macOS (Homebrew requis) et range
+les journaux dans `~/Library/Logs/Nova/`.
 
 ### 3. Premier lancement
 
@@ -201,13 +224,15 @@ Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscal
 - **Notifications** (Réglages > Notifications) : alertes quand une session « Confier à Claude » finit ou
   échoue, quand une tâche longue se termine, quand un agent bloque un ticket ; résumé du matin à l'heure choisie
   (rappels, tickets, ce que les agents ont fait la nuit). Sur la machine maison, elles portent le nom et la
-  planète de Nova et un clic ouvre la bonne page : sur macOS par Nova.app (autorise-la dans Réglages Système >
-  Notifications), sous Windows en vraies notifications du Centre de notifications (identité `Nova.Studio`,
-  enregistrée sans droits administrateur ; une bulle prend le relais sans Centre de notifications), sous Linux
-  par notify-send. Sur Android, la petite planète blanche s'affiche dans la barre d'état.
+  planète de Nova : sur macOS par [Nova.app](#novaapp-macos-facultative), à installer en plus (sans elle,
+  notification de l'Éditeur de script), où un clic ouvre la bonne page ; sous Windows en vraies notifications
+  du Centre de notifications (identité `Nova.Studio`, enregistrée sans droits administrateur), où un clic
+  ouvre aussi la bonne page, et une simple bulle sans lien prend le relais sans Centre de notifications ; sous
+  Linux par notify-send, en affichage seul (le clic n'ouvre rien). Sur Android, la petite planète blanche
+  s'affiche dans la barre d'état.
 - **Recherche** dans les conversations (titres et messages), rangées par date.
-- **Machines** : interrupteurs de l'IA locale et de la voix, réveil et mise en veille du PC à GPU, RAM de la
-  machine et applications qui la tiennent.
+- **Machines** : interrupteurs de l'IA locale et de la voix (si installée), réveil et mise en veille du
+  PC à GPU, RAM de la machine et applications qui la tiennent.
 - **Modes de permission** : *Demander* (tout est validé), *Auto* (lecture et rangement libres, le reste validé),
   *Sans limite* (avec confirmation des actions critiques externes, réglable). Mots de passe, fiches de paie et
   banque ne partent jamais dans le cloud.
@@ -258,7 +283,7 @@ machine** dit pourquoi.
 | L'IA locale ne répond pas | `ollama list` ; modèle trop gros pour la mémoire (Réglages > IA locale et cloud) ; sur Mac avec 16 Go, quitte Docker Desktop |
 | Tickets vides ou « GitHub injoignable » | `gh auth status`, sinon `gh auth login` ; le dépôt doit être lisible par ce compte |
 | Pas de notification sur le téléphone | Adresse en HTTPS (Tailscale) ; appli installée ; iPhone : iOS 16.4+ ; Todo > Notifs > Tester |
-| Interrupteur grisé « service non installé » | Normal sans gestionnaire de services (Docker, WSL) : les services se gèrent hors de Nova |
+| Pas d'interrupteur pour l'IA locale, avec « systemd absent (conteneur ?) » ou « service non installé » | Normal sans gestionnaire de services (Docker, WSL) : les services se gèrent hors de Nova |
 | Le port 8430 ou 8420 est déjà pris | Arrête l'autre programme (`lsof -i :8430` sur Mac et Linux, `netstat -ano` sous Windows) |
 | Refaire la configuration | Réglages > « Relancer l'assistant », ou supprime `config.local.yaml` puis recharge la page |
 
@@ -266,15 +291,26 @@ machine** dit pourquoi.
 
 | Système | État | Redémarrer | Journaux |
 |---|---|---|---|
-| macOS | `launchctl print gui/$(id -u)/com.nova.agent` | `launchctl kickstart -k gui/$(id -u)/com.nova.agent` (et `com.nova.ui`) | `~/.nova/logs/` |
+| macOS | `launchctl print gui/$(id -u)/com.nova.agent` | `launchctl kickstart -k gui/$(id -u)/com.nova.agent` (et `com.nova.ui`) | `~/.nova/logs/` (`~/Library/Logs/Nova/` si installé par `install_mac.sh`) |
 | Linux | `systemctl --user status nova-agent nova-ui` | `systemctl --user restart nova-agent nova-ui` | `~/.nova/logs/` |
 | Windows | `Get-ScheduledTask -TaskPath \Nova\` | `Stop-ScheduledTask` puis `Start-ScheduledTask -TaskPath \Nova\ -TaskName agent` | `%USERPROFILE%\.nova\logs\` |
 | Docker | `docker compose ps` | `docker compose restart nova` | `docker compose logs -f nova` |
 
-**Désinstaller** : arrête et supprime les services (macOS : `launchctl bootout gui/$(id -u)/com.nova.agent`, idem
-`com.nova.ui`, puis les `.plist` de `~/Library/LaunchAgents` ; Linux : `systemctl --user disable --now nova-agent
-nova-ui` puis les fichiers de `~/.config/systemd/user` ; Windows : `Unregister-ScheduledTask -TaskPath \Nova\
--TaskName agent` et `ui`), puis le dossier de Nova. Tes données sont dans `~/.nova` et `~/NovaMemory`.
+**Désinstaller** : arrête et supprime les services (voix comprise, même éteinte), puis le dossier de Nova.
+Tes données sont dans `~/.nova` et `~/NovaMemory`.
+
+- macOS : `for s in agent ui livekit voice app ollama ollama-env; do launchctl bootout gui/$(id -u)/com.nova.$s
+  2>/dev/null; rm -f ~/Library/LaunchAgents/com.nova.$s.plist; done`, puis `rm -rf ~/Applications/Nova.app`
+  (si tu as installé [Nova.app](#novaapp-macos-facultative)).
+- Linux : `systemctl --user disable --now nova-agent nova-ui`, puis, si tu as installé la voix,
+  `systemctl --user disable --now nova-livekit nova-voice` ; ensuite
+  `rm -f ~/.config/systemd/user/nova-*.service && systemctl --user daemon-reload` ; au besoin
+  `~/.local/share/nova/node` (et les liens `node`, `npm` et `npx` de `~/.local/bin` qui y mènent) et
+  `~/.local/bin/livekit-server`.
+- Windows : `Unregister-ScheduledTask -TaskPath \Nova\ -TaskName agent -Confirm:$false` (idem `ui`, `livekit`
+  et `voice`), puis l'identité des notifications
+  (`Remove-Item HKCU:\Software\Classes\AppUserModelId\Nova.Studio -Recurse`) et le dossier `%LOCALAPPDATA%\Nova`.
+- Interface publiée sur le tailnet (`--tailscale`) : `tailscale serve --https=8430 off`.
 
 ## Entretien
 
@@ -286,7 +322,11 @@ Réglages > Entretien :
 - **État de santé** : services, erreurs récentes des journaux, quota GitHub, place sur le disque.
 - **Sauvegarde de nuit** à 3 h 30 (ou à la demande) : conversations, todo, appareils, abonnements aux
   notifications et configuration locale, dans `~/.nova/backups/` (7 jours gardés). Pour restaurer : arrête Nova,
-  recopie les fichiers du jour voulu dans `~/.nova/` (et `config.local.yaml` dans le dossier de Nova), relance.
+  supprime dans `~/.nova/` les fichiers `nova.sqlite3-wal`, `nova.sqlite3-shm` et `tasks.db-journal`
+  s'ils existent (sinon SQLite rejoue sur la copie les écritures d'après la sauvegarde, ou la déclare
+  abîmée), recopie les fichiers du jour voulu dans `~/.nova/` (et `config.local.yaml` dans le dossier de Nova),
+  relance. Si tu as retiré un appareil après la date de la sauvegarde, retire-le de nouveau (Réglages >
+  Appareils) : `devices.json` le remet dans la liste et son jeton redevient valable.
 
 ## Configuration
 
@@ -308,7 +348,7 @@ livekit_app/   interface Next.js : Studio, PWA, service worker, appairage, assis
 voice_agent/   agent vocal LiveKit (facultatif : --voice / -Voice)
 macos_app/     app de la barre des menus (facultative, macOS)
 windows_node/  nœud PC à GPU : Ollama, agent de veille, Wake-on-LAN
-scripts/       installateurs (install.sh, install.ps1, install_mac.sh) et utilitaires
+scripts/       installateurs (install.sh, install.ps1 ; install_mac.sh --app-only : Nova.app) et utilitaires
 docker/        image et configuration du conteneur
 ```
 
@@ -326,5 +366,5 @@ dans `components/studio/ui.tsx`, textes en français.
 
 ## Licence
 
-[MIT](LICENSE). Le dossier `livekit_app/` part du modèle d'interface de LiveKit, sous licence Apache 2.0
+[MIT](LICENSE). Le dossier `livekit_app/` part du modèle d'interface de LiveKit, sous licence MIT
 ([`livekit_app/LICENSE`](livekit_app/LICENSE)).

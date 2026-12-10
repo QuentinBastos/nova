@@ -116,7 +116,7 @@ export function MemoryPanel() {
       </div>
       {(data.swap_gb ?? 0) >= 1 && (
         <p className="text-label-2 text-footnote lg:text-caption mt-1.5">
-          {data.swap_gb} Go déportés sur le disque (swap) : le Mac ralentit
+          {data.swap_gb} Go déportés sur le disque (swap) : la machine ralentit
         </p>
       )}
 

@@ -9,7 +9,10 @@
       OllamaService     : ollama serve sur <IP Tailscale>:11434 (flash attention, KV q8_0, RX 7900 XT seule)
       NovaPowerAgent  : windows_node\power_agent.py sur <IP Tailscale>:8421, jeton Bearer
   - pare-feu : 11434 et 8421 ouverts au seul sous-réseau Tailscale 100.64.0.0/10 ;
-  - télécharge les modèles et affiche le bloc à recopier dans config.yaml sur le Mac.
+  - télécharge les modèles et affiche les valeurs à reporter sur la machine maison (assistant de Nova, étape
+    « PC à GPU », ou config.local.yaml ; jamais config.yaml, suivi par git).
+  - les services tournent en SYSTEM : leurs fichiers sont dans des dossiers modifiables par les seuls
+    administrateurs (ProgramData verrouillé, copie d'Ollama et de NSSM sous Program Files\NovaNode).
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\windows_node\setup_windows.ps1
@@ -47,12 +50,22 @@ if (-not $UserProfile) { $UserProfile = "C:\Users\$UserName" }
 $ModelsDir = Join-Path $UserProfile '.ollama\models'
 
 New-Item -ItemType Directory -Force -Path $DataDir, $OllamaLogDir, $ModelsDir | Out-Null
+# Sous ProgramData, le groupe Users peut créer des fichiers dans tout sous-dossier (droit hérité). Or les services
+# tournent en SYSTEM : un hmac.py posé à côté de power_agent.py, ou un .pth dans le venv, s'exécuterait en SYSTEM.
+# Accès réservé à SYSTEM et aux administrateurs (SID : les noms changent avec la langue de Windows) ; l'héritage
+# propage ces droits aux sous-dossiers déjà là (venv, python). power_token garde ses droits explicites.
+foreach ($d in @($DataDir, $OllamaLogDir)) {
+    icacls $d /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls a échoué sur $d" }
+}
 
 # ------------------------------------------------------------------ Tailscale
 Step 'Adresse Tailscale'
 $TailscaleIp = $null
 $tsExe = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
-if (Test-Path $tsExe) { $TailscaleIp = (& $tsExe ip -4 2>$null | Select-Object -First 1) }
+# & { $ErrorActionPreference = 'Continue'; ... } : sous 5.1, avec 'Stop', le stderr redirigé d'un exe devient une
+# exception qui arrêterait le script (voir Install-NssmService). Le code de sortie reste dans $LASTEXITCODE.
+if (Test-Path $tsExe) { $TailscaleIp = & { $ErrorActionPreference = 'Continue'; & $tsExe ip -4 2>$null | Select-Object -First 1 } }
 if (-not $TailscaleIp) {
     $TailscaleIp = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Where-Object { $_.InterfaceAlias -like '*Tailscale*' -or $_.IPAddress -like '100.*' } |
@@ -67,7 +80,7 @@ Ok "IP Tailscale : $TailscaleIp"
 # (mise à jour de Windows la nuit), le PC est allumé mais absent du tailnet : Ollama et l'agent d'alimentation,
 # qui écoutent sur l'adresse Tailscale, ne démarrent pas et Nova croit le PC éteint.
 if (Test-Path $tsExe) {
-    & $tsExe set --unattended=true 2>$null
+    & { $ErrorActionPreference = 'Continue'; & $tsExe set --unattended=true 2>$null | Out-Null }
     if ($LASTEXITCODE -eq 0) { Ok 'Tailscale reste connecté sans session ouverte (mode unattended)' }
     else { Warn 'Mode unattended de Tailscale non activé : lance « tailscale set --unattended » sur ce PC' }
 }
@@ -94,7 +107,7 @@ if ($eth) {
         Set-NetAdapterAdvancedProperty -Name $eth.Name -DisplayName $prop -DisplayValue 'Activé' -ErrorAction SilentlyContinue
     }
     Set-NetAdapterPowerManagement -Name $eth.Name -WakeOnMagicPacket Enabled -ErrorAction SilentlyContinue
-    powercfg /deviceenablewake "$($eth.InterfaceDescription)" 2>$null | Out-Null
+    & { $ErrorActionPreference = 'Continue'; powercfg /deviceenablewake "$($eth.InterfaceDescription)" 2>$null | Out-Null }
     Ok "Carte Ethernet $($eth.Name) ($MacAddress) : réveil par paquet magique activé"
     Warn 'Vérifie aussi dans le BIOS : Wake on LAN / Power On By PCI-E = Enabled, ErP = Disabled.'
 } else {
@@ -108,7 +121,7 @@ function Ensure-Winget($id, $exe, [switch]$NoMachineScope) {
     if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) {
         $code = 1
         if (-not $NoMachineScope) {
-            winget install --id $id -e --accept-source-agreements --accept-package-agreements --silent --scope machine 2>$null
+            & { $ErrorActionPreference = 'Continue'; winget install --id $id -e --accept-source-agreements --accept-package-agreements --silent --scope machine 2>$null }
             $code = $LASTEXITCODE
         }
         if ($code -ne 0) { winget install --id $id -e --accept-source-agreements --accept-package-agreements --silent }
@@ -129,7 +142,7 @@ if (Test-PeExe $OllamaExe) {
     $ollamaVersion = (& $OllamaExe -v 2>&1 | Out-String) -replace '(?s).*?(\d+\.\d+\.\d+).*', '$1'
 }
 if (-not $ollamaVersion -or [version]$ollamaVersion -lt $MinOllama) {
-    if ((winget list --id Ollama.Ollama -e 2>$null | Out-String) -match '0\.1\.42') {
+    if ((& { $ErrorActionPreference = 'Continue'; winget list --id Ollama.Ollama -e 2>$null } | Out-String) -match '0\.1\.42') {
         winget uninstall --id Ollama.Ollama -e --silent --disable-interactivity | Out-Null
     }
     winget install --id Ollama.Ollama -e --version $MinOllama --accept-source-agreements --accept-package-agreements --silent --disable-interactivity
@@ -163,6 +176,27 @@ if (Test-Path $startup) { Remove-Item $startup -Force; Ok "Démarrage automatiqu
 Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*ollama*' -and $_.DisplayName -notlike 'Nova*' } |
     ForEach-Object { Disable-NetFirewallRule -Name $_.Name; Warn "Règle pare-feu « $($_.DisplayName) » désactivée (trop large)" }
 
+# Les services tournent en SYSTEM : leurs exécutables ne doivent pas rester là où l'utilisateur, ou un programme
+# lancé sans élévation, peut les remplacer (ollama.exe est dans son profil, nssm.exe parfois sous %LOCALAPPDATA%).
+# Copies dans Program Files\NovaNode, modifiable par les seuls administrateurs. Une mise à jour d'Ollama demande
+# donc de relancer ce script.
+$SvcDir = Join-Path $env:ProgramFiles 'NovaNode'
+foreach ($svc in 'OllamaService', 'NovaPowerAgent') {
+    if (Get-Service $svc -ErrorAction SilentlyContinue) { Stop-Service $svc -Force -ErrorAction SilentlyContinue }
+}
+$OllamaSvcDir = Join-Path $SvcDir 'ollama'
+New-Item -ItemType Directory -Force -Path $OllamaSvcDir | Out-Null
+robocopy (Split-Path $OllamaExe) $OllamaSvcDir /MIR /R:2 /W:2 /NFL /NDL /NJH /NJS /NP | Out-Null
+if ($LASTEXITCODE -ge 8) { throw "copie d'Ollama vers $OllamaSvcDir échouée (robocopy, code $LASTEXITCODE)" }
+$OllamaSvcExe = Join-Path $OllamaSvcDir 'ollama.exe'
+if (-not (Test-PeExe $OllamaSvcExe)) { throw "ollama.exe absent de $OllamaSvcDir après la copie" }
+$NssmSvc = Join-Path $SvcDir 'nssm.exe'
+if (-not (Test-Path $NssmSvc) -or (Get-FileHash $Nssm).Hash -ne (Get-FileHash $NssmSvc).Hash) {
+    Copy-Item -LiteralPath $Nssm -Destination $NssmSvc -Force
+}
+$Nssm = $NssmSvc
+Ok "Ollama et NSSM des services : $SvcDir"
+
 function Install-NssmService($name, $exe, $arguments, [hashtable]$envVars, $logDir, $displayName) {
     # PowerShell 5.1 : avec 'Stop', le stderr d'un exe redirigé devient une exception
     # (ex. « nssm stop » d'un service déjà arrêté). Portée locale à la fonction.
@@ -189,7 +223,7 @@ function Install-NssmService($name, $exe, $arguments, [hashtable]$envVars, $logD
 
 # ------------------------------------------------------------------ service Ollama
 Step 'Service OllamaService'
-Install-NssmService 'OllamaService' $OllamaExe 'serve' @{
+Install-NssmService 'OllamaService' $OllamaSvcExe 'serve' @{
     OLLAMA_HOST            = "${TailscaleIp}:$OllamaPort"
     OLLAMA_MODELS          = $ModelsDir
     OLLAMA_FLASH_ATTENTION = '1'
@@ -226,6 +260,10 @@ if ($LASTEXITCODE -ne 0) { throw "icacls a échoué sur $TokenFile" }
 Ok "Jeton dans $TokenFile (lisible par SYSTEM et les administrateurs seulement)"
 
 $env:UV_PYTHON_INSTALL_DIR = Join-Path $DataDir 'python'
+# Sous Windows, uv relie par défaut les fichiers du venv à son cache (liens physiques) : un lien partage l'ACL du
+# fichier du cache, que l'utilisateur peut modifier, et ce code tournerait en SYSTEM. De vraies copies héritent
+# au contraire de l'ACL de $DataDir.
+$env:UV_LINK_MODE = 'copy'
 $venv = Join-Path $DataDir 'venv'
 # Sinon python.exe du venv est verrouillé par le service en cours et uv échoue (accès refusé) à la réinstallation.
 if (Get-Service NovaPowerAgent -ErrorAction SilentlyContinue) {
@@ -236,7 +274,8 @@ if (Get-Service NovaPowerAgent -ErrorAction SilentlyContinue) {
 & $Uv pip install --python (Join-Path $venv 'Scripts\python.exe') -r (Join-Path $RepoNode 'requirements.txt') | Out-Null
 $agentPy = Join-Path $DataDir 'power_agent.py'
 Copy-Item (Join-Path $RepoNode 'power_agent.py') $agentPy -Force
-Install-NssmService 'NovaPowerAgent' (Join-Path $venv 'Scripts\python.exe') "`"$agentPy`"" @{
+# -I : le dossier du script n'entre pas dans sys.path et les variables PYTHON* sont ignorées.
+Install-NssmService 'NovaPowerAgent' (Join-Path $venv 'Scripts\python.exe') "-I `"$agentPy`"" @{
     NOVA_TAILSCALE_IP     = $TailscaleIp
     NOVA_POWER_PORT       = "$PowerPort"
     NOVA_POWER_TOKEN_FILE = $TokenFile
@@ -261,16 +300,16 @@ foreach ($rule in @(@{Name = 'Nova Ollama (Tailscale)'; Port = $OllamaPort }, @{
 if (-not $SkipModels -and $up) {
     Step 'Modèles'
     foreach ($m in $Models) {
-        & $OllamaExe pull $m
+        & $OllamaSvcExe pull $m
         if ($LASTEXITCODE -eq 0) { Ok $m } else { Warn "Échec : $m (nom de tag à vérifier sur ollama.com/library)" }
     }
 }
 
 # ------------------------------------------------------------------ récapitulatif
-Step 'À recopier sur le Mac'
+Step 'À reporter sur la machine maison'
 Write-Host @"
 
-  config.yaml :
+  Assistant de Nova, étape « PC à GPU » (ou config.local.yaml, jamais config.yaml qui est suivi par git) :
     desktop:
       tailscale_ip: "$TailscaleIp"
       wol:
@@ -279,7 +318,7 @@ Write-Host @"
   Jeton de veille (une seule ligne, dans ~/.nova/power_token, chmod 600) :
     $token
 
-  Test depuis le Mac :
+  Test depuis la machine maison :
     curl -s http://${TailscaleIp}:$OllamaPort/api/tags
     curl -s -H "Authorization: Bearer <jeton>" http://${TailscaleIp}:$PowerPort/status
 "@ -ForegroundColor Cyan

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import csv
+import functools
 import io
 import logging
 import os
@@ -172,7 +173,8 @@ async def _notify_mac(title: str, text: str, sound: str, url: str | None) -> boo
     script = ("on run argv\n"
               "display notification (item 2 of argv) with title (item 1 of argv) sound name (item 3 of argv)\n"
               "end run")
-    code, _ = await run("osascript", "-e", script, title, text, sound, timeout=10)
+    # « -- » : un titre ou un texte qui commence par « - » reste un argument, jamais une option d'osascript.
+    code, _ = await run("osascript", "-e", script, "--", title, text, sound, timeout=10)
     return code == 0
 
 
@@ -327,7 +329,8 @@ async def _notify_linux(title: str, text: str, sound: str, url: str | None) -> b
     args = ["notify-send", "--app-name=Nova"]
     if NOTIFY_ICON.is_file():
         args.append(f"--icon={NOTIFY_ICON}")
-    code, _ = await run(*args, title, text, timeout=10)
+    # « -- » : un texte qui commence par « - » (« -10 % chez… ») n'est pas pris pour une option de notify-send.
+    code, _ = await run(*args, "--", title, text, timeout=10)
     return code == 0
 
 
@@ -444,10 +447,29 @@ def shell_sandbox() -> tuple[str | None, str]:
     if IS_MAC:
         return ("sandbox-exec", "") if Path("/usr/bin/sandbox-exec").exists() else (None, "sandbox-exec absent")
     if IS_LINUX:
-        if shutil.which("bwrap"):
-            return "bubblewrap", ""
-        return None, "bubblewrap (bwrap) absent : les commandes de lecture tournent sans bac à sable"
+        return _bwrap_status()
     return None, "pas de bac à sable sous Windows : chaque commande est validée"
+
+
+@functools.lru_cache(maxsize=1)
+def _bwrap_status() -> tuple[str | None, str]:
+    """bwrap installé ne suffit pas : un conteneur ou un noyau qui refuse les espaces de noms non privilégiés
+    le fait échouer à chaque commande. On l'essaie une fois, avec les options de shell_argv ; s'il est refusé,
+    on retombe sans bac à sable (et ses validations plus strictes)."""
+    if not shutil.which("bwrap"):
+        return None, "bubblewrap (bwrap) absent : les commandes de lecture tournent sans bac à sable"
+    import subprocess
+
+    try:
+        probe = subprocess.run(["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+                                "--die-with-parent", "true"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"bubblewrap installé mais inutilisable ({exc}) : les commandes de lecture tournent sans bac à sable"
+    if probe.returncode != 0:
+        why = ((probe.stderr or probe.stdout).strip().splitlines() or ["refusé"])[-1][:160]
+        return None, (f"bubblewrap installé mais refusé par le noyau ({why}) : "
+                      "les commandes de lecture tournent sans bac à sable")
+    return "bubblewrap", ""
 
 
 _MAC_SANDBOX = (
@@ -591,18 +613,29 @@ async def remote_urls(ui_url: str) -> list[str]:
 # ====================================================================== heure
 def timezone_name() -> str | None:
     """Fuseau IANA de la machine maison (« Europe/Paris »), ou None si le système ne le dit pas."""
-    if not IS_WIN:
+    # TZ d'abord, sur tous les systèmes : c'est lui qui règle datetime.now() (rappels), par exemple dans Docker
+    # où /etc/localtime reste en UTC. « :Europe/Paris » est la forme POSIX ; une valeur inconnue est ignorée.
+    env = (os.environ.get("TZ") or "").lstrip(":").strip()
+    if IS_WIN:
+        return env or None  # pas de base IANA sous Windows sans le paquet tzdata : rien à vérifier
+    if env:
         try:
-            target = os.readlink("/etc/localtime")
-            if "zoneinfo/" in target:
-                return target.split("zoneinfo/", 1)[1]
-        except OSError:
+            from zoneinfo import ZoneInfo
+
+            ZoneInfo(env)
+            return env
+        except Exception:  # noqa: BLE001 - ValueError, ZoneInfoNotFoundError selon la valeur
             pass
-        try:
-            return Path("/etc/timezone").read_text().strip() or None
-        except OSError:
-            return None
-    return os.environ.get("TZ") or None
+    try:
+        target = os.readlink("/etc/localtime")
+        if "zoneinfo/" in target:
+            return target.split("zoneinfo/", 1)[1]
+    except OSError:
+        pass
+    try:
+        return Path("/etc/timezone").read_text().strip() or None
+    except OSError:
+        return None
 
 
 # ====================================================================== bilan

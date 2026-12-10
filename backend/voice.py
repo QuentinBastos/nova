@@ -41,12 +41,13 @@ def _cuda_device_count() -> int:
 
 # Essai réel de Whisper sur le GPU, dans un processus à part : sans cuDNN 9, CTranslate2 appelle abort() (pas une
 # exception Python) et ferait tomber tout le backend. Le résultat est gardé pour la durée du processus.
+# Le nombre de bandes mel vient du modèle : 80 pour small, 128 pour large-v3 et large-v3-turbo.
 _CUDA_PROBE = (
     "import numpy as np, ctranslate2 as c\n"
     "from faster_whisper import WhisperModel\n"
     "from backend.config import settings\n"
     "m = WhisperModel(settings.voice.stt_model, device='cuda', compute_type='float16')\n"
-    "m.model.encode(c.StorageView.from_array(np.zeros((1, 80, 3000), np.float32)))\n"
+    "m.model.encode(c.StorageView.from_array(np.zeros((1, m.model.n_mels, 3000), np.float32)))\n"
 )
 
 

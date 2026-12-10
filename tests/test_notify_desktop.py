@@ -78,9 +78,11 @@ def test_outil_mcp_envoie_le_jeton_local(monkeypatch):
         seen.update({k.lower(): v for k, v in req.header_items()})
         return io.BytesIO(b'{"delivered": true}')
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    token = devices.ensure_app_token()   # écrit d'habitude par le lifespan, ici dans le dossier de test
+    assert token and devices.local_headers() == {"Authorization": f"Bearer {token}"}
     assert oskit._post_to_backend("T", "x", "Glass", None) is True
-    for key, value in devices.local_headers().items():
-        assert seen[key.lower()] == value
+    assert seen["authorization"] == f"Bearer {token}"
+    assert seen["x-nova"] == "1"
 
 
 def test_interrupteur_linux_persistant(monkeypatch):

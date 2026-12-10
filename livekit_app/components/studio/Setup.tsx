@@ -31,6 +31,13 @@ export interface SetupState {
   cloud_keys?: { ANTHROPIC_API_KEY?: boolean; GEMINI_API_KEY?: boolean };
   /** Ajouté par le guide « IA locale » : machine détectée et modèle conseillé. */
   hardware?: HardwareInfo;
+  /** Commande qui lance Claude Code dans le profil propre à Nova (claude.config_dir), avant /login. */
+  claude_login?: string;
+}
+
+/** Nova lance Claude Code dans son propre profil : un simple « claude » connecterait un autre profil. */
+export function claudeLoginCommand(setup?: SetupState | null): string {
+  return setup?.claude_login || 'CLAUDE_CONFIG_DIR=~/.nova/claude claude';
 }
 
 export interface HardwareInfo {
@@ -159,7 +166,11 @@ export function SetupWizard({
       setSaving('restarting');
     } catch (e) {
       setSaving('idle');
-      setError((e as Error).message);
+      setError(
+        e instanceof TypeError
+          ? 'Nova est injoignable : vérifie la connexion puis réessaie.'
+          : (e as Error).message
+      );
     }
   };
 
@@ -302,7 +313,7 @@ export function SetupWizard({
                     hint={
                       initial.cloud_keys?.ANTHROPIC_API_KEY
                         ? 'Une clé est déjà enregistrée : laisse vide pour la garder.'
-                        : 'Facultative : sans clé, connecte Claude Code à ton compte (claude, puis /login).'
+                        : `Facultative : sans clé, connecte le profil Claude de Nova à ton compte (${claudeLoginCommand(initial)}, puis /login).`
                     }
                   >
                     <input
@@ -342,7 +353,8 @@ export function SetupWizard({
               {ai !== 'local' && !initial.tools.claude && (
                 <p className="bg-sys-orange/15 text-sys-orange text-footnote rounded-[12px] px-3.5 py-2.5">
                   Claude Code n’est pas installé sur cette machine : npm install -g
-                  @anthropic-ai/claude-code, puis claude et /login (voir docs/ia-locale.md).
+                  @anthropic-ai/claude-code, puis {claudeLoginCommand(initial)} et /login (voir
+                  docs/ia-locale.md).
                 </p>
               )}
 

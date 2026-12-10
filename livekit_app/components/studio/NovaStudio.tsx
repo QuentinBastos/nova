@@ -46,6 +46,7 @@ import { NotifySection } from './NotifySection';
 import { SettingsSheet } from './SettingsSheet';
 import { ShortcutsDialog, useShortcuts } from './Shortcuts';
 import { refreshProfile, useProfile } from './profile';
+import { chatRehypePlugins } from './safeMarkdown';
 import { installStreamdownFr } from './streamdownFr';
 import type {
   ChatMessage,
@@ -208,7 +209,12 @@ export function NovaStudio() {
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [activity, setActivity] = useState<Record<string, Activity>>({});
-  const [pendingConfirm, setPendingConfirm] = useState<ConfirmRequest | null>(null);
+  // Demandes de validation en attente, par ordre d'arrivée : deux sessions (ticket et chat) peuvent
+  // en ouvrir chacune une. La plus ancienne est affichée, les suivantes attendent leur tour.
+  const [pendingConfirms, setPendingConfirms] = useState<ConfirmRequest[]>([]);
+  const pendingConfirm = pendingConfirms[0] ?? null;
+  const addConfirm = (req: ConfirmRequest) =>
+    setPendingConfirms((list) => (list.some((c) => c.id === req.id) ? list : [...list, req]));
   const [confirmValues, setConfirmValues] = useState<Record<string, string>>({});
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [machinesOpen, setMachinesOpen] = useState(false);
@@ -466,9 +472,9 @@ export function NovaStudio() {
             return next;
           });
         } else if (data.type === 'confirm_request') {
-          setPendingConfirm(data);
+          addConfirm(data);
         } else if (data.type === 'confirm_resolved') {
-          setPendingConfirm((cur) => (cur?.id === data.id ? null : cur));
+          setPendingConfirms((list) => list.filter((c) => c.id !== data.id));
         } else if (data.type === 'work') {
           setWorkRefresh((n) => n + 1);
           // La fiche ouverte refait une lecture GitHub : seulement si un ticket a changé.
@@ -484,7 +490,10 @@ export function NovaStudio() {
             });
           }
         } else if (data.type === 'notice') {
-          if (data.level === 'warn') toast.warning(data.text);
+          // Un avertissement (réveil impossible, PC hors Tailscale…) reste jusqu'à ce qu'on le ferme :
+          // il arrive souvent bien après le geste, quand on ne regarde plus l'écran.
+          if (data.level === 'warn')
+            toast.warning(data.text, { duration: Infinity, closeButton: true });
           else toast.info(data.text);
         } else if (data.type === 'wake_progress') {
           setStatus((prev) =>
@@ -529,7 +538,12 @@ export function NovaStudio() {
     const connect = () => {
       retry = undefined;
       es = new EventSource('/backend/api/events');
-      es.onopen = resyncActivity;
+      // À chaque (re)connexion, le backend renvoie aussitôt toutes les demandes encore ouvertes :
+      // on repart de zéro, sinon une demande expirée pendant la veille du téléphone resterait affichée.
+      es.onopen = () => {
+        setPendingConfirms([]);
+        resyncActivity();
+      };
       es.onmessage = onMessage;
       es.onerror = () => {
         if (closed || es.readyState !== EventSource.CLOSED) return;
@@ -669,13 +683,20 @@ export function NovaStudio() {
     if (!pendingConfirm) return;
     const id = pendingConfirm.id;
     const values = pendingConfirm.fields && approved ? confirmValues : null;
-    setPendingConfirm(null);
+    setPendingConfirms((list) => list.filter((c) => c.id !== id));
     setConfirmValues({});
-    await fetch(`/backend/api/confirm/${encodeURIComponent(id)}`, {
+    // Le backend répond {ok: false} quand la demande n'existe plus (expirée, réglée ailleurs).
+    const res = (await fetch(`/backend/api/confirm/${encodeURIComponent(id)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ approved, always_session: alwaysSession, values }),
-    });
+    })
+      .then((r) => (r.ok ? r.json() : { ok: false }))
+      .catch(() => null)) as { ok?: boolean } | null;
+    if (!approved) return;
+    if (res === null)
+      toast.warning('Réponse non transmise (Nova injoignable) : rien n’a été fait.');
+    else if (!res.ok) toast.warning('Demande expirée : rien n’a été fait.');
   };
   respondConfirmRef.current = (approved) => void respondConfirm(approved, false);
 
@@ -877,7 +898,7 @@ export function NovaStudio() {
             );
             followBottom();
           } else if (ev.type === 'confirm_request') {
-            setPendingConfirm(ev);
+            addConfirm(ev);
           } else if (ev.type === 'done') {
             gotDone = true;
             setMessages((prev) =>
@@ -1443,6 +1464,8 @@ export function NovaStudio() {
                           </>
                         ) : desk.waking ? (
                           <span className="text-sys-orange">Réveil en cours</span>
+                        ) : desk.awake_offline ? (
+                          <span className="text-sys-orange">Allumé, hors Tailscale</span>
                         ) : (
                           'En veille'
                         )}
@@ -1496,22 +1519,29 @@ export function NovaStudio() {
                   )}
                 </div>
 
-                {/* Voix : plus d'interface dans le Studio, mais ses serveurs tiennent de la RAM.
-                    La ligne n'apparaît que s'ils tournent, pour pouvoir les couper. */}
-                {status?.services?.voice?.running && (
+                {/* Voix (serveur LiveKit et agent vocal, pour un client LiveKit) : installée éteinte par
+                    install.sh --voice. La ligne est là dès qu'elle est installée (ou qu'elle tourne),
+                    l'interrupteur l'allume et la coupe : ses serveurs tiennent de la RAM. */}
+                {(status?.services?.voice?.installed || status?.services?.voice?.running) && (
                   <div className="flex items-center gap-3 px-3 py-2.5">
                     <span className="bg-sys-teal/15 text-sys-teal flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
                       <AudioLines className="h-4 w-4" />
                     </span>
                     <div className="min-w-0 flex-1">
                       <p className="text-label text-[14px] font-medium lg:text-[13px]">Voix</p>
-                      <p className="text-label-2 text-caption">Allumée, tient de la RAM</p>
+                      <p className="text-label-2 text-caption">
+                        {status.services.voice.running
+                          ? 'Allumée, tient de la RAM'
+                          : 'Éteinte (serveur LiveKit et agent vocal)'}
+                      </p>
                     </div>
                     <Switch
-                      on
-                      disabled={busyService === 'voice'}
+                      on={status.services.voice.running}
+                      disabled={
+                        busyService === 'voice' || status.services.voice.manageable === false
+                      }
                       onChange={() => void toggleMacService('voice')}
-                      label="Couper la voix"
+                      label={status.services.voice.running ? 'Couper la voix' : 'Allumer la voix'}
                     />
                   </div>
                 )}
@@ -1727,7 +1757,7 @@ export function NovaStudio() {
 
                         {msg.content && (
                           <div className="text-label [&_:is(h1,h2,h3,h4)]:text-label [&_a]:text-sys-blue [&_code]:bg-fill-3 max-w-none text-[15px] leading-relaxed [overflow-wrap:anywhere] lg:text-[14.5px] [&_:is(h1,h2,h3,h4)]:mt-5 [&_:is(h1,h2,h3,h4)]:mb-1.5 [&_:is(h1,h2,h3,h4)]:font-semibold [&_:is(h1,h2,h3,h4):first-child]:mt-0 [&_:is(h3,h4)]:text-[16px] [&_code]:rounded-md [&_code]:px-1 [&_h1]:text-[20px] [&_h2]:text-[18px] [&_li_ol]:pl-5 [&_li_ul]:pl-5 [&_strong]:text-white">
-                            <Streamdown>{msg.content}</Streamdown>
+                            <Streamdown rehypePlugins={chatRehypePlugins}>{msg.content}</Streamdown>
                           </div>
                         )}
 
@@ -1815,6 +1845,12 @@ export function NovaStudio() {
                     <span className="bg-fill-3 text-label-2 inline-block rounded-full px-2 py-0.5 font-mono text-[11px]">
                       {pendingConfirm.tool}
                     </span>
+                    {pendingConfirms.length > 1 && (
+                      <span className="text-label-2 text-caption">
+                        {pendingConfirms.length - 1} autre
+                        {pendingConfirms.length > 2 ? 's' : ''} en attente
+                      </span>
+                    )}
                   </span>
                   {pendingConfirm.fields ? (
                     <form
@@ -2121,7 +2157,7 @@ export function NovaStudio() {
 
 // Niveau de risque d'une demande de validation, en clair.
 const RISK_LABEL: Record<string, string> = {
-  write_local: 'Modifie le Mac',
+  write_local: 'Modifie la machine maison',
   external_critical: 'Action externe',
   secret: 'Secret',
 };

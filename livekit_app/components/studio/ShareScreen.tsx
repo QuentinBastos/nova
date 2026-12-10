@@ -50,11 +50,7 @@ export function ShareScreen() {
       if (!r.ok) throw new Error(`erreur ${r.status}`);
       setDone(then);
     } catch (e) {
-      setError(
-        (e as Error).message === 'Failed to fetch'
-          ? 'machine maison injoignable'
-          : (e as Error).message
-      );
+      setError(e instanceof TypeError ? 'machine maison injoignable' : (e as Error).message);
     } finally {
       setBusy(null);
     }

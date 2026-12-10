@@ -137,8 +137,8 @@ export async function call<T>(path: string, init?: RequestInit): Promise<T> {
       headers: isJson ? { 'Content-Type': 'application/json' } : undefined,
     });
   } catch {
-    // « Failed to fetch » : réseau coupé ou Mac en veille.
-    throw new Error('Nova injoignable, vérifie la connexion au Mac');
+    // « Failed to fetch » : réseau coupé ou machine maison en veille.
+    throw new Error('Nova injoignable, vérifie la connexion à la machine maison');
   }
   if (!r.ok) {
     let detail = r.status >= 500 ? `erreur du serveur (${r.status})` : `${r.status}`;

@@ -264,7 +264,13 @@ def load_settings(path: Path = CONFIG_PATH, local: Path = LOCAL_CONFIG_PATH) -> 
     raw = deep_merge(raw, _read_yaml(local))
     settings = Settings.model_validate(raw)
     settings.memory_path.mkdir(parents=True, exist_ok=True)
-    settings.data_path.mkdir(parents=True, exist_ok=True)
+    settings.data_path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        # Bases SQLite, jeton local, configs MCP : jamais lisibles par les autres comptes de la machine, même
+        # sans installateur (même règle que install.sh, install_mac.sh et docker/entrypoint.sh).
+        os.chmod(settings.data_path, 0o700)
+    except OSError:
+        pass
     return settings
 
 

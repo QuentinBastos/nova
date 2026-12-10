@@ -5,6 +5,8 @@
 #   ./scripts/install_mac.sh --no-voice   sans faster-whisper / kokoro
 #   ./scripts/install_mac.sh --no-models  sans téléchargement des modèles Ollama
 #   ./scripts/install_mac.sh --app-only   recompile seulement Nova.app (barre des menus)
+# « A && ok || warn » : ok() ne peut pas échouer, la forme courte est voulue.
+# shellcheck disable=SC2015
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,6 +33,9 @@ reload_agent() { # $1 = label
   launchctl bootout "gui/$UID_NUM/$1" 2>/dev/null || true
   # bootout est asynchrone : on attend que le service ait vraiment disparu avant de le recharger.
   for _ in $(seq 1 20); do launchctl print "gui/$UID_NUM/$1" >/dev/null 2>&1 || break; sleep 0.5; done
+  # Un passage précédent (nova_power.sh off, interrupteur de Nova.app) a pu désactiver le service : bootstrap
+  # échouerait. La fin du script remet les serveurs en veille (nova_power.sh off all).
+  launchctl enable "gui/$UID_NUM/$1" 2>/dev/null || true
   for _ in 1 2 3; do launchctl bootstrap "gui/$UID_NUM" "$AGENTS/$1.plist" 2>/dev/null && return 0; sleep 1; done
   launchctl bootstrap "gui/$UID_NUM" "$AGENTS/$1.plist"
 }
@@ -86,7 +91,7 @@ command -v uv   >/dev/null || brew install uv
 command -v node >/dev/null || brew install node
 command -v swiftc >/dev/null || { echo "Outils Xcode requis : xcode-select --install" >&2; exit 1; }
 command -v claude >/dev/null || [[ -x "$HOME/.local/bin/claude" ]] || warn "CLI claude absente : le mode Claude Code sera indisponible"
-[[ -d /Applications/Tailscale.app ]] || command -v tailscale >/dev/null || warn "Tailscale absent : brew install --cask tailscale (indispensable pour le PC fixe)"
+[[ -d /Applications/Tailscale.app ]] || command -v tailscale >/dev/null || warn "Tailscale absent : brew install --cask tailscale (pour le téléphone et un éventuel PC à GPU)"
 ok "brew, uv, node, swiftc"
 
 step "Ollama (service launchd avec flash attention + cache KV q8_0)"
@@ -107,7 +112,10 @@ PLIST
   ok "Ollama.app relancée avec les variables"
 else
   command -v ollama >/dev/null || brew install ollama
-  brew services stop ollama >/dev/null 2>&1 || true   # un seul serveur sur le port 11434
+  if brew services list 2>/dev/null | grep -E '^ollama[[:space:]]+started' >/dev/null; then
+    brew services stop ollama >/dev/null 2>&1 || true   # un seul serveur sur le port 11434
+    warn "service Homebrew « ollama » arrêté : com.nova.ollama le remplace"
+  fi
   OLLAMA_BIN="$(command -v ollama)"
   cat > "$AGENTS/com.nova.ollama.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -134,17 +142,22 @@ fi
 for _ in $(seq 1 30); do curl -sf http://127.0.0.1:11434/api/tags >/dev/null && break; sleep 1; done
 curl -sf http://127.0.0.1:11434/api/tags >/dev/null && ok "Ollama répond" || warn "Ollama ne répond pas encore"
 
-if [[ $WITH_MODELS == 1 ]]; then
-  step "Modèles Ollama du Mac"
-  for model in gemma4:12b bge-m3; do
-    ollama pull "$model" && ok "$model" || warn "Échec du téléchargement de $model"
-  done
-fi
-
 step "Environnement Python (uv, Python 3.12)"
 cd "$REPO"
 if [[ $WITH_VOICE == 1 ]]; then uv sync --extra voice; else uv sync; fi
 ok ".venv prêt"
+
+if [[ $WITH_MODELS == 1 ]]; then
+  step "Modèles Ollama du Mac"
+  # Celui de la configuration si l'assistant a déjà tourné, sinon celui conseillé pour ce Mac (comme install.sh).
+  MODEL="$(.venv/bin/python -c 'from backend.config import LOCAL_CONFIG_PATH, settings
+print(settings.mac.model if LOCAL_CONFIG_PATH.is_file() else "")' 2>/dev/null || true)"
+  [[ -n "$MODEL" ]] || MODEL="$(.venv/bin/python -m backend.hardware --model 2>/dev/null || echo gemma4:12b)"
+  for model in "$MODEL" bge-m3; do
+    [[ "$model" == none ]] && { warn "Pas assez de mémoire pour un modèle local confortable : choisis l'IA cloud dans l'assistant"; continue; }
+    ollama pull "$model" && ok "$model" || warn "Échec du téléchargement de $model"
+  done
+fi
 
 if [[ $WITH_VOICE == 1 ]]; then
   step "Modèles vocaux Kokoro"
@@ -161,11 +174,11 @@ if [[ $WITH_VOICE == 1 ]]; then
     && ok "Whisper small en cache" || warn "Whisper non préchargé"
 fi
 
-step "Jeton de veille du PC fixe"
+step "Jeton de veille du PC à GPU (seulement si tu en as un)"
 if [[ -s "$DATA/power_token" ]]; then
   ok "déjà présent ($DATA/power_token)"
 else
-  warn "Colle le jeton affiché par setup_windows.ps1 dans $DATA/power_token (chmod 600), puis : launchctl kickstart -k gui/$UID_NUM/com.nova.agent"
+  ok "aucun ; avec un PC à GPU, colle le jeton affiché par setup_windows.ps1 dans $DATA/power_token (chmod 600), puis : $REPO/scripts/nova_power.sh off studio && $REPO/scripts/nova_power.sh on studio"
 fi
 
 step "Service backend com.nova.agent"
@@ -222,15 +235,14 @@ PLIST
   reload_agent "$label"
 }
 # Le port 3000 est souvent pris (Docker) : l'interface écoute sur 127.0.0.1:8430, jamais au-delà du Mac.
-service_plist com.nova.livekit "$REPO" livekit "$(command -v livekit-server)" --dev --bind 127.0.0.1 --node-ip 127.0.0.1
+# LiveKit : configuration de ~/.nova/livekit.yaml si un ancien scripts/remote_access.sh l'a écrite (ses clés sont
+# aussi dans voice_agent/.env), sinon le mode développement local.
+LK_ARGS=(--dev --bind 127.0.0.1 --node-ip 127.0.0.1)
+[[ -s "$DATA/livekit.yaml" ]] && LK_ARGS=(--config "$DATA/livekit.yaml")
+service_plist com.nova.livekit "$REPO" livekit "$(command -v livekit-server)" "${LK_ARGS[@]}"
 service_plist com.nova.voice "$REPO/voice_agent" voice "$(command -v uv)" run python agent.py start
 service_plist com.nova.ui "$REPO/livekit_app" ui "$(command -v pnpm)" exec next start -H 127.0.0.1 -p 8430
 ok "orbe : http://127.0.0.1:8430 (⌥Espace)"
-
-step "Désactivation du démarrage auto d'OpenClaw et des serveurs lourds"
-launchctl disable "gui/$UID_NUM/ai.openclaw.gateway" 2>/dev/null || true
-launchctl bootout "gui/$UID_NUM/ai.openclaw.gateway" 2>/dev/null || true
-ok "Seule Nova.app démarrera automatiquement ; tous les serveurs restent pilotés par switch"
 
 build_app
 

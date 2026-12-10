@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 import typing
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -43,7 +44,8 @@ class ToolSpec:
 
         # L'utilisateur a autorisé cet outil pour toute la session (sauf actions externes critiques).
         # « Toujours » donné pour un « brew install » ne couvre pas un « sudo » ou un « rm -rf » ensuite.
-        destructive = self.name == "run_shell" and bool(custom_reason) and _is_destructive_shell(custom_reason)
+        command = str(args.get("command", "")) if self.name == "run_shell" else ""
+        destructive = self.name == "run_shell" and bool(custom_reason) and _is_destructive_shell(custom_reason, command)
         if self.name in session_allowed and self.risk != "external_critical" and not destructive:
             return None
 
@@ -52,7 +54,7 @@ class ToolSpec:
                 return None
             if self.risk == "external_critical":
                 return custom_reason or f"Action externe/critique : {self.name}"
-            if self.name == "run_shell" and custom_reason and _is_destructive_shell(custom_reason):
+            if destructive:
                 return custom_reason
             return None
 
@@ -77,9 +79,119 @@ class ToolSpec:
         return {"type": "function", "function": {"name": self.name, "description": self.description, "parameters": schema}}
 
 
-def _is_destructive_shell(reason: str) -> bool:
+# Programmes qui perdent des données, et enveloppes ou interpréteurs dont la vraie commande n'est pas lue
+# (« env rm -rf ~ », « sh -c '…' », « find . | xargs rm ») : validés même en Sans limite avec la confirmation des
+# actions critiques, et jamais couverts par un « Toujours » donné pour une autre commande.
+_DATA_LOSS = {"rm", "rmdir", "unlink", "shred", "srm", "dd", "truncate", "mv", "kill", "killall", "pkill", "shutdown",
+              "reboot", "halt", "wipefs", "fdisk", "sudo", "su", "doas",
+              # PowerShell et cmd (relecture seule, pas de Windows pour l'essai)
+              "stop-process", "taskkill", "clear-disk", "remove-partition", "format", "move-item", "move", "mi"}
+_OPAQUE = {"env", "command", "builtin", "exec", "eval", "source", ".", "xargs", "nice", "nohup", "time", "timeout",
+           "caffeinate", "if", "then", "else", "elif", "do", "while", "until", "for", "case", "!",
+           "iex", "invoke-expression", "start-process"}
+# Interpréteurs : un script en fichier vaut « npm test » ; du code en ligne (-c, -e) ou lu sur l'entrée
+# (« curl … | sh ») n'est pas lu par Nova.
+_INLINE_CODE = {"sh": "-c", "bash": "-c", "zsh": "-c", "dash": "-c", "ksh": "-c", "fish": "-c", "python": "-c",
+                "python3": "-c", "perl": "-e", "ruby": "-e", "node": "-e", "osascript": "-e", "powershell": "-c",
+                "pwsh": "-c", "cmd": "/c"}
+# Autres options qui lancent du code en ligne : « node -p "require('fs').rmSync(…)" », « bun --print … ».
+_INLINE_MORE = {"node": ({"-p", "--print"}, "p"), "bun": ({"-e", "--eval", "-p", "--print"}, "ep")}
+# Lire l'un de ces fichiers spéciaux, c'est vider la destination (« cp /dev/null ~/these.docx »).
+_EMPTY_SOURCES = {"/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"}
+_REASON_PROG = re.compile(r"^«\s*([^\s»]+)")
+_WIN_WRITE = re.compile(r"\.delete\s*\(|\s-enc(?:odedcommand)?\b|(?<![\d&*])>(?!\s*\$null)", re.I)
+
+
+def _prog_destructive(prog: str, args: list[str]) -> bool:
+    prog = prog.lower()
+    if prog in _DATA_LOSS or prog in _OPAQUE or prog.startswith(("mkfs", "newfs")) or prog[:1] in {"(", "{"}:
+        return True
+    low = [a.lower() for a in args]
+    if prog in _INLINE_MORE:
+        flags, letters = _INLINE_MORE[prog]
+        if any(a in flags or (a[:1] == "-" and not a.startswith("--") and any(c in a[1:] for c in letters))
+               for a in low):
+            return True
+    if prog in _INLINE_CODE:
+        flag = _INLINE_CODE[prog]
+        return not low or "-" in low or any(
+            a in {flag, "--eval", "--command", "-command", "-encodedcommand", "-enc", "/k"}
+            or (a[:1] == flag[0] and not a.startswith("--") and flag[1] in a[1:]) for a in low)
+    if prog in {"deno", "bun"} and low[:1] == ["eval"]:
+        return True
+    if prog == "crontab":  # -r efface toute la table
+        return any(a[:1] == "-" and not a.startswith("--") and "r" in a[1:] for a in low)
+    if prog in {"chmod", "chown", "chgrp", "chflags"}:
+        # Récursif ou tous les droits retirés (« chmod -R 000 ~/Documents ») : les fichiers deviennent illisibles.
+        return any(a == "--recursive" or (a[:1] == "-" and not a.startswith("--") and "R" in a[1:])
+                   or re.fullmatch(r"0+", a) for a in args)
+    if prog == "cp":
+        return any(a in _EMPTY_SOURCES for a in low)
+    if prog == "tee":
+        # Sans -a, tee vide ses fichiers avant d'écrire, comme « > fichier ».
+        append = any(a == "--append" or (a[:1] == "-" and not a.startswith("--") and "a" in a[1:]) for a in low)
+        files = [a for a in low if a[:1] != "-" and a not in {"<", "/dev/null"}]
+        return not append and bool(files)
+    if prog == "diskutil":
+        return any(k in a for a in low for k in ("erase", "delete", "partition", "zero", "reformat", "randomdisk"))
+    if prog == "rsync":
+        return any(a.startswith(("--delete", "--remove-source-files")) for a in low)
+    if prog in {"docker", "podman"}:
+        return any(a in {"rm", "rmi", "prune"} for a in low)
+    if prog == "find":
+        return any(a in {"-delete", "-exec", "-execdir", "-ok", "-okdir"} for a in low)
+    if prog == "reg":
+        return low[:1] == ["delete"]
+    if prog == "git":
+        i = 0  # options globales avant la sous-commande (git -C dossier push …)
+        while i < len(args) and args[i].startswith("-"):
+            i += 2 if args[i] in {"-C", "-c", "--git-dir", "--work-tree"} else 1
+        sub, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
+        return (
+            (sub == "push" and any(a.startswith(":") for a in rest))  # git push origin :main supprime la branche
+            or (sub in {"branch", "tag"} and any(a in {"-d", "--delete"} for a in rest))
+            or (sub == "reflog" and rest[:1] == ["expire"])
+            or (sub == "update-ref" and "-d" in rest)
+            or (sub == "worktree" and rest[:1] == ["remove"])
+            or (sub == "gc" and any(a.startswith("--prune") for a in rest))
+            or sub == "filter-branch"
+        )
+    return False
+
+
+def _command_destructive(command: str) -> bool:
+    """Lit la commande elle-même, segment par segment : la raison ne nomme que le premier programme qui écrit."""
+    import shlex
+
+    from backend import oskit
+
+    from .macos_tools import SEGMENT_SPLIT  # import tardif : macos_tools importe ce module
+
+    if oskit.IS_WIN and _WIN_WRITE.search(command):
+        return True
+    for segment in SEGMENT_SPLIT.split(command):
+        try:
+            tokens = shlex.split(segment, posix=not oskit.IS_WIN)
+        except ValueError:
+            continue
+        while tokens and re.match(r"^\w+=", tokens[0]):
+            tokens.pop(0)
+        if tokens and _prog_destructive(tokens[0].replace("\\", "/").rsplit("/", 1)[-1], tokens[1:]):
+            return True
+    return False
+
+
+def _is_destructive_shell(reason: str, command: str = "") -> bool:
+    """La commande perd des données ou lance une commande non lue : `reason` vient de classify_shell, `command`
+    (si connue) est relue en entier."""
     low = reason.lower()
-    return any(k in low for k in ("privilège", "rm", "suppression", "dangereuse", "redirection"))
+    if any(k in low for k in ("privilège", "rm", "suppression", "dangereuse", "redirection")):
+        return True
+    if command:
+        return _command_destructive(command)
+    # Commande inconnue (substitution jugée à part) : le programme nommé par la raison, sans ses arguments.
+    m = _REASON_PROG.match(reason)
+    return bool(m) and m.group(1).lower() not in _INLINE_CODE and _prog_destructive(m.group(1), [])
 
 
 REGISTRY: dict[str, ToolSpec] = {}

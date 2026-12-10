@@ -25,6 +25,15 @@ const FR: Record<string, string> = {
 
 function translate(el: Element) {
   const title = el.getAttribute('title');
+  // Lien refusé par le rendu (javascript:, file:…) : « Blocked URL: … » et « [blocked] » en français.
+  if (title?.startsWith('Blocked URL: ')) {
+    el.setAttribute('title', `Lien bloqué : ${title.slice('Blocked URL: '.length)}`);
+    const last = el.lastChild;
+    if (last?.nodeType === Node.TEXT_NODE && last.textContent === ' [blocked]') {
+      last.textContent = ' [bloqué]';
+    }
+    return;
+  }
   if (title && FR[title]) {
     el.setAttribute('title', FR[title]);
     if (!el.getAttribute('aria-label')) el.setAttribute('aria-label', FR[title]);

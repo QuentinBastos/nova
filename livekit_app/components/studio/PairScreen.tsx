@@ -5,6 +5,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { KeyRound, Loader2 } from 'lucide-react';
 
+/** Modèle lu dans l'agent utilisateur, ou « Android » quand il n'en dit rien (« K », « Mobile »). */
+export function androidModel(raw: string): string {
+  const model = raw.trim();
+  return model.length > 1 && !/^(mobile|tablet)$/i.test(model) ? model : 'Android';
+}
+
 /** Nom proposé pour l'appareil, d'après le navigateur (modifiable). */
 export function guessDeviceName(): string {
   if (typeof navigator === 'undefined') return 'Appareil';
@@ -16,7 +22,8 @@ export function guessDeviceName(): string {
   if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1))
     return `iPad${app}`;
   const android = ua.match(/Android[^;]*;\s*([^;)]+?)(?:\s+Build|\))/);
-  if (android) return `${android[1].trim() || 'Android'}${app}`;
+  // Chrome récent n'envoie plus le modèle mais un « K » figé : on dit alors « Android ».
+  if (android) return `${androidModel(android[1])}${app}`;
   if (/Android/.test(ua)) return `Android${app}`;
   if (/Windows/.test(ua)) return `PC Windows${app}`;
   if (/Macintosh/.test(ua)) return `Mac${app}`;
@@ -68,8 +75,9 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
       }
       onPaired();
     } catch (err) {
+      // Réseau coupé : TypeError, au texte propre à chaque navigateur (Safari : « Load failed »).
       setError(
-        (err as Error).message === 'Failed to fetch'
+        err instanceof TypeError
           ? 'Machine maison injoignable : vérifie la connexion (Tailscale) puis réessaie.'
           : (err as Error).message
       );

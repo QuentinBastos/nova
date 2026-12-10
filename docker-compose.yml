@@ -1,6 +1,10 @@
 # Nova sur une machine maison Linux, en conteneurs :
 #   docker compose up -d --build
 #   docker compose exec nova python -m backend.devices code     # code d'appairage
+# IA cloud (Claude Code, dans l'image) : connexion gardée dans le volume nova-data
+#   docker compose exec -e CLAUDE_CONFIG_DIR=/data/.nova/claude nova claude      # puis /login
+# Fuseau horaire (heure, rappels, sauvegarde de nuit) : Europe/Paris par défaut, sinon
+#   TZ=America/Montreal docker compose up -d
 # L'interface n'est publiée que sur 127.0.0.1:8430 de l'hôte. Pour le téléphone, sur l'hôte :
 #   tailscale serve --bg --https=8430 http://127.0.0.1:8430
 # Ne publie JAMAIS le port 8430 sur le réseau local (0.0.0.0:8430) : passe par Tailscale.
@@ -10,6 +14,8 @@ services:
       context: .
       dockerfile: docker/Dockerfile
     image: nova:local
+    environment:
+      TZ: ${TZ:-Europe/Paris}
     ports:
       - "127.0.0.1:8430:8430"
     volumes:

@@ -2,7 +2,6 @@
 # Contrôle granulaire des services Nova (aucun serveur lourd ne démarre automatiquement).
 #   ./scripts/nova_power.sh status [all|studio|ollama|voice]
 #   ./scripts/nova_power.sh on|off|toggle [all|studio|ollama|voice]
-#   ./scripts/nova_power.sh disable-openclaw
 set -uo pipefail
 
 DOMAIN="gui/$(id -u)"
@@ -90,11 +89,6 @@ case "$cmd" in
     else
       if group_on "$group"; then echo on; else echo off; fi
     fi
-    ;;
-  disable-openclaw)
-    launchctl disable "$DOMAIN/ai.openclaw.gateway" 2>/dev/null || true
-    launchctl bootout "$DOMAIN/ai.openclaw.gateway" 2>/dev/null || true
-    echo disabled
     ;;
   *)
     echo "usage : $0 on|off|toggle|status [all|studio|ollama|voice|json]" >&2

@@ -22,13 +22,16 @@ def _changed(kind: str, ticket: int | None = None, status: str | None = None) ->
     """Prévient le Studio qu'un ticket ou la todo vient de changer (rafraîchissement immédiat sur tous
     les appareils). Ce serveur MCP tourne hors du backend : on lui envoie un signal, sans jamais bloquer
     l'outil si le Studio est coupé."""
+    import asyncio
     import json
+    import threading
     import urllib.request
 
     from backend.config import settings
     from backend.devices import local_headers
 
     try:
+        # Préparée ici : l'auteur (current_actor) se lit dans le contexte de l'appelant.
         req = urllib.request.Request(
             f"http://127.0.0.1:{settings.server.port}/api/work/changed",
             data=json.dumps({"kind": kind, "ticket": ticket, "status": status,
@@ -36,9 +39,23 @@ def _changed(kind: str, ticket: int | None = None, status: str | None = None) ->
             headers={"Content-Type": "application/json", **local_headers()},
             method="POST",
         )
-        urllib.request.urlopen(req, timeout=1.5).close()
     except Exception:  # noqa: BLE001 - le signal est un confort, jamais une condition
-        pass
+        return
+
+    def send() -> None:
+        try:
+            urllib.request.urlopen(req, timeout=1.5).close()
+        except Exception:  # noqa: BLE001 - le signal est un confort, jamais une condition
+            pass
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        send()
+        return
+    # Une boucle tourne dans ce fil : dans le backend (outil appelé par Nova), c'est elle qui doit répondre à ce
+    # signal ; un appel bloquant la figerait 1,5 s et le signal se perdrait. On l'envoie depuis un fil à part.
+    threading.Thread(target=send, daemon=True).start()
 
 Status = Literal["à faire", "en cours", "bloqué", "fait"]
 
@@ -62,7 +79,7 @@ def todo_add(
     project: Annotated[str, Field(description="perso, travail…")] = "perso",
     priority: Annotated[Literal["haute", "normale", "basse"], Field(description="Priorité")] = "normale",
     due: Annotated[str, Field(description="Échéance AAAA-MM-JJ, vide si aucune")] = "",
-    remind_at: Annotated[str, Field(description="Rappel « AAAA-MM-JJ HH:MM » (heure de Paris) : notification sur le Mac et dans le Studio. Vide = aucun")] = "",
+    remind_at: Annotated[str, Field(description="Rappel « AAAA-MM-JJ HH:MM » (heure locale de la machine maison) : notification sur le Mac et dans le Studio. Vide = aucun")] = "",
     ticket: Annotated[int | None, Field(description="Ticket lié, s'il y en a un")] = None,
 ) -> dict[str, Any]:
     """Ajoute une tâche à la todo. C'est LE canal des rappels : « pense à… », « relance… le 12 »,

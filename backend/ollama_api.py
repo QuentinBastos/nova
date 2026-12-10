@@ -18,9 +18,10 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
+from . import devices
 from .router import Mode
 
 if TYPE_CHECKING:
@@ -67,25 +68,94 @@ def _norm(text: Any) -> str:
     return " ".join(str(text or "").split())[:400]
 
 
-def _pair_key(user: Any, reply: Any) -> str:
-    return "ext-pair:" + hashlib.sha1(f"{_norm(user)}\n{_norm(reply)}".encode()).hexdigest()[:16]
+def _pair_key(user: Any, reply: Any, caller: str = "") -> str:
+    # Sans appelant identifié (client natif de la machine maison), la clé garde son ancienne forme.
+    head = f"{caller}\n" if caller else ""
+    return "ext-pair:" + hashlib.sha1(f"{head}{_norm(user)}\n{_norm(reply)}".encode()).hexdigest()[:16]
 
 
-def resolve_conversation(messages: list[dict[str, Any]], memory: Any) -> str:
+def _deep_key(users: list[Any], replies: list[Any], caller: str = "") -> str:
+    """Deux premiers échanges : départage deux discussions dont le premier échange est identique."""
+    parts = [caller, _norm(users[0]), _norm(replies[0]), _norm(users[1]), _norm(replies[1])]
+    return "ext-pair2:" + hashlib.sha1("\n".join(parts).encode()).hexdigest()[:16]
+
+
+def caller_of(request: Request) -> str:
+    """Appareil appairé derrière la requête (clé API, navigateur, app), ou "" pour un client natif de la
+    machine maison sans jeton (agent vocal) et quand l'appairage est coupé. Deux clés différentes ne
+    partagent ainsi jamais une discussion ni une demande en attente."""
+    auth = request.headers.get("authorization") or ""
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    token = token or (request.headers.get("x-nova-token") or "").strip() or request.cookies.get(devices.COOKIE, "")
+    device = devices.verify(token) if token else None
+    return str(device["id"]) if device else ""
+
+
+async def read_json(request: Request) -> dict[str, Any]:
+    """Corps JSON d'une requête. Venue d'un navigateur (Origin, Sec-Fetch-Mode), elle doit l'annoncer en
+    application/json : un formulaire ou un fetch « no-cors » d'une autre page (autre port de 127.0.0.1,
+    autre nœud du tailnet) ne le peut pas, et ne pilote donc pas l'agent avec le cookie de l'appareil.
+    Les clients natifs (Ollama, OpenAI, agent vocal) n'envoient ni Origin ni Sec-Fetch-Mode."""
+    ctype = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if (request.headers.get("origin") or request.headers.get("sec-fetch-mode")) and ctype != "application/json":
+        raise HTTPException(415, "Corps JSON requis (Content-Type: application/json)")
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "Corps JSON invalide") from None
+    return body if isinstance(body, dict) else {}
+
+
+def resolve_conversation(messages: list[dict[str, Any]], memory: Any, caller: str = "") -> str:
     """Conversation d'un client sans identifiant (Enchanted, clients OpenAI) : le client renvoie tout
     l'historique à chaque tour. Au premier tour (aucune réponse encore), une conversation neuve ; ensuite,
-    le couple « premier message + première réponse de Nova », unique même si deux discussions commencent
-    pareil. Une conversation d'avant ce changement est retrouvée par l'ancienne règle."""
+    le couple « premier message + première réponse reçue », propre à l'appelant (clé API). Quand ce couple
+    est commun à deux discussions du même appelant, les deux premiers échanges les départagent. Une
+    conversation d'avant ce changement est retrouvée par l'ancienne règle (clients natifs seulement)."""
     users = [m.get("content") for m in messages if m.get("role") == "user"]
     replies = [m.get("content") for m in messages if m.get("role") == "assistant"]
     if not replies:
         return "ext-" + uuid.uuid4().hex[:12]
-    found = memory.kv_get(_pair_key(users[0] if users else "", replies[0]))
-    return found if isinstance(found, str) else _conversation_id(messages)
+    found = memory.kv_get(_pair_key(users[0] if users else "", replies[0], caller))
+    if found == "":
+        # Couple ambigu : jamais la conversation d'un autre fil, au pire une conversation neuve.
+        if len(users) >= 2 and len(replies) >= 2:
+            deep = memory.kv_get(_deep_key(users, replies, caller))
+            if isinstance(deep, str) and deep:
+                return deep
+        return "ext-" + uuid.uuid4().hex[:12]
+    if isinstance(found, str) and found:
+        return found
+    # L'ancien identifiant (premier message seul) est commun à tous les fils qui commencent pareil : un
+    # appelant identifié n'y retombe jamais.
+    return _conversation_id(messages) if not caller else "ext-" + uuid.uuid4().hex[:12]
+
+
+def _remember(memory: Any, key: str, cid: str) -> None:
+    known = memory.kv_get(key)
+    if known is None:
+        memory.kv_set(key, cid)
+    elif known and known != cid:
+        memory.kv_set(key, "")   # couple commun à deux fils : il ne désigne plus aucun des deux
+
+
+def remember_shown(cid: str, memory: Any, messages: list[dict[str, Any]], shown: str, caller: str = "") -> None:
+    """Après un tour : retient la conversation sous le texte que le client a reçu (marques d'outil, de bascule
+    ou question de confirmation comprises), c'est lui qu'il renverra dans l'historique. Au premier tour, le
+    couple premier message + réponse ; au deuxième, les deux échanges si ce couple est ambigu."""
+    users = [m.get("content") for m in messages if m.get("role") == "user"]
+    replies = [m.get("content") for m in messages if m.get("role") == "assistant"]
+    if not _norm(shown) or not users:
+        return
+    if not replies:
+        _remember(memory, _pair_key(users[0], shown, caller), cid)
+    elif len(replies) == 1 and len(users) >= 2 and memory.kv_get(_pair_key(users[0], replies[0], caller)) == "":
+        _remember(memory, _deep_key([users[0], users[1]], [replies[0], shown], caller), cid)
 
 
 def remember_conversation(cid: str, memory: Any) -> None:
-    """Après le premier tour : retient le couple premier message + première réponse de cette conversation."""
+    """Après le premier tour : retient le couple premier message + première réponse enregistrée (forme
+    d'avant remember_shown, gardée pour les appels existants)."""
     try:
         msgs = memory.messages(cid)
     except Exception:  # noqa: BLE001
@@ -125,7 +195,7 @@ def build_router(agent: Agent) -> APIRouter:
 
     @api.post("/api/show")
     async def show(request: Request) -> dict[str, Any]:
-        body = await request.json()
+        body = await read_json(request)
         name = str(body.get("model") or body.get("name") or "nova-auto")
         return {"modelfile": "", "parameters": "", "template": "", "capabilities": ["completion", "tools"],
                 "details": {"parent_model": "", "format": "nova", "family": "nova", "families": ["nova"],
@@ -134,7 +204,7 @@ def build_router(agent: Agent) -> APIRouter:
 
     @api.post("/api/chat")
     async def chat(request: Request) -> Any:
-        body = await request.json()
+        body = await read_json(request)
         model = str(body.get("model") or "nova-auto")
         messages = [m for m in body.get("messages") or [] if isinstance(m, dict)]
         last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
@@ -143,7 +213,9 @@ def build_router(agent: Agent) -> APIRouter:
 
         mode = _mode_for(model)
         text = str(last_user["content"])
-        cid = resolve_conversation(messages, agent.memory)
+        caller = caller_of(request)
+        cid = resolve_conversation(messages, agent.memory, caller)
+        shown: list[str] = []   # ce que le client reçoit et renverra dans son historique
         stream = body.get("stream", True) is not False
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
@@ -153,7 +225,6 @@ def build_router(agent: Agent) -> APIRouter:
         async def run() -> None:
             try:
                 await agent.handle(text, cid, mode, send, history=messages)
-                remember_conversation(cid, agent.memory)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
@@ -162,6 +233,7 @@ def build_router(agent: Agent) -> APIRouter:
                 await queue.put(None)
 
         def chunk(content: str, done: bool = False, **extra: Any) -> dict[str, Any]:
+            shown.append(content)
             return {"model": model, "created_at": _now(), "message": {"role": "assistant", "content": content},
                     "done": done, **extra}
 
@@ -191,6 +263,7 @@ def build_router(agent: Agent) -> APIRouter:
                         yield chunk("", done=True, done_reason="stop", total_duration=elapsed_ns,
                                     eval_count=eval_count, eval_duration=eval_duration,
                                     nova_engine=event.get("engine"), nova_model=event.get("model"))
+                remember_shown(cid, agent.memory, messages, "".join(shown), caller)
             finally:
                 if not task.done():
                     task.cancel()  # le client a coupé (bouton Stop) : on arrête la génération

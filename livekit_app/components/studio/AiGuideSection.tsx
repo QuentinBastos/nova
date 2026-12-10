@@ -5,7 +5,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Copy, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
-import { type HardwareInfo, HardwareSummary, ModelChoices, type SetupState } from './Setup';
+import {
+  type HardwareInfo,
+  HardwareSummary,
+  ModelChoices,
+  type SetupState,
+  claudeLoginCommand,
+} from './Setup';
 import { SectionHeader } from './ui';
 
 function Command({ text }: { text: string }) {
@@ -123,7 +129,7 @@ export function AiGuideSection({ open }: { open: boolean }) {
                 : 'absent (npm install -g @anthropic-ai/claude-code)'}
               {keys.ANTHROPIC_API_KEY
                 ? ' · clé API enregistrée'
-                : ' · connexion par compte (claude, puis /login)'}
+                : ` · connexion par compte (${claudeLoginCommand(setup)}, puis /login)`}
             </p>
             <p className="text-label-2 text-footnote">
               Gemini : {keys.GEMINI_API_KEY ? 'clé API enregistrée' : 'pas de clé (facultatif)'}

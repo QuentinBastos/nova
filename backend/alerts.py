@@ -1,6 +1,7 @@
 """Alertes : ce qui mérite une notification sans que tu regardes le Studio.
 
-- Fin d'une session « Confier à Claude » (finie, échouée, interrompue), ou d'une tâche de plus de 3 minutes.
+- Fin d'une session « Confier à Claude » (finie ou échouée), ou d'une tâche de plus de 3 minutes. Une session
+  arrêtée (bouton « Arrêter », relance du backend) ne notifie pas.
 - Un agent (Claude, Gemini, outil) passe un ticket à « bloqué » ; quand c'est toi, pas d'alerte.
 - Résumé du matin à l'heure choisie : rappels du jour, tickets, ce que les agents ont fait cette nuit.
 

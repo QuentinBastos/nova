@@ -203,22 +203,152 @@ DANGEROUS_FLAGS = {
 }
 # Un « & » seul (arrière-plan) sépare deux commandes comme « ; » : chacune est jugée à part.
 SEGMENT_SPLIT = re.compile(r"\|\||&&|(?<![>&0-9])&(?!>)|[;|\n]")
-# Variables qui font lancer un autre programme à une commande de lecture (git, pager, chargeur).
-DANGEROUS_ENV = re.compile(r"^(GIT_\w+|\w*PAGER|EDITOR|VISUAL|LD_\w+|DYLD_\w+|BASH_ENV|ENV|PERL5\w*|PYTHON\w*|NODE_OPTIONS|RUBYOPT)=")
-SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`|[<>=]\(([^()]*)\)")
+# Variables qui font lancer un autre programme à une commande de lecture (git, pager, chargeur, less et son
+# préprocesseur LESSOPEN, configuration de rg, PATH qui choisit le programme lancé).
+DANGEROUS_ENV = re.compile(r"^(GIT_\w+|\w*PAGER|EDITOR|VISUAL|LD_\w+|DYLD_\w+|BASH_ENV|ENV|PERL5\w*|PYTHON\w*|NODE_OPTIONS|"
+                           r"RUBYOPT|LESS\w*|PATH|RIPGREP_CONFIG_PATH|HOMEBREW_\w+|IFS)=")
+# Seules ces variables passent en préfixe d'une commande de lecture (« LC_ALL=C sort ») : les autres (HOME,
+# XDG_CONFIG_HOME, etc.) peuvent faire lire une configuration qui lance un programme.
+SAFE_ENV = re.compile(r"^(LC_\w+|LANG|LANGUAGE|TZ|COLUMNS|LINES|TERM|NO_COLOR|CLICOLOR\w*)=")
+SUBSTITUTION = re.compile(r"\$\(\(([^()]*)\)\)|\$\(([^()]*)\)|`([^`]*)`|[<>=]\(([^()]*)\)")
 SAFE_REDIRECT = re.compile(r"\d?>\s*/dev/null|2>&1")
+# Programme donné par son chemin : seulement depuis les dossiers du système (« /tmp/x/ls » n'est pas ls).
+_SYSTEM_BIN = {"/bin", "/usr/bin", "/sbin", "/usr/sbin"}
+
+
+def _long_opt(arg: str, *names: str) -> bool:
+    """Option longue « --nom » ou « --nom=valeur », abrégée comme getopt l'accepte (« --out » pour --output)."""
+    name = arg.split("=", 1)[0]
+    return name.startswith("--") and len(name) > 2 and any(full.startswith(name) for full in names)
+
+
+def _short_opt(arg: str, letters: str) -> bool:
+    """Option courte, seule ou groupée (« -o », « -ao ») : l'une des lettres données y figure."""
+    return arg.startswith("-") and not arg.startswith("--") and any(c in arg[1:] for c in letters)
 
 
 def _writes_without_sandbox(prog: str, args: list[str]) -> bool:
     """Commandes de lecture qui peuvent écrire : sed (commandes e et w, impossibles à exclure à coup sûr),
-    sort -o / --output, uniq avec un fichier de sortie (second argument)."""
+    sort -o (aussi groupé, « -ro ») / --output, uniq avec un fichier de sortie (second argument), tree -o (et -R, qui écrit une page
+    par dossier), file -C (compile un fichier magic), less -o / -O (journal)."""
     if prog == "sed":
         return True
     if prog == "sort":
-        return any(a.startswith(("-o", "--output")) for a in args)
+        return any(_short_opt(a, "o") or _long_opt(a, "--output") for a in args)
     if prog == "uniq":
         return len([a for a in args if not a.startswith("-")]) >= 2
+    if prog == "tree":
+        return any(_short_opt(a, "oR") or _long_opt(a, "--output") for a in args)
+    if prog == "file":
+        return any(_short_opt(a, "C") or _long_opt(a, "--compile") for a in args)
+    if prog == "less":
+        return any(_short_opt(a, "oO") or _long_opt(a, "--log-file", "--LOG-FILE") for a in args)
     return False
+
+
+def _changes_setting(prog: str, args: list[str]) -> bool:
+    """Commandes de la liste de lecture qui changent aussi un réglage du système (réseau, nom, heure, journaux,
+    GPU) par un service du système : le bac à sable, qui n'interdit que l'écriture de fichiers, ne les arrête
+    pas. Seules leurs formes de lecture passent sans validation."""
+    values = [a for a in args if not a.startswith("-")]
+    if prog == "networksetup":
+        return bool(args) and not args[0].lower().startswith(
+            ("-list", "-get", "-show", "-is", "-version", "-help", "-printcommands"))
+    if prog == "scutil":
+        # Sans argument, scutil lit ses ordres sur l'entrée (« echo … | scutil ») : il peut tout changer.
+        if args[:1] == ["--nc"]:
+            return args[1:2] not in (["list"], ["status"], ["show"], ["statistics"])
+        return not args or args[0] not in {"--get", "--dns", "--proxy", "--nwi", "-r", "-w"}
+    if prog == "sysctl":
+        return any(a == "-w" or "=" in a or _short_opt(a, "wpf") or _long_opt(a, "--write", "--load", "--system")
+                   for a in args)
+    if prog == "hostname":
+        return bool(values) or any(_short_opt(a, "Fb") or _long_opt(a, "--file", "--boot") for a in args)
+    if prog == "date":
+        if any(a.startswith("-s") or _long_opt(a, "--set") for a in args):
+            return True
+        if "-j" in args or any(_short_opt(a, "j") for a in args):
+            return False   # macOS : -j n'applique jamais la date
+        rest, skip = [], False
+        for a in args:
+            if skip:
+                skip = False
+            elif a in {"-r", "-d", "-f", "-v", "-z", "--date", "--reference", "--file"}:
+                skip = True
+            elif not a.startswith(("-", "+")):
+                rest.append(a)
+        return bool(rest)
+    if prog == "ifconfig":
+        return len(values) > 1
+    if prog == "journalctl":
+        return any(_long_opt(a, "--vacuum-time", "--vacuum-size", "--vacuum-files", "--rotate", "--flush", "--sync",
+                             "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog")
+                   for a in args)
+    if prog == "nvidia-smi":
+        if values and not args[0].startswith("-"):
+            return args[0] not in {"topo", "dmon", "pmon"}
+        allowed = {"-q", "--query", "-L", "--list-gpus", "-x", "--xml-format", "-i", "--id", "-d", "--display",
+                   "-l", "--loop", "-lms", "--loop-ms", "-u", "--unit", "-h", "--help", "--format", "--dtd"}
+        return any(a.startswith("-") and a.split("=", 1)[0] not in allowed and not a.startswith("--query-")
+                   for a in args)
+    if prog == "rocm-smi":
+        return any(a.split("=", 1)[0].startswith(("--set", "--reset", "--load", "--save", "--gpureset", "--ras"))
+                   or a == "-r" for a in args)
+    return False
+
+
+def _quoting(command: str) -> tuple[bool, bool]:
+    """Parenthèses de la commande : (hors de tout guillemet, entre guillemets doubles). Entre guillemets
+    simples ou échappée, zsh n'en fait rien ; ailleurs, une parenthèse peut porter un qualificatif de glob
+    (« ls *(e:'commande':) » lance la commande) ou un drapeau d'expansion (« "${(e)var}" »).
+    Un commentaire (« # … ») fait ignorer ses guillemets par zsh : avec un « # », toute parenthèse compte
+    comme hors guillemets, sans chercher où commence le commentaire."""
+    bare = other = dollar = False
+    quote = ""
+    i = 0
+    while i < len(command):
+        c = command[i]
+        after_dollar, dollar = dollar, False
+        if quote == "'":
+            if c == "'":
+                quote = ""
+        elif quote == "$'":
+            if c == "\\":
+                i += 1
+            elif c == "'":
+                quote = ""
+        elif c == "\\":
+            i += 1   # « \( » est une parenthèse littérale : ni qualificatif ni drapeau
+        elif quote == '"':
+            if c == '"':
+                quote = ""
+            elif c in "()":
+                other = True
+        elif c == "'":
+            # $'…' après tout « $ » nu, même le second de « $$ » (zsh lit « $$'a\'b' » comme $$ puis $'a\'b') ;
+            # pas après « \$ », que l'échappement a déjà consommé
+            quote = "$'" if after_dollar else "'"
+        elif c == '"':
+            quote = '"'
+        elif c == "$":
+            dollar = True
+        elif c in "()":
+            bare = True
+        i += 1
+    if "#" in command and ("(" in command or ")" in command):
+        bare = True
+    return bare, other
+
+
+def _paren_reason(command: str) -> str | None:
+    bare, other = _quoting(command)
+    if bare:
+        # Le mot « dangereuse » la classe destructive : validée aussi en Auto pour Claude Code, et en Sans
+        # limite avec la confirmation des actions critiques.
+        return "Parenthèse hors guillemets (qualificatif de glob zsh, sous-shell) : commande dangereuse"
+    if other:
+        return "Parenthèse dans la commande (expansion du shell)"
+    return None
 _WIN_DESTRUCTIVE = re.compile(
     r"\b(remove-item|rm|rmdir|rd|del|erase|ri|clear-content|clear-item|clear-recyclebin|format-volume|"
     r"remove-itemproperty|stop-computer|restart-computer|set-content|out-file)\b", re.I)
@@ -303,10 +433,23 @@ def classify_shell(command: str) -> str | None:
     if "`" in command or "$(" in command or re.search(r"[<>=]\(", command):
         # Ce qui est lancé dedans est jugé aussi : « ls $(rm -rf ~/x) » est une suppression.
         for match in SUBSTITUTION.finditer(command):
+            if match.group(1) is not None:
+                continue   # $(( calcul )) : rien n'y est lancé
             inner = next((g for g in match.groups() if g is not None), "")
             if (why := classify_shell(inner)) and _destructive(why):
                 return why
+        # Et autour : « rm -rf x $(pwd) » ou « ls $(pwd) *(e:'rm -rf x':) » restent destructives.
+        rest = SUBSTITUTION.sub("", command)
+        why = classify_shell(rest) if rest != command else _paren_reason(rest)
+        if why and _destructive(why):
+            return why
         return "Substitution de commande"
+    paren = _paren_reason(command)
+    if paren and _destructive(paren):
+        return paren
+    if re.search(r"\$\{?~", command):
+        # ${~var} : le contenu de la variable devient un motif de glob, qualificatifs compris.
+        return "Expansion de motif (${~…}) : commande dangereuse"
     if re.search(r">", SAFE_REDIRECT.sub("", command)):
         return "Redirection vers un fichier"
     for segment in SEGMENT_SPLIT.split(command):
@@ -317,13 +460,23 @@ def classify_shell(command: str) -> str | None:
             tokens = shlex.split(segment)
         except ValueError:
             return "Commande mal formée"
+        assigned = False
         while tokens and re.match(r"^\w+=", tokens[0]):
-            # GIT_EXTERNAL_DIFF=…, PAGER=…, LD_PRELOAD=… font lancer un autre programme.
+            # GIT_EXTERNAL_DIFF=…, PAGER=…, LD_PRELOAD=…, LESSOPEN=… font lancer un autre programme.
+            name = tokens[0].split("=", 1)[0]
             if DANGEROUS_ENV.match(tokens[0]):
-                return f"Variable d'environnement dangereuse ({tokens[0].split('=', 1)[0]})"
+                return f"Variable d'environnement dangereuse ({name})"
+            if not SAFE_ENV.match(tokens[0]):
+                return f"Variable d'environnement en préfixe ({name})"
+            assigned = True
             tokens.pop(0)
         if not tokens:
+            if assigned:
+                # « X=… ; ls ${~X} » : une variable du shell posée ici sert plus loin dans la commande.
+                return "Affectation de variable du shell"
             continue
+        if "/" in tokens[0] and os.path.dirname(tokens[0]) not in _SYSTEM_BIN:
+            return f"Programme désigné par un chemin ({tokens[0]})"
         prog = os.path.basename(tokens[0])
         if prog in {"sudo", "su", "doas"}:
             return "Élévation de privilèges"
@@ -343,6 +496,8 @@ def classify_shell(command: str) -> str | None:
             # sed (commandes e et w de GNU sed), sort -o, uniq entrée sortie : écrivent ou exécutent. Sans bac à
             # sable pour les arrêter, ils sont validés comme une écriture.
             return f"« {prog} » peut écrire un fichier (pas de bac à sable sur ce système)"
+        if _changes_setting(prog, tokens[1:]):
+            return f"« {prog} {tokens[1] if len(tokens) > 1 else ''} » peut modifier le système"
         if prog == "systemctl":
             sub = next((t for t in tokens[1:] if not t.startswith("-")), "")
             if sub not in READ_ONLY_SUBCOMMANDS["systemctl"]:
@@ -353,7 +508,8 @@ def classify_shell(command: str) -> str | None:
             prog == "sed" and any(_sed_in_place(t) for t in tokens[1:])
         ):
             return f"Option dangereuse pour {prog}"
-    return None
+    # Parenthèse entre guillemets doubles (« "${(e)var}" ») : validée, sans masquer un motif plus grave.
+    return paren
 
 
 @tool(group=GROUP, risk="write_local", confirm=lambda args, _ctx: classify_shell(args.get("command", "")))

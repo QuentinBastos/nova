@@ -50,7 +50,7 @@ export function useSystemInfo(open: boolean) {
       setInfo((await r.json()) as SystemInfo);
       setError(null);
     } catch (e) {
-      setError((e as Error).message);
+      setError(e instanceof TypeError ? 'vérifie la connexion (Tailscale)' : (e as Error).message);
     }
   }, []);
   useEffect(() => {

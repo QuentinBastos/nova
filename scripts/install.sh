@@ -37,14 +37,17 @@ UI_PORT=8430; API_PORT=8420
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --dir) TARGET_DIR="$2"; shift ;;
+    --dir) [[ $# -ge 2 && -n "$2" ]] || { echo "--dir demande un dossier" >&2; exit 2; }; TARGET_DIR="$2"; shift ;;
     --ollama) WITH_OLLAMA=1 ;;
-    --model) MODEL="$2"; WITH_OLLAMA=1; shift ;;
+    --model) [[ $# -ge 2 && -n "$2" ]] || { echo "--model demande un nom de modèle" >&2; exit 2; }; MODEL="$2"; WITH_OLLAMA=1; shift ;;
     --voice) WITH_VOICE=1 ;;
     --tailscale) WITH_TAILSCALE=1 ;;
     --no-open) OPEN=0 ;;
     --no-service) SERVICES=0 ;;
-    -h|--help) sed -n '2,29p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true; exit 0 ;;
+    -h|--help)  # l'en-tête jusqu'à « Relançable… » ; lancé par « curl | bash », le script n'a pas de fichier à relire
+      if [[ -f "${BASH_SOURCE[0]:-}" ]]; then sed -n '2,/^# Relançable/p' "${BASH_SOURCE[0]}"
+      else echo "Options : --dir DOSSIER, --ollama, --model NOM, --voice, --tailscale, --no-open, --no-service (détail : en-tête de scripts/install.sh ou README)"; fi
+      exit 0 ;;
     *) echo "Option inconnue : $1" >&2; exit 2 ;;
   esac
   shift
@@ -129,8 +132,26 @@ fi
 node_ok || die "Node.js 20 ou plus requis"
 NODE_BIN="$(command -v node)"
 ok "node $(node --version) ($NODE_BIN)"
+if [[ "$NODE_BIN" == "$HOME/.local/share/nova/node/"* ]]; then
+  # Node de Nova utilisable depuis le shell : ~/.local/bin est dans le PATH (~/.profile) à la prochaine connexion.
+  # On ne remplace pas un node / npm / npx à soi déjà présent dans ~/.local/bin.
+  mkdir -p "$HOME/.local/bin"
+  for b in node npm npx; do
+    link="$HOME/.local/bin/$b"
+    if [[ ! -e "$link" && ! -L "$link" ]] || [[ "$(readlink "$link")" == "$HOME/.local/share/nova/node/"* ]]; then
+      ln -sfn "$HOME/.local/share/nova/node/bin/$b" "$link"
+    fi
+  done
+fi
 command -v gh >/dev/null && ok "gh (tickets GitHub)" || warn "gh absent : facultatif, seulement pour les tickets GitHub (https://cli.github.com)"
-command -v claude >/dev/null && ok "claude (Claude Code)" || warn "claude absent : facultatif, pour l'IA cloud (voir docs/ia-locale.md)"
+if [[ "$OS" == linux ]]; then
+  # --prefix ~/.local : sans sudo, et la commande claude arrive dans ~/.local/bin (que Nova regarde aussi).
+  CLAUDE_HINT="ouvre un nouveau terminal, puis : npm install -g --prefix ~/.local @anthropic-ai/claude-code ; voir docs/ia-locale.md"
+else
+  CLAUDE_HINT="voir docs/ia-locale.md"
+fi
+command -v claude >/dev/null || [[ -x "$HOME/.local/bin/claude" ]] && ok "claude (Claude Code)" \
+  || warn "claude absent : facultatif, pour l'IA cloud ($CLAUDE_HINT)"
 if [[ "$OS" == linux ]]; then
   # Facultatifs mais conseillés : bac à sable du shell en lecture seule, notifications sur la machine.
   PKG=""
@@ -295,6 +316,17 @@ fi
 # ---------------------------------------------------------------- services
 NEXT="$REPO/livekit_app/node_modules/next/dist/bin/next"
 SVC_PATH="$HOME/.local/bin:$(dirname "$NODE_BIN"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+# macOS, Ollama hors Ollama.app (Homebrew) : service com.nova.ollama, comme scripts/install_mac.sh, piloté par
+# l'interrupteur IA Mac de Réglages > Machines. Ollama.app se lance seule ; sous Linux, l'installateur officiel
+# crée déjà le service système ollama.
+OLLAMA_SVC=0
+if [[ $WITH_OLLAMA == 1 && "$OS" == macos && ! -d /Applications/Ollama.app ]] && command -v ollama >/dev/null; then
+  OLLAMA_SVC=1
+fi
+# Serveur LiveKit : configuration de ~/.nova/livekit.yaml si un ancien scripts/remote_access.sh l'a écrite (ses
+# clés sont aussi dans voice_agent/.env), sinon le mode développement local.
+LK_ARGS=(--dev --bind 127.0.0.1 --node-ip 127.0.0.1)
+[[ "$OS" == macos && -s "$HOME/.nova/livekit.yaml" ]] && LK_ARGS=(--config "$HOME/.nova/livekit.yaml")
 
 if [[ $SERVICES == 1 && "$OS" == macos ]]; then
   step "Services launchd (com.nova.agent, com.nova.ui)"
@@ -326,6 +358,8 @@ PLIST
     if [[ $demand == 1 && $was == 0 ]]; then
       launchctl disable "gui/$UIDN/$label" 2>/dev/null || true   # l'interrupteur fait enable puis bootstrap
     else
+      # « off » (Nova.app, nova_power.sh, install_mac.sh) laisse le service désactivé : bootstrap échouerait.
+      launchctl enable "gui/$UIDN/$label" 2>/dev/null || true
       launchctl bootstrap "gui/$UIDN" "$AGENTS/$label.plist"
     fi
   }
@@ -333,9 +367,21 @@ PLIST
     "$PY" -m uvicorn backend.main:app --host 127.0.0.1 --port "$API_PORT" --no-access-log
   plist com.nova.ui "$REPO/livekit_app" ui "NOVA_UI_HOST=127.0.0.1" \
     "$NODE_BIN" "$NEXT" start -H 127.0.0.1 -p "$UI_PORT"
+  if [[ $OLLAMA_SVC == 1 ]]; then
+    # Allumé à la première installation (le modèle se télécharge plus bas), ensuite l'interrupteur IA Mac décide.
+    first=1; [[ -f "$AGENTS/com.nova.ollama.plist" ]] && first=0
+    if command -v brew >/dev/null && brew services list 2>/dev/null | grep -E '^ollama[[:space:]]+started' >/dev/null; then
+      brew services stop ollama >/dev/null 2>&1 || true
+      warn "service Homebrew « ollama » arrêté : com.nova.ollama le remplace (un seul serveur sur le port 11434)"
+    fi
+    ON_DEMAND=$((1 - first)) plist com.nova.ollama "$HOME" ollama \
+      "OLLAMA_HOST=127.0.0.1:11434;OLLAMA_FLASH_ATTENTION=1;OLLAMA_KV_CACHE_TYPE=q8_0;OLLAMA_KEEP_ALIVE=10m" \
+      "$(command -v ollama)" serve
+    ok "Ollama : com.nova.ollama (interrupteur IA Mac de Réglages > Machines)"
+  fi
   if [[ $VOICE_READY == 1 ]]; then
     ON_DEMAND=1 plist com.nova.livekit "$REPO" livekit "" \
-      "$LK" --dev --bind 127.0.0.1 --node-ip 127.0.0.1
+      "$LK" "${LK_ARGS[@]}"
     ON_DEMAND=1 plist com.nova.voice "$REPO/voice_agent" voice "PYTHONUNBUFFERED=1" \
       "$VOICE_PY" agent.py start
     ok "voix : com.nova.livekit, com.nova.voice (interrupteur Voix de Réglages > Machines)"
@@ -345,6 +391,7 @@ elif [[ $SERVICES == 1 && "$OS" == linux ]]; then
   step "Services systemd utilisateur (nova-agent, nova-ui)"
   if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
     UNITS="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; mkdir -p "$UNITS"
+    # Chemins entre guillemets dans ExecStart et Environment : systemd y coupe aux espaces (dépôt « ~/mon nova »).
     cat > "$UNITS/nova-agent.service" <<UNIT
 [Unit]
 Description=Nova : backend (API, agent)
@@ -352,9 +399,9 @@ After=network-online.target
 
 [Service]
 WorkingDirectory=$REPO
-Environment=PATH=$SVC_PATH
+Environment="PATH=$SVC_PATH"
 Environment=PYTHONUNBUFFERED=1
-ExecStart=$PY -m uvicorn backend.main:app --host 127.0.0.1 --port $API_PORT --no-access-log
+ExecStart="$PY" -m uvicorn backend.main:app --host 127.0.0.1 --port $API_PORT --no-access-log
 Restart=always
 RestartSec=3
 StandardOutput=append:$LOGS/backend.log
@@ -370,9 +417,9 @@ After=nova-agent.service
 
 [Service]
 WorkingDirectory=$REPO/livekit_app
-Environment=PATH=$SVC_PATH
+Environment="PATH=$SVC_PATH"
 Environment=NOVA_UI_HOST=127.0.0.1
-ExecStart=$NODE_BIN $NEXT start -H 127.0.0.1 -p $UI_PORT
+ExecStart="$NODE_BIN" "$NEXT" start -H 127.0.0.1 -p $UI_PORT
 Restart=always
 RestartSec=3
 StandardOutput=append:$LOGS/ui.log
@@ -390,8 +437,8 @@ After=network-online.target
 
 [Service]
 WorkingDirectory=$REPO
-Environment=PATH=$SVC_PATH
-ExecStart=$LK --dev --bind 127.0.0.1 --node-ip 127.0.0.1
+Environment="PATH=$SVC_PATH"
+ExecStart="$LK" --dev --bind 127.0.0.1 --node-ip 127.0.0.1
 Restart=always
 RestartSec=3
 StandardOutput=append:$LOGS/livekit.log
@@ -408,9 +455,9 @@ After=nova-livekit.service nova-agent.service
 
 [Service]
 WorkingDirectory=$REPO/voice_agent
-Environment=PATH=$SVC_PATH
+Environment="PATH=$SVC_PATH"
 Environment=PYTHONUNBUFFERED=1
-ExecStart=$VOICE_PY agent.py start
+ExecStart="$VOICE_PY" agent.py start
 Restart=always
 RestartSec=3
 StandardOutput=append:$LOGS/voice.log
@@ -439,12 +486,15 @@ UNIT
 fi
 if [[ $SERVICES == 0 ]]; then
   step "Lancement à la main"
-  echo "    cd $REPO && $PY -m uvicorn backend.main:app --host 127.0.0.1 --port $API_PORT &"
-  echo "    cd $REPO/livekit_app && NOVA_UI_HOST=127.0.0.1 $NODE_BIN $NEXT start -H 127.0.0.1 -p $UI_PORT &"
+  [[ $OLLAMA_SVC == 1 ]] && echo "    ollama serve &"
+  echo "    cd \"$REPO\" && \"$PY\" -m uvicorn backend.main:app --host 127.0.0.1 --port $API_PORT &"
+  echo "    cd \"$REPO/livekit_app\" && NOVA_UI_HOST=127.0.0.1 \"$NODE_BIN\" \"$NEXT\" start -H 127.0.0.1 -p $UI_PORT &"
+  echo "  Sans service, rien ne relance le backend : après l'assistant de premier lancement, il s'arrête pour relire"
+  echo "  la configuration. Relance alors la commande du backend (uvicorn), puis recharge la page."
   if [[ $VOICE_READY == 1 ]]; then
     echo "  Voix (serveur LiveKit local, puis agent vocal) :"
-    echo "    $LK --dev --bind 127.0.0.1 --node-ip 127.0.0.1 &"
-    echo "    cd $REPO/voice_agent && $VOICE_PY agent.py start &"
+    echo "    \"$LK\" ${LK_ARGS[*]} &"
+    echo "    cd \"$REPO/voice_agent\" && \"$VOICE_PY\" agent.py start &"
     echo "  (sans service, l'interrupteur Voix de Réglages > Machines reste grisé)"
   fi
 fi
@@ -464,6 +514,8 @@ if [[ $WITH_OLLAMA == 1 ]]; then
     MODEL="$("$PY" -m backend.hardware --model 2>/dev/null || echo gemma4:12b)"
   fi
   if [[ -n "$MODEL" && "$MODEL" != "none" ]]; then
+    # Le serveur Ollama vient peut-être d'être lancé (com.nova.ollama, service système sous Linux) : on l'attend.
+    for _ in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:11434/api/tags && break; sleep 1; done
     ollama pull "$MODEL" && ok "$MODEL" || warn "téléchargement de $MODEL impossible (Ollama démarré ?)"
     ollama pull bge-m3 >/dev/null 2>&1 && ok "bge-m3 (recherche dans la mémoire)" || warn "bge-m3 non téléchargé"
   else
@@ -476,13 +528,17 @@ if [[ $WITH_TAILSCALE == 1 ]]; then
   TS="$(command -v tailscale || true)"
   [[ -z "$TS" && -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]] && TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
   if [[ -n "$TS" ]] && "$TS" status >/dev/null 2>&1; then
-    "$TS" serve --bg --https="$UI_PORT" "http://127.0.0.1:$UI_PORT" >/dev/null && ok "interface publiée sur le tailnet"
+    # Sous Linux, « tailscale serve » demande root, ou d'être l'opérateur de Tailscale (tailscale set --operator).
+    "$TS" serve --bg --https="$UI_PORT" "http://127.0.0.1:$UI_PORT" >/dev/null && ok "interface publiée sur le tailnet" \
+      || warn "tailscale serve refusé : sudo tailscale set --operator=\$USER puis relance avec --tailscale, ou publie à la main : sudo tailscale serve --bg --https=$UI_PORT http://127.0.0.1:$UI_PORT"
   else
     warn "Tailscale absent ou déconnecté : https://tailscale.com/download, puis relance avec --tailscale"
   fi
 fi
 
 URL="http://127.0.0.1:$UI_PORT/"
+if [[ $SERVICES == 1 ]]; then FIRST="(l'assistant de premier lancement s'ouvre)"
+else FIRST="(une fois Nova lancée avec les commandes ci-dessus)"; fi
 if [[ $OPEN == 1 && $SERVICES == 1 ]]; then
   if [[ "$OS" == macos ]]; then open "$URL" || true
   elif [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] && command -v xdg-open >/dev/null; then xdg-open "$URL" >/dev/null 2>&1 || true
@@ -492,7 +548,7 @@ fi
 cat <<MSG
 
 $(printf '\033[1;32m')Nova est installée.$(printf '\033[0m')
-  Sur cette machine : $URL  (l'assistant de premier lancement s'ouvre)
+  Sur cette machine : $URL  $FIRST
   Téléphone et autres appareils : installe Tailscale des deux côtés, relance ce script avec --tailscale, puis
   ouvre https://<nom-de-la-machine>.<tailnet>.ts.net:$UI_PORT/ et entre le code d'appairage
   (Réglages > Appareils, ou : cd $REPO && $PY -m backend.devices code).

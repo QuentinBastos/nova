@@ -12,9 +12,16 @@ RUN rm -rf .next node_modules/.cache \
 FROM python:3.12-slim-bookworm
 COPY --from=ghcr.io/astral-sh/uv:0.9 /uv /usr/local/bin/uv
 COPY --from=ui /usr/local/bin/node /usr/local/bin/node
+# npm et npx (serveurs MCP lancés par npx), Claude Code pour l'IA cloud, gh pour les tickets GitHub. Installés
+# avant ENV HOME=/data : ils restent dans l'image, la connexion (/login, gh auth login) va dans le volume /data.
+COPY --from=ui /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl git procps tini \
+ && apt-get install -y --no-install-recommends ca-certificates curl gh git procps tini tzdata \
  && rm -rf /var/lib/apt/lists/*
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && npm install -g @anthropic-ai/claude-code \
+ && npm cache clean --force
 WORKDIR /app
 ENV UV_PROJECT_ENVIRONMENT=/app/.venv UV_LINK_MODE=copy
 COPY pyproject.toml uv.lock ./
@@ -30,7 +37,8 @@ ENV HOME=/data \
     PYTHONUNBUFFERED=1 \
     NOVA_CONFIG_LOCAL=/data/config.local.yaml \
     NOVA_CONFIG_DEFAULTS=/app/docker/config.docker.yaml \
-    NOVA_UI_HOST=0.0.0.0
+    NOVA_UI_HOST=0.0.0.0 \
+    DISABLE_AUTOUPDATER=1
 VOLUME /data
 EXPOSE 8430
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s CMD curl -fsS http://127.0.0.1:8420/api/health || exit 1

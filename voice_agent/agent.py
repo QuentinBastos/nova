@@ -71,4 +71,6 @@ async def entrypoint(ctx: JobContext) -> None:
 
 
 if __name__ == "__main__":
-    cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint, prewarm_fnc=prewarm))
+    # Le petit serveur de santé de l'agent n'écoute que la machine elle-même, sur un port libre choisi par le
+    # système (rien dans Nova ne l'interroge ; 8081 par défaut pourrait être déjà pris).
+    cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint, prewarm_fnc=prewarm, host="127.0.0.1", port=0))

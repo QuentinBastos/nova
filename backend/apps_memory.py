@@ -33,6 +33,13 @@ PROTECTED = {
 # Processus hors application qu'on peut fermer sans risque (navigateurs de test laissés ouverts).
 CLOSABLE_PROCESSES = {"Navigateur automatisé (Playwright)"}
 SYSTEM_PREFIXES = ("/System/", "/usr/", "/sbin/", "/bin/", "/Library/Apple/")
+# Linux : processus de la session graphique et du compte, jamais fermés (les fermer couperait la session).
+LINUX_SESSION = {"systemd", "(sd-pam)", "gnome-shell", "gnome-session-binary", "gnome-keyring-daemon", "Xwayland",
+                 "Xorg", "X", "mutter", "kwin_wayland", "kwin_x11", "plasmashell", "ksmserver", "kded5", "kded6",
+                 "xfce4-session", "xfwm4", "xfce4-panel", "cinnamon", "mate-session", "lxsession", "sway", "Hyprland",
+                 "weston", "dbus-daemon", "dbus-broker", "dbus-broker-launch", "pipewire", "pipewire-pulse",
+                 "wireplumber", "pulseaudio", "sshd", "sshd-session", "tmux", "screen", "login", "bash", "zsh", "sh", "dash", "fish"}
+LINUX_SESSION_PREFIXES = ("gsd-", "xdg-", "at-spi", "gvfs", "ibus", "evolution-", "tracker-", "gnome-session")
 
 
 @dataclass
@@ -93,6 +100,23 @@ def _classify(path: str) -> tuple[str, str, bool]:
     return os.path.basename(path), "process", True
 
 
+def _linux_nova(pid: int) -> bool:
+    """Processus de Nova sous Linux : services lancés depuis le dépôt (interface Next, LiveKit, voix), reconnus
+    par leur dossier de travail ou un argument dans le dépôt (l'exécutable seul est node, python...)."""
+    try:
+        if (os.readlink(f"/proc/{pid}/cwd") + os.sep).startswith(_REPO):
+            return True
+    except OSError:
+        pass
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            args = f.read().split(b"\0")
+    except OSError:
+        return False
+    repo = _REPO.encode()
+    return any(a.startswith(repo) for a in args)
+
+
 async def _usage_other(min_mb: float) -> dict[str, Any]:
     """Linux et Windows : mémoire résidente par processus, regroupée par exécutable."""
     used = swap = None
@@ -111,6 +135,12 @@ async def _usage_other(min_mb: float) -> dict[str, Any]:
         if oskit.IS_WIN:
             name = name.removesuffix(".exe")
         protected = PROTECTED.get(name)
+        if oskit.IS_LINUX and protected is None:
+            short = name.lstrip("-").rstrip(":")   # « -bash » : shell de connexion ; « sshd: moi@pts/0 »
+            if _linux_nova(pid):
+                name, kind, protected = "Nova", "process", PROTECTED["Nova"]
+            elif short in LINUX_SESSION or short.startswith(LINUX_SESSION_PREFIXES):
+                protected = f"« {short} » fait partie de ta session Linux : le fermer pourrait la couper."
         app = apps.setdefault(name, AppUsage(name, kind="app" if kind == "process" else kind, protected=protected))
         app.mb += mb
         app.pids.append(pid)

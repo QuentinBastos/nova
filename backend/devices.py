@@ -76,12 +76,18 @@ def _load() -> list[dict[str, Any]]:
     return [dict(d) for d in devices]
 
 
-def _save(devices: list[dict[str, Any]]) -> None:
-    path = _store()
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(devices, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.chmod(tmp, 0o600)
+def _write_private(path: Path, text: str) -> None:
+    """Écrit un fichier privé (600) sans qu'il soit jamais lisible par d'autres, même un instant."""
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(tmp, 0o600)   # au cas où un .tmp ancien existait avec d'autres droits
     os.replace(tmp, path)
+
+
+def _save(devices: list[dict[str, Any]]) -> None:
+    _write_private(_store(), json.dumps(devices, ensure_ascii=False, indent=1))
     global _cache
     _cache = None
 
@@ -128,6 +134,15 @@ def listing() -> list[dict[str, Any]]:
             return [_public(d) for d in _load()]
         except DevicesUnreadable:
             return []
+
+
+def known_ids() -> set[str] | None:
+    """Ids des appareils appairés ; None si devices.json est illisible (on ne sait pas)."""
+    with _lock:
+        try:
+            return {str(d.get("id")) for d in _load()}
+        except DevicesUnreadable:
+            return None
 
 
 def rename(device_id: str, label: str) -> dict[str, Any] | None:
@@ -202,8 +217,7 @@ def ensure_app_token() -> str:
     except OSError:
         pass
     token, _ = register("App et outils de la machine maison", "app")
-    path.write_text(token + "\n", encoding="utf-8")
-    os.chmod(path, 0o600)
+    _write_private(path, token + "\n")
     return token
 
 

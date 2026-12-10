@@ -7,7 +7,9 @@
 
 Confirmations de sécurité à la voix : quand une action sensible attend une réponse, le tour en cours
 se termine sur la question (« … Tu confirmes ? ») et reste suspendu ; le tour suivant, s'il commence
-par « oui » ou « non », tranche et fait entendre la suite. Toute autre phrase vaut refus.
+par « oui » ou « non », tranche et fait entendre la suite. Toute autre phrase vaut refus. Une demande en
+attente n'est tranchée que par l'appelant qui l'a fait naître (même clé API, ou client natif de la machine
+maison) : une autre clé ne valide jamais la demande de la session vocale.
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from .ollama_api import VIRTUAL_MODELS, _mode_for, remember_conversation, resolve_conversation
+from .ollama_api import VIRTUAL_MODELS, _mode_for, caller_of, read_json, remember_shown, resolve_conversation
 from .voice import suffix_for
 from .spoken import MODE_NAMES, MODE_SWITCH, NO, YES, plain
 
@@ -45,7 +47,8 @@ class Turn:
         self.conversation_id: str | None = None
 
 
-_suspended: dict[str, Turn] = {}
+# Tours suspendus sur une question, par (appelant, session) : "" est le client natif de la machine maison.
+_suspended: dict[tuple[str, str], Turn] = {}
 
 
 def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voice) -> APIRouter:
@@ -77,7 +80,7 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
     async def speech(request: Request) -> Response:
         if not voice.availability()["tts"]:
             raise HTTPException(503, "Kokoro absent")
-        body = await request.json()
+        body = await read_json(request)
         text = str(body.get("input", "")).strip()
         if not text:
             raise HTTPException(400, "input vide")
@@ -88,7 +91,7 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
         """Appelé au début d'un appel vocal : charge Whisper et Kokoro, et met en cache le préfixe
         du prompt sur le moteur du mode courant. Le premier tour ne paie ni chargement ni relecture."""
         started = time.perf_counter()
-        body = await request.json() if int(request.headers.get("content-length") or 0) else {}
+        body = await read_json(request) if int(request.headers.get("content-length") or 0) else {}
         results = await asyncio.gather(voice.preload(),
                                        agent.prime(router.mode, spoken=True, greeting=body.get("greeting")),
                                        return_exceptions=True)
@@ -100,34 +103,43 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
     # ------------------------------------------------------------------ cerveau
     @api.post("/chat/completions")
     async def chat(request: Request) -> Any:
-        body = await request.json()
+        body = await read_json(request)
         model = str(body.get("model") or "nova-auto")
         messages = [_flatten(m) for m in body.get("messages") or [] if isinstance(m, dict)]
         user_turns = [m for m in messages if m["role"] == "user" and m["content"].strip()]
         if not user_turns:
             return JSONResponse({"error": {"message": "aucun message utilisateur"}}, status_code=400)
         text = user_turns[-1]["content"].strip()
-        session = request.headers.get("x-nova-session") or resolve_conversation(messages, agent.memory)
+        # Un appareil appairé (clé API) a ses propres discussions : il ne choisit pas sa session (celle de la
+        # voix, livekit-<salle>, ne lui est jamais ouverte). Seul le client natif local (agent vocal) la nomme.
+        caller = caller_of(request)
+        named = "" if caller else (request.headers.get("x-nova-session") or "")
+        session = named or resolve_conversation(messages, agent.memory, caller)
+        key = (caller, session)
         spoken = request.headers.get("x-nova-spoken", "0") == "1"
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
 
         async def pieces() -> AsyncIterator[str]:
             said = plain(text)
-            pending = _suspended.pop(session, None)
+            pending = _suspended.pop(key, None)
             if pending is not None:
                 approved = bool(YES.match(said))
                 if pending.confirm_id:
                     broker.resolve(pending.confirm_id, approved)
                 if approved or NO.match(said):
-                    async for piece in _drain(pending, session):
+                    async for piece in _drain(pending, key):
                         yield piece
                     return
                 # Autre chose qu'un oui ou un non : refus, la suite est jetée, et on traite la phrase.
-                async for _ in _drain(pending, session):
+                async for _ in _drain(pending, key):
                     pass
 
-            if m := MODE_SWITCH.search(said):
+            # Changement de mode à la voix : l'ordre seul (« passe en mode mac »), jamais une phrase ordinaire
+            # qui le contient, et seulement du client natif local (une clé API choisit son modèle, elle ne
+            # change pas le mode du Studio). Retenu comme le choix fait dans le Studio.
+            if not caller and (m := MODE_SWITCH.match(said)):
                 router.mode = MODE_NAMES.get(m.group(1), router.mode)
+                agent.memory.kv_set("mode", router.mode.value)
                 await router.broadcast(await router.status_payload())
                 yield f"Mode {m.group(1)}."
                 return
@@ -147,7 +159,6 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
                 broker.listeners.append(on_broker)
                 try:
                     await agent.handle(text, session, mode, turn.queue.put, history=messages, spoken=spoken)
-                    remember_conversation(session, agent.memory)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001
@@ -156,11 +167,20 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
                 finally:
                     if on_broker in broker.listeners:
                         broker.listeners.remove(on_broker)
+                    # Demande expirée (refus) ou tour fini : plus rien à reprendre sous cette session.
+                    if _suspended.get(key) is turn:
+                        del _suspended[key]
                     await turn.queue.put(None)
 
             turn.task = asyncio.create_task(run())
-            async for piece in _drain(turn, session):
+            shown: list[str] = []
+            async for piece in _drain(turn, key):
+                shown.append(piece)
                 yield piece
+            # Le client renverra ce texte (la question « Tu confirmes ? » comprise) dans son historique : la
+            # discussion est retenue dessous dès maintenant, pour que son « oui » retrouve le tour suspendu.
+            if not named:
+                remember_shown(session, agent.memory, messages, "".join(shown), caller)
 
         if body.get("stream", False):
             async def sse() -> AsyncIterator[bytes]:
@@ -181,7 +201,7 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
     return api
 
 
-async def _drain(turn: Turn, session: str) -> AsyncIterator[str]:
+async def _drain(turn: Turn, key: tuple[str, str]) -> AsyncIterator[str]:
     """Relaie les mots de l'agent. S'arrête sur la fin du tour, ou sur une confirmation à demander :
     le tour est alors suspendu jusqu'à la réponse de l'utilisateur."""
     try:
@@ -191,7 +211,7 @@ async def _drain(turn: Turn, session: str) -> AsyncIterator[str]:
                 yield event["text"]
             elif kind == "confirm_request":
                 turn.confirm_id = event["id"]
-                _suspended[session] = turn
+                _suspended[key] = turn
                 args = event.get("args") or {}
                 detail = args.get("command") or args.get("task") or args.get("path") or ""
                 detail = f" : {detail}" if detail and len(str(detail)) < 120 else ""
@@ -199,7 +219,7 @@ async def _drain(turn: Turn, session: str) -> AsyncIterator[str]:
                 return
     except asyncio.CancelledError:
         # L'utilisateur a coupé la parole : le tour s'arrête, sauf s'il attend une confirmation.
-        if _suspended.get(session) is not turn and turn.task and not turn.task.done():
+        if _suspended.get(key) is not turn and turn.task and not turn.task.done():
             turn.task.cancel()
         raise
 

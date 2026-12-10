@@ -17,9 +17,13 @@ from cryptography.hazmat.primitives import serialization
 from py_vapid import Vapid, b64urlencode
 from pywebpush import WebPushException, webpush
 
+from . import devices as _devices
 from .config import settings
 
 log = logging.getLogger("nova.push")
+# Les services de push (FCM, Mozilla, Apple) refusent un message chiffré de plus de 4096 octets ; le
+# chiffrement ajoute une centaine d'octets : au-delà de ce plafond en clair, le texte est raccourci.
+_MAX_PAYLOAD = 3800
 # Le « sub » VAPID n'est qu'un contact pour le service de push : pas d'adresse personnelle.
 _CLAIMS = {"sub": "mailto:nova@localhost.invalid"}
 
@@ -63,14 +67,28 @@ def _save(subs: list[dict[str, Any]]) -> None:
     path.chmod(0o600)
 
 
-def subscribe(subscription: dict[str, Any], label: str = "") -> dict[str, Any]:
+def subscribe(subscription: dict[str, Any], label: str = "", device_id: str | None = None) -> dict[str, Any]:
+    """`device_id` : appareil appairé qui s'abonne (None : client natif de la machine maison). Retirer
+    l'appareil retire aussi ses abonnements."""
     if not subscription.get("endpoint") or not subscription.get("keys"):
         raise ValueError("Abonnement incomplet")
     subs = [s for s in _load() if s["endpoint"] != subscription["endpoint"]]
     subs.append({"endpoint": subscription["endpoint"], "keys": subscription["keys"],
-                 "label": label[:60], "added_at": time.time()})
+                 "label": label[:60], "added_at": time.time(), "device_id": device_id})
     _save(subs)
     return {"ok": True, "devices": len(subs)}
+
+
+def forget_device(device_id: str) -> int:
+    """Appareil retiré : plus aucune notification vers lui. Les abonnements d'avant le rattachement aux
+    appareils (sans clé « device_id ») ne disent pas à qui ils sont : ils restent, sinon tous les téléphones
+    abonnés avant perdraient leurs rappels sans le savoir. Ils ne sont rattachés à leur appareil qu'au
+    prochain « Notifs » activé sur lui."""
+    subs = _load()
+    kept = [s for s in subs if s.get("device_id") != device_id]
+    if len(kept) != len(subs):
+        _save(kept)
+    return len(subs) - len(kept)
 
 
 def unsubscribe(endpoint: str) -> dict[str, Any]:
@@ -83,37 +101,60 @@ def devices() -> list[dict[str, Any]]:
     return [{"label": s.get("label", ""), "added_at": s.get("added_at"), "endpoint": s["endpoint"]} for s in _load()]
 
 
-def _send_one(sub: dict[str, Any], payload: str) -> bool:
-    """True si l'abonnement est mort (à retirer)."""
+def _send_one(sub: dict[str, Any], payload: str) -> str:
+    """« ok » si le service de push a accepté, « dead » si l'abonnement est mort (à retirer), « fail » sinon
+    (refusé par le service de push, machine hors ligne)."""
     _vapid()  # crée la clé au premier envoi
     try:
         webpush({"endpoint": sub["endpoint"], "keys": sub["keys"]}, data=payload,
                 vapid_private_key=str(_key_path()), vapid_claims=dict(_CLAIMS), ttl=12 * 3600, timeout=10)
+        return "ok"
     except WebPushException as exc:
         status = getattr(exc.response, "status_code", None)
         if status in (404, 410):
-            return True
+            return "dead"
         log.warning("push refusé (%s) : %s", status, exc)
     except Exception:  # noqa: BLE001 - un appareil injoignable ne bloque pas les autres
         log.exception("push")
-    return False
+    return "fail"
+
+
+def _cut(text: str, n: int) -> str:
+    text = text or ""
+    return text if len(text) <= n else text[: max(n - 1, 0)].rstrip() + "…"
+
+
+def _paired(subs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Filet de sécurité : jamais d'envoi vers un appareil retiré (devices.json illisible : on n'écarte rien)."""
+    known = _devices.known_ids()
+    if known is None:
+        return subs
+    return [s for s in subs if not s.get("device_id") or s["device_id"] in known]
 
 
 async def send_all(title: str, body: str, url: str = "/", tag: str = "", todo_id: int | None = None,
                    badge: int | None = None) -> int:
     """Envoie à tous les appareils. `todo_id` fait d'une notification un rappel de la todo : le
     service worker y ajoute les actions « Fait » et « Reporter 1 h »."""
-    subs = _load()
+    subs = _paired(_load())
     if not subs:
         return 0
-    message: dict[str, Any] = {"title": title, "body": body, "url": url, "tag": tag or f"nova-{time.time()}"}
+    # Un titre de tâche collé depuis un mail ne doit pas faire perdre le rappel (message refusé au-delà de 4 Ko).
+    message: dict[str, Any] = {"title": _cut(title, 120), "body": _cut(body, 600), "url": (url or "/")[:500],
+                               "tag": (tag or f"nova-{time.time()}")[:100]}
     if todo_id is not None:
         message["todo_id"] = int(todo_id)
     if badge is not None:
         message["badge"] = int(badge)  # pastille de l'icône, posée par le service worker
-    payload = json.dumps(message)
-    dead = await asyncio.gather(*(asyncio.to_thread(_send_one, s, payload) for s in subs))
-    gone = {s["endpoint"] for s, d in zip(subs, dead) if d}
+    payload = json.dumps(message, ensure_ascii=False)   # « é » : 2 octets en UTF-8, au lieu de 6 échappé
+    while len(payload.encode("utf-8")) > _MAX_PAYLOAD and len(message["body"]) > 1:
+        message["body"] = _cut(message["body"], len(message["body"]) // 2)
+        payload = json.dumps(message, ensure_ascii=False)
+    results = await asyncio.gather(*(asyncio.to_thread(_send_one, s, payload) for s in subs))
+    gone = {s["endpoint"] for s, r in zip(subs, results) if r == "dead"}
     if gone:
         _save([s for s in _load() if s["endpoint"] not in gone])
-    return len(subs) - len(gone)
+    failed = sum(r == "fail" for r in results)
+    if failed:
+        log.warning("push : %d appareil(s) non joint(s) (refus du service de push ou machine hors ligne)", failed)
+    return sum(r == "ok" for r in results)

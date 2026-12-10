@@ -1,0 +1,308 @@
+"""Travail (todo, tickets) et entretien (sauvegardes, santé, mise à jour), relais du PC, bac à sable du shell."""
+
+import asyncio
+import os
+import shutil
+import subprocess
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from backend import desktop, maintenance, oskit, updater, work
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+# ---------------------------------------------------------------- bac à sable du shell (Linux)
+def test_bwrap_refuse_par_le_noyau_retombe_sans_bac(monkeypatch):
+    """bwrap installé mais refusé (conteneur, espaces de noms interdits) : pas de bac à sable annoncé."""
+    monkeypatch.setattr(oskit, "IS_MAC", False)
+    monkeypatch.setattr(oskit, "IS_LINUX", True)
+    monkeypatch.setattr(oskit, "IS_WIN", False)
+    monkeypatch.setattr(oskit.shutil, "which", lambda name, **kw: "/usr/bin/bwrap")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(
+        a, 1, "", "bwrap: No permissions to create new namespace\n"))
+    oskit._bwrap_status.cache_clear()
+    try:
+        tool, why = oskit.shell_sandbox()
+        assert tool is None and "refusé par le noyau" in why and "namespace" in why
+        assert oskit.shell_argv("ls /", True)[0] != "bwrap"
+        monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, "", ""))
+        oskit._bwrap_status.cache_clear()
+        assert oskit.shell_sandbox() == ("bubblewrap", "")
+    finally:
+        oskit._bwrap_status.cache_clear()
+
+
+# ---------------------------------------------------------------- fuseau
+def test_fuseau_suit_tz(monkeypatch):
+    """Docker : TZ règle datetime.now() (les rappels) ; /api/clock doit donner le même fuseau."""
+    monkeypatch.setattr(oskit, "IS_WIN", False)
+    monkeypatch.setenv("TZ", "America/New_York")
+    assert oskit.timezone_name() == "America/New_York"
+    monkeypatch.setenv("TZ", ":Europe/Paris")
+    assert oskit.timezone_name() == "Europe/Paris"
+    monkeypatch.setenv("TZ", "Pas/UnFuseau")
+    assert oskit.timezone_name() != "Pas/UnFuseau"
+
+
+# ---------------------------------------------------------------- notifications
+@pytest.mark.parametrize("texte", ["-10 % chez le fournisseur", "- acheter du pain", "--help"])
+def test_notify_send_texte_avec_tiret(monkeypatch, texte):
+    seen = []
+
+    async def fake_run(*argv, **kw):
+        seen.append(argv)
+        return 0, ""
+    monkeypatch.setattr(oskit, "run", fake_run)
+    assert asyncio.run(oskit._notify_linux("Rappel Nova", texte, "Glass", None))
+    argv = list(seen[0])
+    assert argv[argv.index("--") + 1:] == ["Rappel Nova", texte]
+
+
+# ---------------------------------------------------------------- todo : rappels
+def test_rappel_avec_decalage_converti_en_heure_locale():
+    attendu = datetime.fromisoformat("2026-12-11T09:00:00+00:00").astimezone().strftime("%Y-%m-%dT%H:%M")
+    assert work._norm_remind("2026-12-11T09:00:00Z") == attendu
+    attendu = datetime.fromisoformat("2026-12-11T09:00:00+05:00").astimezone().strftime("%Y-%m-%dT%H:%M")
+    assert work._norm_remind("2026-12-11T09:00:00+05:00") == attendu
+    assert work._norm_remind("2026-12-11 09:30") == "2026-12-11T09:30"
+    assert work._norm_remind("2026-12-11") == "2026-12-11T09:00"
+
+
+# ---------------------------------------------------------------- tickets
+def test_gh_absent_donne_une_erreur_lisible(monkeypatch):
+    monkeypatch.setattr(work, "_gh", lambda: "/chemin/absent/gh-introuvable")
+    with pytest.raises(RuntimeError, match="introuvable"):
+        asyncio.run(work._run_gh("api", "rate_limit"))
+
+
+def test_deux_etapes_cochees_coup_sur_coup(monkeypatch):
+    """Chaque écriture relit puis réécrit tout le corps : sans verrou, la seconde efface la première."""
+    body = {"v": "## Étapes\n- [ ] a\n- [ ] b\n- [ ] c"}
+
+    async def fake_gh(*args, stdin=None):
+        await asyncio.sleep(0.05)
+        if args[:2] == ("issue", "view"):
+            return work.json.dumps({"number": 7, "body": body["v"], "labels": [], "state": "OPEN"})
+        if args[:2] == ("issue", "edit"):
+            body["v"] = stdin
+            return ""
+        raise AssertionError(args)
+
+    async def fake_get(number):
+        return {"number": number}
+    monkeypatch.setattr(work, "_run_gh", fake_gh)
+    monkeypatch.setattr(work, "ticket_get", fake_get)
+
+    async def both():
+        await asyncio.gather(work.ticket_step(7, 0), work.ticket_step(7, 1), work.ticket_add_steps(7, ["d"]))
+    asyncio.run(both())
+    assert [(s["text"], s["done"]) for s in work.parse_steps(body["v"])] == [
+        ("a", True), ("b", True), ("c", False), ("d", False)]
+
+
+def test_tableau_perime_signale(monkeypatch):
+    """GitHub refuse : l'ancien tableau est servi, mais marqué périmé avec l'erreur."""
+    calls = {"n": 0}
+
+    async def fake_graphql(query, **kw):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("API rate limit exceeded")
+        return {"repository": {"open": {"nodes": [{"number": 3, "title": "Frais"}]}, "closed": {"nodes": []}}}
+    monkeypatch.setattr(work, "_graphql", fake_graphql)
+    monkeypatch.setattr(work, "_board_raw", None)
+    monkeypatch.setattr(work, "board_stale", None)
+    assert asyncio.run(work._board_nodes(14))[0]["title"] == "Frais"
+    assert work.board_stale is None
+    ok_at = work._board_ok_at
+    work.invalidate_board()
+    assert asyncio.run(work._board_nodes(14))[0]["title"] == "Frais"
+    assert work.board_stale == (ok_at, "API rate limit exceeded")
+    work.invalidate_board()
+    asyncio.run(work._board_nodes(14))
+    assert work.board_stale is None
+
+
+def test_nom_de_fichier_trop_long(tmp_path):
+    for name in ("n" * 300 + ".txt", "a.b" + "x" * 300, "é" * 200 + ".txt"):
+        target = work._free_name(tmp_path, name)
+        assert len(target.name.encode()) <= 255
+        target.write_bytes(b"x")
+        again = work._free_name(tmp_path, name)
+        assert again != target and len(again.name.encode()) <= 255
+    assert work._free_name(tmp_path, "rapport.pdf").name == "rapport.pdf"
+    assert work._free_name(tmp_path, "n" * 300 + ".txt").suffix == ".txt"
+
+
+def test_signal_au_studio_ne_bloque_pas_la_boucle(monkeypatch):
+    """Dans le backend, l'outil tourne sur la boucle qui doit répondre au signal : il part d'un autre fil."""
+    import urllib.request
+
+    from mcp_servers import work_tools
+
+    sent = threading.Event()
+
+    def slow_urlopen(req, timeout=None):
+        time.sleep(0.5)
+        sent.set()
+        raise OSError("coupé")
+    monkeypatch.setattr(urllib.request, "urlopen", slow_urlopen)
+
+    async def in_loop():
+        t0 = time.monotonic()
+        work_tools._changed("todo")
+        return time.monotonic() - t0
+    assert asyncio.run(in_loop()) < 0.3
+    assert sent.wait(3)
+
+
+# ---------------------------------------------------------------- entretien
+def test_erreurs_recentes(monkeypatch, tmp_path):
+    now = datetime.now()
+    old = datetime.fromtimestamp(time.time() - 30 * 3600).strftime("%Y-%m-%d %H:%M:%S")
+    recent = now.strftime("%Y-%m-%d %H:%M:%S")
+    (tmp_path / "backend.log").write_text(
+        f"{old} ERROR vieux\nTraceback (most recent call last):\nValueError: vieille trace\n"
+        f"{recent} INFO GET /x 200\n{recent} ERROR récent\n", encoding="utf-8")
+    (tmp_path / "ui.log").write_text(" ⨯ Error: ENOENT\nTypeError: fetch failed\nErrorBoundary rendered\n",
+                                     encoding="utf-8")
+    monkeypatch.setattr(maintenance, "_log_files", lambda: {"backend": tmp_path / "backend.log",
+                                                            "ui": tmp_path / "ui.log"})
+    lines = [e["line"] for e in maintenance.recent_errors(limit=10)]
+    assert "Traceback (most recent call last):" not in lines and "ValueError: vieille trace" not in lines
+    assert f"{recent} ERROR récent" in lines
+    assert "⨯ Error: ENOENT" in lines and "TypeError: fetch failed" in lines
+    assert "ErrorBoundary rendered" not in lines
+
+
+def test_version_avec_references_empaquetees(monkeypatch, tmp_path):
+    git = tmp_path / ".git"
+    git.mkdir()
+    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    (git / "packed-refs").write_text("# pack-refs with: peeled fully-peeled sorted\n"
+                                     "693dd76aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/main\n")
+    monkeypatch.setattr(maintenance, "ROOT", tmp_path)
+    assert maintenance._git_version() == "693dd76"
+    (git / "refs" / "heads").mkdir(parents=True)
+    (git / "refs" / "heads" / "main").write_text("0be69f1bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n")
+    assert maintenance._git_version() == "0be69f1"
+
+
+def test_deux_sauvegardes_en_meme_temps(data_dir):
+    import sqlite3
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(data_dir / "tasks.db") as con:
+        con.execute("CREATE TABLE IF NOT EXISTS t (x)")
+        con.executemany("INSERT INTO t VALUES (?)", [("x" * 1000,)] * 2000)
+    errors: list[BaseException] = []
+
+    def go():
+        try:
+            maintenance.backup_now()
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+    threads = [threading.Thread(target=go) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    day = datetime.now().strftime("%Y-%m-%d")
+    assert (maintenance.backups_dir() / day / "tasks.db").is_file()
+    assert [p.name for p in maintenance.backups_dir().iterdir() if p.name.startswith(".")] == []
+
+
+# ---------------------------------------------------------------- mise à jour
+def test_mise_a_jour_refusee_pendant_une_session(monkeypatch):
+    monkeypatch.setattr(updater, "supported", lambda: (True, ""))
+    launched = []
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda *a, **kw: launched.append(a))
+    with pytest.raises(RuntimeError, match="en cours"):
+        updater.start(busy=1)
+    assert launched == []
+
+
+def test_consigne_docker_dit_git_pull(monkeypatch, tmp_path):
+    monkeypatch.setattr(updater.oskit, "IS_WIN", False)
+    monkeypatch.setattr(updater, "ROOT", tmp_path)
+    ok, why = updater.supported()
+    assert not ok and "git pull" in why and "--build" in why
+
+
+@pytest.mark.skipif(not shutil.which("git") or not shutil.which("bash"), reason="git et bash requis")
+def test_retour_arriere_garde_les_modifications(tmp_path):
+    """Un fichier suivi modifié pendant le build (session Claude) n'est pas effacé par le retour arrière."""
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@t", "NOVA_UPDATE_NO_RESTART": "1", "NOVA_DATA_DIR": str(tmp_path / "data")}
+
+    def git(*args, cwd):
+        subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
+    origin, clone = tmp_path / "origin", tmp_path / "clone"
+    origin.mkdir()
+    git("init", "-q", "-b", "main", cwd=origin)
+    (origin / "app.py").write_text("v1\n")
+    git("add", ".", cwd=origin)
+    git("commit", "-qm", "v1", cwd=origin)
+    git("clone", "-q", str(origin), str(clone), cwd=tmp_path)
+    (origin / "app.py").write_text("v1\nv2\n")
+    git("commit", "-qam", "v2", cwd=origin)
+    (clone / "scripts").mkdir()
+    shutil.copy(ROOT / "scripts" / "update.sh", clone / "scripts" / "update.sh")
+    (clone / ".venv" / "bin").mkdir(parents=True)
+    fake = clone / ".venv" / "bin" / "python"
+    # Le build échoue ; au premier passage, « Claude » modifie un fichier suivi.
+    fake.write_text('#!/bin/bash\nd="$(dirname "$0")/../.."\n'
+                    'if [[ ! -f "$d/.fait" ]]; then echo "travail de Claude" >> "$d/app.py"; touch "$d/.fait"; fi\n'
+                    "exit 1\n")
+    fake.chmod(0o755)
+    (clone / ".git" / "info" / "exclude").write_text(".venv/\n.fait\nscripts/\n")
+    r = subprocess.run(["bash", "scripts/update.sh"], cwd=clone, env=env, capture_output=True, timeout=120)
+    assert r.returncode == 1
+    assert (clone / "app.py").read_text() == "v1\n"
+    stash = subprocess.run(["git", "stash", "show", "-p"], cwd=clone, env=env, capture_output=True, text=True)
+    assert "+travail de Claude" in stash.stdout
+    assert "git stash" in (tmp_path / "data" / "update-status.json").read_text()
+
+
+# ---------------------------------------------------------------- présence du PC vue du relais
+def _run_presence(monkeypatch, capsys, outputs: dict[str, str], connect_error: type[BaseException] | None,
+                  ping_ok: bool = False) -> str:
+    import socket
+
+    def fake_run(cmd, **kw):
+        if cmd[0] == "ping":
+            return subprocess.CompletedProcess(cmd, 0 if ping_ok else 1, b"", b"")
+        if cmd[0] not in outputs:
+            raise FileNotFoundError(cmd[0])
+        return subprocess.CompletedProcess(cmd, 0, outputs[cmd[0]], "")
+
+    class FakeSocket:
+        def settimeout(self, t):
+            pass
+
+        def connect(self, addr):
+            if connect_error:
+                raise connect_error()
+
+        def close(self):
+            pass
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(socket, "socket", FakeSocket)
+    exec(desktop._PRESENCE % "aa:0b:cc:dd:0e:ff", {})  # noqa: S102 - le script envoyé au relais
+    return capsys.readouterr().out.strip()
+
+
+def test_presence_relais_linux_et_mac(monkeypatch, capsys):
+    linux = {"ip": "192.168.1.20 dev eth0 lladdr aa:0b:cc:dd:0e:ff STALE\n"}
+    mac = {"arp": "? (192.168.1.20) at aa:b:cc:dd:e:ff on en0 ifscope [ethernet]\n"}
+    assert _run_presence(monkeypatch, capsys, linux, ConnectionRefusedError) == "on"
+    assert _run_presence(monkeypatch, capsys, mac, ConnectionRefusedError) == "on"   # relais macOS, sans ip
+    assert _run_presence(monkeypatch, capsys, mac, TimeoutError) == "off"
+    assert _run_presence(monkeypatch, capsys, mac, TimeoutError, ping_ok=True) == "on"  # pare-feu Windows
+    assert _run_presence(monkeypatch, capsys, {"arp": ""}, TimeoutError) == "unknown"

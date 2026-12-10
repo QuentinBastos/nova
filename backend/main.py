@@ -64,6 +64,8 @@ _SSE_HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": 
 
 # Liste d'abonnés SSE (pour les clients derrière proxy HTTP/Tailscale comme le téléphone)
 _sse_subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+# Connexions ouvertes par jeton (WebSocket ou file SSE), par appareil : retirer l'appareil les coupe aussitôt.
+_device_conns: dict[str, set[Any]] = {}
 
 
 async def _broadcast_all(event: dict[str, Any]) -> None:
@@ -291,6 +293,23 @@ def _authorized(conn: Any, allow_query: bool = False) -> bool:
     return settings.security.trust_local_clients and _native_local(conn)
 
 
+def _device_of(conn: Any, allow_query: bool = False) -> str | None:
+    """Id de l'appareil appairé derrière cette connexion (None : client natif local ou appairage coupé)."""
+    if not settings.security.device_pairing:
+        return None
+    device = devices.verify(_token_of(conn, allow_query))
+    return device["id"] if device else None
+
+
+def _still_authorized(conn: Any, dev_id: str | None, allow_query: bool = False) -> bool:
+    """Revérifie, sur une connexion longue, que son appareil n'a pas été retiré depuis l'ouverture. Sans
+    appareil (client natif local, appairage coupé), l'accès est revérifié en entier : un jeton retiré entre la
+    vérification et la lecture de l'appareil ne laisse rien passer. Un retrait fait hors de ce processus
+    (devices.json édité à la main) coupe le flux SSE au prochain événement, mais le WebSocket au prochain
+    message reçu seulement : il reçoit les diffusions du hub d'ici là."""
+    return _authorized(conn, allow_query) if dev_id is None else _device_of(conn, allow_query) == dev_id
+
+
 @app.middleware("http")
 async def _require_device(request: Request, call_next: Any) -> Any:
     """L'API et le flux exigent un appareil appairé (jeton), sauf les clients natifs de la machine maison.
@@ -339,8 +358,18 @@ async def websocket(ws: WebSocket) -> None:
     if not _authorized(ws, allow_query=True):
         await ws.close(code=1008)
         return
+    dev_id = _device_of(ws, allow_query=True)   # lu avant tout await, avec la vérification du jeton
     await ws.accept()
     await hub.add(ws)
+    if dev_id:
+        _device_conns.setdefault(dev_id, set()).add(ws)
+    if not _still_authorized(ws, dev_id, allow_query=True):
+        # Appareil retiré pendant l'ouverture : _drop_device_connections ne pouvait pas encore voir ce socket.
+        await hub.remove(ws)
+        if dev_id:
+            _device_conns.get(dev_id, set()).discard(ws)
+        await _close_ws(ws)
+        return
     running: dict[str, asyncio.Task[Any]] = {}
     send_lock = asyncio.Lock()
 
@@ -358,6 +387,9 @@ async def websocket(ws: WebSocket) -> None:
             await send(req)
         while True:
             data = await ws.receive_json()
+            if not _still_authorized(ws, dev_id, allow_query=True):
+                await _close_ws(ws)   # appareil retiré : il ne valide plus rien et ne change plus rien
+                break
             kind = data.get("type")
             if kind == "chat" and (text := str(data.get("text", "")).strip()):
                 try:
@@ -386,12 +418,35 @@ async def websocket(ws: WebSocket) -> None:
                 )
             elif kind == "ping":
                 await send({"type": "pong"})
-    except WebSocketDisconnect:
-        pass
+    except (WebSocketDisconnect, RuntimeError):
+        pass   # client parti, ou socket déjà fermé par le retrait de son appareil (Starlette lève RuntimeError)
     finally:
         await hub.remove(ws)
+        if dev_id:
+            _device_conns.get(dev_id, set()).discard(ws)
         if (task := running.get("chat")) and not task.done():
             task.cancel()
+
+
+async def _close_ws(ws: WebSocket) -> None:
+    try:
+        await ws.close(code=1008)
+    except Exception:  # noqa: BLE001 - déjà fermé
+        pass
+
+
+async def _drop_device_connections(device_id: str) -> None:
+    """Coupe les WebSocket et les flux SSE ouverts par un appareil qu'on vient de retirer."""
+    for conn in _device_conns.pop(device_id, set()):
+        if isinstance(conn, asyncio.Queue):
+            _sse_subscribers.discard(conn)   # plus aucun événement pour lui ; gen() s'arrête au réveil
+            try:
+                conn.put_nowait({"type": "_revoked"})
+            except asyncio.QueueFull:
+                pass   # la boucle trouve la file retirée de _sse_subscribers au prochain tour
+        else:
+            await hub.remove(conn)
+            await _close_ws(conn)
 
 
 async def _chat(text: str, cid: str | None, mode: Mode, send: Any) -> None:
@@ -575,6 +630,8 @@ async def rename_device(device_id: str, body: RenameBody) -> dict[str, Any]:
 async def revoke_device(device_id: str) -> dict[str, Any]:
     if not devices.revoke(device_id):
         raise HTTPException(404, "Appareil inconnu")
+    await _drop_device_connections(device_id)
+    push.forget_device(device_id)   # plus de rappels ni d'alertes vers un appareil retiré
     return {"ok": True}
 
 
@@ -655,7 +712,9 @@ async def notify_stream(request: Request) -> StreamingResponse:
 @app.get("/api/setup")
 async def get_setup() -> dict[str, Any]:
     """Assistant de premier lancement : faut-il l'afficher, valeurs actuelles et machine détectée."""
-    return {**setup.state(), "hardware": await hardware.detect()}
+    st = setup.state()
+    st["current"]["default_mode"] = router.mode.value   # le mode qui tourne (Studio), pas celui du fichier
+    return {**st, "hardware": await hardware.detect()}
 
 
 @app.get("/api/hardware")
@@ -668,9 +727,13 @@ async def get_hardware(refresh: bool = False) -> dict[str, Any]:
 async def post_setup(body: setup.SetupBody) -> dict[str, Any]:
     """Écrit config.local.yaml puis redémarre le backend (le service le relance avec la nouvelle config)."""
     try:
-        setup.save(body)
+        merged = setup.save(body, current_mode=router.mode.value)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+    # Le mode mémorisé (dernier choix du Studio) est relu au démarrage : il suit le choix de l'assistant.
+    mode = (merged.get("router") or {}).get("default_mode")
+    if mode in {m.value for m in Mode}:
+        memory.kv_set("mode", mode)
     setup.schedule_restart()
     return {"ok": True, "restarting": True}
 
@@ -683,25 +746,43 @@ async def status() -> dict[str, Any]:
 @app.get("/api/events")
 async def sse_events(request: Request) -> StreamingResponse:
     """Flux temps réel SSE (statut des nœuds, demandes de confirmation, notices) utilisable depuis le téléphone."""
+    dev_id = _device_of(request)
+    if not _still_authorized(request, dev_id):
+        # Appareil retiré entre le middleware et cette route : son jeton n'ouvre plus rien.
+        raise HTTPException(401, "Appareil non appairé : entre le code d'appairage")
     queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=200)
     _sse_subscribers.add(queue)
+    if dev_id:
+        _device_conns.setdefault(dev_id, set()).add(queue)
+
+    def live() -> bool:
+        # Retiré de _sse_subscribers par le retrait de l'appareil, ou appareil retiré hors de ce processus.
+        return queue in _sse_subscribers and _still_authorized(request, dev_id)
 
     async def gen() -> AsyncIterator[bytes]:
         try:
+            if not live():
+                return
             initial = await router.status_payload()
+            if not live():
+                return
             yield f"data: {json.dumps(initial, ensure_ascii=False)}\n\n".encode("utf-8")
             for req in broker.pending_requests():
                 yield f"data: {json.dumps(req, ensure_ascii=False)}\n\n".encode("utf-8")
             while True:
-                if await request.is_disconnected():
+                if await request.is_disconnected() or not live():
                     break
                 try:
                     ev = await asyncio.wait_for(queue.get(), 15)
+                    if not live():
+                        break
                     yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8")
                 except TimeoutError:
                     yield b": keepalive\n\n"
         finally:
             _sse_subscribers.discard(queue)
+            if dev_id:
+                _device_conns.get(dev_id, set()).discard(queue)
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
@@ -1004,13 +1085,25 @@ async def memory_note(body: MemoryNote) -> dict[str, Any]:
     slug = _re.sub(r"[^\w-]+", "-", title.lower(), flags=_re.UNICODE).strip("-")[:60] or "note"
     folder = settings.memory_path / "Partages"
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{datetime.now():%Y-%m-%d-%H%M}-{slug}.md"
+    stamp = f"{datetime.now():%Y-%m-%d-%H%M}-{slug}"
     lines = [f"# {title}", "", f"Partagé le {datetime.now():%d/%m/%Y à %H:%M}."]
     if body.url.strip():
         lines += ["", f"Lien : {body.url.strip()}"]
     if body.text.strip() and body.text.strip() != body.url.strip():
         lines += ["", body.text.strip()]
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    content = "\n".join(lines) + "\n"
+    # Deux partages de même titre dans la même minute : jamais d'écrasement, la seconde note prend -2, -3...
+    # (création exclusive, sûre même si deux requêtes arrivent en même temps).
+    for n in range(1, 1000):
+        path = folder / (f"{stamp}.md" if n == 1 else f"{stamp}-{n}.md")
+        try:
+            with path.open("x", encoding="utf-8") as fh:
+                fh.write(content)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise HTTPException(409, "Trop de notes du même nom dans la minute")
     return {"ok": True, "path": str(path.relative_to(settings.memory_path))}
 
 
@@ -1363,9 +1456,10 @@ async def push_key() -> dict[str, Any]:
 
 
 @app.post("/api/push/subscribe")
-async def push_subscribe(body: PushSubscribe) -> dict[str, Any]:
+async def push_subscribe(body: PushSubscribe, request: Request) -> dict[str, Any]:
     try:
-        return push.subscribe(body.subscription, body.label)
+        # Rattaché à l'appareil qui s'abonne : le retirer coupe aussi ses notifications.
+        return push.subscribe(body.subscription, body.label, _device_of(request))
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 

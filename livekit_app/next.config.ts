@@ -7,6 +7,31 @@ const nextConfig: NextConfig = {
   images: {
     unoptimized: true,
   },
+  // Filet sous le rendu Markdown (components/studio/safeMarkdown.ts) : le navigateur ne charge
+  // d'office aucune image, média, feuille de style ni police d'un autre hôte, sauf les captures
+  // des tickets GitHub. Une
+  // image glissée dans une réponse par un texte piégé ne peut donc rien envoyer au dehors.
+  async headers() {
+    return [
+      {
+        source: '/:path*',
+        headers: [
+          {
+            key: 'Content-Security-Policy',
+            value: [
+              "img-src 'self' data: blob: https://github.com https://*.githubusercontent.com",
+              "media-src 'self' data: blob:",
+              // Styles en ligne posés par Next et les composants ; polices de l'appli (KaTeX et
+              // Commit Mono sont servies par /_next). Un @import ou @font-face d'un autre hôte
+              // glissé dans une réponse ne part donc pas.
+              "style-src 'self' 'unsafe-inline'",
+              "font-src 'self' data:",
+            ].join('; '),
+          },
+        ],
+      },
+    ];
+  },
   async rewrites() {
     return [
       {

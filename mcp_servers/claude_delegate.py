@@ -6,10 +6,15 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
+import contextlib
 import json
 import os
 import shutil
+import signal
+import subprocess
 import time
+from pathlib import Path
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
@@ -21,6 +26,121 @@ from mcp_servers.registry import build_fastmcp, tool
 
 GROUP = "claude"
 OnEvent = Callable[[dict[str, Any]], Awaitable[None]]
+# Groupes de processus des sessions en cours (POSIX) : Claude est lancé dans son propre groupe pour arrêter aussi
+# ce qu'il a lancé (shells, serveur de dev, navigateur), et ces groupes sont arrêtés à la sortie du backend.
+_RUNNING: set[int] = set()
+
+
+def _pgid_file() -> Path:
+    return settings.data_path / "claude_pgids"
+
+
+def _save_running() -> None:
+    """Note les groupes en cours (« pgid pid_du_backend » par ligne) : si le backend est tué sans pouvoir les
+    arrêter (SIGKILL, plantage), son successeur les arrête au démarrage."""
+    path = _pgid_file()
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+        others = [ln for ln in lines if ln.split()[1:2] != [str(os.getpid())]]
+        mine = [f"{pgid} {os.getpid()}" for pgid in sorted(_RUNNING)]
+        if others or mine:
+            path.write_text("".join(f"{ln}\n" for ln in others + mine), encoding="utf-8")
+        else:
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _command_of(pid: int) -> str:
+    proc = Path(f"/proc/{pid}/cmdline")
+    if proc.exists():
+        with contextlib.suppress(OSError):
+            return proc.read_bytes().replace(b"\0", b" ").decode("utf-8", errors="replace")
+        return ""
+    try:
+        return subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
+                              timeout=5, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _is_claude_group(pgid: int) -> bool:
+    """Le chef du groupe tourne encore et c'est bien Claude (un numéro peut resservir à un autre programme)."""
+    try:
+        if os.getpgid(pgid) != pgid:
+            return False
+    except OSError:
+        return False
+    return "claude" in _command_of(pgid).lower()
+
+
+def stop_orphans() -> None:
+    """Arrête les sessions Claude laissées par un backend mort sans ranger (sinon un « Reprendre avec Claude »
+    en ferait tourner deux sur la même session et les mêmes fichiers)."""
+    path = _pgid_file()
+    if os.name != "posix" or not path.is_file():
+        return
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    keep: list[str] = []
+    for line in lines:
+        try:
+            pgid, owner = (int(x) for x in line.split()[:2])
+        except ValueError:
+            continue
+        try:
+            os.kill(owner, 0)
+            if owner != os.getpid():
+                keep.append(line)   # son backend tourne encore : ce groupe est le sien
+                continue
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            keep.append(line)
+            continue
+        if pgid not in _RUNNING and _is_claude_group(pgid):
+            with contextlib.suppress(OSError):
+                os.killpg(pgid, signal.SIGTERM)
+    try:
+        if keep:
+            path.write_text("".join(f"{ln}\n" for ln in keep), encoding="utf-8")
+        else:
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _stop_running_at_exit() -> None:
+    for pgid in list(_RUNNING):
+        with contextlib.suppress(OSError):
+            os.killpg(pgid, signal.SIGTERM)
+    _RUNNING.clear()
+    _save_running()
+
+
+atexit.register(_stop_running_at_exit)
+with contextlib.suppress(Exception):  # au chargement du backend (ou d'un serveur nova-claude)
+    stop_orphans()
+
+
+async def _stop_tree(proc: asyncio.subprocess.Process, grace_s: float = 3.0) -> None:
+    """Arrête Claude et tout ce qu'il a lancé : SIGTERM au groupe (Claude peut ranger), puis SIGKILL."""
+    if os.name != "posix":
+        if proc.returncode is None:
+            proc.kill()
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(proc.wait(), grace_s)
+        os.killpg(proc.pid, signal.SIGKILL)  # les enfants qui ignorent SIGTERM ou survivent à Claude
+    except (ProcessLookupError, PermissionError):
+        pass  # groupe déjà vide
+    finally:
+        _RUNNING.discard(proc.pid)
+        _save_running()
 
 
 def _claude_binary() -> str:
@@ -117,7 +237,10 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
     started = time.perf_counter()
     proc = await asyncio.create_subprocess_exec(*argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                                                limit=16 * 1024 * 1024)
+                                                limit=16 * 1024 * 1024, start_new_session=os.name == "posix")
+    if os.name == "posix":
+        _RUNNING.add(proc.pid)
+        _save_running()
     final: dict[str, Any] | None = None
     raw_lines: list[str] = []
 
@@ -135,6 +258,9 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
                 continue
             if data.get("type") == "result" or not streaming:
                 final = data
+            elif data.get("type") == "system" and data.get("subtype") == "init" and data.get("session_id") and on_event:
+                # Identifiant connu dès le départ : une session coupée pourra reprendre (--resume).
+                await on_event({"kind": "session", "session_id": data["session_id"]})
             elif data.get("type") == "assistant" and on_event:
                 for block in (data.get("message") or {}).get("content") or []:
                     if block.get("type") == "tool_use":
@@ -146,11 +272,14 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
         await asyncio.wait_for(consume(), settings.claude.timeout_s)
         await proc.wait()
     except TimeoutError:
-        proc.kill()
+        await _stop_tree(proc)
         return {"ok": False, "error": f"Claude Code a dépassé {settings.claude.timeout_s} s", "project_path": str(cwd)}
     except asyncio.CancelledError:
-        proc.kill()
+        await asyncio.shield(_stop_tree(proc))
         raise
+    finally:
+        _RUNNING.discard(proc.pid)  # un pid fini peut resservir : jamais de signal à un groupe qui n'est plus le nôtre
+        _save_running()
 
     stderr = (await proc.stderr.read()).decode("utf-8", errors="replace") if proc.stderr else ""
     if final is None and raw_lines and not streaming:
@@ -189,7 +318,8 @@ async def delegate_to_claude_code(
     tests) dans un projet local. Renvoie le compte rendu, la durée et le coût."""
 
     async def forward(event: dict[str, Any]) -> None:
-        await report_progress({"type": "tool_progress", "text": event["text"]})
+        if event.get("text"):  # l'événement « session » n'a pas de texte à montrer
+            await report_progress({"type": "tool_progress", "text": event["text"]})
 
     return await run_claude(project_path, task, on_event=forward)
 
