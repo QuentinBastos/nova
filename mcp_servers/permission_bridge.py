@@ -37,7 +37,8 @@ async def approve(tool_name: str, input: dict[str, Any], tool_use_id: str | None
     """Décide si Claude Code peut lancer un outil (réponse au format permission-prompt-tool)."""
     try:
         async with httpx.AsyncClient(timeout=None) as client:
-            r = await client.post(f"{API}/api/agent-permission", json={"tool_name": tool_name, "input": input},
+            r = await client.post(f"{API}/api/agent-permission", json={"tool_name": tool_name, "input": input,
+                                        "conversation_id": os.environ.get("NOVA_CONVERSATION_ID")},
                                   headers=_auth())
             r.raise_for_status()
             allowed, message = r.json()["allow"], r.json().get("message", "")

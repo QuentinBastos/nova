@@ -26,7 +26,7 @@ from mcp_servers.registry import call as call_tool
 
 from . import llm
 from .config import Settings, expand, settings
-from .events import Sender, progress_sink
+from .events import Sender, current_conversation, progress_sink
 from .llm import EngineError
 from .mcp_hub import _CRITICAL, _READ, McpToolSpec, mcp_hub
 from .memory import MemoryStore
@@ -68,8 +68,9 @@ class ConfirmBroker:
                 log.exception("Écouteur de confirmation en échec")
 
     async def ask(self, tool: str, args: dict[str, Any], reason: str, risk: str = "write_local",
-                  fields: list[dict[str, Any]] | None = None) -> ConfirmDecision:
+                  fields: list[dict[str, Any]] | None = None, conversation_id: str | None = None) -> ConfirmDecision:
         cid = uuid.uuid4().hex[:10]
+        conversation_id = conversation_id or current_conversation.get()
         fut: asyncio.Future[ConfirmDecision] = asyncio.get_running_loop().create_future()
         self._pending[cid] = fut
         request = {
@@ -80,6 +81,7 @@ class ConfirmBroker:
             "reason": reason,
             "risk": risk,
             "timeout_s": self.timeout_s,
+            "conversation_id": conversation_id,
             **({"fields": fields} if fields else {}),
         }
         self._requests[cid] = (request, time.monotonic())
@@ -403,6 +405,7 @@ class Agent:
             conversation_id, first_user if isinstance(first_user, str) else text.strip(), create_with_id=history is not None
         )
         started = time.time()
+        current_conversation.set(cid)   # demandes de validation de ce tour (et des sessions qu'il lance)
         meta = self.memory.get_meta(cid)
         if ticket is None and isinstance(meta.get("ticket"), int):
             ticket = meta["ticket"]
@@ -564,7 +567,12 @@ class Agent:
     # ------------------------------------------------------------------ Claude Code
     async def _run_claude(self, text: str, cid: str, msg_id: str, explicit: bool, send: Sender, finish: Any) -> None:
         meta = self.memory.get_meta(cid)
-        project = project_path_in(text) or meta.get("claude_project") or self.s.claude.default_project
+        # Session rattachée à un ticket : le projet de la première session tient ; un chemin cité dans une suite
+        # (« regarde ~/Desktop/x ») ne la fait plus repartir ailleurs sans son historique.
+        if isinstance(meta.get("ticket"), int) and meta.get("claude_project"):
+            project = meta["claude_project"]
+        else:
+            project = project_path_in(text) or meta.get("claude_project") or self.s.claude.default_project
         await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Claude Code", "model": self.s.claude.model or "claude"})
         if not explicit and self.permission_mode != "unrestricted":
             dec = await self.broker.ask(
@@ -791,7 +799,8 @@ class Agent:
         return result[:24000]
 
     # ------------------------------------------------------------------ actions de Claude Code
-    async def decide_external(self, tool_name: str, args: dict[str, Any], origin: str = "Claude") -> tuple[bool, str]:
+    async def decide_external(self, tool_name: str, args: dict[str, Any], origin: str = "Claude",
+                              conversation_id: str | None = None) -> tuple[bool, str]:
         """Politique du Studio appliquée aux outils de Claude Code (via nova-permission)."""
         short = tool_name.split("__")[-1]
         reason: str | None = None
@@ -813,7 +822,8 @@ class Agent:
             needed = risk != "read"
         if not needed:
             return True, ""
-        dec = await self.broker.ask(f"{origin} · {tool_name}", args, reason or f"{origin} veut lancer {tool_name}", risk=risk)
+        dec = await self.broker.ask(f"{origin} · {tool_name}", args, reason or f"{origin} veut lancer {tool_name}", risk=risk,
+                                    conversation_id=conversation_id)
         return dec.approved, "" if dec.approved else "Refusé depuis Nova."
 
 

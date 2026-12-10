@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from .ollama_api import VIRTUAL_MODELS, _conversation_id, _mode_for
+from .ollama_api import VIRTUAL_MODELS, _mode_for, remember_conversation, resolve_conversation
 from .voice import suffix_for
 from .spoken import MODE_NAMES, MODE_SWITCH, NO, YES, plain
 
@@ -42,6 +42,7 @@ class Turn:
         self.queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         self.task: asyncio.Task[None] | None = None
         self.confirm_id: str | None = None
+        self.conversation_id: str | None = None
 
 
 _suspended: dict[str, Turn] = {}
@@ -106,7 +107,7 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
         if not user_turns:
             return JSONResponse({"error": {"message": "aucun message utilisateur"}}, status_code=400)
         text = user_turns[-1]["content"].strip()
-        session = request.headers.get("x-nova-session") or _conversation_id(messages)
+        session = request.headers.get("x-nova-session") or resolve_conversation(messages, agent.memory)
         spoken = request.headers.get("x-nova-spoken", "0") == "1"
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
 
@@ -134,15 +135,19 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
             # nova-auto suit le mode choisi (interface, voix) ; les autres modèles forcent leur mode.
             mode = router.mode if model.split(":")[0] == "nova-auto" else _mode_for(model)
             turn = Turn()
+            turn.conversation_id = session
 
             async def on_broker(event: dict[str, Any]) -> None:
-                if event.get("type") == "confirm_request":
+                # Seulement les demandes de CE tour : une session Claude lancée ailleurs (ticket, autre écran)
+                # se valide dans le Studio, jamais par un « oui » dit à la voix.
+                if event.get("type") == "confirm_request" and event.get("conversation_id") == turn.conversation_id:
                     await turn.queue.put(event)
 
             async def run() -> None:
                 broker.listeners.append(on_broker)
                 try:
                     await agent.handle(text, session, mode, turn.queue.put, history=messages, spoken=spoken)
+                    remember_conversation(session, agent.memory)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001

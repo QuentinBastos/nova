@@ -17,6 +17,9 @@ Sender = Callable[[dict[str, Any]], Awaitable[None]]
 # Un outil long (réveil du PC, Claude Code) publie sa progression ici ; l'agent
 # y branche l'émetteur du tour en cours. Hors tour (serveur MCP autonome) : muet.
 progress_sink: contextvars.ContextVar[Sender | None] = contextvars.ContextVar("progress_sink", default=None)
+# Conversation du tour en cours : chaque demande de validation la porte, pour qu'une réponse donnée dans une
+# conversation (un « oui » à la voix) ne valide jamais l'action d'une autre.
+current_conversation: contextvars.ContextVar[str | None] = contextvars.ContextVar("current_conversation", default=None)
 
 
 async def report_progress(event: dict[str, Any]) -> None:

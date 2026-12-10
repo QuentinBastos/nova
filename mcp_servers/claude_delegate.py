@@ -97,6 +97,12 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
     from backend.oskit import tool_path
 
     env["PATH"] = tool_path(env.get("PATH"))
+    from backend.events import current_conversation
+
+    # Le pont de permission (lancé par Claude, il hérite de cet environnement) dit de quelle conversation vient
+    # chaque demande de validation.
+    if (conv := current_conversation.get()):
+        env["NOVA_CONVERSATION_ID"] = conv
     from backend.setup import cloud_env
 
     env.update(cloud_env())  # clés ANTHROPIC_API_KEY / GEMINI_API_KEY de l'assistant, si données

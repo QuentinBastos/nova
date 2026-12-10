@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import uuid
 import json
 import time
 from collections.abc import AsyncIterator
@@ -56,9 +57,45 @@ def _mode_for(model: str) -> Mode:
 
 
 def _conversation_id(messages: list[dict[str, Any]]) -> str:
-    """Identité stable d'une conversation côté client : le premier message utilisateur."""
+    """Ancienne identité d'une conversation cliente : le premier message utilisateur seul (deux discussions
+    qui commençaient par « Salut » se mélangeaient). Gardée pour retrouver les conversations d'avant."""
     first = next((m.get("content", "") for m in messages if m.get("role") == "user"), "")
     return "ext-" + hashlib.sha1(first.encode("utf-8")).hexdigest()[:10]
+
+
+def _norm(text: Any) -> str:
+    return " ".join(str(text or "").split())[:400]
+
+
+def _pair_key(user: Any, reply: Any) -> str:
+    return "ext-pair:" + hashlib.sha1(f"{_norm(user)}\n{_norm(reply)}".encode()).hexdigest()[:16]
+
+
+def resolve_conversation(messages: list[dict[str, Any]], memory: Any) -> str:
+    """Conversation d'un client sans identifiant (Enchanted, clients OpenAI) : le client renvoie tout
+    l'historique à chaque tour. Au premier tour (aucune réponse encore), une conversation neuve ; ensuite,
+    le couple « premier message + première réponse de Nova », unique même si deux discussions commencent
+    pareil. Une conversation d'avant ce changement est retrouvée par l'ancienne règle."""
+    users = [m.get("content") for m in messages if m.get("role") == "user"]
+    replies = [m.get("content") for m in messages if m.get("role") == "assistant"]
+    if not replies:
+        return "ext-" + uuid.uuid4().hex[:12]
+    found = memory.kv_get(_pair_key(users[0] if users else "", replies[0]))
+    return found if isinstance(found, str) else _conversation_id(messages)
+
+
+def remember_conversation(cid: str, memory: Any) -> None:
+    """Après le premier tour : retient le couple premier message + première réponse de cette conversation."""
+    try:
+        msgs = memory.messages(cid)
+    except Exception:  # noqa: BLE001
+        return
+    first_user = next((m.get("content") for m in msgs if m.get("role") == "user"), None)
+    first_reply = next((m.get("content") for m in msgs if m.get("role") == "assistant"), None)
+    if first_user and first_reply:
+        key = _pair_key(first_user, first_reply)
+        if memory.kv_get(key) is None:
+            memory.kv_set(key, cid)
 
 
 def build_router(agent: Agent) -> APIRouter:
@@ -106,7 +143,7 @@ def build_router(agent: Agent) -> APIRouter:
 
         mode = _mode_for(model)
         text = str(last_user["content"])
-        cid = _conversation_id(messages)
+        cid = resolve_conversation(messages, agent.memory)
         stream = body.get("stream", True) is not False
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
@@ -116,6 +153,7 @@ def build_router(agent: Agent) -> APIRouter:
         async def run() -> None:
             try:
                 await agent.handle(text, cid, mode, send, history=messages)
+                remember_conversation(cid, agent.memory)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
