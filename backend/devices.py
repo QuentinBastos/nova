@@ -1,0 +1,244 @@
+"""Appareils appairés : jeton par appareil, code d'appairage, clés API.
+
+- Le navigateur de la machine maison (Studio ouvert sur http://127.0.0.1:8430) s'appaire seul.
+- Un autre appareil (téléphone, autre ordinateur) entre un code à 6 chiffres affiché sur un appareil déjà
+  appairé (Réglages > Appareils) ou donné par `python -m backend.devices code` ; il reçoit un jeton gardé
+  dans un cookie HttpOnly.
+- Les clients Ollama / OpenAI (Enchanted, scripts) utilisent une clé API : `Authorization: Bearer <clé>`.
+- L'app de la barre des menus et les outils locaux lisent `~/.jarvis/app_token` (chmod 600).
+
+Seule l'empreinte SHA-256 des jetons est gardée (`~/.jarvis/devices.json`) : le fichier ne permet pas de se
+faire passer pour un appareil.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from .config import settings
+
+COOKIE = "nova_device"
+CODE_TTL_S = 600
+CODE_MAX_TRIES = 5          # erreurs par client et par code
+CODE_MAX_TRIES_TOTAL = 30   # erreurs, tous clients confondus, avant que le code meure
+_SEEN_EVERY_S = 300
+
+class DevicesUnreadable(RuntimeError):
+    """devices.json existe mais ne se lit pas : rien n'est écrit par-dessus."""
+
+
+_lock = threading.Lock()
+_code: dict[str, Any] | None = None   # {"code", "expires", "tries"}
+
+
+def _store() -> Path:
+    return settings.data_path / "devices.json"
+
+
+def _app_token_path() -> Path:
+    return settings.data_path / "app_token"
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+_cache: tuple[float, list[dict[str, Any]]] | None = None
+
+
+def _load() -> list[dict[str, Any]]:
+    """Liste des appareils, relue seulement quand le fichier change (appelée à chaque requête)."""
+    global _cache
+    path = _store()
+    try:
+        mtime = path.stat().st_mtime
+    except FileNotFoundError:
+        return []
+    if _cache is not None and _cache[0] == mtime:
+        return [dict(d) for d in _cache[1]]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        # Fichier illisible (corrompu, verrouillé par un antivirus) : on ne le traite JAMAIS comme vide, sinon
+        # la prochaine écriture effacerait tous les appareils. Les accès sont refusés tant qu'il l'est.
+        raise DevicesUnreadable(f"{path} illisible : {exc}") from exc
+    devices = data if isinstance(data, list) else []
+    _cache = (mtime, devices)
+    return [dict(d) for d in devices]
+
+
+def _save(devices: list[dict[str, Any]]) -> None:
+    path = _store()
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(devices, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    global _cache
+    _cache = None
+
+
+def _public(d: dict[str, Any]) -> dict[str, Any]:
+    return {k: d.get(k) for k in ("id", "label", "kind", "created", "last_seen")}
+
+
+def register(label: str, kind: str = "browser") -> tuple[str, dict[str, Any]]:
+    """Nouveau jeton pour un appareil. Rend (jeton en clair, une seule fois ; fiche publique)."""
+    token = secrets.token_urlsafe(32)
+    now = time.time()
+    device = {"id": secrets.token_hex(6), "label": (label.strip() or "Appareil")[:60], "kind": kind,
+              "hash": _hash(token), "created": now, "last_seen": now}
+    with _lock:
+        devices = _load()
+        devices.append(device)
+        _save(devices)
+    return token, _public(device)
+
+
+def verify(token: str | None) -> dict[str, Any] | None:
+    if not token:
+        return None
+    digest = _hash(token)
+    with _lock:
+        try:
+            devices = _load()
+        except DevicesUnreadable:
+            return None
+        for d in devices:
+            if hmac.compare_digest(d.get("hash", ""), digest):
+                now = time.time()
+                if now - float(d.get("last_seen") or 0) > _SEEN_EVERY_S:
+                    d["last_seen"] = now
+                    _save(devices)
+                return _public(d)
+    return None
+
+
+def listing() -> list[dict[str, Any]]:
+    with _lock:
+        try:
+            return [_public(d) for d in _load()]
+        except DevicesUnreadable:
+            return []
+
+
+def rename(device_id: str, label: str) -> dict[str, Any] | None:
+    label = label.strip()[:60]
+    if not label:
+        return None
+    with _lock:
+        devices = _load()
+        for d in devices:
+            if d.get("id") == device_id:
+                d["label"] = label
+                _save(devices)
+                return _public(d)
+    return None
+
+
+def revoke(device_id: str) -> bool:
+    with _lock:
+        devices = _load()
+        kept = [d for d in devices if d.get("id") != device_id]
+        if len(kept) == len(devices):
+            return False
+        _save(kept)
+        return True
+
+
+def new_code() -> dict[str, Any]:
+    """Code à 6 chiffres, valable 10 minutes et 5 essais ; un nouveau code remplace l'ancien."""
+    global _code
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    with _lock:
+        _code = {"code": code, "expires": time.time() + CODE_TTL_S, "tries": 0, "by_client": {}}
+    return {"code": code, "expires_in": CODE_TTL_S}
+
+
+def claim(code: str, label: str, client: str = "") -> tuple[str, dict[str, Any]] | None:
+    """Échange un code contre un jeton d'appareil. None si le code est faux, expiré ou épuisé.
+
+    5 erreurs par client (adresse vue par le backend) et 30 au total par code : un appareil qui tente des
+    codes au hasard ne peut ni deviner (30 essais sur un million) ni griller seul le code affiché."""
+    global _code
+    code = "".join(ch for ch in code if ch in "0123456789")
+    with _lock:
+        current = _code
+        if current is None or time.time() > current["expires"]:
+            _code = None
+            return None
+        by_client = current["by_client"]
+        if by_client.get(client, 0) >= CODE_MAX_TRIES:
+            return None
+        if len(code) != 6 or not hmac.compare_digest(current["code"], code):
+            by_client[client] = by_client.get(client, 0) + 1
+            current["tries"] += 1
+            if current["tries"] >= CODE_MAX_TRIES_TOTAL:
+                _code = None   # trop d'essais : il faut afficher un nouveau code
+            return None
+        _code = None           # usage unique
+    return register(label, "browser")
+
+
+def ensure_app_token() -> str:
+    """Jeton des clients natifs de la machine maison (app de la barre des menus, outils MCP)."""
+    path = _app_token_path()
+    try:
+        _load()
+    except DevicesUnreadable:
+        return ""   # ne rien réécrire par-dessus un fichier illisible
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+        if token and verify(token):
+            return token
+    except OSError:
+        pass
+    token, _ = register("App et outils de la machine maison", "app")
+    path.write_text(token + "\n", encoding="utf-8")
+    os.chmod(path, 0o600)
+    return token
+
+
+def local_headers() -> dict[str, str]:
+    """En-tête d'un outil local qui appelle le backend (lu dans ~/.jarvis/app_token)."""
+    try:
+        token = _app_token_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        return {}
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+def _main(argv: list[str]) -> int:
+    """`python -m backend.devices code` : affiche un code d'appairage (le backend doit tourner)."""
+    import httpx
+
+    cmd = argv[1] if len(argv) > 1 else "code"
+    base = f"http://127.0.0.1:{settings.server.port}"
+    if cmd == "code":
+        r = httpx.post(f"{base}/api/pair/code", headers={"X-Nova": "1", **local_headers()}, timeout=10)
+        if r.status_code != 200:
+            print(f"Le backend a refusé ({r.status_code}) : {r.text[:200]}", file=sys.stderr)
+            return 1
+        data = r.json()
+        print(f"Code d'appairage : {data['code']} (valable {data['expires_in'] // 60} minutes)")
+        for url in data.get("urls") or []:
+            print(f"À ouvrir sur le nouvel appareil : {url}")
+        return 0
+    if cmd == "list":
+        for d in listing():
+            print(f"{d['id']}  {d['kind']:7}  {d['label']}")
+        return 0
+    print("Usage : python -m backend.devices [code|list]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main(sys.argv))

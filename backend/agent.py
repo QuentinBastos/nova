@@ -1,0 +1,820 @@
+"""Agent : pré-filtre (< 50 ms), routage intelligent (Mac / PC Fixe / Claude / Gemini), outils perso, 3 modes de permission."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from mcp_servers import (  # noqa: F401 - enregistre les outils maison dans REGISTRY
+    apps_tools,
+    claude_delegate,
+    files_tools,
+    gemini_delegate,
+    macos_tools,
+    work_tools,
+)
+from mcp_servers.registry import REGISTRY, _is_destructive_shell, parse_args
+from mcp_servers.registry import call as call_tool
+
+from . import llm
+from .config import Settings, expand, settings
+from .events import Sender, progress_sink
+from .llm import EngineError
+from .mcp_hub import _CRITICAL, _READ, McpToolSpec, mcp_hub
+from .memory import MemoryStore
+from .router import Mode, Router
+
+log = logging.getLogger("jarvis.agent")
+
+JOURS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
+        "novembre", "décembre"]
+
+
+# ====================================================================== confirmation humaine
+@dataclass
+class ConfirmDecision:
+    approved: bool
+    always_session: bool = False
+    values: dict[str, Any] | None = None
+
+
+class ConfirmBroker:
+    """Une demande part vers TOUTES les fenêtres ouvertes ; la première réponse tranche."""
+
+    def __init__(self, broadcast: Sender, timeout_s: int):
+        self.broadcast = broadcast
+        self.timeout_s = timeout_s
+        self._pending: dict[str, asyncio.Future[ConfirmDecision]] = {}
+        # Demande d'origine et heure d'émission : renvoyées à un client qui se (re)connecte, sinon
+        # le téléphone sorti de veille ne voit jamais la demande, qui expire en refus.
+        self._requests: dict[str, tuple[dict[str, Any], float]] = {}
+        self.listeners: list[Sender] = []
+
+    async def _emit(self, event: dict[str, Any]) -> None:
+        await self.broadcast(event)
+        for listener in list(self.listeners):
+            try:
+                await listener(event)
+            except Exception:  # noqa: BLE001
+                log.exception("Écouteur de confirmation en échec")
+
+    async def ask(self, tool: str, args: dict[str, Any], reason: str, risk: str = "write_local",
+                  fields: list[dict[str, Any]] | None = None) -> ConfirmDecision:
+        cid = uuid.uuid4().hex[:10]
+        fut: asyncio.Future[ConfirmDecision] = asyncio.get_running_loop().create_future()
+        self._pending[cid] = fut
+        request = {
+            "type": "confirm_request",
+            "id": cid,
+            "tool": tool,
+            "args": args,
+            "reason": reason,
+            "risk": risk,
+            "timeout_s": self.timeout_s,
+            **({"fields": fields} if fields else {}),
+        }
+        self._requests[cid] = (request, time.monotonic())
+        await self._emit(request)
+        try:
+            return await asyncio.wait_for(fut, self.timeout_s)
+        except TimeoutError:
+            return ConfirmDecision(False, False)
+        finally:
+            self._pending.pop(cid, None)
+            self._requests.pop(cid, None)
+            await self._emit({"type": "confirm_resolved", "id": cid})
+
+    async def ask_input(self, server: str, message: str, schema: dict[str, Any]) -> dict[str, Any] | None:
+        """Saisie demandée par un serveur MCP (mot de passe maître…) : la valeur va au serveur, jamais au modèle."""
+        fields = [
+            {"name": name, "label": prop.get("title") or prop.get("description") or name,
+             "secret": "password" in name.lower() or prop.get("format") == "password"}
+            for name, prop in (schema.get("properties") or {}).items()
+        ]
+        dec = await self.ask(f"{server} · saisie", {}, message or f"{server} demande une saisie", risk="secret",
+                             fields=fields or [{"name": "value", "label": "Valeur", "secret": True}])
+        return dec.values if dec.approved else None
+
+    def resolve(self, cid: str, approved: bool, always_session: bool = False,
+                values: dict[str, Any] | None = None) -> bool:
+        fut = self._pending.get(cid)
+        if fut and not fut.done():
+            fut.set_result(ConfirmDecision(approved=approved, always_session=always_session, values=values))
+            return True
+        return False
+
+    def pending_requests(self) -> list[dict[str, Any]]:
+        """Demandes encore ouvertes, avec le temps qui leur reste (état initial d'un client)."""
+        now = time.monotonic()
+        return [
+            {**req, "timeout_s": max(1, round(self.timeout_s - (now - at)))}
+            for req, at in self._requests.values()
+        ]
+
+    def deny_all(self) -> None:
+        for fut in self._pending.values():
+            if not fut.done():
+                fut.set_result(ConfirmDecision(False, False))
+
+
+# ====================================================================== pré-filtre
+@dataclass
+class RuleHit:
+    text: str
+
+
+_DURATION = re.compile(r"(\d+(?:[.,]\d+)?)\s*(h|heures?|min(?:utes?)?|mn|s|sec(?:ondes?)?)\b", re.I)
+_TIMER = re.compile(r"^\s*(?:lance\s+|mets\s+|démarre\s+)?(?:un\s+)?(?:minuteur|timer|chrono)\b|^\s*rappelle[- ]moi\s+dans\b", re.I)
+_NOTE = re.compile(r"^\s*(?:note(?:\s+rapide)?|prends?\s+note|retiens)\s*(?:que|:|-|–)?\s*(?P<text>.+)", re.I | re.S)
+_TIME = re.compile(r"^\s*(?:quelle\s+heure(?:\s+est[- ]il)?|il\s+est\s+quelle\s+heure|l'heure)\s*\??\s*$", re.I)
+_DATE = re.compile(r"^\s*(?:quel\s+jour(?:\s+sommes[- ]nous|\s+on\s+est)?|quelle\s+(?:est\s+la\s+)?date(?:\s+d'aujourd'hui)?|on\s+est\s+le\s+combien)\s*\??\s*$", re.I)
+_PC = r"(?:le\s+|mon\s+|l['’]\s*)?(?:pc|ordi(?:nateur)?)(?:\s+fixe)?"
+_PC_WAKE = re.compile(rf"^\s*(?:r[ée]veille|r[ée]veiller|r[ée]veil|allume|allumer|d[ée]marre|d[ée]marrer|lance|lancer)\s+{_PC}\b", re.I)
+_PC_SLEEP = re.compile(rf"^\s*(?:(?:mets?|mettre)\s+{_PC}\s+en\s+veille|endors\s+{_PC}|[ée]teins\s+{_PC}|couper?\s+{_PC})\b", re.I)
+_CLIPBOARD = re.compile(r"^\s*(?:lis|lire|montre|affiche|qu'y a-t-il dans|que contient)\s+(?:moi\s+)?(?:le\s+)?(?:contenu\s+du\s+)?presse[- ]papiers?\s*\??\s*$", re.I)
+
+
+def _seconds(text: str) -> int | None:
+    total = 0.0
+    for value, unit in _DURATION.findall(text):
+        v = float(value.replace(",", "."))
+        unit = unit.lower()
+        total += v * (3600 if unit.startswith("h") else 60 if unit.startswith("m") else 1)
+    return int(total) or None
+
+
+async def prefilter(text: str) -> RuleHit | None:
+    now = datetime.now()
+    if _TIME.match(text):
+        return RuleHit(f"Il est {now:%H} h {now:%M}.")
+    if _DATE.match(text):
+        return RuleHit(f"Nous sommes le {JOURS[now.weekday()]} {now.day} {MOIS[now.month - 1]} {now.year}.")
+    if _TIMER.match(text) and (secs := _seconds(text)):
+        label_match = re.search(r"\bpour\s+(.+)$", text, re.I)
+        label = label_match.group(1).strip() if label_match else ""
+        info = macos_tools.start_timer(secs, label or f"Minuteur de {_fmt_duration(secs)} terminé")
+        return RuleHit(f"Minuteur lancé : {_fmt_duration(secs)}, sonnerie à {info['due']}.")
+    if m := _NOTE.match(text):
+        path = macos_tools.quick_note(m.group("text"))
+        return RuleHit(f"Noté dans « {path.relative_to(macos_tools.MEMORY_ROOT)} ».")
+    # Le PC fixe s'allume et s'endort sans passer par un modèle (qui, lui, ne sait pas où est le PC).
+    if _PC_WAKE.match(text):
+        power = macos_tools.runtime.desktop_power()
+        if (await power.router.check("desktop", force=True)).online:
+            return RuleHit("Le PC fixe est déjà allumé.")
+        asyncio.create_task(power.wake(warmup=True))
+        return RuleHit("Je réveille le PC fixe. Compte environ 25 secondes, la carte « PC Fixe » suit la progression.")
+    if _PC_SLEEP.match(text):
+        res = await macos_tools.runtime.desktop_power().sleep(force=False)
+        if res.get("ok"):
+            return RuleHit("Le PC fixe passe en veille. « Réveille le PC » pour le rallumer, de n'importe où.")
+        return RuleHit(f"Pas de mise en veille : {res.get('error') or res.get('reason') or 'le PC est occupé'}.")
+    if _CLIPBOARD.match(text):
+        data = await macos_tools.clipboard_read()
+        if data["empty"]:
+            return RuleHit("Le presse-papier est vide.")
+        return RuleHit(f"Contenu du presse-papier :\n\n```\n{data['content'][:4000]}\n```")
+    return None
+
+
+def _fmt_duration(secs: int) -> str:
+    h, rest = divmod(secs, 3600)
+    m, s = divmod(rest, 60)
+    parts = [f"{h} h" if h else "", f"{m} min" if m else "", f"{s} s" if s else ""]
+    return " ".join(p for p in parts if p)
+
+
+# ====================================================================== détection d'intention (Claude / Gemini / Privé)
+_EXPLICIT_CLAUDE = re.compile(r"(^|\s)(@claude|/claude)\b|\bclaude[\s-]?code\b|\bdemande\s+à\s+claude\b|\bdélègue\s+à\s+claude\b", re.I)
+_EXPLICIT_GEMINI = re.compile(r"(^|\s)(@gemini|/gemini)\b|\bdemande\s+à\s+gemini\b|\bdélègue\s+à\s+gemini\b", re.I)
+
+_DEV_STRONG = re.compile(
+    r"\b(refactor\w*|implémente\w*|corrige\w*\s+(?:le|ce|les)\s+bugs?|débogue\w*|écris\s+(?:les\s+)?tests|"
+    r"ajoute\s+(?:une\s+)?(?:route|endpoint|migration|fonctionnalité|feature)|"
+    r"plusieurs\s+fichiers|multi[- ]fichiers|dans\s+(?:le|mon|ce)\s+(?:repo|dépôt|projet|code)|pull\s+request|"
+    r"fais\s+passer\s+les\s+tests|mets?\s+à\s+jour\s+(?:les\s+)?dépendances)\b",
+    re.I,
+)
+_GEMINI_INTENT = re.compile(
+    r"\b(analyse\s+(?:de\s+)?concurrents?|veille\s+concurrentielle|stratégie\s+marketing|plan\s+de\s+pub|"
+    r"campagne\s+(?:de\s+)?pub|benchmark|étude\s+de\s+marché)\b",
+    re.I,
+)
+# Ce qui demande un navigateur ou des réseaux sociaux : seul Claude a le navigateur (Playwright, connecté à Instagram).
+_WEB_INTENT = re.compile(
+    r"\b(insta(?:gram)?|tiktok|facebook|linkedin|youtube|twitter|threads|reels?|stories|abonn[ée]s|followers|"
+    r"publications?|posts?|navigue\w*|navigateur|site\s+web|sur\s+le\s+site|page\s+web)\b|https?://|\bwww\.|\b\w+\.(?:com|fr|io|app|net|org)\b",
+    re.I,
+)
+_PRIVATE_LOCAL = re.compile(
+    r"\b(mot\s+de\s+passe|mots\s+de\s+passe|bitwarden|fiche\s+de\s+paie|fiches\s+de\s+paie|bulletin\s+de\s+salaire|"
+    r"salaire|impôts?|déclaration\s+d'impôt|iban|rib|carte\s+bancaire|sécu|carte\s+vitale|dossier\s+médical)\b",
+    re.I,
+)
+_PATH = re.compile(r"(?:~|/Users/[^\s/]+)(?:/[\w.@+-]+)+")
+
+
+def project_path_in(text: str) -> str | None:
+    for candidate in _PATH.findall(text):
+        path = expand(candidate)
+        while path != path.parent and not path.is_dir():
+            path = path.parent
+        if path.is_dir() and str(path) not in {"/", str(Path.home())}:
+            return str(path)
+    return None
+
+
+def classify_cloud_intent(text: str, auto_task_routing: bool, privacy_keep_local: bool) -> tuple[str | None, bool]:
+    """Renvoie ('claude'|'gemini'|None, explicit)."""
+    if _EXPLICIT_CLAUDE.search(text):
+        return "claude", True
+    if _EXPLICIT_GEMINI.search(text):
+        return "gemini", True
+    if not auto_task_routing:
+        return None, False
+    if privacy_keep_local and _PRIVATE_LOCAL.search(text):
+        return None, False
+    has_path = project_path_in(text) is not None
+    if _DEV_STRONG.search(text) and (has_path or len(text) > 140):
+        return "claude", False
+    if _GEMINI_INTENT.search(text):
+        return "gemini", False
+    if _WEB_INTENT.search(text):
+        # Pas de « Déléguer à Claude ? » à chaque fois : ses actions passent de toute façon par la validation du Studio.
+        return "claude", True
+    return None, False
+
+
+# ====================================================================== activité lisible
+_TOOL_LABELS = {
+    "files_search": "cherche dans tes fichiers",
+    "files_read_document": "lit un document",
+    "files_move_batch": "range des fichiers",
+    "files_trash": "met des fichiers à la corbeille",
+    "list_installed_apps": "liste tes applications",
+    "apps_memory_usage": "regarde la mémoire du Mac",
+    "quit_app": "ferme une application",
+    "run_shell": "lance une commande",
+    "web_search": "cherche sur le web",
+    "memory_search": "fouille sa mémoire",
+    "memory_read": "relit sa mémoire",
+    "memory_write": "note dans sa mémoire",
+    "delegate_to_claude_code": "passe la main à Claude",
+    "delegate_to_gemini": "passe la main à Gemini",
+    "bitwarden_unlock": "attend ton mot de passe Bitwarden (fenêtre sur le Mac)",
+    "claude": "Claude travaille",
+}
+
+
+def _tool_label(name: str, args: dict[str, Any]) -> str:
+    if name in _TOOL_LABELS:
+        label = _TOOL_LABELS[name]
+    elif name.startswith("bitwarden_"):
+        label = "consulte Bitwarden"
+    elif name.startswith("thunderbird_"):
+        label = "lit tes mails"
+    else:
+        label = f"utilise {name}"
+    detail = next((str(args[k]) for k in ("query", "path", "command", "name", "item_id_or_name") if args.get(k)), "")
+    return f"{label} · {detail[:60]}" if detail else label
+
+
+# ====================================================================== prompt
+SYSTEM_PROMPT = """Tu es {assistant}, l'assistante personnelle{of_user}, sur sa machine maison ({machine}). Tutoie ton
+interlocuteur toujours : « tu », « ton », « tes », jamais « vous » ni « vos ».
+Réponds en français, court, direct et structuré. Pas de tiret cadratin.
+Tu tournes sur : {engine} (mode d'action : {perm_mode}). La date, l'heure et d'éventuels extraits
+de la mémoire te sont donnés dans un message système à part, à ne jamais recopier.
+
+Ce que tu fais toi-même avec tes outils : mémoire ({memory_dir}), fichiers de la machine (recherche,
+lecture de PDF et scans, rangement), applications installées, commandes shell, recherche web, et le coffre
+Bitwarden (outils bitwarden_*, qui ne quittent jamais la machine).
+
+Todo : todo_list, todo_add (projets : {projects}), todo_update (done=true pour cocher).
+{tickets}{mounts}
+RAM de la machine : `apps_memory_usage` dit qui la prend, `quit_app` ferme une application (avec ta validation).
+
+Mails : outils thunderbird_* (tous les comptes de Thunderbird). Un dossier se désigne par son URI exacte,
+lue dans thunderbird_listFolders (ex. imap://adresse%40domaine@serveur/INBOX), jamais inventée. Sans
+folderPath, getRecentMessages lit toutes les boîtes de réception. Pour écrire, répondre, trier ou traiter
+beaucoup de mails, délègue à Claude.
+
+Ce que tu délègues à `delegate_to_claude_code`, qui a les bons connecteurs : navigateur (réseaux sociaux,
+sites concurrents), veille, recherche approfondie, rédaction longue, mails en masse, code et projets
+(dans {projects_dir}), tâches en plusieurs étapes sur la machine.
+Donne-leur une consigne complète et autonome, puis résume leur réponse.
+
+Règles :
+- Appelle les outils directement au lieu de décrire ce que tu vas faire. N'invente jamais un résultat.
+- Les confirmations et saisies (mot de passe maître…) sont gérées par l'interface : ne demande ni
+  permission ni mot de passe en texte.
+- Mots de passe, fiches de paie, données bancaires : jamais vers Gemini ou Claude sans demande explicite.
+"""
+
+
+def system_prompt(engine: str, perm_mode: str) -> str:
+    """Consigne du modèle local, nourrie par la configuration (nom, tickets, dossiers montés)."""
+    s = settings
+    tickets = ""
+    if s.work.enabled:
+        tickets = (f"Tickets et plans {s.work.display} (issues GitHub de {s.work.github_repo}) : ticket_list, "
+                   "ticket_get. Pour en créer ou les faire avancer, délègue à Claude.\n")
+    mounts = ""
+    if s.memory_mounts:
+        names = ", ".join(f"{n}/" for n in s.memory_mounts)
+        mounts = f"Dossiers lisibles en lecture seule dans la mémoire (memory_search, memory_read) : {names}\n"
+    return SYSTEM_PROMPT.format(
+        assistant=s.user.assistant_name or "Nova",
+        of_user=f" de {s.user.name.strip()}" if s.user.name.strip() else "",
+        machine=s.mac.label, engine=engine, perm_mode=perm_mode, memory_dir=s.memory_dir,
+        projects=", ".join(s.work.projects) or "perso", tickets=tickets, mounts=mounts,
+        projects_dir=s.claude.default_project,
+    )
+
+
+SPOKEN_STYLE = """
+Ta réponse sera LUE À VOIX HAUTE : une ou deux phrases courtes, trente mots au plus, sans Markdown.
+"""
+
+
+def _approx_tokens(text: str) -> int:
+    return len(text) // 3 + 4
+
+
+def trim_history(history: list[dict[str, Any]], budget_tokens: int) -> list[dict[str, Any]]:
+    kept: list[dict[str, Any]] = []
+    used = 0
+    for msg in reversed(history):
+        cost = _approx_tokens(msg.get("content") or "")
+        if used + cost > budget_tokens and kept:
+            break
+        kept.append(msg)
+        used += cost
+    return list(reversed(kept))
+
+
+# ====================================================================== agent
+class Agent:
+    def __init__(self, settings: Settings, router: Router, memory: MemoryStore, broker: ConfirmBroker):
+        self.s = settings
+        self.router = router
+        self.memory = memory
+        self.broker = broker
+        self.permission_mode = str(memory.kv_get("permission_mode", settings.security.permission_mode))
+        if self.permission_mode not in {"ask", "auto", "unrestricted"}:
+            self.permission_mode = "auto"
+        self.confirm_critical_external = bool(
+            memory.kv_get("confirm_critical_external", settings.security.confirm_critical_external)
+        )
+        self._session_allowed: dict[str, set[str]] = {}
+        self.activity: dict[str, dict[str, Any]] = {}  # conversation -> ce que Jarvis y fait en ce moment
+
+    def tools(self) -> list[dict[str, Any]]:
+        """Noyau d'outils maison + outils MCP locaux (Bitwarden…), pas plus : un petit modèle se perd au-delà."""
+        names = [n for n in self.s.agent.local_tools if n != "delegate_to_gemini" or self.s.gemini.enabled]
+        core = [REGISTRY[n].openai_schema() for n in names if n in REGISTRY]
+        return core + mcp_hub.openai_tools()
+
+    async def handle(
+        self,
+        text: str,
+        conversation_id: str | None,
+        mode: Mode,
+        send: Sender,
+        history: list[dict[str, Any]] | None = None,
+        spoken: bool = False,
+        ticket: int | None = None,
+    ) -> str:
+        """Traite un message et diffuse en direct ce que Jarvis est en train de faire (Studio, téléphone).
+
+        `ticket` : la conversation part d'un ticket (« Confier à Claude »). Elle reste rattachée au
+        ticket, suites comprises, et la fiche du ticket suit son état (en cours, finie, échouée)."""
+        first_user = next((m.get("content") for m in history or [] if m.get("role") == "user" and m.get("content")), None)
+        cid = self.memory.ensure_conversation(
+            conversation_id, first_user if isinstance(first_user, str) else text.strip(), create_with_id=history is not None
+        )
+        started = time.time()
+        meta = self.memory.get_meta(cid)
+        if ticket is None and isinstance(meta.get("ticket"), int):
+            ticket = meta["ticket"]
+        if ticket is not None:
+            self.memory.set_meta(
+                cid, ticket=ticket, ticket_started=meta.get("ticket_started") or started, ticket_last=started,
+                ticket_state="running", ticket_ended=None, claude_ok=None,
+            )
+        await self._set_activity(
+            cid, {"active": True, "since": started, "engine": "", "label": "Nova lit ta demande", "ticket": ticket}
+        )
+
+        async def tracked(ev: dict[str, Any]) -> None:
+            await send(ev)
+            await self._track(cid, ev, started)
+
+        state = "done"
+        try:
+            return await self._handle(text, cid, mode, tracked, history, spoken)
+        except asyncio.CancelledError:
+            state = "cancelled"
+            raise
+        except Exception:
+            state = "failed"
+            raise
+        finally:
+            if ticket is not None:
+                if state == "done" and self.memory.get_meta(cid).get("claude_ok") is False:
+                    state = "failed"
+                self.memory.set_meta(cid, ticket_state=state, ticket_ended=time.time())
+            await self._set_activity(cid, {"active": False})
+
+    async def _set_activity(self, cid: str, fields: dict[str, Any]) -> None:
+        current = self.activity.get(cid, {}) if fields.get("active", True) else {}
+        merged = {**current, **fields, "conversation_id": cid}
+        if fields.get("active") is False:
+            self.activity.pop(cid, None)
+        else:
+            if {k: current.get(k) for k in fields} == fields:
+                return  # rien de neuf : pas de diffusion
+            self.activity[cid] = merged
+        try:
+            await self.broker.broadcast({"type": "activity", **merged})
+        except Exception:  # noqa: BLE001
+            log.debug("Diffusion d'activité impossible", exc_info=True)
+
+    async def _track(self, cid: str, ev: dict[str, Any], started: float) -> None:
+        kind = ev.get("type")
+        engine = ev.get("engine") or self.activity.get(cid, {}).get("engine") or ""
+        if kind in {"start", "engine"}:
+            await self._set_activity(cid, {"engine": engine, "label": f"{engine or 'Nova'} réfléchit", "stage": "thinking"})
+        elif kind == "fallback":
+            await self._set_activity(cid, {"engine": ev.get("to", ""), "label": f"Bascule vers {ev.get('to', '')}"})
+        elif kind == "tool":
+            state = ev.get("state")
+            if state in {"pending", "running"}:
+                await self._set_activity(cid, {"label": _tool_label(ev.get("name", ""), ev.get("args") or {}), "stage": "tool"})
+            elif state == "progress" and ev.get("text"):
+                await self._set_activity(cid, {"label": f"Claude : {ev['text'][:120]}", "stage": "tool"})
+            elif state in {"done", "denied"}:
+                await self._set_activity(cid, {"label": f"{engine or 'Nova'} prépare la réponse", "stage": "thinking"})
+        elif kind == "token" and self.activity.get(cid, {}).get("stage") != "writing":
+            await self._set_activity(cid, {"label": f"{engine or 'Nova'} écrit la réponse", "stage": "writing"})
+
+    async def _handle(
+        self,
+        text: str,
+        conversation_id: str | None,
+        mode: Mode,
+        send: Sender,
+        history: list[dict[str, Any]] | None = None,
+        spoken: bool = False,
+    ) -> str:
+        text = text.strip()
+        first_user = next((m.get("content") for m in history or [] if m.get("role") == "user" and m.get("content")), None)
+        cid = self.memory.ensure_conversation(
+            conversation_id, first_user if isinstance(first_user, str) else text, create_with_id=history is not None
+        )
+        self.memory.add_message(cid, "user", text)
+        msg_id = uuid.uuid4().hex[:10]
+        started = time.perf_counter()
+
+        async def finish(content: str, engine: str, model: str = "", tps: float | None = None, **extra: Any) -> None:
+            self.memory.add_message(cid, "assistant", content, engine, model, tps)
+            await send({
+                "type": "done",
+                "message_id": msg_id,
+                "conversation_id": cid,
+                "engine": engine,
+                "model": model,
+                "tokens_per_s": tps,
+                "duration_ms": int((time.perf_counter() - started) * 1000),
+                **extra,
+            })
+
+        # Étape A : règles locales rapides.
+        if mode not in {Mode.CLAUDE, Mode.GEMINI}:
+            hit = await prefilter(text)
+            if hit:
+                await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Règles locales"})
+                await send({"type": "token", "message_id": msg_id, "text": hit.text})
+                await finish(hit.text, "Règles locales")
+                return cid
+
+        # Étape B : délégation directe Claude / Gemini selon mode ou intention.
+        if mode == Mode.CLAUDE:
+            await self._run_claude(text, cid, msg_id, explicit=True, send=send, finish=finish)
+            return cid
+        if mode == Mode.GEMINI and not self.s.gemini.enabled:
+            await self._run_claude(text, cid, msg_id, explicit=True, send=send, finish=finish)
+            return cid
+        if mode == Mode.GEMINI:
+            await self._run_gemini(text, cid, msg_id, explicit=True, send=send, finish=finish)
+            return cid
+        if mode == Mode.AUTO:
+            target, explicit = classify_cloud_intent(
+                text, self.s.router.auto_task_routing, self.s.router.privacy_keep_local
+            )
+            if target == "gemini" and not self.s.gemini.enabled:
+                target = "claude"
+            if target == "claude":
+                await self._run_claude(text, cid, msg_id, explicit=explicit, send=send, finish=finish)
+                return cid
+            if target == "gemini":
+                await self._run_gemini(text, cid, msg_id, explicit=explicit, send=send, finish=finish)
+                return cid
+
+        # Étapes C/D : PC fixe puis Mac local.
+        route = await self.router.route(mode)
+        if route.local_offline and mode == Mode.AUTO and not await self._ollama_up():
+            # IA Mac coupée (souvent pour laisser la RAM à Docker) : Claude prend le relais, sauf
+            # pour les données privées, qui ne quittent jamais le Mac.
+            if self.s.router.privacy_keep_local and _PRIVATE_LOCAL.search(text):
+                reply = ("Cette demande touche des données privées : elle reste sur le Mac. "
+                         "Allume l'IA Mac (interrupteur du Studio) et redemande-moi.")
+                await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Routeur"})
+                await send({"type": "token", "message_id": msg_id, "text": reply})
+                await finish(reply, "Routeur")
+                return cid
+            await self._run_claude(text, cid, msg_id, explicit=True, send=send, finish=finish)
+            return cid
+
+        if route.desktop_offline:
+            reply = "Le PC fixe est hors ligne. Tu peux le réveiller via le switch Wake-on-LAN, ou passer en mode Auto / Mac / Claude / Gemini."
+            await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Routeur"})
+            await send({"type": "token", "message_id": msg_id, "text": reply})
+            await send({"type": "desktop_offline"})
+            await finish(reply, "Routeur")
+            return cid
+
+        await self._run_llm(text, cid, msg_id, route, send, finish, history, spoken)
+        return cid
+
+    async def _ollama_up(self) -> bool:
+        """Sonde directe : le statut du routeur peut dater de quelques secondes."""
+        online, *_ = await llm.ping(self.s.mac.base_url, 0.5)
+        return online
+
+    # ------------------------------------------------------------------ Claude Code
+    async def _run_claude(self, text: str, cid: str, msg_id: str, explicit: bool, send: Sender, finish: Any) -> None:
+        meta = self.memory.get_meta(cid)
+        project = project_path_in(text) or meta.get("claude_project") or self.s.claude.default_project
+        await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Claude Code", "model": self.s.claude.model or "claude"})
+        if not explicit and self.permission_mode != "unrestricted":
+            dec = await self.broker.ask(
+                "delegate_to_claude_code", {"project_path": project, "task": text},
+                f"Déléguer à Claude Code dans {project}", risk="write_local",
+            )
+            if not dec.approved:
+                reply = "Délégation à Claude Code annulée."
+                await send({"type": "token", "message_id": msg_id, "text": reply})
+                await finish(reply, "Claude Code")
+                return
+
+        async def on_event(event: dict[str, Any]) -> None:
+            await send({"type": "tool", "message_id": msg_id, "name": "claude", "state": "progress", "text": event["text"]})
+
+        task = re.sub(_EXPLICIT_CLAUDE, " ", text).strip() or text
+        same_project = meta.get("claude_project") == project
+        result = await claude_delegate.run_claude(
+            project, task, session_id=meta.get("claude_session") if same_project else None, on_event=on_event,
+            studio_mode=self.permission_mode,
+        )
+        self.memory.set_meta(cid, claude_ok=bool(result.get("ok")))
+        if result.get("session_id"):
+            self.memory.set_meta(cid, claude_session=result["session_id"], claude_project=project)
+        body = result.get("result") or "Terminé." if result.get("ok") else f"Claude Code a échoué : {result.get('error') or result.get('result')}"
+        await send({"type": "token", "message_id": msg_id, "text": body})
+        await finish(body, "Claude Code", project, None, cost_usd=result.get("cost_usd"), project=project)
+
+    # ------------------------------------------------------------------ Gemini CLI
+    async def _run_gemini(self, text: str, cid: str, msg_id: str, explicit: bool, send: Sender, finish: Any) -> None:
+        meta = self.memory.get_meta(cid)
+        workdir = project_path_in(text) or meta.get("gemini_dir") or self.s.gemini.default_project
+        await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Gemini CLI", "model": self.s.gemini.model or "gemini"})
+        if not explicit and self.permission_mode == "ask":
+            dec = await self.broker.ask(
+                "delegate_to_gemini", {"working_dir": workdir, "task": text},
+                f"Déléguer à Gemini CLI ({workdir})", risk="write_local",
+            )
+            if not dec.approved:
+                reply = "Délégation à Gemini annulée."
+                await send({"type": "token", "message_id": msg_id, "text": reply})
+                await finish(reply, "Gemini CLI")
+                return
+
+        streamed = False
+
+        async def on_event(event: dict[str, Any]) -> None:
+            nonlocal streamed
+            if event.get("kind") == "delta" and event.get("text"):
+                streamed = True
+                await send({"type": "token", "message_id": msg_id, "text": event["text"]})
+            elif event.get("kind") == "tool":
+                await send({"type": "tool", "message_id": msg_id, "name": "gemini", "state": "progress", "text": event["text"]})
+
+        task = re.sub(_EXPLICIT_GEMINI, " ", text).strip() or text
+        approval = "yolo" if self.permission_mode == "unrestricted" else self.s.gemini.approval_mode
+        result = await gemini_delegate.run_gemini(
+            workdir, task, session_id=meta.get("gemini_session"), approval_mode=approval, on_event=on_event
+        )
+        if result.get("session_id"):
+            self.memory.set_meta(cid, gemini_session=result["session_id"], gemini_dir=workdir)
+        body = result.get("result") or "Terminé." if result.get("ok") else f"Gemini a échoué : {result.get('error')}"
+        if not streamed or not result.get("ok"):
+            await send({"type": "token", "message_id": msg_id, "text": body if not streamed else f"\n\n{body}"})
+        await finish(body, "Gemini CLI", result.get("model", "gemini"), None, working_dir=workdir)
+
+    # ------------------------------------------------------------------ boucle LLM + outils
+    async def _context(
+        self,
+        text: str,
+        cid: str,
+        engine_label: str,
+        num_ctx: int,
+        history: list[dict[str, Any]] | None = None,
+        spoken: bool = False,
+    ) -> list[dict[str, Any]]:
+        system = system_prompt(engine_label, self.permission_mode) + (SPOKEN_STYLE if spoken else "")
+        now = datetime.now()
+        context = f"{JOURS[now.weekday()]} {now.day} {MOIS[now.month - 1]} {now.year}, {now:%H:%M}"
+        if self.s.agent.rag_auto_inject and text:
+            hits = await self.memory.search(text, top_k=self.s.agent.rag_top_k, min_score=self.s.agent.rag_min_score)
+            if hits:
+                snippets = "\n\n".join(f"[{h['path']}]\n{h['text']}" for h in hits)
+                context += f". Extraits pertinents de la mémoire (cite le fichier si tu t'en sers) :\n{snippets}\n"
+        if history is None:
+            history = self.memory.history(cid, self.s.agent.history_messages)
+        else:
+            history = [m for m in history if m.get("role") in {"user", "assistant"}][-self.s.agent.history_messages:]
+        budget = int(num_ctx * 0.7) - _approx_tokens(system) - _approx_tokens(context) - 2048
+        kept = [dict(m) for m in trim_history(history, max(budget, 1024))]
+        # Contexte (date, mémoire) dans un message système juste avant la dernière question : collé à la
+        # question, le modèle local le recopiait en fin de réponse.
+        last_user = max((i for i, m in enumerate(kept) if m.get("role") == "user"), default=len(kept))
+        kept.insert(last_user, {"role": "system", "content": f"Contexte : {context}"})
+        return [{"role": "system", "content": system}, *kept]
+
+    async def prime(self, mode: Mode, spoken: bool = True, greeting: str | None = None) -> float | None:
+        if mode in {Mode.CLAUDE, Mode.GEMINI}:
+            return None
+        route = await self.router.route(mode)
+        if not route.engines:
+            return None
+        engine = route.engines[0]
+        if self.s.agent.rag_auto_inject:
+            try:
+                await self.memory.search("Bonjour", top_k=1, min_score=1.0)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Préchauffage de la mémoire impossible : %s", exc)
+        lead = [{"role": "assistant", "content": greeting}] if greeting else []
+        seconds = 0.0
+        for hello in ("Bonjour", "Salut"):
+            messages = await self._context("", "", engine.label, engine.num_ctx, [*lead, {"role": "user", "content": hello}], spoken)
+            seconds += await llm.prime(engine, messages, self.tools())
+        return round(seconds, 2)
+
+    async def _run_llm(
+        self,
+        text: str,
+        cid: str,
+        msg_id: str,
+        route: Any,
+        send: Sender,
+        finish: Any,
+        history: list[dict[str, Any]] | None = None,
+        spoken: bool = False,
+    ) -> None:
+        first = route.engines[0]
+        smallest_ctx = min(e.num_ctx for e in route.engines)
+        messages = await self._context(text, cid, first.label, smallest_ctx, history, spoken)
+        tools = self.tools()
+        tool_ctx = {
+            "explicit_claude": False,
+            "permission_mode": self.permission_mode,
+            "confirm_critical_external": self.confirm_critical_external,
+            "session_allowed_tools": self._session_allowed.setdefault(cid, set()),
+        }
+        engine = None
+        content, tps = "", None
+        await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": first.label, "model": first.model})
+
+        token = progress_sink.set(lambda ev: send({**ev, "message_id": msg_id}))
+        try:
+            for _step in range(self.s.agent.max_steps):
+                content, tool_calls, tps = "", [], None
+                try:
+                    async for ev in self.router.stream(route, messages, tools):
+                        if ev.kind == "fallback":
+                            await send({
+                                "type": "fallback", "message_id": msg_id,
+                                "from": ev.previous.label if ev.previous else "",
+                                "to": ev.engine.label if ev.engine else "", "reason": ev.reason,
+                            })
+                            content = ""
+                        elif ev.kind == "engine":
+                            engine = ev.engine
+                            await send({"type": "engine", "message_id": msg_id, "engine": engine.label, "model": engine.model})
+                        elif ev.kind == "chunk" and ev.chunk:
+                            if ev.chunk.content:
+                                content += ev.chunk.content
+                                await send({"type": "token", "message_id": msg_id, "text": ev.chunk.content})
+                            tool_calls.extend(ev.chunk.tool_calls)
+                            if ev.chunk.done:
+                                tps = ev.chunk.tokens_per_s
+                except EngineError as exc:
+                    msg = f"Aucun moteur n'a pu répondre : {exc}"
+                    await send({"type": "token", "message_id": msg_id, "text": ("\n\n" if content else "") + msg})
+                    await finish(content + msg, "Erreur")
+                    return
+
+                if engine is not None:
+                    route.engines = [engine, *[e for e in route.engines if e.key != engine.key]]
+
+                if not tool_calls:
+                    await finish(content, engine.label if engine else "?", engine.model if engine else "", tps)
+                    return
+
+                messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
+                for call in tool_calls:
+                    fn = call.get("function") or {}
+                    result = await self._execute_tool(fn.get("name", ""), fn.get("arguments") or {}, tool_ctx, msg_id, send)
+                    messages.append({"role": "tool", "tool_name": fn.get("name", ""), "content": result})
+                if content:
+                    await send({"type": "token", "message_id": msg_id, "text": "\n\n"})
+
+            note = "\n\n(Arrêt : trop d'étapes d'outils pour une seule demande.)"
+            await send({"type": "token", "message_id": msg_id, "text": note})
+            await finish(content + note, engine.label if engine else "?", engine.model if engine else "", tps)
+        finally:
+            progress_sink.reset(token)
+
+    async def _execute_tool(self, name: str, raw_args: Any, ctx: dict[str, Any], msg_id: str, send: Sender) -> str:
+        spec = REGISTRY.get(name) or mcp_hub.specs.get(name)
+        if spec is None:
+            return json.dumps({"error": f"Outil inconnu : {name}"})
+        try:
+            args = parse_args(spec, raw_args)
+        except Exception as exc:  # noqa: BLE001
+            return json.dumps({"error": f"Arguments invalides : {exc}"}, ensure_ascii=False)
+        await send({"type": "tool", "message_id": msg_id, "name": name, "state": "pending", "args": args, "risk": spec.risk})
+        # Actualise la politique courante au cas où l'utilisateur l'a changée en direct
+        ctx["permission_mode"] = self.permission_mode
+        ctx["confirm_critical_external"] = self.confirm_critical_external
+        reason = spec.confirmation_reason(args, ctx)
+        if reason:
+            dec = await self.broker.ask(name, args, reason, risk=spec.risk)
+            if not dec.approved:
+                await send({"type": "tool", "message_id": msg_id, "name": name, "state": "denied"})
+                return json.dumps({"error": "L'utilisateur a refusé cette action."}, ensure_ascii=False)
+            if dec.always_session and spec.risk != "external_critical":
+                ctx["session_allowed_tools"].add(name)
+        await send({"type": "tool", "message_id": msg_id, "name": name, "state": "running"})
+        started = time.perf_counter()
+        if isinstance(spec, McpToolSpec):
+            try:
+                result = await spec.func(**args)
+            except Exception as exc:  # noqa: BLE001
+                result = json.dumps({"error": f"{type(exc).__name__} : {exc}"}, ensure_ascii=False)
+        else:
+            result = await call_tool(name, args)
+        await send({
+            "type": "tool", "message_id": msg_id, "name": name, "state": "done",
+            "ms": int((time.perf_counter() - started) * 1000), "preview": result[:400],
+        })
+        return result[:24000]
+
+    # ------------------------------------------------------------------ actions de Claude Code
+    async def decide_external(self, tool_name: str, args: dict[str, Any], origin: str = "Claude") -> tuple[bool, str]:
+        """Politique du Studio appliquée aux outils de Claude Code (via jarvis-permission)."""
+        short = tool_name.split("__")[-1]
+        reason: str | None = None
+        if tool_name in _CLAUDE_READ or (tool_name.startswith("mcp__") and _READ.search(short)):
+            risk = "read"
+        elif tool_name.startswith("mcp__") and _CRITICAL.search(short):
+            risk = "external_critical"
+        elif tool_name == "Bash":
+            risk, reason = "write_local", macos_tools.classify_shell(str(args.get("command", "")))
+        else:
+            risk = "write_local"
+
+        destructive = bool(reason and _is_destructive_shell(reason))
+        if self.permission_mode == "unrestricted":
+            needed = self.confirm_critical_external and (risk == "external_critical" or destructive)
+        elif self.permission_mode == "auto":
+            needed = risk == "external_critical" or destructive
+        else:
+            needed = risk != "read"
+        if not needed:
+            return True, ""
+        dec = await self.broker.ask(f"{origin} · {tool_name}", args, reason or f"{origin} veut lancer {tool_name}", risk=risk)
+        return dec.approved, "" if dec.approved else "Refusé depuis Nova."
+
+
+_CLAUDE_READ = {"Read", "Glob", "Grep", "LS", "WebSearch", "WebFetch", "TodoWrite", "Task", "NotebookRead"}

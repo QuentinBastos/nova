@@ -1,0 +1,67 @@
+import localFont from 'next/font/local';
+import { ThemeProvider } from '@/components/app/theme-provider';
+import { Toaster } from '@/components/ui/sonner';
+import { cn } from '@/lib/shadcn/utils';
+import '@/styles/globals.css';
+
+const commitMono = localFont({
+  display: 'swap',
+  variable: '--font-commit-mono',
+  src: [
+    {
+      path: '../fonts/CommitMono-400-Regular.otf',
+      weight: '400',
+      style: 'normal',
+    },
+    {
+      path: '../fonts/CommitMono-700-Regular.otf',
+      weight: '700',
+      style: 'normal',
+    },
+    {
+      path: '../fonts/CommitMono-400-Italic.otf',
+      weight: '400',
+      style: 'italic',
+    },
+    {
+      path: '../fonts/CommitMono-700-Italic.otf',
+      weight: '700',
+      style: 'italic',
+    },
+  ],
+});
+
+interface RootLayoutProps {
+  children: React.ReactNode;
+}
+
+export default function RootLayout({ children }: RootLayoutProps) {
+  return (
+    <html
+      lang="fr"
+      suppressHydrationWarning
+      className={cn(commitMono.variable, 'scroll-smooth font-sans antialiased')}
+    >
+      <head>
+        <title>Nova</title>
+        <meta name="description" content="Assistante locale, tickets et todo" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="theme-color" content="#000000" />
+        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+        <meta name="mobile-web-app-capable" content="yes" />
+        <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+      </head>
+      <body className="overflow-x-hidden">
+        <ThemeProvider
+          attribute="class"
+          defaultTheme="dark"
+          forcedTheme="dark"
+          disableTransitionOnChange
+        >
+          {children}
+          <Toaster position="top-center" />
+        </ThemeProvider>
+      </body>
+    </html>
+  );
+}

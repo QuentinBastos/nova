@@ -1,0 +1,214 @@
+"""Client Ollama minimal : chat en streaming (avec tool calling), embeddings, warm-up."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+
+@dataclass(frozen=True)
+class Engine:
+    key: str            # "mac" | "desktop"
+    label: str
+    base_url: str
+    model: str
+    num_ctx: int
+    think: bool | None = None
+    keep_alive: str = "10m"
+
+
+def _options(engine: Engine) -> dict[str, Any]:
+    """num_ctx + réglages propres au modèle (config.yaml → model_options, clé = préfixe du nom)."""
+    from .config import settings
+
+    opts: dict[str, Any] = {"num_ctx": engine.num_ctx}
+    for prefix, extra in settings.model_options.items():
+        if engine.model.startswith(prefix):
+            opts.update(extra)
+    return opts
+
+
+class EngineError(Exception):
+    """Le moteur ne répond pas (connexion, délai, coupure en cours de flux)."""
+
+
+class ModelMissingError(EngineError):
+    """Le modèle demandé n'est pas installé sur ce nœud."""
+
+
+@dataclass
+class ChatChunk:
+    content: str = ""
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    done: bool = False
+    eval_count: int = 0
+    eval_duration_ns: int = 0
+
+    @property
+    def tokens_per_s(self) -> float | None:
+        if self.eval_count and self.eval_duration_ns:
+            return round(self.eval_count / (self.eval_duration_ns / 1e9), 1)
+        return None
+
+
+_client: httpx.AsyncClient | None = None
+
+
+def client() -> httpx.AsyncClient:
+    global _client
+    if _client is None:
+        _client = httpx.AsyncClient(timeout=httpx.Timeout(10.0, connect=3.0))
+    return _client
+
+
+async def close() -> None:
+    global _client
+    if _client is not None:
+        await _client.aclose()
+        _client = None
+
+
+async def ping(base_url: str, timeout_s: float) -> tuple[bool, float | None, list[str], str | None]:
+    """GET /api/tags avec un délai strict. Renvoie (en ligne, latence ms, modèles, erreur)."""
+    start = time.perf_counter()
+    try:
+        resp = await client().get(f"{base_url}/api/tags", timeout=timeout_s)
+        resp.raise_for_status()
+        latency = (time.perf_counter() - start) * 1000
+        models = [m.get("name", "") for m in resp.json().get("models", [])]
+        return True, round(latency, 1), models, None
+    except Exception as exc:  # noqa: BLE001 - tout échec = hors ligne
+        return False, None, [], type(exc).__name__
+
+
+async def stream_chat(
+    engine: Engine,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None = None,
+    *,
+    first_token_timeout_s: float = 45,
+    idle_timeout_s: float = 30,
+) -> AsyncIterator[ChatChunk]:
+    """Flux /api/chat. Lève EngineError sur toute défaillance réseau ou délai."""
+    payload: dict[str, Any] = {
+        "model": engine.model,
+        "messages": messages,
+        "stream": True,
+        "keep_alive": engine.keep_alive,
+        "options": _options(engine),
+    }
+    if tools:
+        payload["tools"] = tools
+    if engine.think is not None:
+        payload["think"] = engine.think
+
+    for attempt in range(2):
+        try:
+            async for chunk in _stream_once(engine, payload, first_token_timeout_s, idle_timeout_s):
+                yield chunk
+            return
+        except _ThinkUnsupported:
+            if attempt == 0 and "think" in payload:
+                payload.pop("think")
+                continue
+            raise EngineError(f"{engine.label} : option think refusée") from None
+
+
+class _ThinkUnsupported(Exception):
+    pass
+
+
+async def _stream_once(
+    engine: Engine, payload: dict[str, Any], first_timeout: float, idle_timeout: float
+) -> AsyncIterator[ChatChunk]:
+    timeout = httpx.Timeout(connect=3.0, read=None, write=10.0, pool=5.0)
+    try:
+        async with client().stream("POST", f"{engine.base_url}/api/chat", json=payload, timeout=timeout) as resp:
+            if resp.status_code >= 400:
+                body = (await resp.aread()).decode("utf-8", "replace")
+                message = _error_message(body)
+                if "think" in message.lower():
+                    raise _ThinkUnsupported
+                if resp.status_code == 404 or "not found" in message.lower():
+                    raise ModelMissingError(f"{engine.model} absent de {engine.label} : {message}")
+                raise EngineError(f"{engine.label} HTTP {resp.status_code} : {message}")
+
+            lines = resp.aiter_lines()
+            first = True
+            while True:
+                try:
+                    line = await asyncio.wait_for(anext(lines), first_timeout if first else idle_timeout)
+                except StopAsyncIteration:
+                    return
+                except TimeoutError as exc:
+                    raise EngineError(f"{engine.label} ne répond plus (délai dépassé)") from exc
+                if not line.strip():
+                    continue
+                data = json.loads(line)
+                if "error" in data:
+                    raise EngineError(f"{engine.label} : {data['error']}")
+                first = False
+                msg = data.get("message") or {}
+                yield ChatChunk(
+                    content=msg.get("content") or "",
+                    tool_calls=msg.get("tool_calls") or [],
+                    done=bool(data.get("done")),
+                    eval_count=int(data.get("eval_count") or 0),
+                    eval_duration_ns=int(data.get("eval_duration") or 0),
+                )
+    except (httpx.TransportError, httpx.TimeoutException) as exc:
+        raise EngineError(f"{engine.label} injoignable ({type(exc).__name__})") from exc
+
+
+def _error_message(body: str) -> str:
+    try:
+        return str(json.loads(body).get("error", body))
+    except (ValueError, AttributeError):
+        return body[:300]
+
+
+async def warmup(engine: Engine) -> float:
+    """Charge le modèle en mémoire (prompt vide). Renvoie la durée en secondes."""
+    start = time.perf_counter()
+    resp = await client().post(
+        f"{engine.base_url}/api/generate",
+        json={"model": engine.model, "prompt": "", "keep_alive": engine.keep_alive,
+              "options": _options(engine)},
+        timeout=httpx.Timeout(180.0, connect=3.0),
+    )
+    resp.raise_for_status()
+    return round(time.perf_counter() - start, 1)
+
+
+async def prime(engine: Engine, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> float:
+    """Fait lire au modèle le début fixe du prompt (consignes + outils) (la courte réponse est jetée ; limiter la génération empêche le runner de garder le cache) :
+    le runner MLX garde ce préfixe en cache, la vraie question suivante ne relit que ses propres mots."""
+    start = time.perf_counter()
+    payload: dict[str, Any] = {"model": engine.model, "messages": messages, "stream": False,
+                               "keep_alive": engine.keep_alive,
+                               "options": _options(engine)}
+    if tools:
+        payload["tools"] = tools
+    if engine.think is not None:
+        payload["think"] = engine.think
+    resp = await client().post(f"{engine.base_url}/api/chat", json=payload,
+                               timeout=httpx.Timeout(180.0, connect=3.0))
+    resp.raise_for_status()
+    return round(time.perf_counter() - start, 2)
+
+
+async def embed(base_url: str, model: str, texts: list[str]) -> list[list[float]]:
+    resp = await client().post(
+        f"{base_url}/api/embed",
+        # Petit modèle (1 Go) : gardé chargé une heure pour ne jamais retarder une réponse.
+        json={"model": model, "input": texts, "keep_alive": "60m"},
+        timeout=httpx.Timeout(120.0, connect=3.0),
+    )
+    resp.raise_for_status()
+    return resp.json()["embeddings"]

@@ -1,0 +1,188 @@
+"""Premier lancement : état de la configuration et écriture de config.local.yaml par l'assistant.
+
+L'assistant de l'interface s'affiche tant que config.local.yaml n'existe pas. Il écrit ce fichier
+(fusion avec l'existant), puis le backend redémarre pour relire la configuration : chaque module lit
+`settings` à l'import, une relecture à chaud laisserait des valeurs anciennes un peu partout.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import shutil
+import signal
+import threading
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, Field
+
+from .config import LOCAL_CONFIG_PATH, _read_yaml, deep_merge, settings
+
+log = logging.getLogger("jarvis.setup")
+
+_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_MAC = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
+_MODEL = re.compile(r"^[A-Za-z0-9_.:/-]{1,80}$")
+
+
+class SetupDesktop(BaseModel):
+    enabled: bool = False
+    label: str = Field(default="PC à GPU", max_length=40)
+    tailscale_ip: str = Field(default="", max_length=64)
+    mac_address: str = Field(default="", max_length=17)
+    model: str = Field(default="", max_length=80)
+
+
+class SetupBody(BaseModel):
+    user_name: str = Field(default="", max_length=40)
+    machine_label: str = Field(default="", max_length=40)
+    # local = Ollama sur la machine maison ; cloud = Claude Code (et Gemini) seulement ; both = les deux
+    ai: str = Field(default="local", pattern="^(local|cloud|both)$")
+    local_model: str = Field(default="", max_length=80)
+    desktop: SetupDesktop = Field(default_factory=SetupDesktop)
+    tickets_repo: str = Field(default="", max_length=120)
+    tickets_label: str = Field(default="", max_length=40)
+    # Clés cloud facultatives : jamais dans config.local.yaml, mais dans ~/.jarvis/cloud.env (chmod 600).
+    # Vide = inchangée. Claude Code peut aussi se connecter par compte (claude, puis /login).
+    anthropic_api_key: str = Field(default="", max_length=300)
+    gemini_api_key: str = Field(default="", max_length=300)
+
+
+# ---------------------------------------------------------------- clés cloud
+CLOUD_KEYS = {"anthropic_api_key": "ANTHROPIC_API_KEY", "gemini_api_key": "GEMINI_API_KEY"}
+
+
+def _cloud_file() -> Any:
+    return settings.data_path / "cloud.env"
+
+
+def cloud_env() -> dict[str, str]:
+    """Variables des clés cloud, ajoutées à l'environnement de Claude Code et de Gemini CLI."""
+    out: dict[str, str] = {}
+    try:
+        for line in _cloud_file().read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip() in CLOUD_KEYS.values() and value.strip():
+                out[key.strip()] = value.strip()
+    except OSError:
+        pass
+    return out
+
+
+def _save_cloud(body: SetupBody) -> bool:
+    """Écrit les clés fournies (les autres restent). Rend vrai si une clé Gemini vient d'être donnée."""
+    current = cloud_env()
+    for field, var in CLOUD_KEYS.items():
+        value = getattr(body, field).strip()
+        if value:
+            if not re.fullmatch(r"[A-Za-z0-9_\-.]{10,300}", value):
+                raise ValueError("Clé API invalide (caractères inattendus)")
+            current[var] = value
+    if current:
+        path = _cloud_file()
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text("".join(f"{k}={v}\n" for k, v in current.items()), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    return bool(body.gemini_api_key.strip())   # vrai seulement pour une clé donnée à l'instant
+
+
+def needed() -> bool:
+    return not LOCAL_CONFIG_PATH.is_file()
+
+
+def state() -> dict[str, Any]:
+    """Ce que l'assistant affiche : faut-il configurer, et ce que la machine sait déjà faire."""
+    return {
+        "needed": needed(),
+        "current": {
+            "user_name": settings.user.name,
+            "machine_label": settings.mac.label,
+            "local_model": settings.mac.model,
+            "default_mode": settings.router.default_mode,
+            "desktop": {
+                "enabled": settings.desktop.enabled,
+                "label": settings.desktop.label,
+                "tailscale_ip": settings.desktop.tailscale_ip,
+                "mac_address": settings.desktop.wol.mac_address,
+                "model": settings.desktop.model,
+            },
+            "tickets_repo": settings.work.github_repo,
+            "tickets_label": settings.work.label,
+        },
+        "cloud_keys": {var: var in cloud_env() for var in CLOUD_KEYS.values()},
+        "tools": {
+            "gh": bool(shutil.which("gh")),
+            "claude": bool(shutil.which(settings.claude.binary) or os.path.exists(os.path.expanduser("~/.local/bin/claude"))),
+            "ollama": bool(shutil.which("ollama")),
+        },
+    }
+
+
+def build_local(body: SetupBody) -> dict[str, Any]:
+    """Traduit les réponses de l'assistant en clés de config.local.yaml (validées ici)."""
+    out: dict[str, Any] = {"user": {"name": body.user_name.strip()}}
+    if body.machine_label.strip():
+        out["mac"] = {"label": body.machine_label.strip()}
+    if body.local_model.strip():
+        if not _MODEL.match(body.local_model.strip()):
+            raise ValueError("Nom de modèle invalide")
+        out.setdefault("mac", {})["model"] = body.local_model.strip()
+    # Le mode actuel est gardé s'il va avec le choix (ex. « PC GPU » ou « Gemini » pour « les deux ») :
+    # relancer l'assistant sans rien changer ne doit rien réécrire.
+    same = {"local": {"mac_only", "pc_fixe"}, "cloud": {"claude", "gemini"},
+            "both": {"auto", "pc_fixe", "gemini"}}[body.ai]
+    if settings.router.default_mode not in same:
+        out["router"] = {"default_mode": {"local": "mac_only", "cloud": "claude", "both": "auto"}[body.ai]}
+
+    d = body.desktop
+    if d.enabled:
+        if not d.tailscale_ip.strip():
+            raise ValueError("Adresse du PC à GPU manquante")
+        mac = d.mac_address.strip()
+        if mac and not _MAC.match(mac):
+            raise ValueError("Adresse MAC invalide (format aa:bb:cc:dd:ee:ff)")
+        desk: dict[str, Any] = {"label": d.label.strip() or "PC à GPU", "tailscale_ip": d.tailscale_ip.strip(),
+                                "wol": {"mac_address": mac}}
+        if d.model.strip():
+            if not _MODEL.match(d.model.strip()):
+                raise ValueError("Nom de modèle du PC invalide")
+            desk["model"] = d.model.strip()
+        out["desktop"] = desk
+    else:
+        out["desktop"] = {"tailscale_ip": ""}
+
+    repo = body.tickets_repo.strip().removeprefix("https://github.com/").strip("/")
+    if repo and not _REPO.match(repo):
+        raise ValueError("Dépôt GitHub attendu sous la forme propriétaire/dépôt")
+    out["work"] = {"github_repo": repo, "label": body.tickets_label.strip()}
+    return out
+
+
+def save(body: SetupBody) -> dict[str, Any]:
+    updates = build_local(body)
+    if _save_cloud(body):
+        updates["gemini"] = {"enabled": True}   # une clé API Gemini remplace la connexion par compte
+    merged = deep_merge(_read_yaml(LOCAL_CONFIG_PATH), updates)
+    header = ("# Écrit par l'assistant de configuration de Nova. Modifiable à la main ;\n"
+              "# fusionné clé par clé par-dessus config.yaml (modèle : config.example.yaml).\n")
+    tmp = LOCAL_CONFIG_PATH.with_suffix(".yaml.tmp")
+    tmp.write_text(header + yaml.safe_dump(merged, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    os.replace(tmp, LOCAL_CONFIG_PATH)
+    log.info("config.local.yaml écrit par l'assistant")
+    return merged
+
+
+def schedule_restart(delay: float = 1.0, grace: float = 6.0) -> None:
+    """Le service (launchd, systemd, tâche planifiée, Docker) relance le backend, qui relit la config.
+
+    SIGTERM d'abord (arrêt propre) ; mais uvicorn attend sans limite la fin des connexions ouvertes, et le flux
+    /api/events d'un Studio ouvert ailleurs ne finit jamais : passé `grace` secondes, sortie forcée."""
+    loop = asyncio.get_running_loop()
+    loop.call_later(delay, os.kill, os.getpid(), signal.SIGTERM)
+    timer = threading.Timer(delay + grace, os._exit, args=(0,))
+    timer.daemon = True
+    timer.start()

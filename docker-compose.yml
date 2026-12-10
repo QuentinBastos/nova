@@ -1,0 +1,38 @@
+# Nova sur une machine maison Linux, en conteneurs :
+#   docker compose up -d --build
+#   docker compose exec nova python -m backend.devices code     # code d'appairage
+# L'interface n'est publiée que sur 127.0.0.1:8430 de l'hôte. Pour le téléphone, sur l'hôte :
+#   tailscale serve --bg --https=8430 http://127.0.0.1:8430
+# Ne publie JAMAIS le port 8430 sur le réseau local (0.0.0.0:8430) : passe par Tailscale.
+services:
+  nova:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: nova:local
+    ports:
+      - "127.0.0.1:8430:8430"
+    volumes:
+      - nova-data:/data
+    depends_on:
+      - ollama
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama:/root/.ollama
+    restart: unless-stopped
+    # Carte NVIDIA (avec nvidia-container-toolkit sur l'hôte) : décommente.
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+    # Carte AMD (ROCm) : image ollama/ollama:rocm et les périphériques /dev/kfd et /dev/dri.
+
+volumes:
+  nova-data:
+  ollama:

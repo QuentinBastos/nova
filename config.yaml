@@ -1,0 +1,113 @@
+# Nova (projet « jarvis ») : défauts neutres, communs à toutes les installations.
+# Ce qui est propre à TA machine (prénom, PC à GPU, dépôt des tickets…) va dans config.local.yaml,
+# non suivi par git et fusionné clé par clé par-dessus ce fichier. Modèle commenté : config.example.yaml.
+# Les chemins acceptent ~ et $VARIABLES. Le jeton de veille ne vit PAS ici :
+# il est lu dans l'ordre JARVIS_POWER_TOKEN (env), puis desktop.power_token_file.
+
+server:
+  host: 127.0.0.1
+  port: 8420
+  ui_url: http://127.0.0.1:8430/
+
+memory_dir: ~/JarvisMemory        # dossier synchronisé (iCloud, Syncthing...) indexé par le RAG
+memory_mounts: {}                   # nom: chemin, monté en lecture seule et indexé (jamais écrit par Nova)
+data_dir: ~/.jarvis               # SQLite, modèles vocaux, jeton
+
+user:
+  name: ""                        # prénom utilisé par l'assistante (vide = elle ne nomme personne)
+  assistant_name: Nova
+
+mac:                              # la machine maison (Mac, PC Windows ou Linux) : son Ollama local
+  label: Machine maison
+  base_url: http://127.0.0.1:11434
+  model: gemma4:12b              # ~8 Go en mémoire ; l'assistant de premier lancement le choisit selon la RAM
+  num_ctx: 16384
+  embed_model: bge-m3
+  think: false                    # false = réponses directes, beaucoup plus rapides
+  keep_alive: 10m
+
+desktop:                          # PC à GPU facultatif, réveillé à la demande (windows_node/)
+  label: PC à GPU
+  tailscale_ip: ""                 # ex. 100.101.102.103 (donné par setup_windows.ps1). Vide = nœud désactivé
+  ollama_port: 11434
+  power_port: 8421
+  model: gemma4:26b               # MoE : rapide et tient dans 20 Go de VRAM
+  alt_models: []                  # autres modèles proposés dans le sélecteur
+  num_ctx: 32768
+  think: false
+  keep_alive: 30m
+  power_token_file: ~/.jarvis/power_token
+  wol:
+    mac_address: ""                # adresse MAC du PC (donnée par setup_windows.ps1). Vide = pas de réveil
+    broadcast_addresses: [255.255.255.255]   # ajoute l'adresse de diffusion de ta box, ex. 192.168.1.255
+    port: 9
+    ssh_relay: ""                  # user@machine allumée sur le réseau du PC : réveil quand la machine maison est ailleurs
+    boot_timeout_s: 120
+    poll_interval_s: 2
+
+router:
+  default_mode: auto              # auto | mac_only (machine maison) | pc_fixe (PC à GPU) | claude | gemini
+  healthcheck_timeout_ms: 500
+  health_cache_s: 10
+  status_poll_s: 10
+  first_token_timeout_s: 45       # inclut le chargement du modèle en VRAM
+  stream_idle_timeout_s: 30
+  auto_sleep_after_heavy_task: false
+  heavy_task_min_s: 20            # une réponse du PC plus longue que ça = tâche lourde
+  auto_sleep_idle_s: 300          # attente sans nouvelle requête avant la veille automatique
+  auto_task_routing: true         # code -> Claude, veille et marketing -> Gemini, le reste en local
+  privacy_keep_local: true        # mots de passe, fiches de paie, banque : jamais routés vers le cloud
+
+claude:
+  binary: claude
+  default_project: "~"           # dossier où Claude travaille par défaut (tes projets de code)
+  timeout_s: 1800
+  permission_mode: acceptEdits    # écrit des fichiers sans demander ; les commandes non listées sont refusées
+  allowed_tools: ["Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(ls:*)", "Bash(npm test:*)", "Bash(npm run:*)", "Bash(make:*)"]
+  model: ""                       # vide = modèle par défaut de Claude Code
+  config_dir: ~/.jarvis/claude    # profil Claude propre à Nova, séparé de ton profil Claude Code habituel
+
+gemini:
+  enabled: false                  # Gemini CLI fermé aux comptes Google perso : veille et marketing vont à Claude
+  binary: gemini
+  default_project: ~/JarvisMemory
+  timeout_s: 900
+  approval_mode: auto_edit        # default | auto_edit | yolo | plan ; Sans limite passe en yolo
+  model: ""                       # vide = modèle par défaut du compte Google
+  include_directories: []
+
+# Bitwarden, navigateur, mémoire partagée : voir mcp.yaml (serveurs MCP communs à Jarvis, Claude et Gemini).
+
+work:
+  github_repo: ""                 # « propriétaire/dépôt » dont les issues sont les tickets. Vide = pas de tickets
+  label: ""                       # nom affiché des tickets (vide = nom du dépôt)
+  projects: [perso]               # projets proposés dans la todo
+
+voice:
+  stt_model: small                # tiny | base | small | medium | large-v3-turbo
+  stt_compute_type: int8          # sur le processeur ; le GPU prend float16
+  stt_device: auto                # auto | mps | cpu : mps (GPU Apple) transcrit ~4x plus vite
+  language: fr
+  tts_model_path: ~/.jarvis/models/kokoro/kokoro-v1.0.onnx
+  tts_voices_path: ~/.jarvis/models/kokoro/voices-v1.0.bin
+  tts_voice: ff_siwis
+  tts_lang: fr-fr
+  tts_speed: 1.1
+
+agent:
+  max_steps: 12
+  history_messages: 30
+  rag_auto_inject: true
+  rag_min_score: 0.55
+  rag_top_k: 4
+
+security:
+  permission_mode: auto           # ask | auto | unrestricted (Demander / Auto / Sans limite)
+  confirm_critical_external: true # même en Sans limite : confirme envoi de mail, publication, suppression
+  confirm_timeout_s: 120
+  shell_timeout_s: 60
+  shell_max_output: 20000
+
+# Options Ollama par modèle (clé = début du nom du modèle).
+# Ex. qwen4: { draft_num_predict: 0 } (brouillons MTP coupés si la VRAM déborde).
+model_options: {}

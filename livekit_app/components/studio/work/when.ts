@@ -1,0 +1,276 @@
+// Rappel en langage naturel : repère une date en français dans le titre d'une tâche.
+// Aucune dépendance. `parseWhen` rend la date locale au format des rappels (AAAA-MM-JJTHH:MM)
+// et le texte reconnu, tel qu'il est écrit dans le titre, pour pouvoir l'en retirer.
+
+export type WhenMatch = { remindAt: string; match: string };
+
+type Hm = [number, number];
+type Span = { start: number; end: number };
+/** Un jour (sans heure ou avec une heure par défaut) ou un instant complet (« dans 2 h »). */
+type DayHit = Span & { kind: 'day'; date: Date; time: Hm | null };
+type AtHit = Span & { kind: 'at'; at: Date };
+type TimeHit = Span & { kind: 'time'; time: Hm };
+type Hit = DayHit | AtHit | TimeHit;
+
+const DEFAULT_TIME: Hm = [9, 0];
+// Bornes de mot qui connaissent les lettres accentuées (\b ne les connaît pas).
+const L = '(?<![\\p{L}\\d])';
+const R = '(?![\\p{L}\\d])';
+
+const WEEKDAYS: Record<string, number> = {
+  dimanche: 0,
+  lundi: 1,
+  mardi: 2,
+  mercredi: 3,
+  jeudi: 4,
+  vendredi: 5,
+  samedi: 6,
+};
+const MONTHS: [RegExp, number][] = [
+  [/^janv/, 0],
+  [/^f[ée]v/, 1],
+  [/^mars/, 2],
+  [/^avr/, 3],
+  [/^mai/, 4],
+  [/^juin/, 5],
+  [/^juil/, 6],
+  [/^ao[uû]/, 7],
+  [/^sept/, 8],
+  [/^oct/, 9],
+  [/^nov/, 10],
+  [/^d[ée]c/, 11],
+];
+const MONTH_RE =
+  'janvier|janv\\.?|f[ée]vrier|f[ée]vr?\\.?|mars|avril|avr\\.?|mai|juin|juillet|juil\\.?|ao[uû]t|septembre|sept\\.?|octobre|oct\\.?|novembre|nov\\.?|d[ée]cembre|d[ée]c\\.?';
+const PERIOD_RE = 'matin|midi|apr[èe]s[- ]midi|apr[èe]m|soir';
+
+function periodTime(p: string | undefined): Hm | null {
+  if (!p) return null;
+  const s = p.toLowerCase();
+  if (s === 'matin') return [9, 0];
+  if (s === 'midi') return [12, 0];
+  if (s === 'soir') return [20, 0];
+  return [14, 0]; // après-midi, aprem
+}
+
+function startOfDay(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+}
+function addDays(d: Date, n: number): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+}
+function at(d: Date, [h, m]: Hm): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m);
+}
+function validDate(y: number, m: number, d: number): Date | null {
+  const x = new Date(y, m, d);
+  return x.getFullYear() === y && x.getMonth() === m && x.getDate() === d ? x : null;
+}
+function pad(n: number): string {
+  return String(n).padStart(2, '0');
+}
+export function toLocalIso(d: Date): string {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function hm(h: string, m: string | undefined): Hm | null {
+  const H = Number(h);
+  const M = m ? Number(m) : 0;
+  return H <= 23 && M <= 59 ? [H, M] : null;
+}
+
+type Rule = { re: RegExp; hit: (m: RegExpExecArray, now: Date) => Hit | null };
+
+const RULES: Rule[] = [
+  // « dans 2 h », « dans 30 min », « dans 3 jours », « dans une semaine »
+  {
+    re: new RegExp(
+      `${L}dans\\s+(\\d{1,3}|une?)\\s*(heures?|h|minutes?|mins?|mn|jours?|j|semaines?)${R}`,
+      'giu'
+    ),
+    hit: (m, now) => {
+      const n = /^\d/.test(m[1]) ? Number(m[1]) : 1;
+      const unit = m[2].toLowerCase();
+      const span = { start: m.index, end: m.index + m[0].length };
+      if (unit.startsWith('h')) return { ...span, kind: 'at', at: new Date(+now + n * 3600e3) };
+      if (unit.startsWith('m')) return { ...span, kind: 'at', at: new Date(+now + n * 60e3) };
+      const days = unit.startsWith('s') ? n * 7 : n;
+      return { ...span, kind: 'day', date: addDays(now, days), time: null };
+    },
+  },
+  // « le 12/12 », « le 12/12/2027 »
+  {
+    re: new RegExp(`${L}le\\s+(\\d{1,2})\\/(\\d{1,2})(?:\\/(\\d{2}|\\d{4}))?${R}`, 'giu'),
+    hit: (m, now) => {
+      const d = Number(m[1]);
+      const mo = Number(m[2]) - 1;
+      let y = m[3] ? Number(m[3].length === 2 ? '20' + m[3] : m[3]) : now.getFullYear();
+      let date = validDate(y, mo, d);
+      if (!date) return null;
+      if (!m[3] && date < startOfDay(now)) date = validDate(++y, mo, d);
+      if (!date) return null;
+      return { start: m.index, end: m.index + m[0].length, kind: 'day', date, time: null };
+    },
+  },
+  // « le 12 décembre », « le 1er janvier 2027 »
+  {
+    re: new RegExp(
+      `${L}le\\s+(\\d{1,2})(?:er)?\\s+(${MONTH_RE})(?:\\s+(\\d{4}))?(?![\\p{L}\\d])`,
+      'giu'
+    ),
+    hit: (m, now) => {
+      const d = Number(m[1]);
+      const name = m[2].toLowerCase();
+      const mo = MONTHS.find(([re]) => re.test(name))?.[1];
+      if (mo === undefined) return null;
+      let y = m[3] ? Number(m[3]) : now.getFullYear();
+      let date = validDate(y, mo, d);
+      if (!date) return null;
+      if (!m[3] && date < startOfDay(now)) date = validDate(++y, mo, d);
+      if (!date) return null;
+      return { start: m.index, end: m.index + m[0].length, kind: 'day', date, time: null };
+    },
+  },
+  // « le 12 », « le 1er » : ce mois-ci, ou le mois suivant si la date est passée.
+  {
+    re: new RegExp(`${L}le\\s+(\\d{1,2})(?:er)?(?![\\p{L}\\d:/])`, 'giu'),
+    hit: (m, now) => {
+      const d = Number(m[1]);
+      if (d < 1 || d > 31) return null;
+      // Le jour courant reste valable (« le 9 à 18h » le 9 au matin) ; passé, on avance d'un mois.
+      for (let k = 0; k < 13; k++) {
+        const ref = new Date(now.getFullYear(), now.getMonth() + k, 1);
+        const date = validDate(ref.getFullYear(), ref.getMonth(), d);
+        if (date && date >= startOfDay(now))
+          return { start: m.index, end: m.index + m[0].length, kind: 'day', date, time: null };
+      }
+      return null;
+    },
+  },
+  // « ce soir », « ce matin », « cet aprem », « cet après-midi », « ce midi »
+  {
+    re: new RegExp(`${L}(?:ce|cet)\\s+(${PERIOD_RE})${R}`, 'giu'),
+    hit: (m, now) => ({
+      start: m.index,
+      end: m.index + m[0].length,
+      kind: 'day',
+      date: startOfDay(now),
+      time: periodTime(m[1]),
+    }),
+  },
+  // « après-demain », « demain », « aujourd'hui », avec un moment facultatif (« demain soir »)
+  {
+    re: new RegExp(
+      `${L}(apr[èe]s[- ]demain|demain|aujourd['’]hui)(?:\\s+(${PERIOD_RE}))?${R}`,
+      'giu'
+    ),
+    hit: (m, now) => {
+      const w = m[1].toLowerCase();
+      const n = w.startsWith('apr') ? 2 : w.startsWith('dem') ? 1 : 0;
+      return {
+        start: m.index,
+        end: m.index + m[0].length,
+        kind: 'day',
+        date: addDays(now, n),
+        time: periodTime(m[2]),
+      };
+    },
+  },
+  // « lundi », « lundi prochain », « mardi soir » : prochaine occurrence, aujourd'hui exclu.
+  {
+    re: new RegExp(
+      `${L}(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)(?:\\s+prochain)?(?:\\s+(${PERIOD_RE}))?${R}`,
+      'giu'
+    ),
+    hit: (m, now) => {
+      const target = WEEKDAYS[m[1].toLowerCase()];
+      const delta = (target - now.getDay() + 7) % 7 || 7;
+      return {
+        start: m.index,
+        end: m.index + m[0].length,
+        kind: 'day',
+        date: addDays(now, delta),
+        time: periodTime(m[2]),
+      };
+    },
+  },
+  // « à 9h », « 9h30 », « 14 h », « 18:45 », « à midi », « à minuit »
+  {
+    re: new RegExp(
+      `${L}(?:[àa]\\s+)?(?:(\\d{1,2})\\s?h\\s?(\\d{2})?|(\\d{1,2}):(\\d{2}))(?![\\p{L}\\d])`,
+      'giu'
+    ),
+    hit: (m) => {
+      const time = m[1] !== undefined ? hm(m[1], m[2]) : hm(m[3], m[4]);
+      return time ? { start: m.index, end: m.index + m[0].length, kind: 'time', time } : null;
+    },
+  },
+  {
+    re: new RegExp(`${L}[àa]\\s+(midi|minuit)${R}`, 'giu'),
+    hit: (m) => ({
+      start: m.index,
+      end: m.index + m[0].length,
+      kind: 'time',
+      time: m[1].toLowerCase() === 'midi' ? [12, 0] : [0, 0],
+    }),
+  },
+];
+
+function collect(text: string, now: Date): Hit[] {
+  const hits: Hit[] = [];
+  // Chaque règle ne voit que ce que les précédentes n'ont pas pris : « après-demain » n'est pas
+  // relu comme « demain », ni le « 2 h » de « dans 2 h » comme une heure.
+  let masked = text;
+  for (const rule of RULES) {
+    rule.re.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = rule.re.exec(masked))) {
+      const h = rule.hit(m, now);
+      if (h) {
+        hits.push(h);
+        masked = masked.slice(0, h.start) + ' '.repeat(h.end - h.start) + masked.slice(h.end);
+      }
+      if (m[0].length === 0) rule.re.lastIndex++;
+    }
+  }
+  return hits.sort((a, b) => a.start - b.start);
+}
+
+/**
+ * Cherche une date de rappel dans `text`, relative à `now`. Jour sans heure : 09:00. Heure seule
+ * déjà passée : demain. Un jour et une heure côte à côte (« demain 9h », « lundi à 14h30 »,
+ * « 18h le 12 ») font un seul rappel ; séparés par d'autres mots, seul le jour compte.
+ */
+export function parseWhen(text: string, now: Date = new Date()): WhenMatch | null {
+  const hits = collect(text, now);
+  const day = hits.find((h): h is DayHit | AtHit => h.kind !== 'time');
+  const time = hits.find((h): h is TimeHit => h.kind === 'time');
+  const out = (d: Date, s: Span) => ({
+    remindAt: toLocalIso(d),
+    match: text.slice(s.start, s.end).trim(),
+  });
+
+  if (day?.kind === 'at') return out(day.at, day);
+  if (day && time) {
+    const [a, b] = day.start < time.start ? [day, time] : [time, day];
+    if (/^[\s,]*$/.test(text.slice(a.end, b.start)))
+      return out(at(day.date, time.time), { start: a.start, end: b.end });
+  }
+  if (day) return out(at(day.date, day.time ?? DEFAULT_TIME), day);
+  if (time) {
+    let d = at(now, time.time);
+    if (d <= now) d = at(addDays(now, 1), time.time);
+    return out(d, time);
+  }
+  return null;
+}
+
+/** Retire l'expression reconnue du titre, et les liaisons qu'elle laisse orphelines. */
+export function stripWhen(text: string, match: string): string {
+  const i = text.indexOf(match);
+  if (i < 0) return text.trim();
+  return (text.slice(0, i) + ' ' + text.slice(i + match.length))
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([,.;:!?])/g, '$1')
+    .replace(/^[\s,;:]+|[\s,;:]+$/g, '')
+    .trim();
+}

@@ -1,0 +1,52 @@
+"""Serveur MCP « jarvis-permission » : Claude Code y demande l'autorisation de chaque action.
+
+Branché par `--permission-prompt-tool mcp__jarvis-permission__approve`. La décision vient du backend
+Jarvis, qui applique le mode choisi dans le Studio (Demander / Auto / Sans limite) et, s'il le faut,
+affiche la demande sur le machine maison et téléphone.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+import httpx
+try:  # mcp 2.x a renommé FastMCP en MCPServer
+    from mcp.server.mcpserver import MCPServer as FastMCP
+except ImportError:
+    from mcp.server.fastmcp import FastMCP
+
+API = os.environ.get("JARVIS_API", "http://127.0.0.1:8420")
+
+
+def _auth() -> dict[str, str]:
+    """Jeton des outils locaux (~/.jarvis/app_token), écrit par le backend au démarrage."""
+    path = os.path.expanduser(os.environ.get("JARVIS_APP_TOKEN_FILE", "~/.jarvis/app_token"))
+    try:
+        with open(path, encoding="utf-8") as fh:
+            token = fh.read().strip()
+    except OSError:
+        return {}
+    return {"Authorization": f"Bearer {token}"} if token else {}
+mcp = FastMCP("jarvis-permission")
+
+
+@mcp.tool(structured_output=False)  # réponse en texte seul : Claude lit le JSON du bloc texte
+async def approve(tool_name: str, input: dict[str, Any], tool_use_id: str | None = None) -> str:  # noqa: A002
+    """Décide si Claude Code peut lancer un outil (réponse au format permission-prompt-tool)."""
+    try:
+        async with httpx.AsyncClient(timeout=None) as client:
+            r = await client.post(f"{API}/api/agent-permission", json={"tool_name": tool_name, "input": input},
+                                  headers=_auth())
+            r.raise_for_status()
+            allowed, message = r.json()["allow"], r.json().get("message", "")
+    except Exception as exc:  # noqa: BLE001 - backend injoignable : on refuse
+        allowed, message = False, f"Nova injoignable ({exc})"
+    if allowed:
+        return json.dumps({"behavior": "allow", "updatedInput": input})
+    return json.dumps({"behavior": "deny", "message": message or "Refusé depuis Nova."})
+
+
+if __name__ == "__main__":
+    mcp.run()

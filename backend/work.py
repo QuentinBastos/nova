@@ -1,0 +1,691 @@
+"""Travail : todo perso (SQLite sur la machine maison) et tickets (GitHub Issues du dépôt `work.github_repo`).
+
+- Todo : ~/.jarvis/tasks.db, privée, marche hors ligne. Une tâche porte un projet (perso, travail…).
+- Tickets : issues GitHub, lues et écrites par `gh` (déjà connecté sur le Mac). Un PLAN est un ticket dont
+  le corps porte des étapes à cocher (`- [ ] …`). Statut = ouvert / « en cours » / « bloqué » / fermé (fait).
+  Les sessions Claude, cloud comprises, y accèdent avec `gh` ; une PR « Fixes #12 » ferme le ticket.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import functools
+import json
+import re
+import shutil
+import sqlite3
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from .config import settings
+
+REPO = settings.work.github_repo
+STATUS_LABELS = {"en cours": "1D76DB", "bloqué": "B60205"}
+STATUSES = ("à faire", "en cours", "bloqué", "fait")
+_STEP = re.compile(r"^(\s*[-*] \[)([ xX])(\] )(.*)$")
+
+# ---------------------------------------------------------------- todo
+
+
+def _db() -> sqlite3.Connection:
+    path = settings.data_path / "tasks.db"
+    con = sqlite3.connect(path)
+    con.row_factory = sqlite3.Row
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS todo (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            project TEXT NOT NULL DEFAULT 'perso',
+            priority TEXT NOT NULL DEFAULT 'normale',
+            due TEXT NOT NULL DEFAULT '',
+            done_at REAL,
+            created_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        )"""
+    )
+    cols = {r[1] for r in con.execute("PRAGMA table_info(todo)")}
+    for name, ddl in (
+        ("remind_at", "TEXT NOT NULL DEFAULT ''"),  # AAAA-MM-JJTHH:MM, heure locale du Mac
+        ("reminded", "INTEGER NOT NULL DEFAULT 0"),
+        ("ticket", "INTEGER"),  # ticket lié, facultatif
+    ):
+        if name not in cols:
+            con.execute(f"ALTER TABLE todo ADD COLUMN {name} {ddl}")
+    return con
+
+
+def _row(r: sqlite3.Row) -> dict[str, Any]:
+    d = dict(r)
+    d["done"] = d.pop("done_at") is not None
+    return d
+
+
+_PRIO = {"haute": 0, "normale": 1, "basse": 2}
+
+
+def todo_list(include_done: bool = False, project: str = "") -> list[dict[str, Any]]:
+    with _db() as con:
+        q = "SELECT * FROM todo WHERE 1=1"
+        args: list[Any] = []
+        if not include_done:
+            q += " AND (done_at IS NULL OR done_at > ?)"
+            args.append(time.time() - 86400)  # une tâche cochée reste visible une journée
+        if project:
+            q += " AND project = ?"
+            args.append(project.lower())
+        rows = [_row(r) for r in con.execute(q, args)]
+    rows.sort(key=lambda t: (t["done"], _PRIO.get(t["priority"], 1), t["due"] or "9999", t["id"]))
+    return rows
+
+
+def _norm_remind(value: str) -> str:
+    """Accepte « 2026-12-10 09:00 », « 2026-12-10T09:00 » ou une date seule (9 h). Vide = pas de rappel."""
+    value = (value or "").strip().replace(" ", "T")
+    if not value:
+        return ""
+    if len(value) == 10:
+        value += "T09:00"
+    try:
+        return datetime.fromisoformat(value).strftime("%Y-%m-%dT%H:%M")
+    except ValueError as exc:
+        raise ValueError(f"Rappel illisible : {value} (attendu AAAA-MM-JJ HH:MM)") from exc
+
+
+def todo_add(title: str, notes: str = "", project: str = "perso", priority: str = "normale", due: str = "",
+             remind_at: str = "", ticket: int | None = None) -> dict[str, Any]:
+    title = title.strip()
+    if not title:
+        raise ValueError("Titre vide")
+    now = time.time()
+    remind = _norm_remind(remind_at)
+    with _db() as con:
+        cur = con.execute(
+            "INSERT INTO todo (title, notes, project, priority, due, remind_at, ticket, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
+            (title, notes, (project or "perso").lower(), priority if priority in _PRIO else "normale", due,
+             remind, ticket or None, now, now),
+        )
+        row = con.execute("SELECT * FROM todo WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _row(row)
+
+
+def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
+    allowed = {"title", "notes", "project", "priority", "due"}
+    sets, args = [], []
+    for k, v in fields.items():
+        if v is None:
+            continue
+        if k == "remind_at":
+            sets.append("remind_at = ?, reminded = 0")
+            args.append(_norm_remind(v))
+        elif k == "ticket":
+            sets.append("ticket = ?")
+            args.append(int(v) or None)
+        elif k == "done":
+            sets.append("done_at = ?")
+            args.append(time.time() if v else None)
+        elif k in allowed:
+            sets.append(f"{k} = ?")
+            args.append(v.lower() if k == "project" else v)
+    with _db() as con:
+        if sets:
+            con.execute(f"UPDATE todo SET {', '.join(sets)}, updated_at = ? WHERE id = ?", (*args, time.time(), todo_id))
+        row = con.execute("SELECT * FROM todo WHERE id = ?", (todo_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"Tâche {todo_id} introuvable")
+    return _row(row)
+
+
+def todo_due_reminders() -> list[dict[str, Any]]:
+    """Rappels arrivés à échéance et pas encore donnés ; les marque comme donnés."""
+    now = datetime.now().strftime("%Y-%m-%dT%H:%M")
+    with _db() as con:
+        rows = [_row(r) for r in con.execute(
+            "SELECT * FROM todo WHERE remind_at != '' AND remind_at <= ? AND reminded = 0 AND done_at IS NULL", (now,))]
+        if rows:
+            con.execute(f"UPDATE todo SET reminded = 1 WHERE id IN ({','.join('?' * len(rows))})", [r["id"] for r in rows])
+    return rows
+
+
+def todo_delete(todo_id: int) -> dict[str, Any]:
+    with _db() as con:
+        n = con.execute("DELETE FROM todo WHERE id = ?", (todo_id,)).rowcount
+    return {"ok": bool(n), "id": todo_id}
+
+
+# ---------------------------------------------------------------- tickets (GitHub)
+
+
+def _gh() -> str:
+    from .oskit import tool_path
+
+    return shutil.which("gh", path=tool_path()) or "gh"
+
+
+class TicketsDisabled(RuntimeError):
+    """Aucun dépôt de tickets configuré (work.github_repo vide) : les vues Tickets se masquent."""
+
+
+async def _run_gh(*args: str, stdin: str | None = None) -> str:
+    if not settings.work.enabled and "-R" in args:
+        raise TicketsDisabled("Aucun dépôt de tickets configuré (work.github_repo)")
+    proc = await asyncio.create_subprocess_exec(
+        _gh(), *args,
+        stdin=asyncio.subprocess.PIPE if stdin is not None else None,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(stdin.encode() if stdin is not None else None), 30)
+    except asyncio.TimeoutError:
+        # GitHub qui ne répond pas : on tue gh (sinon les sondages du Studio l'empilent) et on
+        # renvoie une erreur que les routes savent traduire.
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError("gh : délai dépassé (GitHub ne répond pas)") from None
+    if proc.returncode != 0:
+        raise RuntimeError(err.decode().strip() or f"gh a échoué ({proc.returncode})")
+    return out.decode()
+
+
+def parse_steps(body: str) -> list[dict[str, Any]]:
+    steps = []
+    for line in (body or "").splitlines():
+        m = _STEP.match(line)
+        if m:
+            steps.append({"index": len(steps), "text": m.group(4).strip(), "done": m.group(2) != " "})
+    return steps
+
+
+def _status(issue: dict[str, Any]) -> str:
+    if str(issue.get("state", "")).upper() == "CLOSED":
+        return "fait"
+    names = {lbl["name"] for lbl in issue.get("labels", [])}
+    for s in ("bloqué", "en cours"):
+        if s in names:
+            return s
+    return "à faire"
+
+
+def _summary(issue: dict[str, Any]) -> dict[str, Any]:
+    steps = parse_steps(issue.get("body", ""))
+    return {
+        "number": issue["number"],
+        "title": issue["title"],
+        "status": _status(issue),
+        "labels": [lbl["name"] for lbl in issue.get("labels", []) if lbl["name"] not in STATUS_LABELS],
+        "steps_done": sum(s["done"] for s in steps),
+        "steps_total": len(steps),
+        "next_step": next((s["text"] for s in steps if not s["done"]), None),
+        "updated_at": issue.get("updatedAt"),
+        "url": issue.get("url"),
+    }
+
+
+async def ticket_list(state: str = "open", label: str = "", search: str = "", limit: int = 50) -> list[dict[str, Any]]:
+    args = ["issue", "list", "-R", REPO, "--state", state, "-L", str(limit),
+            "--json", "number,title,state,labels,body,updatedAt,url"]
+    if label:
+        args += ["--label", label]
+    if search:
+        args += ["--search", search]
+    issues = json.loads(await _run_gh(*args))
+    order = {"en cours": 0, "bloqué": 1, "à faire": 2, "fait": 3}
+    rows = [_summary(i) for i in issues]
+    rows.sort(key=lambda t: (order[t["status"]], -t["number"]))
+    return rows
+
+
+async def _issue(number: int, comments: bool = False) -> dict[str, Any]:
+    fields = "number,title,state,labels,body,updatedAt,url,createdAt"
+    if comments:
+        fields += ",comments"
+    return json.loads(await _run_gh("issue", "view", str(number), "-R", REPO, "--json", fields))
+
+
+_OWNER, _, _NAME = REPO.partition("/")
+
+_REL = "number title state labels(first:20){nodes{name}} body"
+# Le coût GraphQL se calcule sur les `first` demandés, pas sur ce qui revient : les connexions
+# imbriquées (blockedBy × labels) pesaient l'essentiel. 46 points par tableau avant, 13 après.
+_ISSUE_FIELDS = f"""id number title state body url updatedAt createdAt
+  labels(first:15){{nodes{{name}}}}
+  parent{{number title state labels(first:10){{nodes{{name}}}}}}
+  subIssuesSummary{{total completed}}
+  blockedBy(first:10){{nodes{{number title state labels(first:6){{nodes{{name}}}}}}}}"""
+
+
+async def _graphql(query: str, **variables: Any) -> dict[str, Any]:
+    if not settings.work.enabled:
+        raise TicketsDisabled("Aucun dépôt de tickets configuré (work.github_repo)")
+    args = ["api", "graphql", "-f", f"query={query}"]
+    for k, v in variables.items():
+        args += ["-F" if isinstance(v, int) else "-f", f"{k}={v}"]
+    data = json.loads(await _run_gh(*args))
+    errors = data.get("errors") or []
+    # Une PR liée illisible (dépôt privé, SSO) ne doit pas faire tomber toute la fiche.
+    tolerated = ("timelineItems", "closedByPullRequestsReferences")
+    if errors and data.get("data") and all(any(k in (e.get("path") or []) for k in tolerated) for e in errors):
+        errors = []
+    if errors:
+        raise RuntimeError("; ".join(e.get("message", "?") for e in errors))
+    return data["data"]
+
+
+def _flat_labels(issue: dict[str, Any]) -> dict[str, Any]:
+    labels = issue.get("labels")
+    if isinstance(labels, dict):
+        issue["labels"] = labels.get("nodes", [])
+    return issue
+
+
+def _rel(node: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not node:
+        return None
+    _flat_labels(node)
+    out = {"number": node["number"], "title": node["title"], "status": _status(node)}
+    if "body" in node:
+        steps = parse_steps(node.get("body", ""))
+        out["steps_done"], out["steps_total"] = sum(x["done"] for x in steps), len(steps)
+    return out
+
+
+def _board_row(issue: dict[str, Any]) -> dict[str, Any]:
+    _flat_labels(issue)
+    row = _summary(issue)
+    row["parent"] = _rel(issue.get("parent"))
+    sub = issue.get("subIssuesSummary") or {}
+    row["children_total"], row["children_done"] = sub.get("total", 0), sub.get("completed", 0)
+    row["blocked_by"] = [r for r in (_rel(n) for n in (issue.get("blockedBy") or {}).get("nodes", [])) if r and r["status"] != "fait"]
+    row["files"] = len(ticket_files(issue["number"]))
+    row["todos"] = _open_todos_for(issue["number"])
+    return row
+
+
+# Le tableau est partagé par tous les clients (ordinateurs, téléphones, onglets) qui le relisent toutes les
+# 30 s : sans cache, trois clients dépassaient à eux seuls le quota GraphQL (5 000 points/h) du
+# compte, quota que les sessions Claude utilisent aussi. On garde les tickets bruts BOARD_TTL
+# secondes, une seule requête à la fois ; toute écriture (Studio ou outils MCP) vide le cache.
+BOARD_TTL = 60
+_board_lock = asyncio.Lock()
+
+
+def _board_file() -> Path:
+    return settings.data_path / "board-cache.json"
+
+
+def _load_board_cache() -> tuple[float, list[dict[str, Any]]] | None:
+    # Relu au démarrage, périmé d'office : sert de secours si GitHub refuse juste après un redémarrage.
+    try:
+        return (0.0, json.loads(_board_file().read_text()))
+    except (OSError, ValueError):
+        return None
+
+
+_board_raw: tuple[float, list[dict[str, Any]]] | None = _load_board_cache()
+# Génération du tableau : une lecture partie AVANT une écriture ne doit pas ranger son résultat
+# (d'avant l'écriture) comme frais pour 60 s, sinon une carte déplacée revient dans sa colonne.
+_board_gen = 0
+
+
+def invalidate_board() -> None:
+    """Marque le tableau périmé : la prochaine lecture refait la requête, mais garde l'ancien en
+    secours si GitHub refuse (quota épuisé)."""
+    global _board_raw, _board_gen
+    _board_gen += 1
+    if _board_raw:
+        _board_raw = (0.0, _board_raw[1])
+
+
+def _writes(fn: Any) -> Any:
+    """Écriture sur un ticket : vide le cache du tableau de CE processus (backend ou outils MCP
+    jarvis-work, qui ont chacun le leur), même si l'écriture échoue à mi-chemin."""
+
+    @functools.wraps(fn)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await fn(*args, **kwargs)
+        finally:
+            invalidate_board()
+
+    return wrapper
+
+
+async def _board_nodes(closed_days: int) -> list[dict[str, Any]]:
+    global _board_raw
+    async with _board_lock:
+        if _board_raw and time.time() - _board_raw[0] < BOARD_TTL:
+            return _board_raw[1]
+        # Les fermés sont filtrés par GitHub sur leur dernière mise à jour (une fermeture en est
+        # une), puis ici sur la date de fermeture.
+        cutoff = time.time() - closed_days * 86400
+        since = datetime.fromtimestamp(cutoff, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        q = f"""query($o:String!,$n:String!,$s:DateTime!){{repository(owner:$o,name:$n){{
+          open:issues(states:OPEN,first:60,orderBy:{{field:UPDATED_AT,direction:DESC}}){{nodes{{{_ISSUE_FIELDS}}}}}
+          closed:issues(states:CLOSED,first:40,filterBy:{{since:$s}},orderBy:{{field:UPDATED_AT,direction:DESC}}){{nodes{{{_ISSUE_FIELDS} closedAt}}}}
+        }}}}"""
+        gen = _board_gen
+        try:
+            repo = (await _graphql(q, o=_OWNER, n=_NAME, s=since))["repository"]
+        except RuntimeError:
+            # Quota épuisé ou GitHub en panne : la dernière version connue vaut mieux qu'un tableau vide.
+            if _board_raw:
+                return _board_raw[1]
+            raise
+        closed = [i for i in repo["closed"]["nodes"]
+                  if datetime.fromisoformat(i["closedAt"].replace("Z", "+00:00")).timestamp() >= cutoff]
+        _board_raw = (time.time() if gen == _board_gen else 0.0, repo["open"]["nodes"] + closed)
+        try:
+            tmp = _board_file().with_suffix(".tmp")
+            tmp.write_text(json.dumps(_board_raw[1]))
+            tmp.replace(_board_file())
+        except OSError:
+            pass
+        return _board_raw[1]
+
+
+def attention_count() -> int:
+    """Même règle que la pastille de l'icône du Studio : rappels en retard ou du jour, plus tickets
+    bloqués du dernier tableau en cache (aucun appel GitHub ici)."""
+    today = datetime.now().strftime("%Y-%m-%d")
+    late = sum(1 for t in todo_list() if not t["done"] and (t["remind_at"] or t["due"])
+               and (t["remind_at"] or t["due"])[:10] <= today)
+    blocked = 0
+    if _board_raw and settings.work.enabled:
+        blocked = sum(1 for n in _board_raw[1] if _status(_flat_labels(copy.deepcopy(n))) == "bloqué")
+    return late + blocked
+
+
+async def ticket_board(closed_days: int = 14) -> list[dict[str, Any]]:
+    """Tous les tickets ouverts plus ceux fermés depuis `closed_days` jours."""
+    # Lignes recalculées à chaque appel : fichiers et rappels locaux restent à jour sans GitHub.
+    return [_board_row(copy.deepcopy(i)) for i in await _board_nodes(closed_days)]
+
+
+async def ticket_get(number: int) -> dict[str, Any]:
+    q = f"""query($o:String!,$n:String!,$k:Int!){{repository(owner:$o,name:$n){{issue(number:$k){{
+      {_ISSUE_FIELDS}
+      subIssues(first:50){{nodes{{{_REL}}}}}
+      blocking(first:20){{nodes{{number title state labels(first:10){{nodes{{name}}}}}}}}
+      comments(last:20){{nodes{{author{{login}} createdAt body}}}}
+      closedByPullRequestsReferences(first:10,includeClosedPrs:true){{nodes{{{_PR}}}}}
+      timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],last:20){{nodes{{... on CrossReferencedEvent{{source{{... on PullRequest{{{_PR}}}}}}}}}}}
+    }}}}}}"""
+    issue = (await _graphql(q, o=_OWNER, n=_NAME, k=int(number)))["repository"]["issue"]
+    if not issue:
+        raise RuntimeError(f"Ticket {number} introuvable")
+    out = _board_row(issue)
+    out["body"] = issue.get("body", "")
+    out["steps"] = parse_steps(out["body"])
+    out["children"] = [_rel(n) for n in issue["subIssues"]["nodes"]]
+    out["blocking"] = [_rel(n) for n in issue["blocking"]["nodes"]]
+    out["blocked_by_all"] = [_rel(n) for n in (issue.get("blockedBy") or {}).get("nodes", [])]
+    out["file_list"] = ticket_files(number)
+    out["todo_list"] = [t for t in todo_list() if t.get("ticket") == number]
+    out["comments"] = [
+        {"author": (c.get("author") or {}).get("login"), "at": c.get("createdAt"), "body": c.get("body", "")}
+        for c in issue["comments"]["nodes"]
+    ]
+    out["prs"] = _linked_prs(issue)
+    return out
+
+
+_PR = "number title state isDraft url commits(last:1){nodes{commit{statusCheckRollup{state}}}}"
+
+
+def _linked_prs(issue: dict[str, Any]) -> list[dict[str, Any]]:
+    """PR qui ferment le ticket (« Fixes #N ») puis celles qui le mentionnent, sans doublon."""
+    # Clé = adresse : une PR d'un autre dépôt qui cite le ticket peut porter le même numéro.
+    closing = {n["url"] for n in (issue.get("closedByPullRequestsReferences") or {}).get("nodes", []) if n}
+    seen: dict[str, dict[str, Any]] = {}
+    nodes = list((issue.get("closedByPullRequestsReferences") or {}).get("nodes", []))
+    nodes += [(t or {}).get("source") for t in (issue.get("timelineItems") or {}).get("nodes", [])]
+    for pr in nodes:
+        if not pr or "url" not in pr or pr["url"] in seen:
+            continue
+        commits = (pr.get("commits") or {}).get("nodes") or []
+        rollup = ((commits[-1] or {}).get("commit") or {}).get("statusCheckRollup") if commits else None
+        seen[pr["url"]] = {
+            "number": pr["number"],
+            "title": pr["title"],
+            "state": pr["state"],
+            "draft": bool(pr.get("isDraft")),
+            "url": pr["url"],
+            "checks": (rollup or {}).get("state"),
+            "closes": pr["url"] in closing,
+        }
+    # Ouvertes d'abord, puis les plus récentes.
+    return sorted(seen.values(), key=lambda p: (p["state"] != "OPEN", -p["number"]))
+
+
+async def _node_ids(*numbers: int) -> list[str]:
+    parts = " ".join(f"i{n}:issue(number:{int(n)}){{id}}" for n in numbers)
+    repo = (await _graphql(f"query($o:String!,$n:String!){{repository(owner:$o,name:$n){{{parts}}}}}", o=_OWNER, n=_NAME))["repository"]
+    ids = []
+    for n in numbers:
+        node = repo.get(f"i{n}")
+        if not node:
+            raise ValueError(f"Ticket {n} introuvable")
+        ids.append(node["id"])
+    return ids
+
+
+LINK_KINDS = ("parent", "enfant", "bloqué par", "bloque")
+
+
+@_writes
+async def ticket_link(number: int, other: int, kind: str, remove: bool = False) -> dict[str, Any]:
+    """Lie deux tickets. kind (vu depuis `number`) : parent (other est le parent), enfant (other est une
+    partie / un sous-ticket), bloqué par (other doit finir avant), bloque (number doit finir avant other)."""
+    if kind not in LINK_KINDS:
+        raise ValueError(f"Lien inconnu : {kind} (attendu : {', '.join(LINK_KINDS)})")
+    if number == other:
+        raise ValueError("Un ticket ne se lie pas à lui-même")
+    a, b = await _node_ids(number, other)
+    if kind == "parent":
+        parent, child, mut = b, a, "SubIssue"
+    elif kind == "enfant":
+        parent, child, mut = a, b, "SubIssue"
+    elif kind == "bloqué par":
+        parent, child, mut = a, b, "BlockedBy"
+    else:
+        parent, child, mut = b, a, "BlockedBy"
+    verb = "remove" if remove else "add"
+    if mut == "SubIssue":
+        extra = "" if remove else ", replaceParent: true"
+        m = f'mutation{{{verb}SubIssue(input:{{issueId:"{parent}", subIssueId:"{child}"{extra}}}){{issue{{number}}}}}}'
+    else:
+        m = f'mutation{{{verb}BlockedBy(input:{{issueId:"{parent}", blockingIssueId:"{child}"}}){{issue{{number}}}}}}'
+    await _graphql(m)
+    return await ticket_get(number)
+
+
+async def _ensure_status_labels() -> None:
+    existing = json.loads(await _run_gh("label", "list", "-R", REPO, "-L", "200", "--json", "name"))
+    names = {lbl["name"] for lbl in existing}
+    for name, color in STATUS_LABELS.items():
+        if name not in names:
+            await _run_gh("label", "create", name, "-R", REPO, "--color", color, "--description", "Statut (Jarvis)")
+
+
+def _steps_md(steps: list[str]) -> str:
+    return "\n".join(f"- [ ] {s.strip()}" for s in steps if s.strip())
+
+
+@_writes
+async def ticket_create(title: str, body: str = "", steps: list[str] | None = None, labels: list[str] | None = None,
+                        parent: int | None = None) -> dict[str, Any]:
+    text = body.strip()
+    if steps:
+        text = (text + "\n\n## Étapes\n" if text else "## Étapes\n") + _steps_md(steps)
+    args = ["issue", "create", "-R", REPO, "--title", title.strip(), "--body-file", "-"]
+    for lbl in labels or []:
+        args += ["--label", lbl]
+    url = (await _run_gh(*args, stdin=text or " ")).strip().splitlines()[-1]
+    number = int(url.rstrip("/").rsplit("/", 1)[-1])
+    if parent:
+        return await ticket_link(number, int(parent), "parent")
+    return await ticket_get(number)
+
+
+async def _write_body(number: int, body: str) -> None:
+    await _run_gh("issue", "edit", str(number), "-R", REPO, "--body-file", "-", stdin=body)
+
+
+@_writes
+async def ticket_set_status(number: int, status: str) -> dict[str, Any]:
+    if status not in STATUSES:
+        raise ValueError(f"Statut inconnu : {status} (attendu : {', '.join(STATUSES)})")
+    issue = await _issue(number)
+    current = _status(issue)
+    if status == "fait":
+        if current != "fait":
+            await _run_gh("issue", "close", str(number), "-R", REPO)
+    else:
+        if current == "fait":
+            await _run_gh("issue", "reopen", str(number), "-R", REPO)
+        await _ensure_status_labels()
+        args = ["issue", "edit", str(number), "-R", REPO]
+        for name in STATUS_LABELS:
+            if name == status:
+                args += ["--add-label", name]
+            elif any(lbl["name"] == name for lbl in issue.get("labels", [])):
+                args += ["--remove-label", name]
+        if len(args) > 5:
+            await _run_gh(*args)
+    return await ticket_get(number)
+
+
+@_writes
+async def ticket_edit(number: int, title: str | None = None, body: str | None = None,
+                      add_labels: list[str] | None = None, remove_labels: list[str] | None = None) -> dict[str, Any]:
+    args = ["issue", "edit", str(number), "-R", REPO]
+    if title:
+        args += ["--title", title]
+    for lbl in add_labels or []:
+        args += ["--add-label", lbl]
+    for lbl in remove_labels or []:
+        args += ["--remove-label", lbl]
+    if len(args) > 5:
+        await _run_gh(*args)
+    if body is not None:
+        await _write_body(number, body)
+    return await ticket_get(number)
+
+
+@_writes
+async def ticket_step(number: int, step: int | str, done: bool = True) -> dict[str, Any]:
+    """Coche ou décoche une étape, désignée par son index (0 = la première) ou un bout de son texte."""
+    issue = await _issue(number)
+    lines = (issue.get("body") or "").splitlines()
+    idx, target = -1, None
+    for i, line in enumerate(lines):
+        m = _STEP.match(line)
+        if not m:
+            continue
+        idx += 1
+        if (isinstance(step, int) or str(step).isdigit()) and idx == int(step):
+            target = i
+        elif not str(step).isdigit() and str(step).lower() in m.group(4).lower():
+            target = i
+        if target is not None:
+            break
+    if target is None:
+        raise ValueError(f"Étape « {step} » introuvable dans le ticket {number}")
+    m = _STEP.match(lines[target])
+    assert m
+    lines[target] = f"{m.group(1)}{'x' if done else ' '}{m.group(3)}{m.group(4)}"
+    await _write_body(number, "\n".join(lines))
+    return await ticket_get(number)
+
+
+@_writes
+async def ticket_add_steps(number: int, steps: list[str]) -> dict[str, Any]:
+    issue = await _issue(number)
+    body = (issue.get("body") or "").rstrip()
+    if not parse_steps(body):
+        body += "\n\n## Étapes"
+    await _write_body(number, body + "\n" + _steps_md(steps))
+    return await ticket_get(number)
+
+
+@_writes
+async def ticket_comment(number: int, text: str) -> dict[str, Any]:
+    await _run_gh("issue", "comment", str(number), "-R", REPO, "--body-file", "-", stdin=text)
+    return {"ok": True, "number": number}
+
+
+# ---------------------------------------------------------------- fichiers joints (sur le Mac)
+
+_SAFE = re.compile(r"[^\w.\- ()]+", re.UNICODE)
+
+
+def files_dir(number: int) -> Path:
+    return settings.data_path / "work-files" / f"ticket-{int(number)}"
+
+
+def ticket_files(number: int) -> list[dict[str, Any]]:
+    d = files_dir(number)
+    if not d.is_dir():
+        return []
+    return [
+        {"name": f.name, "size": f.stat().st_size, "path": str(f), "mtime": f.stat().st_mtime}
+        for f in sorted(d.iterdir(), key=lambda f: f.stat().st_mtime)
+        if f.is_file() and not f.name.startswith(".")
+    ]
+
+
+def _free_name(d: Path, name: str) -> Path:
+    name = _SAFE.sub("_", Path(name).name).strip() or "fichier"
+    target = d / name
+    stem, suffix, i = target.stem, target.suffix, 2
+    while target.exists():
+        target = d / f"{stem} ({i}){suffix}"
+        i += 1
+    return target
+
+
+def ticket_save_file(number: int, name: str, data: bytes) -> dict[str, Any]:
+    d = files_dir(number)
+    d.mkdir(parents=True, exist_ok=True)
+    target = _free_name(d, name)
+    target.write_bytes(data)
+    return {"name": target.name, "size": len(data), "path": str(target)}
+
+
+def ticket_attach_path(number: int, source: str) -> dict[str, Any]:
+    src = Path(source).expanduser()
+    if not src.is_file():
+        raise ValueError(f"Fichier introuvable : {src}")
+    if src.stat().st_size > 200 * 1024 * 1024:
+        raise ValueError("Fichier de plus de 200 Mo")
+    d = files_dir(number)
+    d.mkdir(parents=True, exist_ok=True)
+    target = _free_name(d, src.name)
+    shutil.copy2(src, target)
+    return {"name": target.name, "size": target.stat().st_size, "path": str(target)}
+
+
+def ticket_file_path(number: int, name: str) -> Path:
+    d = files_dir(number).resolve()
+    f = (d / name).resolve()
+    if f.parent != d or not f.is_file():
+        raise ValueError("Fichier introuvable")
+    return f
+
+
+def ticket_delete_file(number: int, name: str) -> dict[str, Any]:
+    ticket_file_path(number, name).unlink()
+    return {"ok": True}
+
+
+def _open_todos_for(number: int) -> int:
+    with _db() as con:
+        return con.execute("SELECT COUNT(*) FROM todo WHERE ticket = ? AND done_at IS NULL", (number,)).fetchone()[0]
+
+
+def todo_db_path() -> Path:
+    return settings.data_path / "tasks.db"

@@ -1,0 +1,56 @@
+# Serveurs MCP partagés : une seule liste, servie au modèle local de Jarvis, à Claude et à Gemini.
+#
+# targets : qui y a accès.
+#   local  = le modèle de la machine maison, rien ne sort de la machine (secrets, fiches de paie)
+#   claude = Claude Code lancé par Jarvis (profil perso, voir claude.config_dir)
+#   gemini = Gemini CLI lancé par Jarvis
+# expose : pour le modèle local seulement, les outils montrés (un 9B se perd dans une longue liste).
+# risk   : niveau par outil pour les modes Demander / Auto / Sans limite (read par défaut,
+#          sinon déduit du nom : send/delete/post… = external_critical).
+# trust  : Gemini n'attend pas de validation pour ce serveur (sinon ses appels sont refusés en headless).
+#
+# Placeholders : {python} = l'interpréteur du backend, {repo} = ce dépôt. ~ est développé.
+# Gmail, Drive, Agenda : extension Workspace de Gemini (gemini extensions install …) et
+# connecteurs claude.ai du compte Claude perso. Rien à déclarer ici.
+
+servers:
+  bitwarden:
+    command: npx
+    args: ["-y", "@bitwarden/mcp-server"]
+    targets: [local]                    # les mots de passe ne quittent jamais la machine
+    expose: [status, unlock, list, get]
+    risk: {unlock: read, list: secret, get: secret, generate: read}   # unlock : la saisie du mot de passe sert de validation
+
+  thunderbird:                          # tous les comptes de Thunderbird, sans mot de passe
+    command: node                       # extension TKasperczyk/thunderbird-mcp ; Thunderbird doit être ouvert
+    args: ["~/.jarvis/vendor/thunderbird-mcp/mcp-bridge.cjs"]
+    requires: ~/.jarvis/vendor/thunderbird-mcp/mcp-bridge.cjs
+    targets: [local, claude]
+    expose: [listAccounts, listFolders, searchMessages, getRecentMessages, getMessage, updateMessage]   # écrire un mail : via Claude
+    # Claude a aussi sendMail / replyToMessage : external_critical (déduit du nom) ; Thunderbird ouvre la fenêtre
+    # de rédaction pour relecture avant tout envoi (réglage par défaut de l'extension).
+
+  playwright:                           # navigateur persistant (réseaux sociaux, concurrents)
+    command: npx
+    args: ["-y", "@playwright/mcp@latest", "--user-data-dir", "~/.jarvis/browser-profile"]
+    targets: [claude, gemini]
+    trust: true
+
+  jarvis-apps:                          # RAM de la machine, fermer une app, réveil / veille du PC à GPU (pour Claude)
+    command: "{python}"
+    args: ["-m", "mcp_servers.apps_tools"]
+    env: {PYTHONPATH: "{repo}"}
+    targets: [claude]
+
+  jarvis-work:                          # todo perso et tickets / plans (GitHub Issues de work.github_repo)
+    command: "{python}"
+    args: ["-m", "mcp_servers.work_tools"]
+    env: {PYTHONPATH: "{repo}"}
+    targets: [claude]
+
+  jarvis-memory:                        # la mémoire ~/JarvisMemory, partagée avec Claude et Gemini
+    command: "{python}"
+    args: ["-m", "mcp_servers.memory_server"]
+    env: {PYTHONPATH: "{repo}"}
+    targets: [claude, gemini]
+    trust: true

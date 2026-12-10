@@ -1,0 +1,1219 @@
+"""Serveur Jarvis : FastAPI + WebSocket + SSE multi-appareils, switches de services, politiques de permission."""
+
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import json
+import logging
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field
+
+from mcp_servers import macos_tools
+
+from . import apps_memory, devices, hardware, llm, oskit, push, services, setup, work
+from .agent import Agent, ConfirmBroker
+from .config import settings
+from .desktop import DesktopPower
+from .events import hub
+from .mcp_hub import mcp_hub, write_client_configs
+from .memory import get_store
+from .ollama_api import build_router as build_ollama_router
+from .openai_api import build_router as build_openai_router
+from .router import Mode, Router
+from .spoken import MODE_NAMES
+from .voice import Voice, suffix_for
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s : %(message)s")
+log = logging.getLogger("jarvis")
+
+MODE_NAMES["gemini"] = Mode.GEMINI
+
+memory = get_store()
+router = Router(settings, hub.broadcast)
+desktop = DesktopPower(router)
+broker = ConfirmBroker(hub.broadcast, settings.security.confirm_timeout_s)
+agent = Agent(settings, router, memory, broker)
+voice = Voice(settings.voice)
+
+router.extra_status = desktop.status_extra
+router.auto_sleep = bool(memory.kv_get("auto_sleep", settings.router.auto_sleep_after_heavy_task))
+saved_mode = memory.kv_get("mode")
+if saved_mode in {m.value for m in Mode}:
+    router.mode = Mode(saved_mode)
+saved_model = memory.kv_get("desktop_model")
+# Un modèle retiré de config.yaml (donc souvent du PC) ne doit pas revenir par la mémoire.
+if saved_model in {settings.desktop.model, *settings.desktop.alt_models}:
+    router.desktop_model = saved_model
+macos_tools.runtime.desktop = desktop
+macos_tools.runtime.broadcast = hub.broadcast
+
+_SSE_HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
+
+# Liste d'abonnés SSE (pour les clients derrière proxy HTTP/Tailscale comme le téléphone)
+_sse_subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+
+
+async def _broadcast_all(event: dict[str, Any]) -> None:
+    await hub.broadcast(event)
+    for q in list(_sse_subscribers):
+        try:
+            q.put_nowait(event)
+        except asyncio.QueueFull:
+            pass
+
+
+# Rebranche hub + SSE pour les confirmations et le statut
+router.broadcast = _broadcast_all
+broker.broadcast = _broadcast_all
+macos_tools.runtime.broadcast = _broadcast_all
+
+
+async def _enrich_status(payload: dict[str, Any]) -> None:
+    payload["permission_mode"] = agent.permission_mode
+    payload["confirm_critical_external"] = agent.confirm_critical_external
+    payload["services"] = await services.group_status()
+
+
+router.status_enricher = _enrich_status
+
+
+async def _auto_sleep() -> None:
+    result = await desktop.sleep(force=False)
+    text = "PC fixe mis en veille automatiquement." if result.get("ok") else f"Veille automatique impossible : {result.get('error')}"
+    await _broadcast_all({"type": "notice", "level": "info" if result.get("ok") else "warn", "text": text})
+
+
+router.sleep_callback = _auto_sleep
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    # IMPORTANT : aucun préchauffage automatique d'Ollama au démarrage pour économiser la RAM.
+    # Ollama et la Voix démarrent uniquement quand l'utilisateur bascule leur switch.
+    write_client_configs()
+    try:
+        devices.ensure_app_token()
+    except Exception:  # noqa: BLE001 - un jeton local en moins ne doit pas empêcher le démarrage
+        log.exception("jeton des outils locaux")
+    mcp_hub.ask_input = broker.ask_input
+    tasks = [
+        asyncio.create_task(router.poll_forever(), name="poll"),
+        asyncio.create_task(memory.reindex_forever(300), name="reindex"),
+        asyncio.create_task(reminders_forever(), name="reminders"),
+        asyncio.create_task(mcp_hub.start(), name="mcp"),
+    ]
+    log.info("Jarvis prêt (mode léger) sur http://%s:%s", settings.server.host, settings.server.port)
+    yield
+    for task in tasks:
+        task.cancel()
+    broker.deny_all()
+    await mcp_hub.stop()
+    await llm.close()
+
+
+app = FastAPI(title="Jarvis", lifespan=lifespan)
+
+# Garde contre les requêtes forgées par une page tierce ouverte sur le Mac ou le téléphone : un
+# formulaire ou un fetch « no-cors » peut faire un POST sans corps, multipart ou texte vers le
+# backend (les routes JSON sont déjà refusées sans le bon type). Ces routes-ci exigent donc un en-tête
+# que seul le Studio pose (X-Nova). Les API Ollama et OpenAI (clients tiers) ne sont pas concernées.
+_GUARDED_POST = (
+    "/api/services/", "/api/desktop/", "/api/memory/reindex", "/api/voice/preload",
+    "/api/push/test", "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices",
+)
+
+
+def _trusted_name(host: str) -> bool:
+    """Nom sous lequel le backend est joint légitimement : la machine elle-même, le tailnet, le
+    réseau local. Un nom de domaine public (rebinding DNS vers 127.0.0.1) ne l'est jamais."""
+    host = host.strip().lower().rstrip(".")
+    if host.startswith("["):  # IPv6 entre crochets
+        return True
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    return host == "localhost" or "." not in host or host.endswith((".ts.net", ".local"))
+
+
+def _host_name(header: str | None) -> str:
+    """Nom d'hôte de l'en-tête Host, sans le port (IPv6 entre crochets gardé tel quel)."""
+    value = (header or "").strip()
+    if value.startswith("["):
+        return value.split("]", 1)[0] + "]"
+    return value.rsplit(":", 1)[0]
+
+
+def _trusted_origin(origin: str | None) -> bool:
+    """Page d'où vient une requête de navigateur : le Studio (Mac, tailnet) ou rien (client natif)."""
+    if not origin:
+        return True
+    host = (urlsplit(origin).hostname or "").lower()
+    if not host:
+        return False
+    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".ts.net"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip in ipaddress.ip_network("100.64.0.0/10")  # Tailscale
+
+
+@app.middleware("http")
+async def _reject_foreign_pages(request: Request, call_next: Any) -> Any:
+    """Une page web quelconque ouverte sur le Mac ou le téléphone ne pilote pas Nova : ni par une
+    requête forgée (Origin étranger, y compris vers les API Ollama et OpenAI), ni par rebinding DNS
+    (nom d'hôte public qui pointe vers 127.0.0.1). Les clients natifs n'envoient pas d'Origin."""
+    host = _host_name(request.headers.get("host"))
+    if host and not _trusted_name(host):
+        return JSONResponse({"detail": "Hôte non autorisé"}, status_code=403)
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and not _trusted_origin(request.headers.get("origin")):
+        return JSONResponse({"detail": "Origine non autorisée"}, status_code=403)
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def _require_studio_header(request: Request, call_next: Any) -> Any:
+    if (
+        request.method == "POST"
+        and request.url.path.startswith(_GUARDED_POST)
+        and not request.headers.get("content-type", "").startswith("application/json")
+        and request.headers.get("x-nova") != "1"
+    ):
+        return JSONResponse({"detail": "En-tête X-Nova requis"}, status_code=403)
+    return await call_next(request)
+
+# ---------------------------------------------------------------- appairage des appareils
+# Routes ouvertes sans jeton : de quoi savoir s'il faut s'appairer, et s'appairer.
+_OPEN_PATHS = {"/", "/api/health", "/api/pair/status", "/api/pair/claim", "/api/pair/local"}
+_API_KEY_PATHS = ("/ollama/", "/v1/")
+_TAILSCALE_HEADERS = ("tailscale-user-login", "tailscale-user-name", "tailscale-headers-info")
+
+
+def _is_loopback(host: str | None) -> bool:
+    host = (host or "").strip().strip("[]").lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _forward_chain(headers: Any) -> list[str]:
+    chain = [h.strip() for h in (headers.get("x-forwarded-for") or "").split(",") if h.strip()]
+    if headers.get("x-real-ip"):
+        chain.append(headers["x-real-ip"].strip())
+    if headers.get("forwarded"):
+        chain.append("forwarded")  # relais inconnu : jamais considéré comme local
+    return chain
+
+
+def _native_local(conn: Any) -> bool:
+    """Client natif de la machine maison : joint 127.0.0.1 directement, sans proxy ni navigateur. Une requête
+    relayée par l'interface porte x-nova-ui (middleware Next) : c'est un navigateur, jamais un client natif."""
+    h = conn.headers
+    # Toute requête relayée par Next porte x-forwarded-host (posé par son proxy, même quand le middleware
+    # n'a pas tourné) : jamais un client natif.
+    return (
+        not h.get("x-nova-ui")
+        and "x-forwarded-host" not in h
+        and "x-forwarded-proto" not in h
+        and _is_loopback(conn.client.host if conn.client else None)
+        and not _forward_chain(h)
+        and not h.get("origin")
+        and not h.get("sec-fetch-mode")
+        and not any(h.get(k) for k in _TAILSCALE_HEADERS)
+        and _is_loopback(_host_name(h.get("host")).strip("[]") or "localhost")
+    )
+
+
+def _home_browser(conn: Any) -> bool:
+    """Navigateur de la machine maison : Studio relayé par l'interface, qui n'écoute que sur 127.0.0.1, sans
+    autre relais. Next ne transmet pas l'adresse du navigateur : seule une interface fermée au réseau garantit
+    que la requête vient de la machine elle-même. Un appareil du tailnet passe par `tailscale serve`, qui pose
+    son adresse 100.x dans X-Forwarded-For et les en-têtes Tailscale-User-* (vérifié : il écrase une valeur
+    forgée par le client). Next, lui, pose 127.0.0.1 dans X-Forwarded-For quand il est vide."""
+    h = conn.headers
+    # L'adresse d'écoute doit venir du service de l'interface (NOVA_UI_HOST) : une interface lancée sans
+    # (ex. « next dev », qui écoute sur tout le réseau) n'appaire jamais sans code.
+    bind = h.get("x-nova-ui-bind") or ""
+    host = _host_name(h.get("x-forwarded-host") or "").strip("[]")
+    return (
+        settings.security.trust_local_browser
+        and h.get("x-nova-ui") == "1"
+        and _is_loopback(bind)
+        and _is_loopback(conn.client.host if conn.client else None)
+        and all(_is_loopback(x) for x in _forward_chain(h))
+        and _is_loopback(host)
+        and not any(h.get(k) for k in _TAILSCALE_HEADERS)
+    )
+
+
+def _token_of(conn: Any, allow_query: bool = False) -> str | None:
+    auth = conn.headers.get("authorization") or ""
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    if conn.headers.get("x-nova-token"):
+        return conn.headers["x-nova-token"].strip()
+    if conn.cookies.get(devices.COOKIE):
+        return conn.cookies[devices.COOKIE]
+    if allow_query:
+        return conn.query_params.get("token")
+    return None
+
+
+def _authorized(conn: Any, allow_query: bool = False) -> bool:
+    if not settings.security.device_pairing:
+        return True
+    device = devices.verify(_token_of(conn, allow_query))
+    if device is not None:
+        # Une clé API (client Ollama ou OpenAI) n'ouvre que ces API, ni le Studio ni le WebSocket.
+        return device.get("kind") != "api" or conn.url.path.startswith(_API_KEY_PATHS)
+    return settings.security.trust_local_clients and _native_local(conn)
+
+
+@app.middleware("http")
+async def _require_device(request: Request, call_next: Any) -> Any:
+    """L'API et le flux exigent un appareil appairé (jeton), sauf les clients natifs de la machine maison.
+    Une clé API (clients Ollama et OpenAI) n'ouvre que /ollama/ et /v1/."""
+    if request.method == "OPTIONS" or request.url.path in _OPEN_PATHS:
+        return await call_next(request)
+    if settings.security.device_pairing:
+        device = devices.verify(_token_of(request))
+        if device is not None and device.get("kind") == "api" and not request.url.path.startswith(_API_KEY_PATHS):
+            return JSONResponse({"detail": "Une clé API n'ouvre que les API Ollama (/ollama/) et OpenAI (/v1/)"},
+                                status_code=403)
+    if _authorized(request):
+        return await call_next(request)
+    return JSONResponse({"detail": "Appareil non appairé : entre le code d'appairage", "pairing": True},
+                        status_code=401, headers={"WWW-Authenticate": "Bearer"})
+
+
+@app.exception_handler(devices.DevicesUnreadable)
+async def _devices_unreadable(_: Request, exc: devices.DevicesUnreadable) -> JSONResponse:
+    log.error("%s", exc)
+    return JSONResponse({"detail": "Liste des appareils illisible (~/.jarvis/devices.json) : rien n'a été modifié"},
+                        status_code=503)
+
+
+app.include_router(build_ollama_router(agent))
+app.include_router(build_openai_router(agent, broker, router, voice))
+
+
+# ====================================================================== WebSocket + SSE
+@app.websocket("/ws")
+async def websocket(ws: WebSocket) -> None:
+    # Une page web ne doit ni lire les demandes de validation ni en approuver : le WebSocket n'est
+    # ouvert qu'aux clients natifs (sans Origin) et au Studio.
+    host = _host_name(ws.headers.get("host"))
+    if not _trusted_origin(ws.headers.get("origin")) or (host and not _trusted_name(host)):
+        await ws.close(code=1008)
+        return
+    if not _authorized(ws, allow_query=True):
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    await hub.add(ws)
+    running: dict[str, asyncio.Task[Any]] = {}
+    send_lock = asyncio.Lock()
+
+    async def send(event: dict[str, Any]) -> None:
+        async with send_lock:
+            try:
+                await ws.send_json(event)
+            except Exception:  # noqa: BLE001
+                pass
+
+    try:
+        await send(await router.status_payload())
+        await send({"type": "voice", **voice.availability()})
+        for req in broker.pending_requests():
+            await send(req)
+        while True:
+            data = await ws.receive_json()
+            kind = data.get("type")
+            if kind == "chat" and (text := str(data.get("text", "")).strip()):
+                try:
+                    mode = Mode(data.get("mode") or router.mode)
+                except ValueError:
+                    mode = router.mode
+                task = asyncio.create_task(_chat(text, data.get("conversation_id"), mode, send))
+                running["chat"] = task
+            elif kind == "cancel" and (task := running.get("chat")) and not task.done():
+                task.cancel()
+            elif kind == "confirm":
+                broker.resolve(
+                    str(data.get("id")),
+                    bool(data.get("approved")),
+                    bool(data.get("always_session", False)),
+                )
+            elif kind == "set_mode":
+                try:
+                    await _set_mode(str(data.get("mode")))
+                except HTTPException as exc:
+                    await send({"type": "error", "text": exc.detail})
+            elif kind == "set_permission":
+                await _set_permission(
+                    data.get("permission_mode"),
+                    data.get("confirm_critical_external"),
+                )
+            elif kind == "ping":
+                await send({"type": "pong"})
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await hub.remove(ws)
+        if (task := running.get("chat")) and not task.done():
+            task.cancel()
+
+
+async def _chat(text: str, cid: str | None, mode: Mode, send: Any) -> None:
+    try:
+        await agent.handle(text, cid, mode, send)
+    except asyncio.CancelledError:
+        await send({"type": "cancelled"})
+    except Exception as exc:  # noqa: BLE001
+        log.exception("Échec du tour de chat")
+        await send({"type": "error", "text": f"Erreur interne : {exc}"})
+
+
+async def _set_mode(value: str) -> None:
+    try:
+        router.mode = Mode(value)
+    except ValueError:
+        raise HTTPException(400, f"Mode inconnu : {value}") from None
+    memory.kv_set("mode", router.mode.value)
+    await _broadcast_all(await router.status_payload())
+
+
+async def _set_permission(perm_mode: str | None, confirm_critical: bool | None) -> None:
+    if perm_mode is not None:
+        if perm_mode not in {"ask", "auto", "unrestricted"}:
+            raise HTTPException(400, f"Politique inconnue : {perm_mode}")
+        agent.permission_mode = perm_mode
+        memory.kv_set("permission_mode", perm_mode)
+    if confirm_critical is not None:
+        agent.confirm_critical_external = bool(confirm_critical)
+        memory.kv_set("confirm_critical_external", agent.confirm_critical_external)
+    await _broadcast_all(await router.status_payload())
+
+
+# ====================================================================== REST & SSE (pour machine maison et téléphones via :8430)
+class ModeBody(BaseModel):
+    mode: str
+
+
+class PermissionBody(BaseModel):
+    permission_mode: str | None = None
+    confirm_critical_external: bool | None = None
+
+
+class ChatBody(BaseModel):
+    text: str
+    conversation_id: str | None = None
+    mode: str | None = None
+    ticket: int | None = Field(default=None, gt=0)  # « Confier à Claude » depuis ce ticket
+
+
+class ConfirmBody(BaseModel):
+    approved: bool
+    always_session: bool = False
+    values: dict[str, Any] | None = None
+
+
+class QuitAppBody(BaseModel):
+    name: str
+
+
+class AgentPermissionBody(BaseModel):
+    tool_name: str
+    input: dict[str, Any] = {}
+
+
+class AutoSleepBody(BaseModel):
+    enabled: bool
+
+
+class ModelBody(BaseModel):
+    model: str | None = None
+
+
+class SleepBody(BaseModel):
+    force: bool = False
+
+
+class TtsBody(BaseModel):
+    text: str
+
+
+@app.get("/api/health")
+async def health() -> dict[str, Any]:
+    return {"ok": True, "clients": hub.count + len(_sse_subscribers)}
+
+
+def _slug(text: str) -> str:
+    return "".join(ch for ch in text.lower() if ch.isalnum() or ch in "-_")
+
+
+@app.get("/api/profile")
+async def profile() -> dict[str, Any]:
+    """Ce que l'interface affiche de la configuration : prénom, noms des machines, tickets."""
+    w = settings.work
+    return {
+        "user_name": settings.user.name.strip(),
+        "assistant_name": settings.user.assistant_name or "Nova",
+        "machine_label": settings.mac.label,
+        "desktop_label": settings.desktop.label,
+        "desktop_enabled": settings.desktop.enabled,
+        "tickets_enabled": w.enabled,
+        "tickets_label": w.display if w.enabled else "",
+        "tickets_repo": w.github_repo.strip() if w.enabled else "",
+        "ticket_project": (_slug(w.display) or "perso") if w.enabled else "perso",
+        "projects": w.projects or ["perso"],
+    }
+
+
+class PairBody(BaseModel):
+    code: str = Field(default="", max_length=12)
+    label: str = Field(default="", max_length=60)
+
+
+def _set_device_cookie(request: Request, response: Response, token: str) -> None:
+    secure = (request.headers.get("x-forwarded-proto") or request.url.scheme) == "https"
+    response.set_cookie(devices.COOKIE, token, max_age=400 * 86400, httponly=True, samesite="lax",
+                        secure=secure, path="/")
+
+
+@app.get("/api/pair/status")
+async def pair_status(request: Request) -> dict[str, Any]:
+    """Faut-il s'appairer ? `local` : navigateur de la machine maison, appairé sans code."""
+    device = devices.verify(_token_of(request))
+    return {
+        "required": settings.security.device_pairing,
+        "paired": device is not None or not settings.security.device_pairing,
+        "device": device,
+        "local": _home_browser(request),
+    }
+
+
+@app.post("/api/pair/local")
+async def pair_local(body: PairBody, request: Request, response: Response) -> dict[str, Any]:
+    """Le navigateur de la machine maison reçoit son jeton sans code."""
+    if not _home_browser(request):
+        raise HTTPException(403, "Appairage automatique réservé au navigateur de la machine maison")
+    token, device = devices.register(body.label or "Navigateur de la machine maison", "browser")
+    _set_device_cookie(request, response, token)
+    return {"ok": True, "device": device}
+
+
+@app.post("/api/pair/claim")
+async def pair_claim(body: PairBody, request: Request, response: Response) -> dict[str, Any]:
+    """Un appareil entre le code affiché sur un appareil déjà appairé et reçoit son jeton."""
+    got = devices.claim(body.code, body.label or "Appareil", request.client.host if request.client else "")
+    if got is None:
+        await asyncio.sleep(1)  # ralentit les essais au hasard (le code meurt aussi après 5 erreurs)
+        raise HTTPException(403, "Code faux ou expiré : affiche un nouveau code sur la machine maison")
+    token, device = got
+    _set_device_cookie(request, response, token)
+    await _broadcast_all({"type": "notice", "level": "info", "text": f"Nouvel appareil appairé : {device['label']}"})
+    return {"ok": True, "device": device}
+
+
+@app.post("/api/pair/code")
+async def pair_code() -> dict[str, Any]:
+    """Code à 6 chiffres pour appairer un nouvel appareil (10 minutes, 5 essais), avec l'adresse à ouvrir."""
+    return {**devices.new_code(), "urls": await oskit.remote_urls(settings.server.ui_url)}
+
+
+@app.get("/api/devices")
+async def list_devices(request: Request) -> dict[str, Any]:
+    me = devices.verify(_token_of(request))
+    return {"devices": devices.listing(), "current": me["id"] if me else None}
+
+
+class RenameBody(BaseModel):
+    label: str = Field(min_length=1, max_length=60)
+
+
+@app.patch("/api/devices/{device_id}")
+async def rename_device(device_id: str, body: RenameBody) -> dict[str, Any]:
+    device = devices.rename(device_id, body.label)
+    if device is None:
+        raise HTTPException(404, "Appareil inconnu")
+    return device
+
+
+@app.delete("/api/devices/{device_id}")
+async def revoke_device(device_id: str) -> dict[str, Any]:
+    if not devices.revoke(device_id):
+        raise HTTPException(404, "Appareil inconnu")
+    return {"ok": True}
+
+
+class ApiKeyBody(BaseModel):
+    label: str = Field(default="Clé API", max_length=60)
+
+
+@app.post("/api/devices/api-key")
+async def create_api_key(body: ApiKeyBody) -> dict[str, Any]:
+    """Clé pour un client Ollama ou OpenAI (Authorization: Bearer <clé>), montrée une seule fois."""
+    token, device = devices.register(body.label or "Clé API", "api")
+    return {"key": token, "device": device}
+
+
+@app.get("/api/setup")
+async def get_setup() -> dict[str, Any]:
+    """Assistant de premier lancement : faut-il l'afficher, valeurs actuelles et machine détectée."""
+    return {**setup.state(), "hardware": await hardware.detect()}
+
+
+@app.get("/api/hardware")
+async def get_hardware(refresh: bool = False) -> dict[str, Any]:
+    """Guide « IA locale » : RAM, carte graphique, Ollama et modèle conseillé."""
+    return await hardware.detect(force=refresh)
+
+
+@app.post("/api/setup")
+async def post_setup(body: setup.SetupBody) -> dict[str, Any]:
+    """Écrit config.local.yaml puis redémarre le backend (le service le relance avec la nouvelle config)."""
+    try:
+        setup.save(body)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    setup.schedule_restart()
+    return {"ok": True, "restarting": True}
+
+
+@app.get("/api/status")
+async def status() -> dict[str, Any]:
+    return await router.status_payload(force=True)
+
+
+@app.get("/api/events")
+async def sse_events(request: Request) -> StreamingResponse:
+    """Flux temps réel SSE (statut des nœuds, demandes de confirmation, notices) utilisable depuis le téléphone."""
+    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=200)
+    _sse_subscribers.add(queue)
+
+    async def gen() -> AsyncIterator[bytes]:
+        try:
+            initial = await router.status_payload()
+            yield f"data: {json.dumps(initial, ensure_ascii=False)}\n\n".encode("utf-8")
+            for req in broker.pending_requests():
+                yield f"data: {json.dumps(req, ensure_ascii=False)}\n\n".encode("utf-8")
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    ev = await asyncio.wait_for(queue.get(), 15)
+                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8")
+                except TimeoutError:
+                    yield b": keepalive\n\n"
+        finally:
+            _sse_subscribers.discard(queue)
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers=_SSE_HEADERS)
+
+
+@app.post("/api/chat")
+async def chat_sse(body: ChatBody, request: Request) -> StreamingResponse:
+    """Tour de chat en streaming SSE (fonctionne à travers le proxy Next.js sur machine maison et téléphone)."""
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(400, "Message vide")
+    try:
+        mode = Mode(body.mode or router.mode)
+    except ValueError:
+        mode = router.mode
+
+    # La conversation existe avant le tour : « Arrêter » la retrouve dès le premier instant, et un
+    # second tour ne peut pas démarrer pendant qu'un premier tourne encore (session détachée).
+    running = _runs.get(body.conversation_id or "")
+    if running is not None and not running.done():
+        raise HTTPException(409, "Un tour est déjà en cours dans cette conversation")
+    cid = memory.ensure_conversation(body.conversation_id, text)
+    ticket_bound = body.ticket is not None or isinstance(memory.get_meta(cid).get("ticket"), int)
+
+    queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+    queue.put_nowait({"type": "conversation", "conversation_id": cid})
+
+    async def send(ev: dict[str, Any]) -> None:
+        await queue.put(ev)
+
+    async def run() -> None:
+        try:
+            await agent.handle(text, cid, mode, send, ticket=body.ticket)
+        except asyncio.CancelledError:
+            await queue.put({"type": "cancelled"})
+        except Exception as exc:  # noqa: BLE001
+            log.exception("Échec chat SSE")
+            await queue.put({"type": "error", "text": str(exc)})
+        finally:
+            await queue.put(None)
+
+    task = asyncio.create_task(run())
+    _runs[cid] = task
+    # Une session lancée depuis un ticket (Claude Code, souvent de longues minutes), suites
+    # comprises, survit à la connexion qui l'a lancée : écran du téléphone éteint, passage en 4G,
+    # onglet rechargé. On la suit par la fiche du ticket ; seul « Arrêter » (/api/chat/{cid}/stop) la coupe.
+    detached = ticket_bound
+    _tasks.add(task)
+    task.add_done_callback(_forget_run)
+
+    async def gen() -> AsyncIterator[bytes]:
+        try:
+            while (ev := await queue.get()) is not None:
+                if await request.is_disconnected():
+                    break
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8")
+        finally:
+            if not detached and not task.done():
+                task.cancel()
+
+    return StreamingResponse(gen(), media_type="text/event-stream", headers=_SSE_HEADERS)
+
+
+# Tours de chat en cours, par conversation (bouton « Arrêter »), et références fortes vers les
+# tâches détachées (sans elles, le ramasse-miettes peut couper une tâche que plus rien ne tient).
+_runs: dict[str, asyncio.Task[None]] = {}
+_tasks: set[asyncio.Task[None]] = set()
+
+
+def _forget_run(task: asyncio.Task[None]) -> None:
+    _tasks.discard(task)
+    for cid, t in list(_runs.items()):
+        if t is task:
+            _runs.pop(cid, None)
+
+
+@app.post("/api/chat/{cid}/stop")
+async def stop_chat(cid: str) -> dict[str, bool]:
+    """Arrête le tour en cours de cette conversation (y compris une session Claude détachée)."""
+    task = _runs.get(cid)
+    if task is None or task.done():
+        return {"ok": False}
+    task.cancel()
+    return {"ok": True}
+
+
+@app.post("/api/confirm/{cid}")
+async def confirm_action(cid: str, body: ConfirmBody) -> dict[str, Any]:
+    ok = broker.resolve(cid, body.approved, body.always_session, body.values)
+    return {"ok": ok}
+
+
+@app.get("/api/clock")
+async def clock() -> dict[str, Any]:
+    """Heure de référence des rappels : le téléphone compte « aujourd'hui » à l'heure du Mac."""
+    return {"tz": oskit.timezone_name(), "now": time.time()}
+
+
+@app.get("/api/activity")
+async def activity() -> list[dict[str, Any]]:
+    """Ce que Jarvis fait en ce moment, par conversation (point animé et barre d'état du Studio)."""
+    return list(agent.activity.values())
+
+
+@app.get("/api/system")
+async def system_capabilities() -> dict[str, Any]:
+    """Ce que la machine maison sait faire (système, services, bac à sable, notifications, réveil)."""
+    return await oskit.capabilities(settings.desktop)
+
+
+@app.get("/api/apps/memory")
+async def apps_memory_usage() -> dict[str, Any]:
+    """RAM de la machine et applications qui la tiennent (panneau Mémoire du Studio)."""
+    try:
+        data = await apps_memory.usage()
+    except Exception as exc:  # noqa: BLE001 - relevé indisponible sur ce système : on le dit, sans 500
+        log.warning("relevé mémoire : %s", exc)
+        return {"available": False, "error": f"Relevé mémoire indisponible : {exc}", "apps": [],
+                "total_gb": oskit.total_ram_gb(), "used_gb": None, "swap_gb": None}
+    data.pop("_raw", None)
+    return {"available": True, **data}
+
+
+@app.post("/api/apps/quit")
+async def quit_app(body: QuitAppBody) -> dict[str, Any]:
+    """Fermeture demandée depuis le bouton du Studio (la validation est le clic lui-même)."""
+    result = await apps_memory.quit_app(body.name)
+    await _broadcast_all(await router.status_payload(force=True))
+    return result
+
+
+@app.post("/api/agent-permission")
+async def agent_permission(body: AgentPermissionBody) -> dict[str, Any]:
+    """Appelé par jarvis-permission : Claude Code demande s'il peut lancer un outil."""
+    allow, message = await agent.decide_external(body.tool_name, body.input)
+    return {"allow": allow, "message": message}
+
+
+@app.post("/api/mode")
+async def set_mode(body: ModeBody) -> dict[str, Any]:
+    await _set_mode(body.mode)
+    return {"mode": router.mode.value}
+
+
+@app.post("/api/permission")
+async def set_permission(body: PermissionBody) -> dict[str, Any]:
+    await _set_permission(body.permission_mode, body.confirm_critical_external)
+    return {
+        "permission_mode": agent.permission_mode,
+        "confirm_critical_external": agent.confirm_critical_external,
+    }
+
+
+@app.get("/api/services")
+async def get_services() -> dict[str, Any]:
+    return await services.group_status()
+
+
+@app.post("/api/services/{group}/{action}")
+async def toggle_service(group: str, action: str) -> dict[str, Any]:
+    if group not in services.GROUPS:
+        raise HTTPException(404, f"Groupe inconnu : {group}")
+    if action not in {"on", "off", "toggle"}:
+        raise HTTPException(400, f"Action inconnue : {action}")
+    state = (await services.group_status())[group]
+    if not state.get("manageable", True):
+        raise HTTPException(409, f"Interrupteur indisponible : {state.get('detail') or 'service non installé'}")
+    enabled = (not state["running"]) if action == "toggle" else (action == "on")
+    res = await services.set_group(group, enabled)
+    if not res.get("ok", True):
+        raise HTTPException(409, res.get("error") or "Échec de l'interrupteur")
+    await _broadcast_all(await router.status_payload(force=True))
+    return res
+
+
+@app.post("/api/settings/auto-sleep")
+async def set_auto_sleep(body: AutoSleepBody) -> dict[str, Any]:
+    router.auto_sleep = body.enabled
+    memory.kv_set("auto_sleep", body.enabled)
+    await _broadcast_all(await router.status_payload())
+    return {"auto_sleep": router.auto_sleep}
+
+
+@app.post("/api/desktop/model")
+async def set_desktop_model(body: ModelBody) -> dict[str, Any]:
+    allowed = [settings.desktop.model, *settings.desktop.alt_models]
+    if body.model not in allowed:
+        raise HTTPException(400, f"Modèle non déclaré dans config.yaml : {body.model}")
+    router.desktop_model = body.model
+    memory.kv_set("desktop_model", body.model)
+    await _broadcast_all(await router.status_payload())
+    return {"model": body.model}
+
+
+@app.post("/api/desktop/wake")
+async def wake_desktop() -> dict[str, Any]:
+    router.cancel_auto_sleep()
+    if desktop.waking:
+        return {"ok": True, "already_waking": True}
+    asyncio.create_task(_wake_and_report())
+    return {"ok": True, "started": True}
+
+
+async def _wake_and_report() -> None:
+    result = await desktop.wake(warmup=True)
+    if result.get("ok"):
+        text = "PC fixe déjà en ligne." if result.get("already_online") else f"PC fixe réveillé en {result.get('boot_s')} s."
+        await _broadcast_all({"type": "notice", "level": "info", "text": text})
+    elif "déjà en cours" in str(result.get("error", "")).lower():
+        # Double appui : le premier réveil continue, la barre ne retombe pas à zéro.
+        return
+    else:
+        await _broadcast_all({"type": "notice", "level": "warn", "text": f"Réveil impossible : {result.get('error')}"})
+        await _broadcast_all({"type": "wake_progress", "pct": 0, "stage": ""})
+
+
+@app.post("/api/desktop/sleep")
+async def sleep_desktop(body: SleepBody) -> dict[str, Any]:
+    return await desktop.sleep(force=body.force)
+
+
+@app.post("/api/desktop/warmup")
+async def warmup_desktop(body: ModelBody) -> dict[str, Any]:
+    router.cancel_auto_sleep()
+    return await desktop.warmup(body.model)
+
+
+@app.get("/api/conversations")
+async def conversations() -> list[dict[str, Any]]:
+    return memory.list_conversations()
+
+
+@app.get("/api/conversations/{cid}")
+async def conversation(cid: str) -> dict[str, Any]:
+    return {"id": cid, "messages": memory.messages(cid), "meta": memory.get_meta(cid)}
+
+
+@app.delete("/api/conversations/{cid}")
+async def delete_conversation(cid: str) -> dict[str, Any]:
+    # Une session encore en cours dans cette conversation s'arrête avec elle.
+    running = _runs.get(cid)
+    if running is not None and not running.done():
+        running.cancel()
+    memory.delete_conversation(cid)
+    return {"ok": True}
+
+
+@app.post("/api/memory/reindex")
+async def reindex() -> dict[str, Any]:
+    return await memory.reindex()
+
+
+@app.get("/api/memory/stats")
+async def memory_stats() -> dict[str, Any]:
+    return {"dir": str(settings.memory_path), **memory.last_index}
+
+
+@app.get("/api/screenshots/{filename}")
+async def screenshot(filename: str) -> FileResponse:
+    safe_name = Path(filename).name
+    target = (settings.data_path / "screenshots" / safe_name).resolve()
+    if not target.is_file():
+        raise HTTPException(404, "Capture introuvable")
+    return FileResponse(target, media_type="image/png")
+
+
+@app.post("/api/voice/stt")
+async def stt(audio: UploadFile = File(...)) -> dict[str, Any]:
+    if not voice.availability()["stt"]:
+        raise HTTPException(503, "faster-whisper non installé (uv sync --extra voice)")
+    data = await audio.read()
+    if not data:
+        raise HTTPException(400, "Audio vide")
+    return {"text": await voice.transcribe(data, suffix_for(audio.content_type, audio.filename))}
+
+
+@app.post("/api/voice/tts")
+async def tts(body: TtsBody) -> Response:
+    if not voice.availability()["tts"]:
+        raise HTTPException(503, "kokoro-onnx ou ses modèles absents (scripts/install_mac.sh)")
+    return Response(await voice.synthesize(body.text), media_type="audio/wav")
+
+
+@app.post("/api/voice/preload")
+async def voice_preload() -> dict[str, Any]:
+    asyncio.create_task(voice.preload())
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- travail : todo + tickets
+
+
+class TodoBody(BaseModel):
+    title: str | None = None
+    notes: str | None = None
+    project: str | None = None
+    priority: str | None = None
+    due: str | None = None
+    done: bool | None = None
+    remind_at: str | None = None
+    ticket: int | None = None
+    # « Reporter 1 h » d'une notification : l'heure est calculée ici, à l'heure du Mac, et non sur
+    # le téléphone (qui peut être réglé sur un autre fuseau).
+    snooze_minutes: int | None = Field(default=None, gt=0, le=7 * 24 * 60)
+
+
+class TicketBody(BaseModel):
+    title: str
+    body: str = ""
+    steps: list[str] = []
+    labels: list[str] = []
+    parent: int | None = None
+
+
+class TicketPatch(BaseModel):
+    status: str | None = None
+    step: int | None = None
+    step_done: bool = True
+    add_steps: list[str] = []
+    comment: str | None = None
+    title: str | None = None
+    link: int | None = None
+    link_kind: str | None = None
+    unlink: bool = False
+
+
+async def reminders_forever() -> None:
+    """Toutes les 30 s : les rappels de la todo arrivés à échéance partent en notification Mac et dans le Studio."""
+    from mcp_servers.macos_tools import notify_macos
+
+    while True:
+        try:
+            for t in work.todo_due_reminders():
+                # Chaque rappel et chaque canal à part : une notification macOS qui échoue ne doit
+                # priver ni le téléphone de ce rappel, ni les rappels suivants de la même minute.
+                where = f"Ticket #{t['ticket']} · " if t.get("ticket") else ""
+                for label, send in (
+                    ("macOS", notify_macos("Rappel Nova", f"{where}{t['title']}")),
+                    ("Studio", _broadcast_all({"type": "work", "kind": "reminder", "todo": t})),
+                    ("push", push.send_all(
+                        "Rappel", f"{where}{t['title']}",
+                        url=f"/?ticket={t['ticket']}" if t.get("ticket") else "/?view=work",
+                        tag=f"todo-{t['id']}",
+                        todo_id=t["id"],
+                        badge=work.attention_count(),
+                    )),
+                ):
+                    try:
+                        await asyncio.wait_for(send, 20)
+                    except Exception:  # noqa: BLE001
+                        log.exception("rappel %s (%s)", t.get("id"), label)
+        except Exception:  # noqa: BLE001 - un rappel raté ne doit pas tuer la boucle
+            log.exception("rappels")
+        await asyncio.sleep(30)
+
+
+async def _work_changed(kind: str) -> None:
+    if kind == "ticket":
+        work.invalidate_board()
+    await _broadcast_all({"type": "work", "kind": kind})
+
+
+class WorkChanged(BaseModel):
+    kind: Literal["todo", "ticket"] = "ticket"
+
+
+@app.post("/api/work/changed")
+async def work_changed(body: WorkChanged) -> dict[str, bool]:
+    """Signal des outils MCP jarvis-work (sessions Claude, Nova) : le Studio recharge tout de suite."""
+    await _work_changed(body.kind)
+    return {"ok": True}
+
+
+def _work_error(exc: Exception) -> HTTPException:
+    return HTTPException(400, str(exc))
+
+
+@app.get("/api/todos")
+async def list_todos(include_done: bool = False, project: str = "") -> list[dict[str, Any]]:
+    return work.todo_list(include_done, project)
+
+
+@app.post("/api/todos")
+async def add_todo(body: TodoBody) -> dict[str, Any]:
+    try:
+        item = work.todo_add(body.title or "", body.notes or "", body.project or "perso", body.priority or "normale",
+                             body.due or "", body.remind_at or "", body.ticket)
+    except ValueError as exc:
+        raise _work_error(exc) from exc
+    await _work_changed("todo")
+    return item
+
+
+@app.patch("/api/todos/{todo_id}")
+async def patch_todo(todo_id: int, body: TodoBody) -> dict[str, Any]:
+    fields = body.model_dump(exclude={"snooze_minutes"})
+    if body.snooze_minutes:
+        later = datetime.now() + timedelta(minutes=body.snooze_minutes)
+        fields["remind_at"] = later.strftime("%Y-%m-%dT%H:%M")
+    try:
+        item = work.todo_update(todo_id, **fields)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    await _work_changed("todo")
+    return item
+
+
+@app.delete("/api/todos/{todo_id}")
+async def delete_todo(todo_id: int) -> dict[str, Any]:
+    res = work.todo_delete(todo_id)
+    await _work_changed("todo")
+    return res
+
+
+@app.get("/api/tickets")
+async def list_tickets(state: str = "open", label: str = "", search: str = "") -> list[dict[str, Any]]:
+    if not settings.work.enabled:
+        return []  # pas de dépôt de tickets : vues vides, jamais d'erreur
+    try:
+        return await work.ticket_list(state, label, search)
+    except RuntimeError as exc:
+        raise HTTPException(502, f"GitHub : {exc}") from exc
+
+
+@app.get("/api/tickets/board")
+async def ticket_board() -> list[dict[str, Any]]:
+    if not settings.work.enabled:
+        return []
+    try:
+        return await work.ticket_board()
+    except RuntimeError as exc:
+        raise HTTPException(502, f"GitHub : {exc}") from exc
+
+
+@app.get("/api/tickets/{number}")
+async def get_ticket(number: int) -> dict[str, Any]:
+    try:
+        return await work.ticket_get(number)
+    except RuntimeError as exc:
+        raise HTTPException(404, f"GitHub : {exc}") from exc
+
+
+@app.get("/api/tickets/{number}/sessions")
+async def ticket_sessions(number: int) -> list[dict[str, Any]]:
+    """Sessions « Confier à Claude » de ce ticket, avec leur état en direct (fiche du ticket)."""
+    out = []
+    for c in memory.conversations_for_ticket(number):
+        meta = c["meta"]
+        live = agent.activity.get(c["id"])
+        state = meta.get("ticket_state") or "done"
+        if live:
+            state = "running"
+        elif state == "running":
+            state = "interrupted"  # backend relancé pendant la session
+        reply = (c["last_reply"] or "").strip()
+        out.append({
+            "conversation_id": c["id"],
+            "title": c["title"],
+            "started_at": meta.get("ticket_started") or c["created_at"],
+            "ended_at": None if live else meta.get("ticket_ended"),
+            "state": state,
+            "label": live.get("label") if live else None,
+            "excerpt": reply[:280] if reply else None,
+        })
+    return out
+
+
+@app.post("/api/tickets")
+async def create_ticket(body: TicketBody) -> dict[str, Any]:
+    try:
+        item = await work.ticket_create(body.title, body.body, body.steps, body.labels, body.parent)
+    except (RuntimeError, ValueError) as exc:
+        raise _work_error(exc) from exc
+    await _work_changed("ticket")
+    return item
+
+
+@app.patch("/api/tickets/{number}")
+async def patch_ticket(number: int, body: TicketPatch) -> dict[str, Any]:
+    # Une écriture qui réussit puis une suivante qui échoue (statut posé, commentaire refusé) :
+    # les autres appareils doivent quand même recharger.
+    try:
+        return await _patch_ticket(number, body)
+    finally:
+        await _work_changed("ticket")
+
+
+async def _patch_ticket(number: int, body: TicketPatch) -> dict[str, Any]:
+    try:
+        item: dict[str, Any] | None = None
+        if body.status:
+            item = await work.ticket_set_status(number, body.status)
+        if body.step is not None:
+            item = await work.ticket_step(number, body.step, body.step_done)
+        if body.add_steps:
+            item = await work.ticket_add_steps(number, body.add_steps)
+        if body.title:
+            await work.ticket_edit(number, title=body.title)
+            item = None
+        if body.link:
+            await work.ticket_link(number, body.link, body.link_kind or "enfant", remove=body.unlink)
+            item = None
+        if body.comment:
+            await work.ticket_comment(number, body.comment)
+            item = None
+        # Statut et étapes rendent déjà le ticket relu : pas de seconde lecture GitHub.
+        if item is None:
+            item = await work.ticket_get(number)
+    except (RuntimeError, ValueError) as exc:
+        raise _work_error(exc) from exc
+    return item
+
+
+@app.post("/api/tickets/{number}/files")
+async def upload_ticket_file(number: int, file: UploadFile = File(...)) -> dict[str, Any]:
+    data = await file.read()
+    if len(data) > 200 * 1024 * 1024:
+        raise HTTPException(413, "Fichier de plus de 200 Mo")
+    saved = work.ticket_save_file(number, file.filename or "fichier", data)
+    try:
+        await work.ticket_comment(number, f"Fichier joint : `{saved['name']}` (sur le Mac : `{saved['path']}`)")
+    except RuntimeError:
+        pass
+    await _work_changed("ticket")
+    return saved
+
+
+@app.get("/api/tickets/{number}/files/{name}")
+async def get_ticket_file(number: int, name: str, download: bool = False) -> FileResponse:
+    try:
+        path = work.ticket_file_path(number, name)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    # Les fichiers joints viennent de partout (sessions Claude, glisser-déposer) et sont servis sur
+    # la même origine que le Studio : seuls les formats inertes s'ouvrent dans le navigateur, le
+    # texte toujours en text/plain. HTML, SVG et le reste se téléchargent, ils n'exécutent rien.
+    ext = path.suffix.lower()
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if ext in _INLINE_TEXT and not download:
+        headers["Content-Security-Policy"] = "sandbox"
+        return FileResponse(path, media_type="text/plain; charset=utf-8", headers=headers)
+    if ext in _INLINE_SAFE and not download:
+        if ext != ".pdf":
+            headers["Content-Security-Policy"] = "sandbox"
+        return FileResponse(path, headers=headers)
+    return FileResponse(path, filename=path.name, headers=headers)
+
+
+_INLINE_SAFE = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".heic", ".pdf"}
+_INLINE_TEXT = {".txt", ".log", ".md", ".json", ".csv", ".yaml", ".yml"}
+
+
+@app.delete("/api/tickets/{number}/files/{name}")
+async def delete_ticket_file(number: int, name: str) -> dict[str, Any]:
+    try:
+        res = work.ticket_delete_file(number, name)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    await _work_changed("ticket")
+    return res
+
+
+class PushSubscribe(BaseModel):
+    subscription: dict[str, Any]
+    label: str = ""
+
+
+@app.get("/api/push/key")
+async def push_key() -> dict[str, Any]:
+    return {"key": push.public_key(), "devices": len(push.devices())}
+
+
+@app.post("/api/push/subscribe")
+async def push_subscribe(body: PushSubscribe) -> dict[str, Any]:
+    try:
+        return push.subscribe(body.subscription, body.label)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/push/unsubscribe")
+async def push_unsubscribe(body: dict[str, Any]) -> dict[str, Any]:
+    return push.unsubscribe(str(body.get("endpoint", "")))
+
+
+@app.post("/api/push/test")
+async def push_test() -> dict[str, Any]:
+    sent = await push.send_all("Nova", "Les rappels arriveront ici.", url="/?view=work", tag="test")
+    return {"sent": sent}
+
+
+@app.get("/", include_in_schema=False)
+async def home() -> Response:
+    return RedirectResponse(settings.server.ui_url)

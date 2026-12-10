@@ -1,0 +1,335 @@
+// Données « travail » partagées par le Studio : todo du Mac et tickets (GitHub Issues).
+// Jarvis, Claude lancé par Jarvis et toutes les sessions Claude Code du Mac écrivent les mêmes données
+// (serveur MCP jarvis-work) : on recharge sur l'événement « work » et toutes les 30 s, page visible.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { profileNow } from '../profile';
+import { macNow } from './clock';
+
+export type Priority = 'haute' | 'normale' | 'basse';
+export type Todo = {
+  id: number;
+  title: string;
+  notes: string;
+  project: string;
+  priority: Priority;
+  due: string;
+  remind_at: string;
+  reminded: number;
+  ticket: number | null;
+  done: boolean;
+};
+
+export type TicketStatus = 'à faire' | 'en cours' | 'bloqué' | 'fait';
+export type TicketRef = {
+  number: number;
+  title: string;
+  status: TicketStatus;
+  steps_done?: number;
+  steps_total?: number;
+};
+export type TicketCard = {
+  number: number;
+  title: string;
+  status: TicketStatus;
+  labels: string[];
+  steps_done: number;
+  steps_total: number;
+  updated_at: string;
+  url: string;
+  parent: TicketRef | null;
+  children_total: number;
+  children_done: number;
+  blocked_by: TicketRef[];
+  files: number;
+  todos: number;
+  /** Première étape non cochée, null s'il n'en reste aucune. */
+  next_step: string | null;
+};
+export type PullRequest = {
+  number: number;
+  title: string;
+  state: 'OPEN' | 'MERGED' | 'CLOSED';
+  draft: boolean;
+  url: string;
+  /** État de la CI du dernier commit, null si aucune vérification. */
+  checks: 'SUCCESS' | 'FAILURE' | 'ERROR' | 'PENDING' | 'EXPECTED' | null;
+  /** La PR ferme le ticket à la fusion (« Fixes #N »). */
+  closes: boolean;
+};
+export type TicketFile = { name: string; size: number; path: string; mtime: number };
+export type TicketFull = TicketCard & {
+  body: string;
+  steps: { index: number; text: string; done: boolean }[];
+  children: TicketRef[];
+  blocking: TicketRef[];
+  blocked_by_all: TicketRef[];
+  file_list: TicketFile[];
+  todo_list: Todo[];
+  comments: { author: string; at: string; body: string }[];
+  /** PR liées : celles qui ferment le ticket puis celles qui le mentionnent. */
+  prs: PullRequest[];
+};
+
+export const API = '/backend/api';
+export const STATUSES: TicketStatus[] = ['à faire', 'en cours', 'bloqué', 'fait'];
+export const STATUS_META: Record<
+  TicketStatus,
+  { label: string; dot: string; chip: string; text: string }
+> = {
+  'à faire': {
+    label: 'À faire',
+    dot: 'bg-sys-gray',
+    chip: 'bg-fill-2 text-label-2',
+    text: 'text-label-2',
+  },
+  'en cours': {
+    label: 'En cours',
+    dot: 'bg-sys-blue',
+    chip: 'bg-sys-blue/20 text-sys-teal',
+    text: 'text-sys-blue',
+  },
+  bloqué: {
+    label: 'Bloqué',
+    dot: 'bg-sys-red',
+    chip: 'bg-sys-red/20 text-sys-red',
+    text: 'text-sys-red',
+  },
+  fait: {
+    label: 'Fait',
+    dot: 'bg-sys-green',
+    chip: 'bg-sys-green/20 text-sys-green',
+    text: 'text-sys-green',
+  },
+};
+export const LABEL_STYLE: Record<string, string> = {
+  bug: 'bg-sys-red/15 text-sys-red',
+  enhancement: 'bg-sys-purple/15 text-sys-purple',
+  plan: 'bg-sys-orange/15 text-sys-orange',
+};
+export const LABEL_NAME: Record<string, string> = { enhancement: 'fonction' };
+
+export async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  const isJson = typeof init?.body === 'string';
+  let r: Response;
+  try {
+    r = await fetch(API + path, {
+      ...init,
+      headers: isJson ? { 'Content-Type': 'application/json' } : undefined,
+    });
+  } catch {
+    // « Failed to fetch » : réseau coupé ou Mac en veille.
+    throw new Error('Nova injoignable, vérifie la connexion au Mac');
+  }
+  if (!r.ok) {
+    let detail = r.status >= 500 ? `erreur du serveur (${r.status})` : `${r.status}`;
+    try {
+      detail = (await r.json()).detail ?? detail;
+    } catch {
+      /* corps vide ou pas en JSON */
+    }
+    throw new Error(detail);
+  }
+  return r.json();
+}
+
+export const todayIso = () => {
+  const d = macNow();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+export function nowLocal(): string {
+  const d = macNow();
+  return `${todayIso()}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+export function shortDate(iso: string): string {
+  if (!iso) return '';
+  const day = iso.slice(0, 10);
+  const today = todayIso();
+  const tomorrow = macNow();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const tIso = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
+  const time = iso.length > 10 ? ` ${iso.slice(11, 16).replace(':', 'h')}` : '';
+  if (day === today) return `aujourd'hui${time}`;
+  if (day === tIso) return `demain${time}`;
+  // L'année n'apparaît que si elle n'est pas l'année en cours (« 1 janv. 2026 », pas « 1 janv. »).
+  // Et aussi pour une date à plus de six mois : « 1 janv. » en décembre se lirait « le mois prochain ».
+  const far = Math.abs(new Date(day + 'T12:00:00').getTime() - Date.now()) > 182 * 86400000;
+  const otherYear = far || day.slice(0, 4) !== today.slice(0, 4);
+  return (
+    new Date(day + 'T12:00:00').toLocaleDateString('fr-FR', {
+      day: 'numeric',
+      month: 'short',
+      ...(otherYear ? { year: 'numeric' } : {}),
+    }) + time
+  );
+}
+
+/** Quand une tâche « tombe » : son rappel s'il y en a un, sinon son échéance. */
+export function todoWhen(t: Todo): string {
+  return t.remind_at || t.due;
+}
+
+export type TodoBucket = 'retard' | 'aujourdhui' | 'bientot' | 'plustard' | 'fait';
+export function todoBucket(t: Todo): TodoBucket {
+  if (t.done) return 'fait';
+  const when = todoWhen(t);
+  const today = todayIso();
+  if (!when) return 'plustard';
+  if (when.length > 10 ? when <= nowLocal() : when < today) return 'retard';
+  if (when.slice(0, 10) === today) return 'aujourdhui';
+  // Date locale (et non UTC) : sinon, entre minuit et 1 h à Paris, la limite recule d'un jour.
+  const d7 = macNow();
+  d7.setDate(d7.getDate() + 7);
+  const in7 = `${d7.getFullYear()}-${String(d7.getMonth() + 1).padStart(2, '0')}-${String(d7.getDate()).padStart(2, '0')}`;
+  return when.slice(0, 10) <= in7 ? 'bientot' : 'plustard';
+}
+
+/**
+ * Tâches supprimées dont le délai d'annulation court encore (id → minuterie du DELETE). Vit hors
+ * des vues : changer de vue ne perd ni la suppression ni son « Annuler », et les rechargements
+ * ne font pas réapparaître la tâche. Si la page se ferme pendant le délai, le DELETE part.
+ */
+export const pendingDeletes = new Map<number, ReturnType<typeof setTimeout>>();
+if (typeof window !== 'undefined') {
+  const flush = () => {
+    for (const [id, timer] of pendingDeletes) {
+      clearTimeout(timer);
+      void fetch(`${API}/todos/${id}`, { method: 'DELETE', keepalive: true }).catch(() => {});
+    }
+    pendingDeletes.clear();
+  };
+  window.addEventListener('pagehide', flush);
+  // L'appli du téléphone tuée depuis les applis récentes ne reçoit pas toujours « pagehide », mais
+  // passe d'abord en arrière-plan : la suppression part là. Au bureau (souris), un changement
+  // d'onglet ne raccourcit pas la fenêtre « Annuler ».
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && window.matchMedia('(pointer: coarse)').matches)
+      flush();
+  });
+}
+
+// Dernière version connue du tableau et de la todo, gardée sur l'appareil : au lancement (le téléphone
+// qui sort de veille, Tailscale qui se reconnecte), l'écran s'affiche tout de suite avec elles, et
+// le bandeau dit leur heure si Nova ne répond pas.
+const CACHE_BOARD = 'jarvis.cache.board';
+const CACHE_TODOS = 'jarvis.cache.todos';
+function readCache<T>(key: string): { at: number; rows: T } | null {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as { at: number; rows: T }) : null;
+  } catch {
+    return null;
+  }
+}
+function writeCache(key: string, rows: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify({ at: Date.now(), rows }));
+  } catch {
+    /* stockage plein ou navigation privée : on s'en passe */
+  }
+}
+
+export function useWorkData(refreshKey: number) {
+  const [board, setBoard] = useState<TicketCard[] | null>(null);
+  const [todos, setTodos] = useState<Todo[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [todosError, setTodosError] = useState<string | null>(null);
+  // Une réponse plus ancienne que la dernière demandée est jetée, et aucun rechargement ne
+  // s'applique pendant une écriture (un déplacement de carte), qui le referait revenir en arrière.
+  const seq = useRef(0);
+  const writing = useRef(0);
+  // Heure de la dernière lecture réussie, par source : affichée quand elle échoue (données d'avant).
+  const [boardAt, setBoardAt] = useState<number | null>(null);
+  const [todosAt, setTodosAt] = useState<number | null>(null);
+
+  const loadTodos = useCallback(async () => {
+    try {
+      const rows = await call<Todo[]>('/todos');
+      setTodos(rows.filter((t) => !pendingDeletes.has(t.id)));
+      setTodosError(null);
+      setTodosAt(Date.now());
+      writeCache(CACHE_TODOS, rows);
+    } catch (e) {
+      /* backend coupé : on garde la dernière liste */
+      setTodosError((e as Error).message);
+    }
+  }, []);
+  const loadBoard = useCallback(async () => {
+    const mine = ++seq.current;
+    const profile = profileNow();
+    if (profile.known && !profile.tickets_enabled) {
+      setBoard([]);
+      setError(null);
+      return;
+    }
+    try {
+      const rows = await call<TicketCard[]>('/tickets/board');
+      if (mine !== seq.current || writing.current > 0) return;
+      setBoard(rows);
+      setError(null);
+      setBoardAt(Date.now());
+      writeCache(CACHE_BOARD, rows);
+    } catch (e) {
+      if (mine === seq.current) setError((e as Error).message);
+    }
+  }, []);
+  /** Enveloppe une écriture sur les tickets : le tableau ne se recharge qu'après elle. */
+  const write = useCallback(async <T>(fn: () => Promise<T>): Promise<T> => {
+    writing.current++;
+    try {
+      return await fn();
+    } finally {
+      writing.current--;
+    }
+  }, []);
+  const reload = useCallback(async () => {
+    await Promise.all([loadBoard(), loadTodos()]);
+  }, [loadBoard, loadTodos]);
+
+  // Avant la première réponse : la dernière version connue (seulement si rien n'est encore là).
+  useEffect(() => {
+    const b = readCache<TicketCard[]>(CACHE_BOARD);
+    if (b && Array.isArray(b.rows)) {
+      setBoard((cur) => cur ?? b.rows);
+      setBoardAt((cur) => cur ?? b.at);
+    }
+    const t = readCache<Todo[]>(CACHE_TODOS);
+    if (t && Array.isArray(t.rows)) {
+      setTodos((cur) => cur ?? t.rows.filter((x) => !pendingDeletes.has(x.id)));
+      setTodosAt((cur) => cur ?? t.at);
+    }
+  }, []);
+
+  useEffect(() => {
+    void reload();
+    const t = setInterval(() => document.visibilityState === 'visible' && void reload(), 30000);
+    const onVis = () => document.visibilityState === 'visible' && void reload();
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [reload, refreshKey]);
+
+  // Objet stable tant que les données ne changent pas : les vues mémoïsées ne se redessinent
+  // pas à chaque morceau de réponse du chat.
+  return useMemo(
+    () => ({
+      board,
+      setBoard,
+      todos,
+      setTodos,
+      error,
+      todosError,
+      boardAt,
+      todosAt,
+      reload,
+      loadTodos,
+      loadBoard,
+      write,
+    }),
+    [board, todos, error, todosError, boardAt, todosAt, reload, loadTodos, loadBoard, write]
+  );
+}
+export type WorkData = ReturnType<typeof useWorkData>;

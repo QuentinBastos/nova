@@ -1,0 +1,6 @@
+# Défauts du conteneur, glissés entre config.yaml et /data/config.local.yaml (JARVIS_CONFIG_DEFAULTS).
+server:
+  ui_host: 0.0.0.0              # l'interface écoute sur toutes les interfaces DU CONTENEUR : appairage par code partout
+mac:
+  label: Serveur Nova
+  base_url: http://ollama:11434 # service ollama de docker-compose.yml

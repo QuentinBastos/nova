@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# Installation complète de Nova sur macOS (Apple Silicon) : voix, app de la barre des menus Nova.app.
+# Installation générique (macOS, Linux) : scripts/install.sh.
+#   ./scripts/install_mac.sh              installation complète
+#   ./scripts/install_mac.sh --no-voice   sans faster-whisper / kokoro
+#   ./scripts/install_mac.sh --no-models  sans téléchargement des modèles Ollama
+#   ./scripts/install_mac.sh --app-only   recompile seulement Nova.app (barre des menus)
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+APP_DIR="$HOME/Applications/Nova.app"
+OLD_APP_DIR="$HOME/Applications/Jarvis.app"   # ancien nom, retiré à l'installation
+AGENTS="$HOME/Library/LaunchAgents"
+LOGS="$HOME/Library/Logs/Jarvis"
+DATA="$HOME/.jarvis"
+UID_NUM="$(id -u)"
+WITH_VOICE=1; WITH_MODELS=1; APP_ONLY=0
+for arg in "$@"; do
+  case "$arg" in
+    --no-voice) WITH_VOICE=0 ;;
+    --no-models) WITH_MODELS=0 ;;
+    --app-only) APP_ONLY=1 ;;
+    *) echo "Option inconnue : $arg" >&2; exit 2 ;;
+  esac
+done
+
+step() { printf '\n\033[1;35m▸ %s\033[0m\n' "$*"; }
+ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
+warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
+
+reload_agent() { # $1 = label
+  launchctl bootout "gui/$UID_NUM/$1" 2>/dev/null || true
+  # bootout est asynchrone : on attend que le service ait vraiment disparu avant de le recharger.
+  for _ in $(seq 1 20); do launchctl print "gui/$UID_NUM/$1" >/dev/null 2>&1 || break; sleep 0.5; done
+  for _ in 1 2 3; do launchctl bootstrap "gui/$UID_NUM" "$AGENTS/$1.plist" 2>/dev/null && return 0; sleep 1; done
+  launchctl bootstrap "gui/$UID_NUM" "$AGENTS/$1.plist"
+}
+
+build_app() {
+  step "Compilation de Nova.app"
+  local build; build="$(mktemp -d)"
+  swiftc -parse-as-library -O "$REPO/macos_app/JarvisApp.swift" \
+    -framework Cocoa -framework Carbon -o "$build/Nova" 2> >(grep -v DVTFilePath >&2)
+  pkill -x Nova 2>/dev/null || true
+  pkill -x Jarvis 2>/dev/null || true
+  rm -rf "$APP_DIR" "$OLD_APP_DIR"
+  mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+  cp "$build/Nova" "$APP_DIR/Contents/MacOS/Nova"
+  cp "$REPO/macos_app/Info.plist" "$APP_DIR/Contents/Info.plist"
+  # Icône de l'app et icônes de la barre des menus (régénérées par brand/build_icons.sh)
+  cp "$REPO/macos_app/AppIcon.icns" "$REPO"/macos_app/Menubar*Template*.png "$APP_DIR/Contents/Resources/"
+  # Signature ad hoc : sans elle, macOS refuse la demande d'accès au micro (TCC).
+  codesign --force --deep --sign - "$APP_DIR"
+  rm -rf "$build"
+  ok "$APP_DIR"
+}
+
+login_item() {  # ouvre Nova.app à la connexion (étiquette com.jarvis.app gardée : services et permissions)
+  cat > "$AGENTS/com.jarvis.app.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.jarvis.app</string>
+  <key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-g</string><string>$APP_DIR</string></array>
+  <key>RunAtLoad</key><true/>
+</dict></plist>
+PLIST
+  reload_agent com.jarvis.app || open "$APP_DIR"
+  ok "com.jarvis.app (ouvre Nova.app à la connexion)"
+}
+
+case "$REPO" in
+  "$HOME/Desktop"*|"$HOME/Documents"*|"$HOME/Downloads"*)
+    echo "Le dépôt est dans un dossier protégé par macOS ($REPO)." >&2
+    echo "Un service launchd y reste bloqué sur une autorisation invisible : déplace-le, ex. ~/Developer/jarvis." >&2
+    exit 1 ;;
+esac
+
+mkdir -p "$AGENTS" "$LOGS" "$DATA" "$HOME/JarvisMemory" "$HOME/Applications"
+chmod 700 "$DATA"
+
+if [[ $APP_ONLY == 1 ]]; then build_app; login_item; exit 0; fi
+
+step "Prérequis"
+[[ "$(uname -m)" == "arm64" ]] || warn "Mac non Apple Silicon : non testé"
+command -v brew >/dev/null || { echo "Homebrew requis : https://brew.sh" >&2; exit 1; }
+command -v uv   >/dev/null || brew install uv
+command -v node >/dev/null || brew install node
+command -v swiftc >/dev/null || { echo "Outils Xcode requis : xcode-select --install" >&2; exit 1; }
+command -v claude >/dev/null || [[ -x "$HOME/.local/bin/claude" ]] || warn "CLI claude absente : le mode Claude Code sera indisponible"
+[[ -d /Applications/Tailscale.app ]] || command -v tailscale >/dev/null || warn "Tailscale absent : brew install --cask tailscale (indispensable pour le PC fixe)"
+ok "brew, uv, node, swiftc"
+
+step "Ollama (service launchd avec flash attention + cache KV q8_0)"
+if [[ -d /Applications/Ollama.app ]]; then
+  # App officielle : elle lit l'environnement de launchd ; un agent le repose à chaque ouverture de session.
+  cat > "$AGENTS/com.jarvis.ollama-env.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.jarvis.ollama-env</string>
+  <key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string>
+    <string>launchctl setenv OLLAMA_FLASH_ATTENTION 1; launchctl setenv OLLAMA_KV_CACHE_TYPE q8_0; launchctl setenv OLLAMA_KEEP_ALIVE 10m</string></array>
+  <key>RunAtLoad</key><true/>
+</dict></plist>
+PLIST
+  reload_agent com.jarvis.ollama-env
+  osascript -e 'quit app "Ollama"' 2>/dev/null || true; sleep 2; open -a Ollama
+  ok "Ollama.app relancée avec les variables"
+else
+  command -v ollama >/dev/null || brew install ollama
+  brew services stop ollama >/dev/null 2>&1 || true   # un seul serveur sur le port 11434
+  OLLAMA_BIN="$(command -v ollama)"
+  cat > "$AGENTS/com.jarvis.ollama.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.jarvis.ollama</string>
+  <key>ProgramArguments</key><array><string>$OLLAMA_BIN</string><string>serve</string></array>
+  <key>EnvironmentVariables</key><dict>
+    <key>OLLAMA_HOST</key><string>127.0.0.1:11434</string>
+    <key>OLLAMA_FLASH_ATTENTION</key><string>1</string>
+    <key>OLLAMA_KV_CACHE_TYPE</key><string>q8_0</string>
+    <key>OLLAMA_KEEP_ALIVE</key><string>10m</string>
+    <key>OLLAMA_MAX_LOADED_MODELS</key><string>2</string>
+  </dict>
+  <key>RunAtLoad</key><false/><key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardOutPath</key><string>$LOGS/ollama.log</string>
+  <key>StandardErrorPath</key><string>$LOGS/ollama.log</string>
+</dict></plist>
+PLIST
+  reload_agent com.jarvis.ollama
+  ok "Service com.jarvis.ollama ($OLLAMA_BIN)"
+fi
+for _ in $(seq 1 30); do curl -sf http://127.0.0.1:11434/api/tags >/dev/null && break; sleep 1; done
+curl -sf http://127.0.0.1:11434/api/tags >/dev/null && ok "Ollama répond" || warn "Ollama ne répond pas encore"
+
+if [[ $WITH_MODELS == 1 ]]; then
+  step "Modèles Ollama du Mac"
+  for model in gemma4:12b bge-m3; do
+    ollama pull "$model" && ok "$model" || warn "Échec du téléchargement de $model"
+  done
+fi
+
+step "Environnement Python (uv, Python 3.12)"
+cd "$REPO"
+if [[ $WITH_VOICE == 1 ]]; then uv sync --extra voice; else uv sync; fi
+ok ".venv prêt"
+
+if [[ $WITH_VOICE == 1 ]]; then
+  step "Modèles vocaux Kokoro"
+  KDIR="$DATA/models/kokoro"; mkdir -p "$KDIR"
+  BASE="https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+  for f in kokoro-v1.0.onnx voices-v1.0.bin; do
+    if [[ ! -s "$KDIR/$f" ]]; then
+      if curl -fL --progress-bar -o "$KDIR/$f.part" "$BASE/$f"; then mv -f "$KDIR/$f.part" "$KDIR/$f"; else rm -f "$KDIR/$f.part"; fi
+    fi
+    if [[ -s "$KDIR/$f" ]]; then ok "$f"; else warn "$f absent (TTS désactivée)"; fi
+  done
+  # Préchargement de Whisper pour que le premier Push-to-Talk ne télécharge rien.
+  .venv/bin/python -c "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8')" \
+    && ok "Whisper small en cache" || warn "Whisper non préchargé"
+fi
+
+step "Jeton de veille du PC fixe"
+if [[ -s "$DATA/power_token" ]]; then
+  ok "déjà présent ($DATA/power_token)"
+else
+  warn "Colle le jeton affiché par setup_windows.ps1 dans $DATA/power_token (chmod 600), puis : launchctl kickstart -k gui/$UID_NUM/com.jarvis.agent"
+fi
+
+step "Service backend com.jarvis.agent"
+cat > "$AGENTS/com.jarvis.agent.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.jarvis.agent</string>
+  <key>WorkingDirectory</key><string>$REPO</string>
+  <key>ProgramArguments</key><array>
+    <string>$REPO/.venv/bin/python</string><string>-m</string><string>uvicorn</string>
+    <string>backend.main:app</string><string>--host</string><string>127.0.0.1</string>
+    <string>--port</string><string>8420</string><string>--no-access-log</string>
+  </array>
+  <key>EnvironmentVariables</key><dict>
+    <key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>PYTHONUNBUFFERED</key><string>1</string>
+  </dict>
+  <key>RunAtLoad</key><false/><key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>StandardOutPath</key><string>$LOGS/backend.log</string>
+  <key>StandardErrorPath</key><string>$LOGS/backend.log</string>
+</dict></plist>
+PLIST
+reload_agent com.jarvis.agent
+ok "logs : $LOGS/backend.log"
+
+step "Interface vocale LiveKit (serveur local, agent vocal, orbe)"
+command -v livekit-server >/dev/null || brew install livekit
+command -v pnpm >/dev/null || brew install pnpm
+cd "$REPO/livekit_app"
+[[ -f .env.local ]] || printf 'LIVEKIT_URL=ws://127.0.0.1:7880\nLIVEKIT_API_KEY=devkey\nLIVEKIT_API_SECRET=secret\nAGENT_NAME=\n' > .env.local
+pnpm install --frozen-lockfile && pnpm build && ok "livekit_app/.next"
+cd "$REPO/voice_agent"
+uv sync && uv run python agent.py download-files >/dev/null 2>&1; ok "voice_agent/.venv"
+
+service_plist() {  # label, dossier, journal, programme et arguments…
+  local label=$1 dir=$2 log=$3; shift 3
+  local args=""; for a in "$@"; do args+="<string>$a</string>"; done
+  cat > "$AGENTS/$label.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$label</string>
+  <key>WorkingDirectory</key><string>$dir</string>
+  <key>ProgramArguments</key><array>$args</array>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin</string><key>NOVA_UI_HOST</key><string>127.0.0.1</string></dict>
+  <key>RunAtLoad</key><false/><key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>$LOGS/$log.log</string>
+  <key>StandardErrorPath</key><string>$LOGS/$log.log</string>
+</dict></plist>
+PLIST
+  reload_agent "$label"
+}
+# Le port 3000 est souvent pris (Docker) : l'interface écoute sur 127.0.0.1:8430, jamais au-delà du Mac.
+service_plist com.jarvis.livekit "$REPO" livekit "$(command -v livekit-server)" --dev --bind 127.0.0.1 --node-ip 127.0.0.1
+service_plist com.jarvis.voice "$REPO/voice_agent" voice "$(command -v uv)" run python agent.py start
+service_plist com.jarvis.ui "$REPO/livekit_app" ui "$(command -v pnpm)" exec next start -H 127.0.0.1 -p 8430
+ok "orbe : http://127.0.0.1:8430 (⌥Espace)"
+
+step "Désactivation du démarrage auto d'OpenClaw et des serveurs lourds"
+launchctl disable "gui/$UID_NUM/ai.openclaw.gateway" 2>/dev/null || true
+launchctl bootout "gui/$UID_NUM/ai.openclaw.gateway" 2>/dev/null || true
+ok "Seule Nova.app démarrera automatiquement ; tous les serveurs restent pilotés par switch"
+
+build_app
+
+step "Ouverture de Nova à la connexion"
+login_item
+
+step "Mise en veille initiale des serveurs (pilotage par switch dans Nova.app)"
+"$REPO/scripts/jarvis_power.sh" off all >/dev/null || true
+ok "Serveurs arrêtés et désactivés au boot (démarrent via Nova.app ou ⌥Espace)"
+printf '\n\033[1;32mNova.app est installée. ⌥Espace pour ouvrir Nova, clic droit sur l icône pour les interrupteurs.\033[0m\n'

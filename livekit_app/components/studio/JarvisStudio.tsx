@@ -1,0 +1,2008 @@
+'use client';
+
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowUp,
+  AudioLines,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  FolderSearch,
+  Globe,
+  HardDrive,
+  KanbanSquare,
+  KeyRound,
+  LayoutGrid,
+  ListTodo,
+  Loader2,
+  Mail,
+  Menu,
+  MessageSquare,
+  Monitor,
+  Route,
+  Server,
+  Settings,
+  Shield,
+  ShieldAlert,
+  ShieldOff,
+  Square,
+  SquarePen,
+  Sun,
+  Trash2,
+  TrendingUp,
+  X,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { Streamdown } from 'streamdown';
+import { type Activity, ActivityBar } from './ActivityBar';
+import { AiGuideSection } from './AiGuideSection';
+import { DevicesSection } from './DevicesSection';
+import { DockerWarning } from './DockerWarning';
+import { MemoryPanel } from './MemoryPanel';
+import { SettingsSheet } from './SettingsSheet';
+import { ShortcutsDialog, useShortcuts } from './Shortcuts';
+import { refreshProfile, useProfile } from './profile';
+import type {
+  ChatMessage,
+  ConfirmRequest,
+  ConversationSummary,
+  Mode,
+  PermissionMode,
+  StatusPayload,
+  ToolInvocation,
+} from './types';
+import { CountBadge, GlassMenu, IconButton, MenuItem, MenuLabel, Switch, cx } from './ui';
+import { TicketSheet } from './work/TicketSheet';
+import { TodayView } from './work/TodayView';
+import { TicketsView, TodoView, WorkStrip, requestNewTicket } from './work/Workspace';
+import { type TicketCard, todoBucket, useWorkData } from './work/api';
+import { syncMacClock } from './work/clock';
+import { installNovaHeader } from './work/novaFetch';
+import { registerJarvisWorker } from './work/push';
+
+installNovaHeader();
+
+type View = 'today' | 'chat' | 'tickets' | 'todo';
+const VIEWS: View[] = ['today', 'chat', 'tickets', 'todo'];
+const isView = (v: unknown): v is View => VIEWS.includes(v as View);
+
+const MODE_OPTIONS: { id: Mode; label: string; hint: string; icon: typeof Cpu }[] = [
+  { id: 'auto', label: 'Auto', hint: 'Nova choisit le meilleur cerveau', icon: Route },
+  { id: 'mac_only', label: 'Locale', hint: 'IA locale de la machine maison, privée', icon: Cpu },
+  { id: 'pc_fixe', label: 'PC GPU', hint: 'IA du PC à GPU, privée, pour le lourd', icon: Monitor },
+  { id: 'claude', label: 'Claude', hint: 'Code, navigateur, veille, mails en masse', icon: Globe },
+  { id: 'gemini', label: 'Gemini', hint: 'Veille, marketing et gros documents', icon: Globe },
+];
+
+const PERM_OPTIONS: {
+  id: PermissionMode;
+  label: string;
+  desc: string;
+  icon: typeof Shield;
+  tone: string;
+}[] = [
+  {
+    id: 'ask',
+    label: 'Demander',
+    desc: 'Demande avant chaque action',
+    icon: Shield,
+    tone: 'text-sys-orange',
+  },
+  {
+    id: 'auto',
+    label: 'Auto',
+    desc: 'Libre en local, confirme le sensible',
+    icon: ShieldAlert,
+    tone: 'text-sys-green',
+  },
+  {
+    id: 'unrestricted',
+    label: 'Sans limite',
+    desc: 'Autonomie totale',
+    icon: ShieldOff,
+    tone: 'text-sys-red',
+  },
+];
+
+const QUICK_PROMPTS = [
+  {
+    icon: FolderSearch,
+    title: 'Fiches de paie',
+    prompt: 'Cherche mes fiches de paie sur la machine et résume les dernières.',
+  },
+  {
+    icon: HardDrive,
+    title: 'Trier Téléchargements',
+    prompt:
+      'Analyse ~/Downloads et propose un plan de tri propre par catégories avant de déplacer.',
+  },
+  {
+    icon: LayoutGrid,
+    title: 'Applications',
+    prompt: 'Liste les applications installées sur la machine et repère les doublons ou inutiles.',
+  },
+  {
+    icon: Mail,
+    title: 'Lire mes mails',
+    prompt: 'Vérifie mes comptes mail configurés et affiche les derniers e-mails non lus.',
+  },
+  {
+    icon: KeyRound,
+    title: 'Coffre Bitwarden',
+    prompt: 'Vérifie l’état de mon coffre Bitwarden.',
+  },
+  {
+    icon: TrendingUp,
+    title: 'Veille concurrents',
+    prompt:
+      '@claude Fais une veille rapide des concurrents de mon projet et propose 5 idées de posts.',
+  },
+];
+
+function extractScreenshotUrl(preview?: string): string | undefined {
+  if (!preview) return undefined;
+  const match = preview.match(/\/api\/screenshots\/[A-Za-z0-9_.-]+\.png/);
+  return match ? `/backend${match[0]}` : undefined;
+}
+
+export function JarvisStudio() {
+  const profile = useProfile();
+  useEffect(() => {
+    void refreshProfile();
+  }, []);
+  // Sans dépôt de tickets configuré, la vue Tickets disparaît (rien n'est masqué avant de le savoir).
+  const ticketsOn = profile.tickets_enabled || !profile.known;
+  const ticketsOnRef = useRef(ticketsOn);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  ticketsOnRef.current = ticketsOn;
+  const [status, setStatus] = useState<StatusPayload | null>(null);
+  const [mode, setMode] = useState<Mode>('auto');
+  const [permMode, setPermMode] = useState<PermissionMode>('auto');
+  const [confirmCritical, setConfirmCritical] = useState<boolean>(true);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [activeCid, setActiveCid] = useState<string | null>(null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState('');
+  const [streaming, setStreaming] = useState(false);
+  const [activity, setActivity] = useState<Record<string, Activity>>({});
+  const [pendingConfirm, setPendingConfirm] = useState<ConfirmRequest | null>(null);
+  const [confirmValues, setConfirmValues] = useState<Record<string, string>>({});
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [machinesOpen, setMachinesOpen] = useState(false);
+  // Tiroir du téléphone : il a son entrée d'historique (le retour arrière le ferme), prend le focus
+  // à l'ouverture, le rend à son bouton à la fermeture, et se ferme à Échap.
+  const drawerTriggerRef = useRef<HTMLButtonElement | null>(null);
+  // Le tiroir s'ouvre aussi depuis Aujourd'hui : le focus revient au bouton qui l'a ouvert.
+  const drawerReturnRef = useRef<HTMLElement | null>(null);
+  const focusDrawerReturn = () => {
+    const back = drawerReturnRef.current;
+    (back && back.isConnected && back.offsetParent ? back : drawerTriggerRef.current)?.focus();
+  };
+  const asideRef = useRef<HTMLElement | null>(null);
+  const openDrawer = useCallback(() => {
+    drawerReturnRef.current = document.activeElement as HTMLElement | null;
+    window.history.pushState({ ...(window.history.state ?? {}), drawer: true }, '');
+    setSidebarOpen(true);
+    requestAnimationFrame(() => asideRef.current?.querySelector<HTMLElement>('button')?.focus());
+  }, []);
+  const closeDrawer = useCallback(() => {
+    setSidebarOpen(false);
+    if (window.history.state?.drawer) window.history.back();
+    requestAnimationFrame(focusDrawerReturn);
+  }, []);
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && closeDrawer();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [sidebarOpen, closeDrawer]);
+  // Au téléphone, le tiroir fermé sort de l'ordre de tabulation et des lecteurs d'écran.
+  const [isDesktop, setIsDesktop] = useState(true);
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const sync = () => setIsDesktop(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+  const [view, setViewState] = useState<View>('chat');
+  const [openTicket, setOpenTicket] = useState<number | null>(null);
+  const [workRefresh, setWorkRefresh] = useState(0);
+  const [sheetRefresh, setSheetRefresh] = useState(0);
+  // Rappels de la fiche ouverte : relus depuis la todo locale, sans requête GitHub.
+  const [sheetTodoRefresh, setSheetTodoRefresh] = useState(0);
+  const work = useWorkData(workRefresh);
+  const urgentTodos = (work.todos ?? []).filter((t) =>
+    ['retard', 'aujourdhui'].includes(todoBucket(t))
+  ).length;
+
+  // Chaque changement de vue pousse une entrée d'historique : le retour arrière (navigateur,
+  // geste d'Android) revient à la vue d'avant au lieu de quitter l'appli.
+  const viewRef = useRef<View>('chat');
+  const setView = useCallback((v: View, fromHistory = false) => {
+    setSidebarOpen(false);
+    if (v !== viewRef.current && !fromHistory) {
+      // Choisi depuis le tiroir ouvert : la vue remplace l'entrée du tiroir au lieu de s'empiler.
+      // Adresse nue : une fiche ouverte juste avant (?ticket=N) ne doit pas coller à la vue.
+      const url = window.location.pathname;
+      if (window.history.state?.drawer) window.history.replaceState({ view: v }, '', url);
+      else window.history.pushState({ view: v }, '', url);
+    } else if (window.history.state?.drawer) {
+      window.history.back();
+    }
+    viewRef.current = v;
+    setViewState(v);
+    try {
+      localStorage.setItem('jarvis.view', v);
+    } catch {
+      /* navigation privée */
+    }
+  }, []);
+  // La vue mémorisée est posée avant le premier affichage : pas de flash du Chat au lancement.
+  const [ready, setReady] = useState(false);
+  useLayoutEffect(() => {
+    let initial: View = 'chat';
+    // Retour arrière depuis une autre page (fichier joint, GitHub) : l'entrée d'historique garde la
+    // vue qu'elle montrait, elle l'emporte sur la dernière vue mémorisée (peut-être d'un autre onglet).
+    const fromHistory: unknown = window.history.state?.view;
+    try {
+      const saved = localStorage.getItem('jarvis.view');
+      if (isView(fromHistory)) initial = fromHistory;
+      else if (isView(saved)) initial = saved;
+      else if (saved === 'work') initial = 'tickets';
+      setMachinesOpen(localStorage.getItem('jarvis.machines') === '1');
+    } catch {
+      /* navigation privée */
+    }
+    viewRef.current = initial;
+    setViewState(initial);
+    window.history.replaceState({ ...(window.history.state ?? {}), view: initial }, '');
+    setReady(true);
+    const onPop = (e: PopStateEvent) => {
+      if (asideRef.current?.contains(document.activeElement)) {
+        requestAnimationFrame(focusDrawerReturn);
+      }
+      setSidebarOpen(false);
+      const v: unknown = e.state?.view;
+      if (isView(v)) {
+        viewRef.current = v;
+        setViewState(v);
+      }
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  // Liens des notifications et des raccourcis de l'icône : /?ticket=12 ouvre la fiche,
+  // /?view=today|chat|tickets|todo une vue (work = ancien nom de la todo), /?new=chat une conversation.
+  const openFromUrl = useCallback(
+    (href: string) => {
+      const params = new URL(href, window.location.origin).searchParams;
+      const ticket = Number(params.get('ticket'));
+      const v = params.get('view');
+      if (ticket && ticketsOnRef.current) {
+        setView('tickets');
+        setOpenTicket(ticket);
+      } else if (v === 'work') setView('todo');
+      else if (isView(v)) setView(v);
+      if (params.get('new') === 'chat') {
+        setView('chat');
+        streamOwnerRef.current++;
+        setActiveCid(null);
+        setMessages([]);
+        requestAnimationFrame(() => textareaRef.current?.focus());
+      }
+    },
+    [setView]
+  );
+  useEffect(() => {
+    if (window.location.search) {
+      openFromUrl(window.location.href);
+      window.history.replaceState(window.history.state, '', window.location.pathname);
+    }
+    void registerJarvisWorker();
+    if (!('serviceWorker' in navigator)) return;
+    const onMsg = (e: MessageEvent) => {
+      if (e.data?.type === 'jarvis-open') openFromUrl(String(e.data.url));
+    };
+    navigator.serviceWorker.addEventListener('message', onMsg);
+    return () => navigator.serviceWorker.removeEventListener('message', onMsg);
+  }, [openFromUrl]);
+  const [busyService, setBusyService] = useState<string | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const streamOwnerRef = useRef(0);
+  // Demande confiée à Claude pendant que Nova répond : elle part à la fin de la réponse.
+  const queuedAskRef = useRef<{ prompt: string; ticket?: number }[]>([]);
+  // Le dernier envoi a échoué (Mac injoignable) : la file attend au lieu de tout perdre d'un coup.
+  const queueFailedRef = useRef(false);
+  const [queueKick, setQueueKick] = useState(0);
+  // Conversation du flux en cours (et non celle affichée) : c'est elle que « Arrêter » coupe.
+  const streamCidRef = useRef<string | null>(null);
+  // « Arrêter » touché : l'abandon du flux qui suit est un arrêt voulu, pas une erreur.
+  const stoppingRef = useRef(false);
+  const activitySeq = useRef(0);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Collé au bas du fil : vrai tant qu'on y est (à 120 px près). Remonter pour relire le décolle, la
+  // réponse en cours ne ramène alors plus en bas ; redescendre le recolle.
+  const pinnedRef = useRef(true);
+  const onChatScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (el) pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  }, []);
+  const followBottom = useCallback(() => {
+    requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (el && pinnedRef.current) el.scrollTop = el.scrollHeight;
+    });
+  }, []);
+  const scrollToBottom = useCallback(() => {
+    pinnedRef.current = true;
+    requestAnimationFrame(() => {
+      if (scrollRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      }
+    });
+  }, []);
+
+  const loadConversations = useCallback(async () => {
+    try {
+      const r = await fetch('/backend/api/conversations');
+      if (r.ok) setConversations(await r.json());
+    } catch {
+      /* backend hors ligne */
+    }
+  }, []);
+
+  const openConversation = useCallback(
+    async (cid: string) => {
+      try {
+        const r = await fetch(`/backend/api/conversations/${encodeURIComponent(cid)}`);
+        if (!r.ok) return;
+        const data = await r.json();
+        streamOwnerRef.current++;
+        setActiveCid(cid);
+        setView('chat');
+        setMessages(
+          (data.messages || []).map((m: Record<string, unknown>, idx: number) => ({
+            id: `${cid}-${idx}`,
+            role: m.role === 'user' ? 'user' : 'assistant',
+            content: String(m.content || ''),
+            engine: m.engine ? String(m.engine) : undefined,
+            model: m.model ? String(m.model) : undefined,
+            tokens_per_s: typeof m.tokens_per_s === 'number' ? m.tokens_per_s : null,
+          }))
+        );
+        if (window.history.state?.drawer) closeDrawer();
+        else setSidebarOpen(false);
+        scrollToBottom();
+      } catch {
+        toast.error('Impossible de charger la conversation');
+      }
+    },
+    [scrollToBottom, setView, closeDrawer]
+  );
+
+  // Flux SSE temps réel : statut des nœuds, switches et demandes de confirmation synchronisées
+  useEffect(() => {
+    void syncMacClock();
+    void loadConversations();
+    // Le navigateur abandonne un flux SSE pour de bon quand le serveur répond une erreur (backend
+    // redémarré derrière le proxy Next) : on le rouvre nous-mêmes, sinon le Studio reste figé
+    // (interrupteurs faux, demandes de validation jamais affichées).
+    let es: EventSource;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let closed = false;
+    const onMessage = (ev: MessageEvent) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (data.type === 'status') {
+          setStatus(data);
+          setMode(data.mode);
+          if (data.permission_mode) setPermMode(data.permission_mode);
+          if (typeof data.confirm_critical_external === 'boolean') {
+            setConfirmCritical(data.confirm_critical_external);
+          }
+        } else if (data.type === 'activity') {
+          activitySeq.current++;
+          setActivity((prev) => {
+            const next = { ...prev };
+            if (data.active === false) delete next[data.conversation_id];
+            else next[data.conversation_id] = data;
+            return next;
+          });
+        } else if (data.type === 'confirm_request') {
+          setPendingConfirm(data);
+        } else if (data.type === 'confirm_resolved') {
+          setPendingConfirm((cur) => (cur?.id === data.id ? null : cur));
+        } else if (data.type === 'work') {
+          setWorkRefresh((n) => n + 1);
+          // La fiche ouverte refait une lecture GitHub : seulement si un ticket a changé.
+          if (data.kind !== 'todo') setSheetRefresh((n) => n + 1);
+          else setSheetTodoRefresh((n) => n + 1);
+          if (data.kind === 'reminder' && data.todo) {
+            const td = data.todo as { title: string; ticket?: number | null };
+            toast(`Rappel : ${td.title}`, {
+              duration: 15000,
+              action: td.ticket
+                ? { label: `#${td.ticket}`, onClick: () => setOpenTicket(td.ticket ?? null) }
+                : { label: 'Todo', onClick: () => setView('todo') },
+            });
+          }
+        } else if (data.type === 'notice') {
+          if (data.level === 'warn') toast.warning(data.text);
+          else toast.info(data.text);
+        } else if (data.type === 'wake_progress') {
+          setStatus((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  nodes: {
+                    ...prev.nodes,
+                    desktop: {
+                      ...prev.nodes.desktop,
+                      waking: data.pct > 0 && data.pct < 100,
+                      wake_progress: data.pct,
+                      wake_stage: data.stage,
+                    },
+                  },
+                }
+              : prev
+          );
+        }
+      } catch {
+        /* ignore parse error */
+      }
+    };
+    // Activités en cours, relues en entier à chaque (re)connexion du flux et au retour au premier
+    // plan : un « fini » diffusé pendant que le téléphone dormait laisserait sinon « Claude »
+    // allumé sur la carte pour toujours.
+    // Une liste lue pendant qu'un événement arrivait par le flux est plus vieille que lui : jetée.
+    const resyncActivity = () => {
+      const seen = activitySeq.current;
+      void fetch('/backend/api/activity')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((list: Activity[] | null) => {
+          if (list && seen === activitySeq.current)
+            setActivity(Object.fromEntries(list.map((a) => [a.conversation_id, a])));
+        })
+        .catch(() => undefined);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') resyncActivity();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    const connect = () => {
+      retry = undefined;
+      es = new EventSource('/backend/api/events');
+      es.onopen = resyncActivity;
+      es.onmessage = onMessage;
+      es.onerror = () => {
+        if (closed || es.readyState !== EventSource.CLOSED) return;
+        retry = setTimeout(connect, 3000);
+      };
+    };
+    connect();
+    // Filet : si le flux se tait sans erreur (veille du Mac, réseau changé), le statut se relit seul.
+    const poll = setInterval(async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const r = await fetch('/backend/api/status');
+        if (r.ok) {
+          const data = await r.json();
+          setStatus(data);
+        }
+      } catch {
+        /* backend coupé */
+      }
+      if (es.readyState === EventSource.CLOSED && !retry) connect();
+    }, 20000);
+    return () => {
+      closed = true;
+      clearTimeout(retry);
+      clearInterval(poll);
+      document.removeEventListener('visibilitychange', onVisible);
+      es.close();
+    };
+  }, [loadConversations, setView]);
+
+  const changeMode = async (next: Mode) => {
+    setMode(next);
+    await fetch('/backend/api/mode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: next }),
+    });
+  };
+
+  const changePermission = async (nextPerm?: PermissionMode, nextCritical?: boolean) => {
+    if (nextPerm) setPermMode(nextPerm);
+    if (typeof nextCritical === 'boolean') setConfirmCritical(nextCritical);
+    await fetch('/backend/api/permission', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        permission_mode: nextPerm ?? null,
+        confirm_critical_external: typeof nextCritical === 'boolean' ? nextCritical : null,
+      }),
+    });
+  };
+
+  const toggleMacService = async (group: 'ollama' | 'voice', force = false) => {
+    // Docker + modèle local ne tiennent pas ensemble en 16 Go : on prévient avant d'allumer l'IA Mac.
+    const docker = status?.services?.docker;
+    const turningOn = group === 'ollama' && !status?.services?.ollama?.running;
+    if (turningOn && docker?.running && !force) {
+      toast.custom(
+        (id) => (
+          <DockerWarning
+            dockerGb={docker.memory_gb}
+            onKeepOff={() => toast.dismiss(id)}
+            onForce={() => {
+              toast.dismiss(id);
+              void toggleMacService('ollama', true);
+            }}
+          />
+        ),
+        { duration: 15000 }
+      );
+      return;
+    }
+    setBusyService(group);
+    try {
+      const r = await fetch(`/backend/api/services/${group}/toggle`, { method: 'POST' });
+      const data = await r.json();
+      if (!r.ok) {
+        toast.error(data.detail || `Erreur switch ${group}`);
+      } else {
+        toast.success(
+          `${group === 'ollama' ? 'IA locale' : 'Voix'} : ${data.enabled ? 'allumée' : 'coupée'}`
+        );
+      }
+    } catch {
+      toast.error('Backend injoignable');
+    } finally {
+      setBusyService(null);
+    }
+  };
+
+  const toggleDesktop = async () => {
+    const online = Boolean(status?.nodes.desktop.online);
+    const endpoint = online ? '/backend/api/desktop/sleep' : '/backend/api/desktop/wake';
+    setBusyService('desktop');
+    try {
+      const r = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: online ? JSON.stringify({ force: false }) : undefined,
+      });
+      const data = await r.json();
+      if (data.ok === false && data.error) toast.error(data.error);
+      else
+        toast.info(
+          online
+            ? `Mise en veille de ${profile.desktop_label} envoyée`
+            : `Paquet Wake-on-LAN envoyé à ${profile.desktop_label}`
+        );
+    } catch {
+      toast.error('Impossible de joindre le backend');
+    } finally {
+      setBusyService(null);
+    }
+  };
+
+  const changeDesktopModel = async (model: string) => {
+    await fetch('/backend/api/desktop/model', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model }),
+    });
+  };
+
+  // Échap refuse la demande de validation (sauf si une fiche ou une feuille est ouverte par-dessus).
+  const respondConfirmRef = useRef<(approved: boolean) => void>(() => {});
+  useEffect(() => {
+    if (!pendingConfirm) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('[aria-modal="true"], [role="menu"]')) return;
+      respondConfirmRef.current(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pendingConfirm]);
+  const respondConfirm = async (approved: boolean, alwaysSession = false) => {
+    if (!pendingConfirm) return;
+    const id = pendingConfirm.id;
+    const values = pendingConfirm.fields && approved ? confirmValues : null;
+    setPendingConfirm(null);
+    setConfirmValues({});
+    await fetch(`/backend/api/confirm/${encodeURIComponent(id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ approved, always_session: alwaysSession, values }),
+    });
+  };
+  respondConfirmRef.current = (approved) => void respondConfirm(approved, false);
+
+  // Suppression d'une conversation : elle disparaît tout de suite, et n'est vraiment effacée qu'après
+  // 8 s, le temps de toucher « Annuler » (un tap malheureux sur la corbeille ne perd plus rien).
+  const deleteConv = (cid: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const removed = conversations.find((c) => c.id === cid);
+    setConversations((list) => list.filter((c) => c.id !== cid));
+    if (activeCid === cid) {
+      setActiveCid(null);
+      setMessages([]);
+    }
+    let undone = false;
+    const timer = setTimeout(async () => {
+      if (undone) return;
+      await fetch(`/backend/api/conversations/${encodeURIComponent(cid)}`, { method: 'DELETE' });
+      void loadConversations();
+    }, 8000);
+    toast('Conversation supprimée', {
+      description: removed?.title,
+      duration: 8000,
+      action: {
+        label: 'Annuler',
+        onClick: () => {
+          undone = true;
+          clearTimeout(timer);
+          void loadConversations();
+        },
+      },
+    });
+  };
+
+  // `fresh` : la demande part dans une nouvelle conversation (Confier à Claude depuis un ticket).
+  // `mode` : moteur imposé pour cette seule requête, sans toucher au sélecteur.
+  // `ticket` : la conversation reste rattachée à ce ticket (sa fiche suit la session).
+  const sendMessage = async (
+    overrideText?: string,
+    opts?: { fresh?: boolean; mode?: Mode; ticket?: number }
+  ) => {
+    const text = (overrideText ?? input).trim();
+    if (!text || streaming) return;
+    if (!overrideText) setInput('');
+    if (textareaRef.current) textareaRef.current.style.height = 'auto';
+    const cid = opts?.fresh ? null : activeCid;
+    // Un tour tourne encore dans cette conversation (session détachée, lancée ailleurs).
+    if (cid && activity[cid]) {
+      toast('Une réponse est encore en cours dans cette conversation.');
+      return;
+    }
+    streamCidRef.current = cid;
+    // Le flux ne rattache sa conversation à l'écran que si personne n'a changé de conversation depuis.
+    const token = ++streamOwnerRef.current;
+    if (opts?.fresh) {
+      setActiveCid(null);
+      setMessages([]);
+    }
+
+    const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: 'user', content: text };
+    const assistantId = `a-${Date.now()}`;
+    const assistantMsg: ChatMessage = {
+      id: assistantId,
+      role: 'assistant',
+      content: '',
+      tools: [],
+    };
+    setMessages((prev) => [...prev, userMsg, assistantMsg]);
+    setStreaming(true);
+    stoppingRef.current = false;
+    scrollToBottom();
+    let gotDone = false;
+    const finishAs = (status: 'error' | 'interrupted' | 'stopped', errorText?: string) =>
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === assistantId
+            ? {
+                ...m,
+                status,
+                errorText,
+                retryText: status === 'error' ? text : undefined,
+                tools: (m.tools || []).map((tl) =>
+                  tl.state === 'pending' || tl.state === 'running' || tl.state === 'progress'
+                    ? { ...tl, state: 'interrupted' as const }
+                    : tl
+                ),
+              }
+            : m
+        )
+      );
+
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+
+    try {
+      const resp = await fetch('/backend/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text,
+          conversation_id: cid,
+          mode: opts?.mode ?? mode,
+          ticket: opts?.ticket ?? null,
+        }),
+        signal: ctrl.signal,
+      });
+      if (resp.status === 409)
+        throw new Error('une réponse est encore en cours dans cette conversation');
+      if (!resp.ok || !resp.body)
+        throw new Error(
+          resp.status >= 500
+            ? `erreur du serveur (${resp.status})`
+            : `refus du serveur (${resp.status})`
+        );
+
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split('\n\n');
+        buf = lines.pop() || '';
+        for (const block of lines) {
+          const line = block.trim();
+          if (!line.startsWith('data:')) continue;
+          const ev = JSON.parse(line.slice(5).trim());
+
+          if (ev.conversation_id && !streamCidRef.current)
+            streamCidRef.current = ev.conversation_id;
+          if (ev.conversation_id && !cid && streamOwnerRef.current === token) {
+            setActiveCid(ev.conversation_id);
+          }
+
+          if (ev.type === 'start' || ev.type === 'engine') {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, engine: ev.engine, model: ev.model } : m
+              )
+            );
+          } else if (ev.type === 'fallback') {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, content: '', engine: ev.to, tools: m.tools } : m
+              )
+            );
+            toast.warning(`Bascule ${ev.from} → ${ev.to}`);
+          } else if (ev.type === 'token') {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + ev.text } : m))
+            );
+            followBottom();
+          } else if (ev.type === 'tool') {
+            setMessages((prev) =>
+              prev.map((m) => {
+                if (m.id !== assistantId) return m;
+                const list = [...(m.tools || [])];
+                const idx = list.findIndex(
+                  (t) =>
+                    t.name === ev.name &&
+                    (t.state === 'pending' || t.state === 'running' || t.state === 'progress')
+                );
+                const item: ToolInvocation = {
+                  id: `${ev.name}-${idx >= 0 ? idx : list.length}`,
+                  name: ev.name,
+                  state: ev.state,
+                  args: ev.args ?? (idx >= 0 ? list[idx].args : undefined),
+                  risk: ev.risk ?? (idx >= 0 ? list[idx].risk : undefined),
+                  ms: ev.ms,
+                  text: ev.text,
+                  preview: ev.preview,
+                  screenshotUrl: extractScreenshotUrl(ev.preview),
+                };
+                if (idx >= 0 && ev.state !== 'progress') list[idx] = item;
+                else if (idx >= 0 && ev.state === 'progress')
+                  list[idx] = { ...list[idx], text: ev.text };
+                else list.push(item);
+                return { ...m, tools: list };
+              })
+            );
+            followBottom();
+          } else if (ev.type === 'confirm_request') {
+            setPendingConfirm(ev);
+          } else if (ev.type === 'done') {
+            gotDone = true;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      engine: ev.engine,
+                      model: ev.model,
+                      tokens_per_s: ev.tokens_per_s,
+                      duration_ms: ev.duration_ms,
+                      // La réponse est finie : une étape restée « en cours » (progression de Claude,
+                      // qui n'envoie jamais d'état final) l'est aussi.
+                      tools: (m.tools || []).map((t) =>
+                        t.state === 'pending' || t.state === 'running' || t.state === 'progress'
+                          ? { ...t, state: 'done' as const, ms: t.ms ?? ev.duration_ms }
+                          : t
+                      ),
+                    }
+                  : m
+              )
+            );
+          } else if (ev.type === 'error') {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, content: `${m.content}\n\n**Erreur :** ${ev.text}` }
+                  : m
+              )
+            );
+          }
+        }
+      }
+      void loadConversations();
+      queueFailedRef.current = false;
+      // Flux fermé sans « done » : la réponse est restée en route (Mac en veille, réseau coupé).
+      if (!gotDone) finishAs('interrupted');
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') {
+        finishAs(stoppingRef.current ? 'stopped' : 'interrupted');
+      } else {
+        const msg =
+          (err as Error).name === 'TypeError' ? 'Nova injoignable' : (err as Error).message;
+        toast.error(`Erreur : ${msg}`);
+        queueFailedRef.current = true;
+        finishAs('error', msg);
+        // Le texte revient dans le champ (sauf si on a déjà retapé autre chose).
+        if (!overrideText) setInput((cur) => cur || text);
+      }
+    } finally {
+      setStreaming(false);
+      streamCidRef.current = null;
+      abortRef.current = null;
+    }
+  };
+
+  const macOnline = Boolean(status?.nodes.mac.online);
+  // Ollama peut tourner hors launchd (lancé à la main) : il répond, donc l'interrupteur est allumé.
+  const ollamaOn = Boolean(status?.services?.ollama?.running) || macOnline;
+  // Ollama installé hors de Nova (appli officielle, conteneur) ou sans gestionnaire de services : pas d'interrupteur.
+  const ollamaManaged = status?.services?.ollama?.manageable !== false;
+  // Gemini CLI n'accepte plus les comptes Google perso : sans lui, ni badge ni mode Gemini.
+  const geminiOn = Boolean(status?.nodes.gemini?.online);
+  const claudeOn = Boolean(status?.nodes.claude?.online);
+  const desk = status?.nodes.desktop;
+  const runningTickets = (work.board ?? []).filter((t) => t.status === 'en cours').length;
+  const blockedTickets = (work.board ?? []).filter((t) => t.status === 'bloqué').length;
+  const modeOpt = MODE_OPTIONS.find((o) => o.id === mode) ?? MODE_OPTIONS[0];
+  const permOpt = PERM_OPTIONS.find((o) => o.id === permMode) ?? PERM_OPTIONS[1];
+  const activeTitle = conversations.find((c) => c.id === activeCid)?.title;
+
+  useEffect(() => {
+    if (view === 'chat' && messages.length > 0) scrollToBottom();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, scrollToBottom]);
+
+  const newChat = () => {
+    streamOwnerRef.current++;
+    setActiveCid(null);
+    setMessages([]);
+    setView('chat');
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+  const toggleMachines = () => {
+    setMachinesOpen((o) => {
+      try {
+        localStorage.setItem('jarvis.machines', o ? '0' : '1');
+      } catch {
+        /* navigation privée */
+      }
+      return !o;
+    });
+  };
+
+  // « Confier à Claude » (fiche, menu d'une carte) : la demande part à Claude, quel que soit le
+  // moteur du sélecteur, dans une nouvelle conversation. Si Nova répond encore, elle attend la fin
+  // de la réponse au lieu de la couper, sans toucher au brouillon du champ.
+  const askClaude = (prompt: string, ticket?: number) => {
+    setOpenTicket(null);
+    setView('chat');
+    // Après la fermeture du menu ou de la fiche, qui rendent le focus à leur déclencheur.
+    setTimeout(() => textareaRef.current?.focus(), 80);
+    if (streaming) {
+      queuedAskRef.current.push({ prompt, ticket });
+      toast(
+        queuedAskRef.current.length > 1
+          ? `En file (${queuedAskRef.current.length}e) : part à Claude après les demandes en attente.`
+          : 'Envoyé à Claude dès que Nova a fini de répondre.'
+      );
+      return;
+    }
+    void sendMessage(prompt, { fresh: true, mode: 'claude', ticket });
+  };
+  // Rappels stables passés aux vues mémoïsées (la dernière version d'askClaude est lue au clic).
+  const askClaudeRef = useRef(askClaude);
+  askClaudeRef.current = askClaude;
+  const askClaudeStable = useCallback(
+    (prompt: string, ticket?: number) => askClaudeRef.current(prompt, ticket),
+    []
+  );
+  // Tickets sur lesquels une session Claude travaille (pastille sur la carte du kanban).
+  const claudeKey = Object.values(activity)
+    .map((a) => a.ticket)
+    .filter((n): n is number => typeof n === 'number')
+    .sort((a, b) => a - b)
+    .join(',');
+  const claudeTickets = useMemo(
+    () => new Set(claudeKey ? claudeKey.split(',').map(Number) : []),
+    [claudeKey]
+  );
+  // Sessions Claude du ticket ouvert : tableau stable tant que rien ne change pour CE ticket (la
+  // fiche ne se redessine pas à chaque morceau de réponse du chat).
+  const sheetLiveKey = JSON.stringify(
+    Object.values(activity)
+      .filter((a) => openTicket !== null && a.ticket === openTicket)
+      .map((a) => [a.conversation_id, a.label ?? '', a.since ?? 0])
+  );
+  const sheetLive = useMemo(
+    () =>
+      (JSON.parse(sheetLiveKey) as [string, string, number][]).map(
+        ([conversation_id, label, since]) =>
+          ({ conversation_id, label, since, ticket: openTicket }) as Activity
+      ),
+    [sheetLiveKey, openTicket]
+  );
+  // Arrête le tour d'une conversation côté serveur (flux de cet onglet ou session détachée).
+  const stopConversation = useCallback(async (cid: string) => {
+    try {
+      const r = await fetch(`/backend/api/chat/${encodeURIComponent(cid)}/stop`, {
+        method: 'POST',
+      });
+      const data = r.ok ? ((await r.json()) as { ok?: boolean }) : null;
+      if (!data?.ok) toast('Rien à arrêter : la réponse était déjà finie.');
+    } catch {
+      toast.error('Arrêt impossible : Nova injoignable');
+    }
+  }, []);
+  // La fiche pousse son état sur la carte du kanban, avant même la réponse du serveur.
+  const setBoardRef = useRef(work.setBoard);
+  setBoardRef.current = work.setBoard;
+  const previewCard = useCallback((n: number, card: Partial<TicketCard>) => {
+    setBoardRef.current((b) => {
+      if (!b) return b;
+      let changed = false;
+      const next = b.map((c) => {
+        if (c.number !== n) return c;
+        const merged = { ...c, ...card };
+        changed = (Object.keys(card) as (keyof TicketCard)[]).some(
+          (k) => JSON.stringify(c[k]) !== JSON.stringify(merged[k])
+        );
+        return changed ? merged : c;
+      });
+      return changed ? next : b;
+    });
+  }, []);
+  const showTickets = useCallback(() => setView('tickets'), [setView]);
+  const showTodo = useCallback(() => setView('todo'), [setView]);
+  useEffect(() => {
+    if (streaming || queuedAskRef.current.length === 0) return;
+    if (queueFailedRef.current) {
+      const n = queuedAskRef.current.length;
+      toast(`${n} demande${n > 1 ? 's' : ''} pour Claude en attente`, {
+        duration: 30000,
+        action: {
+          label: 'Renvoyer',
+          onClick: () => {
+            queueFailedRef.current = false;
+            setQueueKick((k) => k + 1);
+          },
+        },
+      });
+      return;
+    }
+    const { prompt, ticket } = queuedAskRef.current.shift()!;
+    void sendMessage(prompt, { fresh: true, mode: 'claude', ticket });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [streaming, queueKick]);
+
+  // Raccourcis clavier (⌘1 à ⌘4, ⌘K, ⌘⇧O, « / », « ? ») et leur aide.
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  useShortcuts({
+    view: (i) => {
+      const v = VIEWS.filter((x) => x !== 'tickets' || ticketsOnRef.current)[i];
+      if (v) setView(v);
+    },
+    focusComposer: () => {
+      setView('chat');
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    },
+    newChat,
+    search: () => {
+      if (!ticketsOnRef.current) return;
+      if (viewRef.current !== 'tickets') setView('tickets');
+      // La vue Tickets peut ne pas être encore montée : on retente quelques images.
+      let tries = 0;
+      const focus = () => {
+        const el = document.querySelector<HTMLInputElement>('main input[type="search"]');
+        if (el) el.focus();
+        else if (tries++ < 20) requestAnimationFrame(focus);
+      };
+      requestAnimationFrame(focus);
+    },
+    help: () => setShowShortcuts(true),
+    newTicket: () => {
+      if (!ticketsOnRef.current) return;
+      if (viewRef.current !== 'tickets') setView('tickets');
+      requestNewTicket();
+    },
+    newTodo: () => {
+      if (viewRef.current !== 'todo') setView('todo');
+      let tries = 0;
+      const focus = () => {
+        const el = document.querySelector<HTMLInputElement>('main input[data-new-todo]');
+        if (el) el.focus();
+        else if (tries++ < 20) requestAnimationFrame(focus);
+      };
+      requestAnimationFrame(focus);
+    },
+  });
+
+  // Une vue Tickets mémorisée ou demandée par l'adresse, sans dépôt configuré : Aujourd'hui.
+  useEffect(() => {
+    if (!ticketsOn && view === 'tickets') setView('today');
+  }, [ticketsOn, view, setView]);
+
+  // Pastille sur l'icône de l'appli installée : rappels en retard ou du jour, plus tickets bloqués.
+  const attention = urgentTodos + blockedTickets;
+  useEffect(() => {
+    // Le tableau peut manquer (GitHub injoignable) : la pastille suit quand même les rappels.
+    if (work.todos === null) return;
+    const nav = navigator as Navigator & {
+      setAppBadge?: (n?: number) => Promise<void>;
+      clearAppBadge?: () => Promise<void>;
+    };
+    if (attention > 0) void nav.setAppBadge?.(attention).catch(() => {});
+    else void nav.clearAppBadge?.().catch(() => {});
+  }, [attention, work.todos, work.board]);
+
+  const NAV_ALL: { id: View; label: string; icon: typeof Cpu; badge?: React.ReactNode }[] = [
+    { id: 'today', label: "Aujourd'hui", icon: Sun },
+    { id: 'chat', label: 'Chat', icon: MessageSquare },
+    {
+      id: 'tickets',
+      label: 'Tickets',
+      icon: KanbanSquare,
+      badge: blockedTickets ? (
+        <CountBadge
+          n={blockedTickets}
+          tone="red"
+          label={blockedTickets > 1 ? `${blockedTickets} tickets bloqués` : '1 ticket bloqué'}
+        />
+      ) : (
+        <CountBadge n={runningTickets} label={`${runningTickets} en cours`} />
+      ),
+    },
+    {
+      id: 'todo',
+      label: 'Todo',
+      icon: ListTodo,
+      badge: (
+        <CountBadge
+          n={urgentTodos}
+          tone="orange"
+          label={`${urgentTodos} à faire aujourd'hui ou en retard`}
+        />
+      ),
+    },
+  ];
+  const NAV = NAV_ALL.filter((n) => n.id !== 'tickets' || ticketsOn);
+
+  return (
+    <div className="lg-wallpaper lg-app text-label flex h-dvh w-full overflow-hidden">
+      <div className="titlebar-drag" aria-hidden />
+      {/* Voile du tiroir (téléphone) */}
+      {sidebarOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-black/50 backdrop-blur-[2px] lg:hidden"
+          onClick={closeDrawer}
+        />
+      )}
+
+      {/* Barre latérale : navigation, conversations, machines */}
+      <aside
+        ref={asideRef}
+        inert={!isDesktop && !sidebarOpen}
+        aria-label="Conversations et machines"
+        className={cx(
+          'glass-thick fixed top-[max(env(safe-area-inset-top),8px)] bottom-2 left-2 z-40 flex w-[19rem] flex-col rounded-[26px] transition-transform duration-300 ease-[cubic-bezier(0.2,0.8,0.2,1)]',
+          'lg:static lg:m-2.5 lg:mr-0 lg:w-[17.5rem] lg:translate-x-0',
+          sidebarOpen ? 'translate-x-0' : '-translate-x-[110%]'
+        )}
+      >
+        <div className="flex items-center gap-2.5 px-4 pt-4 pb-3">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/icons/jarvis-mark.svg" alt="" className="h-8 w-8" />
+          <div className="min-w-0 flex-1">
+            <p className="text-label text-[16px] leading-tight font-semibold">Nova</p>
+            <p className="text-label-2 text-caption">Studio</p>
+          </div>
+          <IconButton icon={SquarePen} label="Nouvelle conversation" onClick={newChat} />
+          <button
+            type="button"
+            onClick={closeDrawer}
+            className="bg-fill-2 text-label-2 hit-44 relative flex h-9 w-9 items-center justify-center rounded-full lg:hidden"
+            aria-label="Fermer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <nav className="hidden space-y-0.5 px-2.5 pb-2 lg:block">
+          {NAV.map(({ id, label, icon: Icon, badge }) => (
+            <button
+              key={id}
+              onClick={() => setView(id)}
+              aria-current={ready && view === id ? 'page' : undefined}
+              className={cx(
+                'flex h-10 w-full items-center gap-3 rounded-[13px] px-3 text-[15px] font-medium transition-colors lg:h-9 lg:text-[14px]',
+                ready && view === id
+                  ? 'glass-selected'
+                  : 'text-label-2 hover:text-label hover:bg-white/[0.06]'
+              )}
+            >
+              <Icon className={cx('h-[18px] w-[18px]', ready && view === id && 'text-sys-blue')} />
+              <span className="flex-1 text-left">{label}</span>
+              {badge}
+            </button>
+          ))}
+        </nav>
+
+        <div className="bg-separator mx-4 hidden h-px lg:block" />
+
+        {/* Conversations */}
+        <div className="min-h-28 flex-1 overflow-y-auto px-2.5 pt-3 pb-2">
+          <p className="text-label-2 text-caption mb-1 px-3 font-semibold">Conversations</p>
+          {conversations.length === 0 && (
+            <p className="text-label-2 text-footnote px-3 py-2">Aucune pour l&apos;instant.</p>
+          )}
+          <div className="space-y-0.5">
+            {conversations.map((c) => (
+              <div
+                key={c.id}
+                className={cx(
+                  'group flex h-10 items-center rounded-[12px] transition-colors lg:h-8',
+                  activeCid === c.id && view === 'chat'
+                    ? 'glass-selected'
+                    : 'text-label-2 hover:text-label hover:bg-white/[0.06]'
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => void openConversation(c.id)}
+                  aria-current={activeCid === c.id && view === 'chat' ? 'page' : undefined}
+                  className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-[12px] pl-3 text-left text-[14px] lg:text-[13px]"
+                >
+                  {activity[c.id] && (
+                    <span
+                      className="bg-sys-blue h-2 w-2 shrink-0 rounded-full"
+                      title={activity[c.id].label}
+                    />
+                  )}
+                  <span className="min-w-0 flex-1 truncate">{c.title}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => deleteConv(c.id, e)}
+                  className="text-label-2 hover:text-sys-red flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 lg:h-8 lg:w-8 [@media(hover:none)]:opacity-100"
+                  title="Supprimer"
+                  aria-label={`Supprimer la conversation « ${c.title} »`}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Machines : IA locale, PC à GPU, Claude, mémoire */}
+        <div className="border-separator border-t px-2.5 pt-2 pb-2.5">
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="text-label-2 hover:text-label flex h-10 w-full items-center gap-3 rounded-[13px] px-3 text-[14px] font-medium transition-colors hover:bg-white/[0.06] lg:h-9 lg:text-[13px]"
+          >
+            <Settings className="h-[18px] w-[18px]" />
+            <span className="flex-1 text-left">Réglages</span>
+          </button>
+          <button
+            onClick={toggleMachines}
+            aria-expanded={machinesOpen}
+            className="text-label-2 hover:text-label flex h-10 w-full items-center gap-3 rounded-[13px] px-3 text-[14px] font-medium transition-colors hover:bg-white/[0.06] lg:h-9 lg:text-[13px]"
+          >
+            <Server className="h-[18px] w-[18px]" />
+            <span className="flex-1 text-left">Machines</span>
+            <span className="flex items-center gap-1" aria-hidden>
+              <span
+                title="IA locale"
+                className={cx(
+                  'h-1.5 w-1.5 rounded-full',
+                  macOnline ? 'bg-sys-green' : ollamaOn ? 'bg-sys-orange' : 'bg-label-4'
+                )}
+              />
+              <span
+                title={profile.desktop_label}
+                className={cx(
+                  'h-1.5 w-1.5 rounded-full',
+                  desk?.online ? 'bg-sys-green' : desk?.waking ? 'bg-sys-orange' : 'bg-label-4'
+                )}
+              />
+              <span
+                title="Claude Code"
+                className={cx('h-1.5 w-1.5 rounded-full', claudeOn ? 'bg-sys-green' : 'bg-label-4')}
+              />
+            </span>
+            <ChevronDown
+              className={cx('h-4 w-4 transition-transform', machinesOpen ? '' : '-rotate-90')}
+            />
+          </button>
+
+          {machinesOpen && (
+            <div className="mt-1.5 max-h-[40dvh] space-y-2 overflow-y-auto px-0.5">
+              <div className="glass-thin divide-separator rounded-card divide-y overflow-hidden">
+                {/* IA du Mac */}
+                <div className="flex items-center gap-3 px-3 py-2.5">
+                  <span className="bg-sys-green/15 text-sys-green flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
+                    <Cpu className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-label truncate text-[14px] font-medium lg:text-[13px]">
+                      IA locale
+                    </p>
+                    <p className="text-label-2 truncate text-[12px]">
+                      {macOnline
+                        ? `${status?.nodes.mac.model || 'gemma'} · ${status?.nodes.mac.latency_ms ?? '?'} ms`
+                        : ollamaOn
+                          ? 'Démarrage…'
+                          : ollamaManaged
+                            ? 'Coupée, 0 Go de RAM'
+                            : status?.services?.ollama?.detail || 'Ollama géré hors de Nova'}
+                    </p>
+                  </div>
+                  {ollamaManaged && (
+                    <Switch
+                      on={ollamaOn}
+                      disabled={busyService === 'ollama'}
+                      onChange={() => void toggleMacService('ollama')}
+                      label="IA locale"
+                    />
+                  )}
+                </div>
+
+                {/* PC fixe */}
+                <div className="px-3 py-2.5">
+                  <div className="flex items-center gap-3">
+                    <span className="bg-sys-indigo/20 text-sys-indigo flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
+                      <Monitor className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-label truncate text-[14px] font-medium lg:text-[13px]">
+                        {profile.desktop_label}
+                      </p>
+                      <p className="text-label-2 truncate text-[12px]">
+                        {!desk?.configured ? (
+                          'Non configuré'
+                        ) : desk.online ? (
+                          <>
+                            <span className="text-sys-green">Allumé</span> · {desk.model}
+                          </>
+                        ) : desk.waking ? (
+                          <span className="text-sys-orange">Réveil en cours</span>
+                        ) : (
+                          'En veille'
+                        )}
+                      </p>
+                    </div>
+                    {desk?.configured && (
+                      <Switch
+                        on={Boolean(desk.online || desk.waking)}
+                        disabled={busyService === 'desktop' || desk.waking}
+                        onChange={() => void toggleDesktop()}
+                        label={profile.desktop_label}
+                      />
+                    )}
+                  </div>
+                  {desk?.waking && (
+                    // L'étape a toute la largeur, sous la barre : « Attente du PC et d'Ollama… 42 s »
+                    // se lit en entier, avec l'avancement en clair.
+                    <div className="mt-2.5" role="status">
+                      <div
+                        className="bg-fill-2 h-1 w-full overflow-hidden rounded-full"
+                        role="progressbar"
+                        aria-label={`Réveil de ${profile.desktop_label}`}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={desk.wake_progress ?? 0}
+                      >
+                        <div
+                          className="bg-sys-blue h-full rounded-full transition-all"
+                          style={{ width: `${Math.max(desk.wake_progress ?? 0, 3)}%` }}
+                        />
+                      </div>
+                      <p className="text-label-2 mt-1.5 flex items-start justify-between gap-2 text-[12px] leading-snug">
+                        <span>{desk.wake_stage || 'Envoi du paquet de réveil…'}</span>
+                        <span className="shrink-0 tabular-nums">{desk.wake_progress ?? 0} %</span>
+                      </p>
+                    </div>
+                  )}
+                  {desk?.configured && desk.models.length > 1 && (
+                    <select
+                      value={desk.model}
+                      onChange={(e) => void changeDesktopModel(e.target.value)}
+                      aria-label={`Modèle de ${profile.desktop_label}`}
+                      className="bg-fill-3 text-label-2 mt-2.5 h-9 w-full rounded-full px-3 text-[16px] outline-none lg:h-8 lg:text-[12px]"
+                    >
+                      {desk.models.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                {/* Voix : plus d'interface dans le Studio, mais ses serveurs tiennent de la RAM.
+                    La ligne n'apparaît que s'ils tournent, pour pouvoir les couper. */}
+                {status?.services?.voice?.running && (
+                  <div className="flex items-center gap-3 px-3 py-2.5">
+                    <span className="bg-sys-teal/15 text-sys-teal flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
+                      <AudioLines className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-label text-[14px] font-medium lg:text-[13px]">Voix</p>
+                      <p className="text-label-2 text-caption">Allumée, tient de la RAM</p>
+                    </div>
+                    <Switch
+                      on
+                      disabled={busyService === 'voice'}
+                      onChange={() => void toggleMacService('voice')}
+                      label="Couper la voix"
+                    />
+                  </div>
+                )}
+
+                {/* Agents en ligne de commande */}
+                <div className="flex items-center gap-3 px-3 py-2.5">
+                  <span className="bg-sys-purple/15 text-sys-purple flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
+                    <Globe className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-label text-[14px] font-medium lg:text-[13px]">
+                      Claude Code{geminiOn ? ' et Gemini' : ''}
+                    </p>
+                    <p className={cx('text-[12px]', claudeOn ? 'text-sys-green' : 'text-label-2')}>
+                      {claudeOn ? 'Prêt' : 'Hors ligne'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+              <MemoryPanel />
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Zone principale */}
+      <main
+        inert={!isDesktop && sidebarOpen}
+        className={cx(
+          'relative flex min-w-0 flex-1 flex-col pt-[env(safe-area-inset-top)] lg:pt-0',
+          !ready && 'invisible'
+        )}
+      >
+        {view === 'today' && (
+          <TodayView
+            data={work}
+            onOpen={setOpenTicket}
+            onShowTickets={showTickets}
+            onShowTodo={showTodo}
+            onMenu={openDrawer}
+            menuOpen={sidebarOpen}
+          />
+        )}
+        {view === 'tickets' && ticketsOn && (
+          <TicketsView
+            data={work}
+            onOpen={setOpenTicket}
+            onAsk={askClaudeStable}
+            working={claudeTickets}
+          />
+        )}
+        {view === 'todo' && <TodoView data={work} onOpen={setOpenTicket} />}
+
+        {/* Le chat reste monté quand on change de vue : une réponse en cours continue de s'écrire. */}
+        <div className={cx('flex min-h-0 flex-1 flex-col', view !== 'chat' && 'hidden')}>
+          <>
+            {/* Barre du haut, téléphone */}
+            <div className="flex items-center gap-2 px-4 pt-2 pb-1 lg:hidden">
+              <IconButton
+                icon={Menu}
+                label="Conversations et machines"
+                onClick={openDrawer}
+                expanded={sidebarOpen}
+                buttonRef={drawerTriggerRef}
+              />
+              <p className="text-label text-headline min-w-0 flex-1 truncate text-center font-semibold">
+                {activeTitle || 'Nova'}
+              </p>
+              <IconButton icon={SquarePen} label="Nouvelle conversation" onClick={newChat} />
+            </div>
+
+            {/* Flux de conversation */}
+            <div
+              ref={scrollRef}
+              onScroll={onChatScroll}
+              className="flex-1 overflow-y-auto px-4 pt-4 pb-4 lg:px-8 lg:pt-10"
+            >
+              <div
+                role="log"
+                aria-live="off"
+                aria-label="Conversation"
+                className="mx-auto max-w-3xl space-y-6"
+              >
+                {messages.length === 0 && (
+                  <div className="pb-6">
+                    <div className="mb-8 text-center lg:mb-10">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src="/icons/jarvis-mark.svg" alt="" className="mx-auto mb-4 h-14 w-14" />
+                      <h1 className="text-label text-title1 font-bold tracking-tight">
+                        Que veux-tu que je fasse ?
+                      </h1>
+                      <p className="text-label-2 text-subhead mx-auto mt-2 max-w-md">
+                        Fichiers, mails, Bitwarden, navigateur
+                        {profile.tickets_label ? `, ${profile.tickets_label}` : ''}. Synchronisé
+                        entre tous tes appareils.
+                      </p>
+                    </div>
+
+                    <WorkStrip
+                      data={work}
+                      onOpen={setOpenTicket}
+                      onShowTickets={() => setView('tickets')}
+                      onShowTodo={() => setView('todo')}
+                    />
+
+                    <p className="text-label-2 text-footnote mb-2 px-1 font-semibold">Raccourcis</p>
+                    <div className="cell divide-separator rounded-card divide-y overflow-hidden">
+                      {QUICK_PROMPTS.map((q) => {
+                        const Icon = q.icon;
+                        return (
+                          <button
+                            key={q.title}
+                            onClick={() => void sendMessage(q.prompt)}
+                            className="hover:bg-cell-hover flex w-full items-center gap-3 px-4 py-3 text-left transition-colors"
+                          >
+                            <span className="bg-sys-blue/15 text-sys-blue flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
+                              <Icon className="h-4 w-4" />
+                            </span>
+                            <span className="min-w-0">
+                              <span className="text-label text-body lg:text-subhead block">
+                                {q.title}
+                              </span>
+                              <span className="text-label-2 text-footnote block truncate">
+                                {q.prompt}
+                              </span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {messages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={cx(
+                      'flex flex-col',
+                      msg.role === 'user' ? 'items-end' : 'items-start'
+                    )}
+                  >
+                    {msg.role === 'user' ? (
+                      <div className="bg-sys-blue max-w-[85%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-[15px] leading-snug [overflow-wrap:anywhere] whitespace-pre-wrap text-white">
+                        {msg.content}
+                      </div>
+                    ) : (
+                      <div className="w-full space-y-3">
+                        {msg.engine && (
+                          <div className="text-label-2 flex flex-wrap items-center gap-2 text-[12px]">
+                            <span className="bg-fill-3 text-label-2 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium">
+                              {msg.engine === 'Claude Code' || msg.engine === 'Gemini CLI' ? (
+                                <Globe className="text-sys-purple h-3 w-3" />
+                              ) : msg.engine.includes('PC') ? (
+                                <Monitor className="text-sys-indigo h-3 w-3" />
+                              ) : (
+                                <Cpu className="text-sys-green h-3 w-3" />
+                              )}
+                              {msg.engine}
+                            </span>
+                            {msg.model && (
+                              <span className="font-mono text-[11px]">{msg.model}</span>
+                            )}
+                            {msg.tokens_per_s && <span>{msg.tokens_per_s} tok/s</span>}
+                            {msg.duration_ms && (
+                              <span>{(msg.duration_ms / 1000).toFixed(1)} s</span>
+                            )}
+                          </div>
+                        )}
+
+                        {msg.tools && msg.tools.length > 0 && (
+                          <div className="space-y-1.5">
+                            {msg.tools.map((t) => (
+                              <ToolCard key={t.id} tool={t} />
+                            ))}
+                          </div>
+                        )}
+
+                        {!msg.content &&
+                          !msg.tools?.length &&
+                          !msg.status &&
+                          streaming &&
+                          msg.id === messages[messages.length - 1]?.id && (
+                            <p
+                              role="status"
+                              className="text-label-2 text-subhead flex items-center gap-2"
+                            >
+                              <Loader2 className="text-sys-blue h-4 w-4 animate-spin" aria-hidden />
+                              Nova réfléchit…
+                            </p>
+                          )}
+
+                        {msg.content && (
+                          <div className="text-label [&_:is(h1,h2,h3,h4)]:text-label [&_a]:text-sys-blue [&_code]:bg-fill-3 max-w-none text-[15px] leading-relaxed [overflow-wrap:anywhere] lg:text-[14.5px] [&_:is(h1,h2,h3,h4)]:mt-5 [&_:is(h1,h2,h3,h4)]:mb-1.5 [&_:is(h1,h2,h3,h4)]:font-semibold [&_:is(h1,h2,h3,h4):first-child]:mt-0 [&_:is(h3,h4)]:text-[16px] [&_code]:rounded-md [&_code]:px-1 [&_h1]:text-[20px] [&_h2]:text-[18px] [&_li_ol]:pl-5 [&_li_ul]:pl-5 [&_strong]:text-white">
+                            <Streamdown>{msg.content}</Streamdown>
+                          </div>
+                        )}
+
+                        {msg.status && (
+                          <div
+                            className={cx(
+                              'text-footnote flex flex-wrap items-center gap-x-3 gap-y-1',
+                              msg.status === 'error' ? 'text-sys-red' : 'text-label-2'
+                            )}
+                          >
+                            <span>
+                              {msg.status === 'error'
+                                ? `Message non envoyé : ${msg.errorText ?? 'erreur'}`
+                                : msg.status === 'stopped'
+                                  ? 'Réponse arrêtée'
+                                  : 'Réponse interrompue (connexion perdue)'}
+                            </span>
+                            {msg.status === 'error' && msg.retryText && !streaming && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const retry = msg.retryText!;
+                                  // La paire en échec laisse la place au nouvel envoi.
+                                  setMessages((prev) => {
+                                    const i = prev.findIndex((m) => m.id === msg.id);
+                                    return i > 0
+                                      ? [...prev.slice(0, i - 1), ...prev.slice(i + 1)]
+                                      : prev;
+                                  });
+                                  if (input === retry) setInput('');
+                                  void sendMessage(retry);
+                                }}
+                                className="text-sys-blue hit-44 relative font-semibold"
+                              >
+                                Réessayer
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </>
+        </div>
+
+        {/* Demande de validation, visible sur toutes les vues (au-dessus de la barre d'onglets) */}
+        {pendingConfirm && (
+          <div
+            className={cx(
+              'px-3 lg:px-8 lg:pb-2',
+              view === 'chat' ? 'pb-2' : 'pb-[calc(env(safe-area-inset-bottom)+5.5rem)]'
+            )}
+          >
+            <div
+              role="region"
+              aria-label="Demande de validation"
+              className="glass-thick animate-rise mx-auto max-w-3xl rounded-[22px] p-4"
+            >
+              <div className="flex items-start gap-3">
+                <span className="bg-sys-orange/20 text-sys-orange flex h-9 w-9 shrink-0 items-center justify-center rounded-full">
+                  <ShieldAlert className="h-4.5 w-4.5" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  {/* Annoncée tout de suite, sans voler le focus de ce qu'on était en train d'écrire. */}
+                  <p role="alert" className="text-label text-[15px] font-semibold lg:text-[14px]">
+                    {pendingConfirm.reason || `Valider ${pendingConfirm.tool}`}
+                  </p>
+                  <span className="mt-1 flex flex-wrap items-center gap-1.5">
+                    {RISK_LABEL[pendingConfirm.risk] && (
+                      <span
+                        className={cx(
+                          'text-caption rounded-full px-2 py-0.5 font-medium',
+                          pendingConfirm.risk === 'external_critical' ||
+                            pendingConfirm.risk === 'secret'
+                            ? 'bg-sys-red/15 text-sys-red'
+                            : 'bg-sys-orange/15 text-sys-orange'
+                        )}
+                      >
+                        {RISK_LABEL[pendingConfirm.risk]}
+                      </span>
+                    )}
+                    <span className="bg-fill-3 text-label-2 inline-block rounded-full px-2 py-0.5 font-mono text-[11px]">
+                      {pendingConfirm.tool}
+                    </span>
+                  </span>
+                  {pendingConfirm.fields ? (
+                    <form
+                      className="mt-3 flex flex-col gap-2"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void respondConfirm(true, false);
+                      }}
+                    >
+                      {pendingConfirm.fields.map((f, i) => (
+                        <input
+                          key={f.name}
+                          autoFocus={i === 0}
+                          type={f.secret ? 'password' : 'text'}
+                          autoComplete="off"
+                          placeholder={f.label}
+                          value={confirmValues[f.name] ?? ''}
+                          onChange={(e) =>
+                            setConfirmValues((v) => ({ ...v, [f.name]: e.target.value }))
+                          }
+                          className="bg-fill-3 placeholder:text-label-3 focus:ring-sys-orange/60 w-full rounded-[12px] px-3 py-2 text-[16px] outline-none focus:ring-2 lg:text-[14px]"
+                        />
+                      ))}
+                    </form>
+                  ) : (
+                    <pre className="bg-fill-3 text-label-2 mt-2 max-h-24 overflow-auto rounded-[12px] p-2.5 font-mono text-[11px]">
+                      {JSON.stringify(pendingConfirm.args, null, 2)}
+                    </pre>
+                  )}
+                </div>
+              </div>
+              <div className="mt-3 flex flex-wrap justify-end gap-2">
+                <button
+                  onClick={() => void respondConfirm(false, false)}
+                  className="bg-fill-2 text-label h-11 rounded-full px-4 text-[14px] font-medium lg:h-9"
+                >
+                  Refuser
+                </button>
+                {pendingConfirm.risk !== 'external_critical' && !pendingConfirm.fields && (
+                  <button
+                    onClick={() => void respondConfirm(true, true)}
+                    className="glass glass-press text-label h-11 rounded-full px-4 text-[14px] font-medium lg:h-9"
+                  >
+                    Toujours (session)
+                  </button>
+                )}
+                <button
+                  onClick={() => void respondConfirm(true, false)}
+                  className="bg-sys-green flex h-11 items-center gap-1.5 rounded-full px-4 text-[14px] font-semibold text-black shadow-[inset_0_1px_0_rgb(255_255_255/0.4)] lg:h-9"
+                >
+                  <Check className="h-4 w-4" />
+                  {pendingConfirm.fields ? 'Envoyer' : 'Autoriser'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Zone de saisie, avec le choix du cerveau et des permissions */}
+        {
+          <div
+            className={cx(
+              'px-3 pb-[calc(env(safe-area-inset-bottom)+5.5rem)] lg:px-8 lg:pb-5',
+              view !== 'chat' && 'hidden'
+            )}
+          >
+            <div className="mx-auto max-w-3xl">
+              <ActivityBar
+                activity={activeCid ? activity[activeCid] : undefined}
+                waitingConfirm={Boolean(pendingConfirm)}
+              />
+              <div className="glass rounded-[26px] p-2 transition-shadow focus-within:shadow-[0_0_0_2px_rgb(10_132_255/0.5),0_12px_40px_-12px_rgb(0_0_0/0.55)]">
+                <textarea
+                  ref={textareaRef}
+                  aria-label="Message à Nova"
+                  rows={1}
+                  value={input}
+                  onChange={(e) => {
+                    setInput(e.target.value);
+                    e.target.style.height = 'auto';
+                    e.target.style.height = `${Math.min(e.target.scrollHeight, 180)}px`;
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void sendMessage();
+                    }
+                  }}
+                  placeholder="Demande n'importe quoi à Nova…"
+                  className="placeholder:text-label-3 max-h-44 w-full resize-none bg-transparent px-3 pt-2 pb-1 text-[16px] outline-none lg:text-[15px]"
+                />
+                <div className="flex items-center gap-1.5 px-1 pt-1">
+                  <GlassMenu
+                    side="top"
+                    trigger={(open, toggle) => (
+                      <button
+                        type="button"
+                        onClick={toggle}
+                        aria-expanded={open}
+                        aria-haspopup="menu"
+                        aria-label={`Cerveau : ${modeOpt.label}`}
+                        className="bg-fill-3 text-label-2 hover:text-label hit-44 relative flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors"
+                      >
+                        <modeOpt.icon className="text-sys-blue h-3.5 w-3.5" />
+                        {modeOpt.label}
+                        <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+                      </button>
+                    )}
+                  >
+                    {(close) => (
+                      <>
+                        <MenuLabel>Cerveau</MenuLabel>
+                        {MODE_OPTIONS.filter(
+                          (o) =>
+                            (o.id !== 'gemini' || geminiOn) &&
+                            (o.id !== 'pc_fixe' || profile.desktop_enabled || !profile.known)
+                        ).map((o) => (
+                          <MenuItem
+                            key={o.id}
+                            icon={o.icon}
+                            label={o.label}
+                            hint={o.hint}
+                            checked={mode === o.id}
+                            onClick={() => {
+                              void changeMode(o.id);
+                              close();
+                            }}
+                          />
+                        ))}
+                      </>
+                    )}
+                  </GlassMenu>
+
+                  <GlassMenu
+                    side="top"
+                    trigger={(open, toggle) => (
+                      <button
+                        type="button"
+                        onClick={toggle}
+                        aria-expanded={open}
+                        aria-haspopup="menu"
+                        aria-label={`Permissions : ${permOpt.label}`}
+                        className="bg-fill-3 text-label-2 hover:text-label hit-44 relative flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors"
+                      >
+                        <permOpt.icon className={cx('h-3.5 w-3.5', permOpt.tone)} />
+                        <span className="hidden sm:inline">{permOpt.label}</span>
+                        <ChevronDown className="h-3.5 w-3.5 opacity-60" />
+                      </button>
+                    )}
+                  >
+                    {(close) => (
+                      <>
+                        <MenuLabel>Permissions</MenuLabel>
+                        {PERM_OPTIONS.map((o) => (
+                          <MenuItem
+                            key={o.id}
+                            icon={o.icon}
+                            tone={o.tone}
+                            label={o.label}
+                            hint={o.desc}
+                            checked={permMode === o.id}
+                            onClick={() => {
+                              void changePermission(o.id);
+                              if (o.id !== 'unrestricted') close();
+                            }}
+                          />
+                        ))}
+                        {permMode === 'unrestricted' && (
+                          <button
+                            type="button"
+                            role="menuitemcheckbox"
+                            aria-checked={confirmCritical}
+                            onClick={() => void changePermission(undefined, !confirmCritical)}
+                            className="border-separator mt-1 flex w-full items-center gap-3 rounded-b-[12px] border-t px-2.5 pt-2.5 pb-2 text-left hover:bg-white/[0.08]"
+                          >
+                            <span className="min-w-0 flex-1">
+                              <span className="text-label text-footnote block font-medium">
+                                Garde-fou
+                              </span>
+                              <span className="text-label-2 text-caption block">
+                                Confirmer quand même mails, publications et suppressions
+                              </span>
+                            </span>
+                            <span
+                              aria-hidden
+                              className={cx(
+                                'relative h-[24px] w-[42px] shrink-0 rounded-full transition-colors',
+                                confirmCritical ? 'bg-sys-green' : 'bg-fill'
+                              )}
+                            >
+                              <span
+                                className={cx(
+                                  'absolute top-[2px] left-[2px] h-5 w-5 rounded-full bg-white transition-transform',
+                                  confirmCritical && 'translate-x-[18px]'
+                                )}
+                              />
+                            </span>
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </GlassMenu>
+
+                  <span className="flex-1" />
+                  {streaming ? (
+                    <button
+                      onClick={() => {
+                        // Le serveur arrête le tour (une session de ticket ne s'arrête plus seule
+                        // quand la connexion se coupe), puis on lâche le flux.
+                        const target = streamCidRef.current;
+                        if (target) void stopConversation(target);
+                        stoppingRef.current = true;
+                        abortRef.current?.abort();
+                      }}
+                      className="bg-sys-red/20 text-sys-red hit-44 relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+                      title="Arrêter"
+                      aria-label="Arrêter"
+                    >
+                      <Square className="h-3.5 w-3.5 fill-current" />
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => void sendMessage()}
+                      disabled={!input.trim()}
+                      className="btn-tint hit-44 relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+                      title="Envoyer"
+                      aria-label="Envoyer"
+                    >
+                      <ArrowUp className="h-4.5 w-4.5" strokeWidth={2.5} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        }
+
+        {/* Barre d'onglets flottante (téléphone) */}
+        <nav
+          className="glass fixed inset-x-3 bottom-[max(env(safe-area-inset-bottom),12px)] z-20 flex h-[62px] items-center gap-1 rounded-full px-1.5 lg:hidden"
+          aria-label="Navigation"
+        >
+          {NAV.map(({ id, label, icon: Icon, badge }) => {
+            const active = ready && id === view;
+            return (
+              <button
+                key={id}
+                onClick={() => setView(id)}
+                aria-current={active ? 'page' : undefined}
+                className={cx(
+                  'relative flex h-[50px] flex-1 flex-col items-center justify-center gap-0.5 rounded-full text-[11px] font-semibold transition-colors',
+                  active ? 'glass-selected text-label' : 'text-label-2'
+                )}
+              >
+                <Icon className={cx('h-6 w-6', active && 'text-sys-blue')} />
+                <span>{label}</span>
+                {badge && <span className="absolute top-0.5 left-1/2 ml-2">{badge}</span>}
+              </button>
+            );
+          })}
+        </nav>
+      </main>
+
+      <SettingsSheet open={settingsOpen} onClose={closeSettings}>
+        <DevicesSection open={settingsOpen} />
+        <AiGuideSection open={settingsOpen} />
+      </SettingsSheet>
+
+      {/* Fiche d'un ticket, ouvrable depuis le tableau, l'accueil du chat ou un rappel */}
+      {openTicket !== null && ticketsOn && (
+        <TicketSheet
+          number={openTicket}
+          preview={work.board?.find((x) => x.number === openTicket)}
+          refreshKey={sheetRefresh}
+          todoRefreshKey={sheetTodoRefresh}
+          onClose={() => setOpenTicket(null)}
+          onOpen={setOpenTicket}
+          onChanged={() => void work.reload()}
+          onAsk={askClaude}
+          live={sheetLive}
+          onStopSession={(cid) => void stopConversation(cid)}
+          onPreview={previewCard}
+          onOpenConversation={(cid) => {
+            setOpenTicket(null);
+            void openConversation(cid);
+          }}
+        />
+      )}
+
+      {showShortcuts && <ShortcutsDialog onClose={() => setShowShortcuts(false)} />}
+    </div>
+  );
+}
+
+// Niveau de risque d'une demande de validation, en clair.
+const RISK_LABEL: Record<string, string> = {
+  write_local: 'Modifie le Mac',
+  external_critical: 'Action externe',
+  secret: 'Secret',
+};
+
+function ToolCard({ tool }: { tool: ToolInvocation }) {
+  const [open, setOpen] = useState(Boolean(tool.screenshotUrl));
+  const running = tool.state === 'pending' || tool.state === 'running' || tool.state === 'progress';
+  const denied = tool.state === 'denied';
+  const cut = tool.state === 'interrupted';
+  return (
+    <div className="cell rounded-[12px] px-3 py-2">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="flex min-h-8 w-full items-center justify-between gap-2 text-left"
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          {running ? (
+            <Loader2 className="text-sys-blue h-3.5 w-3.5 shrink-0 animate-spin" />
+          ) : denied ? (
+            <X className="text-sys-red h-3.5 w-3.5 shrink-0" />
+          ) : cut ? (
+            <X className="text-label-3 h-3.5 w-3.5 shrink-0" />
+          ) : (
+            <Check className="text-sys-green h-3.5 w-3.5 shrink-0" />
+          )}
+          <span className="text-label truncate font-mono text-[12px]">{tool.name}</span>
+          {tool.text && <span className="text-label-2 text-footnote truncate">{tool.text}</span>}
+        </span>
+        <span className="text-label-2 text-caption flex shrink-0 items-center gap-1 tabular-nums">
+          {denied ? 'refusé' : cut ? 'interrompu' : running ? 'en cours' : `${tool.ms ?? 0} ms`}
+          <ChevronRight className={cx('h-3.5 w-3.5 transition-transform', open && 'rotate-90')} />
+        </span>
+      </button>
+      {open && (
+        <div className="border-separator mt-2 space-y-2 border-t pt-2">
+          {tool.args && (
+            <pre className="bg-fill-3 text-label-2 max-h-32 overflow-auto rounded-[8px] p-2 font-mono text-[12px]">
+              {JSON.stringify(tool.args, null, 2)}
+            </pre>
+          )}
+          {tool.screenshotUrl && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={tool.screenshotUrl}
+              alt="Capture navigateur"
+              className="max-h-64 rounded-[10px] object-contain"
+            />
+          )}
+          {tool.preview && !tool.screenshotUrl && (
+            <pre className="bg-fill-3 text-label-2 max-h-32 overflow-auto rounded-[8px] p-2 font-mono text-[12px]">
+              {tool.preview}
+            </pre>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,237 @@
+"""Outils « travail » : todo perso (machine maison) et tickets / plans (GitHub Issues du dépôt configuré).
+
+Servis au modèle local de Jarvis, à Claude lancé par Jarvis, et à toutes les sessions Claude Code du Mac
+(serveur MCP « jarvis-work », déclaré au niveau utilisateur) :
+
+    uv run python -m mcp_servers.work_tools
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal
+
+from pydantic import Field
+
+from backend import work
+from mcp_servers.registry import build_fastmcp, tool
+
+GROUP = "work"
+
+
+def _changed(kind: str) -> None:
+    """Prévient le Studio qu'un ticket ou la todo vient de changer (rafraîchissement immédiat sur tous
+    les appareils). Ce serveur MCP tourne hors du backend : on lui envoie un signal, sans jamais bloquer
+    l'outil si le Studio est coupé."""
+    import json
+    import urllib.request
+
+    from backend.config import settings
+    from backend.devices import local_headers
+
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{settings.server.port}/api/work/changed",
+            data=json.dumps({"kind": kind}).encode(),
+            headers={"Content-Type": "application/json", **local_headers()},
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=1.5).close()
+    except Exception:  # noqa: BLE001 - le signal est un confort, jamais une condition
+        pass
+
+Status = Literal["à faire", "en cours", "bloqué", "fait"]
+
+
+# ---------------------------------------------------------------- todo perso
+
+
+@tool(group=GROUP)
+def todo_list(
+    include_done: Annotated[bool, Field(description="Inclure les tâches terminées depuis plus d'un jour")] = False,
+    project: Annotated[str, Field(description="Filtrer par projet (perso, travail…), vide = tout")] = "",
+) -> list[dict[str, Any]]:
+    """Todo (stockée sur la machine maison) : tâches ouvertes, triées par priorité puis échéance."""
+    return work.todo_list(include_done, project)
+
+
+@tool(group=GROUP, risk="write_local")
+def todo_add(
+    title: Annotated[str, Field(description="La tâche, courte et à l'infinitif (« Appeler la banque »)")],
+    notes: Annotated[str, Field(description="Détails facultatifs")] = "",
+    project: Annotated[str, Field(description="perso, travail…")] = "perso",
+    priority: Annotated[Literal["haute", "normale", "basse"], Field(description="Priorité")] = "normale",
+    due: Annotated[str, Field(description="Échéance AAAA-MM-JJ, vide si aucune")] = "",
+    remind_at: Annotated[str, Field(description="Rappel « AAAA-MM-JJ HH:MM » (heure de Paris) : notification sur le Mac et dans le Studio. Vide = aucun")] = "",
+    ticket: Annotated[int | None, Field(description="Ticket lié, s'il y en a un")] = None,
+) -> dict[str, Any]:
+    """Ajoute une tâche à la todo. C'est LE canal des rappels : « pense à… », « relance… le 12 »,
+    « vérifie Sentry demain » vont ici avec remind_at, jamais dans un ticket ni dans un message."""
+    res = work.todo_add(title, notes, project, priority, due, remind_at, ticket)
+    _changed("todo")
+    return res
+
+
+@tool(group=GROUP, risk="write_local")
+def todo_update(
+    todo_id: Annotated[int, Field(description="Identifiant donné par todo_list")],
+    done: Annotated[bool | None, Field(description="true = cochée, false = rouverte")] = None,
+    title: Annotated[str | None, Field(description="Nouveau titre")] = None,
+    notes: Annotated[str | None, Field(description="Nouvelles notes")] = None,
+    priority: Annotated[Literal["haute", "normale", "basse"] | None, Field(description="Priorité")] = None,
+    due: Annotated[str | None, Field(description="Échéance AAAA-MM-JJ, chaîne vide pour la retirer")] = None,
+    project: Annotated[str | None, Field(description="Projet")] = None,
+    remind_at: Annotated[str | None, Field(description="Nouveau rappel « AAAA-MM-JJ HH:MM », chaîne vide pour le retirer")] = None,
+    ticket: Annotated[int | None, Field(description="Ticket lié (0 pour délier)")] = None,
+) -> dict[str, Any]:
+    """Coche, rouvre ou modifie une tâche de la todo."""
+    res = work.todo_update(todo_id, done=done, title=title, notes=notes, priority=priority, due=due, project=project,
+                            remind_at=remind_at, ticket=ticket)
+    _changed("todo")
+    return res
+
+
+@tool(group=GROUP, risk="write_local", confirm=lambda a, _c: f"Supprimer la tâche {a.get('todo_id')} de la todo")
+def todo_delete(todo_id: Annotated[int, Field(description="Identifiant donné par todo_list")]) -> dict[str, Any]:
+    """Supprime définitivement une tâche (pour une tâche finie, préférer todo_update done=true)."""
+    res = work.todo_delete(todo_id)
+    _changed("todo")
+    return res
+
+
+# ---------------------------------------------------------------- tickets (issues GitHub de work.github_repo)
+
+
+@tool(group=GROUP)
+async def ticket_list(
+    state: Annotated[Literal["open", "closed", "all"], Field(description="open = à faire, en cours, bloqué")] = "open",
+    label: Annotated[str, Field(description="Filtrer par étiquette (bug, plan…), vide = tout")] = "",
+    search: Annotated[str, Field(description="Recherche GitHub dans le titre et le corps")] = "",
+) -> list[dict[str, Any]]:
+    """Tickets et plans (issues GitHub du dépôt configuré) : statut, étapes faites / total."""
+    return await work.ticket_list(state, label, search)
+
+
+@tool(group=GROUP)
+async def ticket_get(number: Annotated[int, Field(description="Numéro du ticket (#12 -> 12)")]) -> dict[str, Any]:
+    """Un ticket complet : description, étapes à cocher (le plan) et derniers commentaires (le journal)."""
+    return await work.ticket_get(number)
+
+
+@tool(group=GROUP, risk="write_local")
+async def ticket_create(
+    title: Annotated[str, Field(description="Titre court du ticket ou du plan")],
+    body: Annotated[str, Field(description="Contexte, décisions, critères de fin (Markdown)")] = "",
+    steps: Annotated[list[str] | None, Field(description="Étapes du plan, dans l'ordre (deviennent des cases à cocher)")] = None,
+    labels: Annotated[list[str] | None, Field(description="Étiquettes existantes : bug, enhancement, plan…")] = None,
+    parent: Annotated[int | None, Field(description="Ticket parent : la « partie 2, 3… » d'un gros sujet se crée comme sous-ticket de lui")] = None,
+) -> dict[str, Any]:
+    """Crée un ticket. Un plan de travail = un ticket avec des étapes. La suite d'un ticket
+    (partie 2, 3…, ou ce qu'on a laissé pour plus tard) = un NOUVEAU ticket avec parent = le ticket d'origine."""
+    res = await work.ticket_create(title, body, steps, labels, parent)
+    _changed("ticket")
+    return res
+
+
+@tool(group=GROUP, risk="write_local")
+async def ticket_set_status(
+    number: Annotated[int, Field(description="Numéro du ticket")],
+    status: Annotated[Status, Field(description="« fait » ferme le ticket, les autres le rouvrent si besoin")],
+) -> dict[str, Any]:
+    """Change le statut d'un ticket : à faire, en cours, bloqué, fait."""
+    res = await work.ticket_set_status(number, status)
+    _changed("ticket")
+    return res
+
+
+@tool(group=GROUP, risk="write_local")
+async def ticket_step(
+    number: Annotated[int, Field(description="Numéro du ticket")],
+    step: Annotated[str, Field(description="Index de l'étape (0 = la première) ou un bout de son texte")],
+    done: Annotated[bool, Field(description="true = cochée")] = True,
+) -> dict[str, Any]:
+    """Coche ou décoche une étape du plan d'un ticket."""
+    res = await work.ticket_step(number, step, done)
+    _changed("ticket")
+    return res
+
+
+@tool(group=GROUP, risk="write_local")
+async def ticket_add_steps(
+    number: Annotated[int, Field(description="Numéro du ticket")],
+    steps: Annotated[list[str], Field(description="Étapes à ajouter à la fin du plan")],
+) -> dict[str, Any]:
+    """Ajoute des étapes au plan d'un ticket."""
+    res = await work.ticket_add_steps(number, steps)
+    _changed("ticket")
+    return res
+
+
+@tool(group=GROUP, risk="write_local")
+async def ticket_comment(
+    number: Annotated[int, Field(description="Numéro du ticket")],
+    text: Annotated[str, Field(description="Avancement, décision, piège rencontré, lien de PR (Markdown)")],
+) -> dict[str, Any]:
+    """Ajoute une note au journal du ticket : ce qui a été fait, décidé ou reste à faire."""
+    res = await work.ticket_comment(number, text)
+    _changed("ticket")
+    return res
+
+
+@tool(group=GROUP, risk="write_local")
+async def ticket_edit(
+    number: Annotated[int, Field(description="Numéro du ticket")],
+    title: Annotated[str | None, Field(description="Nouveau titre")] = None,
+    body: Annotated[str | None, Field(description="Nouveau corps COMPLET (garder les cases à cocher)")] = None,
+    add_labels: Annotated[list[str] | None, Field(description="Étiquettes à ajouter")] = None,
+    remove_labels: Annotated[list[str] | None, Field(description="Étiquettes à retirer")] = None,
+) -> dict[str, Any]:
+    """Modifie le titre, le corps ou les étiquettes d'un ticket."""
+    res = await work.ticket_edit(number, title, body, add_labels, remove_labels)
+    _changed("ticket")
+    return res
+
+
+@tool(group=GROUP)
+async def ticket_board() -> list[dict[str, Any]]:
+    """Le tableau (kanban) : tickets ouverts et fermés depuis 14 jours, avec statut, avancement des étapes,
+    parent, nombre de sous-tickets, blocages ouverts, fichiers joints et rappels liés."""
+    return await work.ticket_board()
+
+
+@tool(group=GROUP, risk="write_local")
+async def ticket_link(
+    number: Annotated[int, Field(description="Le ticket de départ")],
+    other: Annotated[int, Field(description="L'autre ticket")],
+    kind: Annotated[Literal["parent", "enfant", "bloqué par", "bloque"], Field(
+        description="Vu depuis `number` : parent = other est son parent ; enfant = other est une partie de lui ; "
+                    "bloqué par = other doit être fini avant ; bloque = number doit être fini avant other")],
+    remove: Annotated[bool, Field(description="true = défaire ce lien")] = False,
+) -> dict[str, Any]:
+    """Lie deux tickets (sous-ticket ou dépendance), comme sur GitHub. Visible dans le tableau du Studio."""
+    res = await work.ticket_link(number, other, kind, remove)
+    _changed("ticket")
+    return res
+
+
+@tool(group=GROUP)
+def ticket_files(number: Annotated[int, Field(description="Numéro du ticket")]) -> list[dict[str, Any]]:
+    """Fichiers joints à un ticket (captures, logs, maquettes…), stockés sur le Mac : chemin lisible directement."""
+    return work.ticket_files(number)
+
+
+@tool(group=GROUP, risk="write_local")
+async def ticket_attach(
+    number: Annotated[int, Field(description="Numéro du ticket")],
+    path: Annotated[str, Field(description="Chemin d'un fichier du Mac à joindre (il est copié)")],
+    note: Annotated[str, Field(description="Une ligne pour le journal : ce que montre ce fichier")] = "",
+) -> dict[str, Any]:
+    """Joint un fichier du Mac à un ticket (capture, log, export…) et le note au journal."""
+    saved = work.ticket_attach_path(number, path)
+    line = f"Fichier joint : `{saved['name']}` (sur le Mac : `{saved['path']}`)"
+    await work.ticket_comment(number, f"{line}\n\n{note}" if note else line)
+    _changed("ticket")
+    return saved
+
+
+if __name__ == "__main__":
+    build_fastmcp("jarvis-work", {GROUP}).run()

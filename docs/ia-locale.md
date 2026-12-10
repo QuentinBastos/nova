@@ -1,0 +1,117 @@
+# IA locale, PC à GPU ou cloud : quel cerveau pour Nova ?
+
+Nova sait répondre de trois façons, que l'on peut combiner :
+
+| Cerveau | Où il tourne | Pour qui | Ce qu'il faut |
+|---|---|---|---|
+| **IA locale** | la machine maison, par [Ollama](https://ollama.com) | tout ce qui est privé, hors ligne, gratuit | assez de mémoire (voir le tableau) |
+| **PC à GPU** | un PC Windows avec carte graphique, réveillé à la demande | les gros modèles, rapides | `windows_node/` sur le PC, Tailscale |
+| **Cloud** | Claude Code (et Gemini, facultatif) | code, navigateur, longues tâches, petites machines | un compte Claude, ou une clé API |
+
+En mode **Auto**, Nova choisit : le local pour le courant et tout ce qui est sensible (mots de passe, fiches de
+paie, banque ne partent jamais dans le cloud), Claude pour le code et les tâches longues.
+
+## 1. Ce que ta machine peut faire tourner
+
+L'assistant de premier lancement (et Réglages > IA locale et cloud) détecte la machine et conseille un modèle.
+En ligne de commande, dans le dossier de Nova :
+
+```bash
+.venv/bin/python -m backend.hardware
+```
+
+Règle utilisée : un modèle doit tenir dans la mémoire **libre** pour lui.
+
+| Machine | Mémoire comptée pour le modèle | Modèle conseillé |
+|---|---|---|
+| Mac Apple Silicon 8 Go | ~60 % de la mémoire unifiée, soit ~5 Go | `gemma3:4b` (réponses simples) |
+| Mac Apple Silicon 16 à 24 Go | ~10 à 14 Go | `gemma4:12b` |
+| Mac Apple Silicon 32 Go et plus | ~19 Go et plus | `gemma4:26b` |
+| PC avec carte de 8 Go de VRAM | ~7 Go | `gemma3:4b` |
+| PC avec carte de 12 à 16 Go de VRAM | ~11 à 14 Go | `gemma4:12b` |
+| PC avec carte de 20 Go de VRAM et plus | ~18 Go et plus | `gemma4:26b` |
+| Sans carte graphique (processeur seul) | ~la moitié de la RAM | `gemma3:4b` dès 8 Go, `gemma4:12b` dès 18 Go, **lent** |
+| Moins de 8 Go | trop peu | **cloud** |
+
+Il faut aussi `bge-m3` (~1,2 Go) pour la recherche dans la mémoire de Nova.
+
+Sur Mac, Docker Desktop réserve sa mémoire en entier : avec 16 Go, coupe Docker avant d'allumer l'IA locale.
+
+## 2. Installer Ollama
+
+| Système | Commande |
+|---|---|
+| macOS | `brew install ollama`, ou l'appli Ollama.app depuis https://ollama.com/download |
+| Linux | `curl -fsSL https://ollama.com/install.sh \| sh` (demande sudo, crée le service `ollama`) |
+| Windows | `winget install Ollama.Ollama` |
+| Docker | déjà fourni par `docker-compose.yml` (service `ollama`) |
+
+Puis le modèle (exemple pour une machine de 16 Go) :
+
+```bash
+ollama pull gemma4:12b
+ollama pull bge-m3
+```
+
+`scripts/install.sh --ollama` (ou `install.ps1 -Ollama`) fait les deux étapes avec le modèle conseillé.
+Avec Docker : `docker compose exec ollama ollama pull gemma4:12b`.
+
+Le modèle choisi se règle dans l'assistant ou dans `config.local.yaml` :
+
+```yaml
+mac:
+  model: gemma4:12b
+```
+
+### Carte graphique
+
+- **NVIDIA** : pilote récent ; Ollama s'en sert tout seul. Docker : `nvidia-container-toolkit` puis décommenter le
+  bloc `deploy` de `docker-compose.yml`.
+- **AMD** : ROCm sous Linux (image `ollama/ollama:rocm` en Docker), pilote Adrenalin sous Windows.
+- **Apple Silicon** : rien à faire, la mémoire est partagée avec la carte.
+
+## 3. Un PC à GPU en plus (facultatif)
+
+Si la machine maison est modeste mais qu'un PC de jeu dort à côté, Nova peut le réveiller pour les gros modèles :
+
+1. Sur le PC Windows, console administrateur :
+   `powershell -ExecutionPolicy Bypass -File .\windows_node\setup_windows.ps1`
+   (Ollama, agent de veille, pare-feu limité à Tailscale ; affiche l'IP Tailscale, l'adresse MAC et le jeton).
+2. Dans l'assistant de Nova : « PC à GPU », avec l'IP et l'adresse MAC.
+3. Sur la machine maison : coller le jeton dans `~/.jarvis/power_token` (`chmod 600`).
+
+Le Wake-on-LAN doit être activé dans le BIOS du PC, câble Ethernet branché.
+
+## 4. Le cloud
+
+### Claude Code (recommandé)
+
+```bash
+npm install -g @anthropic-ai/claude-code
+CLAUDE_CONFIG_DIR=~/.jarvis/claude claude     # puis /login avec ton compte Claude
+```
+
+Nova utilise un profil Claude à lui (`~/.jarvis/claude`), séparé de ton Claude Code habituel. Sans compte, une
+**clé API** Anthropic (https://console.anthropic.com) se colle dans l'assistant (étape « Intelligence », choix
+« Cloud » ou « Les deux »).
+
+### Gemini (facultatif)
+
+La connexion par compte Google personnel n'est plus acceptée par Gemini CLI ; une **clé API** Gemini
+(https://aistudio.google.com/apikey) collée dans l'assistant l'active pour la veille et les gros documents :
+
+```bash
+npm install -g @google/gemini-cli
+```
+
+### Où vont les clés
+
+Dans `~/.jarvis/cloud.env` (lisible par toi seul), jamais dans `config.local.yaml` ni sur les autres appareils.
+Nova les passe à Claude Code et à Gemini CLI quand il les lance. Pour en retirer une : supprime la ligne du
+fichier, puis relance Nova.
+
+## 5. Que choisir ?
+
+- **Mac de 16 Go ou plus, ou PC avec une carte de 12 Go** : « Les deux ». Local par défaut, Claude pour le code.
+- **Petite machine (8 Go), Raspberry Pi, vieux portable** : « Cloud ». La machine sert de maison, Claude réfléchit.
+- **Tout privé, rien dans le cloud** : « Locale », et rien d'autre à installer.

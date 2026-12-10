@@ -1,0 +1,738 @@
+'use client';
+
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bell,
+  BellOff,
+  ChevronRight,
+  ListFilter,
+  Loader2,
+  Lock,
+  Plus,
+  RefreshCw,
+  Search,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { useProfile } from '../profile';
+import { GlassMenu, IconButton, MenuItem, Segmented, cx } from '../ui';
+import { Board, Progress } from './Board';
+import { TodoRail } from './TodoRail';
+import {
+  STATUS_META,
+  type TicketCard,
+  type TicketFull,
+  type TicketStatus,
+  type WorkData,
+  call,
+  shortDate,
+  todoBucket,
+} from './api';
+import { usePushNotifications } from './push';
+
+// Les deux vues du travail (tickets et todo), chacune son entrée dans le menu de gauche :
+// Tickets (kanban des GitHub Issues) et Todo (tâches et rappels du Mac). La fiche d'un ticket
+// s'ouvre par-dessus (TicketSheet, montée par le Studio pour être ouvrable depuis le chat aussi).
+
+const KINDS = [
+  { id: '', label: 'Tout' },
+  { id: 'bug', label: 'Bugs' },
+  { id: 'enhancement', label: 'Fonctions' },
+  { id: 'plan', label: 'Plans' },
+];
+
+/** Grand titre d'iOS, avec un sous-titre et des actions à droite. */
+// Raccourci « N » : la vue Tickets peut ne pas être montée quand on le demande. La demande attend
+// qu'elle le soit (montage), ou arrive par l'événement si elle l'est déjà.
+let pendingNewTicket = false;
+const NEW_TICKET_EVENT = 'nova:new-ticket';
+export function requestNewTicket() {
+  pendingNewTicket = true;
+  window.dispatchEvent(new Event(NEW_TICKET_EVENT));
+}
+
+/**
+ * Nova ne répond plus mais des données sont à l'écran : on le dit, avec l'heure de ces données,
+ * au lieu de les montrer comme fraîches. Rien quand tout va bien ou quand rien n'est encore chargé.
+ */
+export function StaleBanner({
+  data,
+  source,
+}: {
+  data: WorkData;
+  /** Ce que la vue montre : les tickets (GitHub), la todo (le Mac) ou les deux. */
+  source: 'board' | 'todos' | 'both';
+}) {
+  const [busy, setBusy] = useState(false);
+  const hhmm = (t: number | null) =>
+    t ? new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : null;
+  const todosDown = source !== 'board' && Boolean(data.todosError && data.todos);
+  const boardDown = source !== 'todos' && Boolean(data.error && data.board);
+  if (!todosDown && !boardDown) return null;
+  // La todo ne répond pas : c'est le Mac (ou le réseau) qui manque. Sinon, seul GitHub refuse
+  // (quota, panne) et Nova répond : on ne parle pas de connexion.
+  const title = todosDown ? 'Hors connexion' : 'GitHub indisponible';
+  const at = todosDown ? hhmm(data.todosAt) : hhmm(data.boardAt);
+  const what = todosDown ? 'données' : 'tickets';
+  return (
+    <div role="status" className="cell rounded-card mb-3 flex items-center gap-3 px-4 py-2.5">
+      <WifiOff className="text-sys-orange h-4 w-4 shrink-0" aria-hidden />
+      <p className="text-footnote text-label-2 min-w-0 flex-1">
+        <span className="text-label font-medium">{title}</span>
+        {at ? ` · ${what} de ${at}` : ''}
+      </p>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          await data.reload();
+          setBusy(false);
+        }}
+        className="text-sys-blue text-footnote hit-44 relative shrink-0 font-semibold disabled:opacity-50"
+      >
+        {busy ? 'Essai…' : 'Réessayer'}
+      </button>
+    </div>
+  );
+}
+
+export function PageHeader({
+  title,
+  subtitle,
+  actions,
+}: {
+  title: string;
+  subtitle?: React.ReactNode;
+  actions?: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-end gap-3 pb-4">
+      <div className="min-w-0 flex-1">
+        <h1 className="text-label text-large lg:text-title1 font-bold tracking-tight">{title}</h1>
+        {subtitle && (
+          <p className="text-label-2 text-subhead lg:text-footnote mt-0.5">{subtitle}</p>
+        )}
+      </div>
+      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+    </div>
+  );
+}
+
+function TicketsViewInner({
+  data,
+  onOpen,
+  onAsk,
+  working,
+}: {
+  data: WorkData;
+  /** Tickets sur lesquels une session Claude travaille en ce moment. */
+  working?: ReadonlySet<number>;
+  onOpen: (n: number) => void;
+  /** « Confier à Claude » depuis le menu d'une carte : envoie la consigne au chat. */
+  onAsk?: (prompt: string, ticket?: number) => void;
+}) {
+  const { board, setBoard, error, reload, write } = data;
+  const profile = useProfile();
+  const [q, setQ] = useState('');
+  const [kind, setKind] = useState('');
+  const [creating, setCreating] = useState(false);
+  useEffect(() => {
+    const take = () => {
+      if (!pendingNewTicket) return;
+      pendingNewTicket = false;
+      setCreating(true);
+    };
+    take();
+    window.addEventListener(NEW_TICKET_EVENT, take);
+    return () => window.removeEventListener(NEW_TICKET_EVENT, take);
+  }, []);
+  const [spin, setSpin] = useState(false);
+  // Le tableau ne garde que 14 jours de tickets fermés : une recherche va aussi chercher les plus
+  // anciens sur GitHub (par numéro ou par texte), après une courte pause de frappe.
+  const [older, setOlder] = useState<{ number: number; title: string }[]>([]);
+  const known = useMemo(() => (board ?? []).map((t) => t.number).join(','), [board]);
+  useEffect(() => {
+    const needle = q.trim().replace('#', '');
+    const onBoard = new Set(known.split(',').filter(Boolean).map(Number));
+    const numeric = /^\d+$/.test(needle);
+    if ((numeric && onBoard.has(Number(needle))) || (!numeric && needle.length < 3)) {
+      setOlder([]);
+      return;
+    }
+    let stale = false;
+    const timer = setTimeout(async () => {
+      try {
+        const found = numeric
+          ? [await call<TicketFull>(`/tickets/${needle}`)]
+          : await call<TicketCard[]>(`/tickets?state=closed&search=${encodeURIComponent(needle)}`);
+        if (!stale) setOlder(found.filter((f) => !onBoard.has(f.number)).slice(0, 6));
+      } catch {
+        if (!stale) setOlder([]);
+      }
+    }, 450);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [q, known]);
+
+  const rows = useMemo(() => {
+    const needle = q.trim().toLowerCase().replace('#', '');
+    return (board ?? []).filter(
+      (t) =>
+        (!kind || t.labels.includes(kind)) &&
+        (!needle || t.title.toLowerCase().includes(needle) || String(t.number) === needle)
+    );
+  }, [board, q, kind]);
+
+  const move = async (n: number, status: TicketStatus) => {
+    setBoard((prev) => prev?.map((t) => (t.number === n ? { ...t, status } : t)) ?? prev);
+    try {
+      await write(() =>
+        call(`/tickets/${n}`, { method: 'PATCH', body: JSON.stringify({ status }) })
+      );
+    } catch (e) {
+      toast.error(`#${n} non déplacé : ${(e as Error).message}`);
+    }
+    void reload();
+  };
+
+  const running = board?.filter((t) => t.status === 'en cours').length ?? 0;
+  const blocked = board?.filter((t) => t.status === 'bloqué').length ?? 0;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col px-4 pt-4 lg:px-7 lg:pt-6">
+      <PageHeader
+        title="Tickets"
+        subtitle={
+          board ? (
+            <>
+              {/* Téléphone : le nom du dépôt tombe, « 1 en cours · 1 bloqué » tient sur une ligne. */}
+              {profile.tickets_label && (
+                <span className="hidden sm:inline">{profile.tickets_label} · </span>
+              )}
+              <span className="whitespace-nowrap">{running} en cours</span>
+              {blocked > 0 && (
+                <span className="text-sys-red whitespace-nowrap">
+                  {' '}
+                  · {blocked} bloqué{blocked > 1 ? 's' : ''}
+                </span>
+              )}
+            </>
+          ) : (
+            profile.tickets_label
+          )
+        }
+        actions={
+          <>
+            <IconButton
+              icon={RefreshCw}
+              label="Actualiser"
+              spin={spin}
+              onClick={async () => {
+                setSpin(true);
+                await reload();
+                setSpin(false);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => setCreating(true)}
+              className="btn-tint flex h-9 items-center gap-1.5 rounded-full pr-4 pl-3 text-[14px] font-semibold lg:text-[13px]"
+            >
+              <Plus className="h-4 w-4" />
+              Ticket
+            </button>
+          </>
+        }
+      />
+      <StaleBanner data={data} source="board" />
+
+      <div className="flex shrink-0 flex-col gap-2.5 pb-4 sm:flex-row sm:items-center">
+        <div className="flex items-center gap-2">
+          <label className="glass focus-within:ring-sys-blue/60 flex h-11 min-w-0 flex-1 items-center gap-2 rounded-full px-3.5 focus-within:ring-2 sm:w-72 sm:flex-none lg:h-9">
+            <Search className="text-label-3 h-4 w-4 shrink-0" />
+            <input
+              type="search"
+              aria-label="Rechercher un ticket"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Chercher un ticket, #123…"
+              className="placeholder:text-label-3 min-w-0 flex-1 appearance-none bg-transparent text-[16px] outline-none lg:text-[13px] [&::-webkit-search-cancel-button]:hidden"
+            />
+            {q && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  setQ('');
+                  // Le bouton disparaît avec le texte : le focus revient au champ.
+                  (
+                    e.currentTarget.parentElement?.querySelector('input') as HTMLInputElement | null
+                  )?.focus();
+                }}
+                aria-label="Effacer"
+                className="bg-fill flex h-5 w-5 items-center justify-center rounded-full"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </label>
+          <div className="sm:hidden">
+            <GlassMenu
+              align="end"
+              trigger={(open, toggle) => (
+                <button
+                  onClick={toggle}
+                  type="button"
+                  aria-expanded={open}
+                  aria-haspopup="menu"
+                  aria-label="Filtrer par type"
+                  className={cx(
+                    'glass flex h-10 w-10 shrink-0 items-center justify-center rounded-full',
+                    kind ? 'text-sys-blue' : 'text-label-2'
+                  )}
+                >
+                  <ListFilter className="h-[18px] w-[18px]" />
+                </button>
+              )}
+            >
+              {(close) =>
+                KINDS.map((k) => (
+                  <MenuItem
+                    key={k.id || 'all'}
+                    label={k.label}
+                    checked={kind === k.id}
+                    onClick={() => {
+                      setKind(k.id);
+                      close();
+                    }}
+                  />
+                ))
+              }
+            </GlassMenu>
+          </div>
+        </div>
+        <div className="hidden sm:block">
+          <Segmented
+            label="Type de ticket"
+            value={kind}
+            onChange={setKind}
+            options={KINDS}
+            size="sm"
+          />
+        </div>
+      </div>
+
+      {q.trim() && older.length > 0 && (
+        <div className="text-footnote mb-3 flex flex-wrap items-center gap-2">
+          <span className="text-label-2">Fermés depuis plus de 14 jours :</span>
+          {older.map((o) => (
+            <button
+              key={o.number}
+              type="button"
+              onClick={() => onOpen(o.number)}
+              className="bg-fill-3 hover:bg-fill-2 text-label hit-44 relative flex h-7 max-w-[260px] items-center gap-1.5 rounded-full px-2.5"
+            >
+              <span className="text-label-2 tabular-nums">#{o.number}</span>
+              <span className="truncate">{o.title}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="min-h-0 flex-1 lg:pb-5">
+        {error && !board ? (
+          <p className="text-sys-red text-subhead mt-16 text-center">
+            GitHub injoignable : {error}
+          </p>
+        ) : !board ? (
+          <Loader2 className="text-label-3 mx-auto mt-16 h-6 w-6 animate-spin" />
+        ) : (
+          <Board
+            rows={rows}
+            onOpen={onOpen}
+            onMove={(n, s) => void move(n, s)}
+            onAsk={onAsk}
+            working={working}
+          />
+        )}
+      </div>
+
+      {creating && (
+        <TicketCreate
+          onDone={(n) => {
+            setCreating(false);
+            void reload();
+            if (n) onOpen(n);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function TodoViewInner({ data, onOpen }: { data: WorkData; onOpen: (n: number) => void }) {
+  const todos = data.todos ?? [];
+  const late = todos.filter((t) => todoBucket(t) === 'retard').length;
+  const today = todos.filter((t) => todoBucket(t) === 'aujourdhui').length;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-4 lg:px-7 lg:pt-6">
+      {/* Colonne qui grandit avec son contenu : c'est le conteneur au-dessus qui défile, et la marge
+          du bas passe sous la barre d'onglets du téléphone au lieu d'être coupée. */}
+      <div className="mx-auto flex w-full max-w-3xl flex-col">
+        <PageHeader
+          title="Todo"
+          subtitle={
+            <>
+              {today} aujourd&apos;hui
+              {late > 0 && <span className="text-sys-red"> · {late} en retard</span>}
+            </>
+          }
+          actions={<PushToggle />}
+        />
+        <StaleBanner data={data} source="todos" />
+        <div className="pb-28 lg:pb-8">
+          <TodoRail data={data} onOpenTicket={onOpen} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Active les notifications des rappels sur cet appareil (le téléphone, le navigateur de la machine maison). */
+function PushToggle() {
+  const { state, enable, disable, test } = usePushNotifications();
+  if (state === 'unsupported') return null;
+  const on = state === 'on';
+  return (
+    <span className="flex items-center gap-1.5">
+      {on && (
+        <button
+          onClick={async () => {
+            const n = await test().catch(() => 0);
+            toast(
+              n
+                ? `Notification de test envoyée (${n} appareil${n > 1 ? 's' : ''})`
+                : 'Aucun appareil joignable'
+            );
+          }}
+          className="text-sys-blue h-9 rounded-full px-2 text-[14px] font-medium lg:text-[13px]"
+        >
+          Tester
+        </button>
+      )}
+      <button
+        disabled={state === 'busy'}
+        onClick={async () => {
+          if (state === 'denied') {
+            // Bloquées : le navigateur ne redemandera pas, il faut passer par ses réglages.
+            toast(
+              'Notifications bloquées pour ce site : autorise-les dans les réglages du navigateur, puis recharge la page.'
+            );
+            return;
+          }
+          try {
+            if (on) {
+              await disable();
+              toast('Notifications coupées sur cet appareil');
+            } else if (await enable()) {
+              toast.success('Les rappels arriveront sur cet appareil');
+            }
+          } catch (e) {
+            toast.error(`Activation impossible : ${(e as Error).message}`);
+          }
+        }}
+        title={
+          state === 'denied'
+            ? 'Notifications bloquées dans les réglages du navigateur pour ce site'
+            : on
+              ? 'Couper les notifications sur cet appareil'
+              : 'Recevoir les rappels en notification sur cet appareil'
+        }
+        className={cx(
+          'glass glass-press hit-44 relative flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[14px] font-medium disabled:opacity-50 lg:text-[13px]',
+          on ? 'text-sys-orange' : 'text-label-2'
+        )}
+      >
+        {on ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
+        {state === 'denied' ? 'Notifs bloquées' : on ? 'Notifs activées' : 'Notifs'}
+      </button>
+    </span>
+  );
+}
+
+function TicketCreate({ onDone }: { onDone: (n?: number) => void }) {
+  const [title, setTitle] = useState('');
+  const [body, setBody] = useState('');
+  const [steps, setSteps] = useState('');
+  const [kind, setKind] = useState<'' | 'bug' | 'enhancement' | 'plan'>('');
+  const [parent, setParent] = useState('');
+  const [busy, setBusy] = useState(false);
+  // Échap ferme aussi quand le focus est sorti des champs (clic dans une zone vide de la feuille).
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) onDoneRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const submit = async () => {
+    if (!title.trim()) return;
+    setBusy(true);
+    try {
+      const t = await call<TicketFull>('/tickets', {
+        method: 'POST',
+        body: JSON.stringify({
+          title,
+          body,
+          steps: steps
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean),
+          labels: kind ? [kind] : [],
+          parent: Number(parent.replace('#', '')) || null,
+        }),
+      });
+      toast.success(`Ticket #${t.number} créé`);
+      onDone(t.number);
+    } catch (e) {
+      toast.error(`Création impossible : ${(e as Error).message}`);
+      setBusy(false);
+    }
+  };
+
+  const field =
+    'bg-fill-3 w-full rounded-[14px] px-3.5 py-2.5 text-[16px] outline-none placeholder:text-label-3 focus:ring-2 focus:ring-sys-blue/60 lg:text-[13px]';
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center"
+      role="dialog"
+      aria-modal
+      aria-labelledby="ticket-create-title"
+      onKeyDown={(e) => {
+        // Tab tourne dans le formulaire : le focus ne part pas sur la barre latérale derrière.
+        if (e.key === 'Tab') {
+          const items = Array.from(
+            e.currentTarget.querySelectorAll<HTMLElement>(
+              'form input, form textarea, form select, form button:not([disabled])'
+            )
+          );
+          if (!items.length) return;
+          const i = items.indexOf(document.activeElement as HTMLElement);
+          const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i + 1) % items.length;
+          e.preventDefault();
+          items[next]?.focus();
+        }
+      }}
+    >
+      <button
+        tabIndex={-1}
+        className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
+        onClick={() => onDone()}
+        aria-label="Fermer"
+      />
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+        className="glass-thick animate-rise relative w-full max-w-lg space-y-3 rounded-t-[28px] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-[28px]"
+      >
+        <span className="bg-fill mx-auto -mt-2 mb-1 block h-1.5 w-10 rounded-full sm:hidden" />
+        <div className="flex items-center justify-between">
+          <h2 id="ticket-create-title" className="text-label text-headline font-semibold">
+            Nouveau ticket
+          </h2>
+          <button
+            type="button"
+            onClick={() => onDone()}
+            aria-label="Fermer"
+            className="bg-fill-2 text-label-2 hit-44 relative flex h-8 w-8 items-center justify-center rounded-full"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <input
+          autoFocus
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="Titre"
+          aria-label="Titre du ticket"
+          className={field}
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <Segmented
+            label="Type de ticket"
+            value={kind}
+            onChange={setKind}
+            size="sm"
+            options={[
+              { id: '', label: 'Tâche' },
+              { id: 'bug', label: 'Bug' },
+              { id: 'enhancement', label: 'Fonction' },
+              { id: 'plan', label: 'Plan' },
+            ]}
+          />
+          <label className="text-label-2 ml-auto flex items-center gap-1.5 text-[13px]">
+            Partie de #
+            <input
+              value={parent}
+              onChange={(e) => setParent(e.target.value)}
+              inputMode="numeric"
+              className="bg-fill-3 text-label focus:ring-sys-blue/60 h-8 w-16 rounded-full px-3 text-[16px] outline-none focus:ring-2 lg:text-[13px]"
+            />
+          </label>
+        </div>
+        <textarea
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          rows={4}
+          placeholder="Contexte, critères de fin…"
+          aria-label="Contexte et critères de fin"
+          className={field + ' resize-none'}
+        />
+        <textarea
+          value={steps}
+          onChange={(e) => setSteps(e.target.value)}
+          rows={4}
+          placeholder="Étapes du plan, une par ligne (facultatif)"
+          aria-label="Étapes du plan, une par ligne"
+          className={field + ' resize-none'}
+        />
+        <button
+          type="submit"
+          disabled={busy || !title.trim()}
+          className="btn-tint flex h-11 w-full items-center justify-center gap-2 rounded-full text-[15px] font-semibold"
+        >
+          {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+          Créer le ticket
+        </button>
+      </form>
+    </div>
+  );
+}
+
+/** Bandeau de l'accueil du chat : ce qui est en cours, bloqué, et les rappels du jour. */
+export function WorkStrip({
+  data,
+  onOpen,
+  onShowTickets,
+  onShowTodo,
+}: {
+  data: WorkData;
+  onOpen: (n: number) => void;
+  onShowTickets: () => void;
+  onShowTodo: () => void;
+}) {
+  const { board, todos } = data;
+  // En cours d'abord, bloqués ensuite (le titre le dit).
+  const active = (board ?? [])
+    .filter((t) => t.status === 'en cours' || t.status === 'bloqué')
+    .sort((a, z) => Number(a.status === 'bloqué') - Number(z.status === 'bloqué'));
+  // En retard d'abord, puis du jour, chacun par heure : comme la vue Aujourd'hui.
+  const due = (todos ?? [])
+    .filter((t) => ['retard', 'aujourdhui'].includes(todoBucket(t)))
+    .sort(
+      (a, z) =>
+        Number(todoBucket(a) !== 'retard') - Number(todoBucket(z) !== 'retard') ||
+        (a.remind_at || a.due).localeCompare(z.remind_at || z.due)
+    );
+  if (!board && !todos) return null;
+
+  return (
+    <div className="mb-6 space-y-4">
+      {active.length > 0 && (
+        <div>
+          <button
+            onClick={onShowTickets}
+            className="text-label-2 hover:text-label hit-44 relative mb-2 flex items-center gap-1 px-1 text-[13px] font-semibold"
+          >
+            En cours et bloqués <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            {active.slice(0, 4).map((t) => (
+              <button
+                key={t.number}
+                onClick={() => onOpen(t.number)}
+                className="cell cell-press rounded-card px-4 py-3 text-left"
+              >
+                <span className="text-label-2 text-footnote flex items-center gap-1.5">
+                  <span className={cx('h-2 w-2 rounded-full', STATUS_META[t.status].dot)} />
+                  {STATUS_META[t.status].label} · #{t.number}
+                  {t.blocked_by.length > 0 && <Lock className="text-sys-red h-3 w-3" />}
+                </span>
+                <span className="text-label text-headline lg:text-subhead mt-1 line-clamp-2 block font-semibold">
+                  {t.title}
+                </span>
+                {t.steps_total > 0 && (
+                  <span className="mt-2 block">
+                    <Progress done={t.steps_done} total={t.steps_total} wide />
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {due.length > 0 && (
+        <div>
+          <button
+            onClick={onShowTodo}
+            className="text-label-2 hover:text-label hit-44 relative mb-2 flex items-center gap-1 px-1 text-[13px] font-semibold"
+          >
+            Rappels du jour <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+          <div className="cell divide-separator rounded-card divide-y overflow-hidden">
+            {due.slice(0, 4).map((t) => (
+              <button
+                key={`t${t.id}`}
+                onClick={() => (t.ticket ? onOpen(t.ticket) : onShowTodo())}
+                className="hover:bg-cell-hover flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors"
+              >
+                <span className="bg-sys-orange/20 text-sys-orange flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
+                  <Bell className="h-3.5 w-3.5" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="text-label text-body lg:text-subhead block truncate">
+                    {t.title}
+                  </span>
+                  <span
+                    className={cx(
+                      'text-[12px]',
+                      todoBucket(t) === 'retard' ? 'text-sys-red' : 'text-label-2'
+                    )}
+                  >
+                    {todoBucket(t) === 'retard' ? 'En retard · ' : ''}
+                    {shortDate(t.remind_at || t.due)}
+                    {t.ticket ? ` · #${t.ticket}` : ''}
+                  </span>
+                </span>
+                <ChevronRight className="text-label-4 h-4 w-4 shrink-0" />
+              </button>
+            ))}
+            {due.length > 4 && (
+              <button
+                onClick={onShowTodo}
+                className="text-sys-blue hover:bg-cell-hover text-footnote flex min-h-11 w-full items-center px-3.5 text-left font-medium transition-colors"
+              >
+                {due.length - 4} autre{due.length - 4 > 1 ? 's' : ''} dans la Todo
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Mémoïsée : ne se redessine pas à chaque morceau de réponse du chat. */
+export const TicketsView = memo(TicketsViewInner);
+
+/** Mémoïsée : ne se redessine pas à chaque morceau de réponse du chat. */
+export const TodoView = memo(TodoViewInner);

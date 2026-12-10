@@ -1,0 +1,1723 @@
+'use client';
+
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bell,
+  Check,
+  ChevronDown,
+  Circle,
+  Copy,
+  CornerDownRight,
+  ExternalLink,
+  FileText,
+  Layers,
+  Link2,
+  ListChecks,
+  Loader2,
+  Lock,
+  MoreHorizontal,
+  Paperclip,
+  Pencil,
+  Plus,
+  Send,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { Streamdown } from 'streamdown';
+import type { Activity } from '../ActivityBar';
+import { profileNow, ticketPrompt } from '../profile';
+import { GlassMenu, MenuItem, SectionHeader, cx } from '../ui';
+import { LabelChip, Progress } from './Board';
+import { ClaudeSessionList, useClaudeSessions } from './ClaudeSessions';
+import { PullRequestList } from './PullRequests';
+import {
+  API,
+  STATUSES,
+  STATUS_META,
+  type TicketCard,
+  type TicketFull,
+  type TicketRef,
+  type TicketStatus,
+  type Todo,
+  call,
+  shortDate,
+} from './api';
+
+const LINK_KINDS = [
+  ['bloqué par', 'Bloqué par'],
+  ['bloque', 'Bloque'],
+  ['enfant', 'A pour partie'],
+  ['parent', 'Est une partie de'],
+] as const;
+
+// Couleurs système par statut : gris à faire, bleu en cours, rouge bloqué, vert fait.
+const STATUS_TONE: Record<TicketStatus, string> = {
+  'à faire': 'bg-sys-gray',
+  'en cours': 'bg-sys-blue',
+  bloqué: 'bg-sys-red',
+  fait: 'bg-sys-green',
+};
+
+type AddKind = 'step' | 'part' | 'link' | 'file' | 'reminder';
+
+// Feuille : courbe et durée des feuilles d'iOS.
+const SHEET_MS = 420;
+const SHEET_EASE = 'cubic-bezier(.32,.72,0,1)';
+const DISMISS_PX = 120;
+const DISMISS_SPEED = 0.5; // px/ms
+
+// Entrée d'historique posée par la feuille : propre à ce chargement de page, pour ne jamais
+// confondre avec une entrée laissée par un chargement précédent.
+const SHEET_TOKEN = Math.random().toString(36).slice(2);
+let mountedSheets = 0;
+const ownsHistoryEntry = () =>
+  typeof window !== 'undefined' &&
+  (window.history.state as { sheetId?: string } | null)?.sheetId === SHEET_TOKEN;
+
+// Rendu Markdown (Streamdown pose text-3xl sur un h1) : titres ramenés à la taille du corps.
+const MARKDOWN =
+  'text-label-2 max-w-none text-body leading-relaxed lg:text-subhead lg:leading-relaxed [&_a]:text-sys-blue [&_a]:underline-offset-2 [&_strong]:text-label [&_code]:rounded-md [&_code]:bg-fill-3 [&_code]:px-1 [&_:is(h1,h2,h3,h4,h5,h6)]:text-label [&_:is(h1,h2,h3,h4,h5,h6)]:mt-4 [&_:is(h1,h2,h3,h4,h5,h6)]:mb-1 [&_:is(h1,h2,h3,h4,h5,h6)]:font-semibold [&_:is(h1,h2,h3,h4,h5,h6):first-child]:mt-0 [&_h1]:text-headline [&_h2]:text-body [&_:is(h3,h4,h5,h6)]:text-body lg:[&_h1]:text-callout lg:[&_:is(h2,h3,h4,h5,h6)]:text-subhead';
+
+// Champs : 17 px au téléphone (iOS zoome sous 16 px), taille réduite à partir de lg seulement.
+const INPUT =
+  'text-label placeholder:text-label-3 min-w-0 flex-1 bg-transparent text-body outline-none lg:text-subhead';
+const FIELD =
+  'bg-fill-3 text-label focus:ring-sys-blue/50 h-11 min-w-0 rounded-full px-3.5 text-body [color-scheme:dark] outline-none focus:ring-2 lg:h-8 lg:text-footnote';
+const PILL_BTN =
+  'bg-fill-2 text-sys-blue hover:bg-fill flex h-11 shrink-0 items-center gap-1.5 rounded-full px-4 text-subhead font-semibold transition-colors active:scale-[0.97] lg:h-7 lg:px-3 lg:text-footnote';
+const TEXT_BTN =
+  'text-sys-blue flex h-11 shrink-0 items-center rounded-full px-2 text-subhead transition-opacity hover:opacity-80 lg:h-7 lg:text-footnote';
+const HOVER_ONLY =
+  'opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100';
+const ROW_HOVER = 'transition-colors hover:bg-cell-hover active:bg-cell-2';
+// Séparateur en retrait façon iOS : il commence au texte, pas au bord du groupe.
+const SEP =
+  'relative before:absolute before:top-0 before:right-0 before:h-px before:bg-separator first:before:hidden';
+
+function Section({
+  title,
+  aside,
+  children,
+  sectionRef,
+}: {
+  title: string;
+  aside?: React.ReactNode;
+  children: React.ReactNode;
+  sectionRef?: React.Ref<HTMLElement>;
+}) {
+  return (
+    <section ref={sectionRef} className="mt-7 scroll-mt-4">
+      <SectionHeader aside={aside} className="px-4">
+        <span className="text-footnote">{title}</span>
+      </SectionHeader>
+      {children}
+    </section>
+  );
+}
+
+/** Groupe d'une liste iOS : cellule opaque arrondie. */
+function Group({ children, className }: { children: React.ReactNode; className?: string }) {
+  return <div className={cx('cell rounded-card overflow-hidden', className)}>{children}</div>;
+}
+
+/** Ligne d'ajout en bas d'un groupe : plus bleu, champ nu. */
+function AddRow({
+  sep,
+  onSubmit,
+  children,
+}: {
+  sep: boolean;
+  onSubmit: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit();
+      }}
+      className={cx(
+        'flex min-h-11 items-center gap-3 px-4 lg:min-h-9',
+        sep && cx(SEP, 'before:left-12')
+      )}
+    >
+      <Plus className="text-sys-blue h-5 w-5 shrink-0 lg:h-4 lg:w-4" strokeWidth={2.25} />
+      {children}
+    </form>
+  );
+}
+
+/** Case ronde façon Rappels d'iOS : cercle de 20 px, plein une fois cochée. */
+function RoundCheck({ done, tone = 'blue' }: { done: boolean; tone?: 'blue' | 'green' }) {
+  return (
+    <span
+      className={cx(
+        'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-[background,border-color] duration-200',
+        done
+          ? tone === 'blue'
+            ? 'border-sys-blue bg-sys-blue'
+            : 'border-sys-green bg-sys-green'
+          : 'border-label-3'
+      )}
+    >
+      {done && (
+        <Check
+          className={cx('h-3 w-3', tone === 'blue' ? 'text-white' : 'text-black')}
+          strokeWidth={3.5}
+        />
+      )}
+    </span>
+  );
+}
+
+function RefRow({
+  r,
+  kind,
+  onOpen,
+  onRemove,
+}: {
+  r: TicketRef;
+  kind?: string;
+  onOpen: (n: number) => void;
+  onRemove?: () => void;
+}) {
+  const meta = STATUS_META[r.status];
+  return (
+    <li
+      className={cx(
+        'group flex min-h-11 items-center gap-2.5 px-4',
+        SEP,
+        'before:left-[34px]',
+        ROW_HOVER
+      )}
+    >
+      <span
+        className={cx('h-2 w-2 shrink-0 rounded-full', STATUS_TONE[r.status])}
+        title={meta.label}
+      />
+      <button
+        type="button"
+        onClick={() => onOpen(r.number)}
+        className="min-w-0 flex-1 py-2.5 text-left lg:py-2"
+      >
+        {kind && <span className="text-label-2 text-footnote block">{kind}</span>}
+        <span className="text-label-2 text-footnote mr-1.5 tabular-nums">#{r.number}</span>
+        <span
+          className={cx(
+            'text-body lg:text-subhead',
+            r.status === 'fait' ? 'text-label-2 line-through' : 'text-label'
+          )}
+        >
+          {r.title}
+        </span>
+      </button>
+      {r.steps_total ? <Progress done={r.steps_done ?? 0} total={r.steps_total} /> : null}
+      {onRemove && (
+        <button
+          type="button"
+          onClick={onRemove}
+          className={cx(
+            'text-label-2 hover:bg-sys-red/15 hover:text-sys-red -mr-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition lg:mr-0 lg:h-7 lg:w-7',
+            HOVER_ONLY
+          )}
+          aria-label="Retirer le lien"
+        >
+          <X className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+        </button>
+      )}
+    </li>
+  );
+}
+
+const fmtSize = (n: number) =>
+  n < 1024
+    ? `${n} o`
+    : n < 1048576
+      ? `${Math.round(n / 1024)} Ko`
+      : `${(n / 1048576).toFixed(1)} Mo`;
+const isImage = (name: string) => /\.(png|jpe?g|gif|webp|avif|heic)$/i.test(name);
+
+function useMedia(query: string) {
+  const [match, setMatch] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia(query).matches
+  );
+  useEffect(() => {
+    const m = window.matchMedia(query);
+    const on = () => setMatch(m.matches);
+    on();
+    m.addEventListener('change', on);
+    return () => m.removeEventListener('change', on);
+  }, [query]);
+  return match;
+}
+
+/** La fiche complète n'a pas pu être lue : la raison et « Réessayer », au lieu d'un chargement sans fin. */
+function LoadFailed({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="cell rounded-card mt-8 px-4 py-4 text-center">
+      <p className="text-body lg:text-subhead text-label font-medium">Fiche non chargée</p>
+      <p className="text-footnote text-label-2 mt-1">{message}</p>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="btn-tint text-subhead mt-3 inline-flex h-11 items-center rounded-full px-5 font-semibold lg:h-9"
+      >
+        Réessayer
+      </button>
+    </div>
+  );
+}
+
+export function TicketSheet({
+  number,
+  refreshKey,
+  onClose,
+  onOpen,
+  onChanged,
+  onAsk,
+  onOpenConversation,
+  onStopSession,
+  onPreview,
+  todoRefreshKey = 0,
+  live = [],
+  preview,
+}: {
+  /** Ce que la fiche affiche (tout de suite, avant la réponse du serveur) : le kanban suit sans attendre. */
+  onPreview?: (number: number, card: Partial<TicketCard>) => void;
+  /** Arrête une session Claude de ce ticket (serveur). */
+  onStopSession?: (cid: string) => void;
+  /** Change quand une tâche change : les rappels de la fiche sont relus depuis la todo. */
+  todoRefreshKey?: number;
+  /** Sessions Claude de ce ticket en train de travailler (événements « activity »). */
+  live?: Activity[];
+  /** Ouvre une conversation du chat (session Claude du ticket). */
+  onOpenConversation?: (cid: string) => void;
+  /** Carte du kanban déjà connue : affichée tout de suite pendant que la fiche complète arrive. */
+  preview?: TicketCard;
+  number: number;
+  refreshKey: number;
+  onClose: () => void;
+  onOpen: (n: number) => void;
+  onChanged: () => void;
+  onAsk: (prompt: string, ticket?: number) => void;
+}) {
+  const [t, setT] = useState<TicketFull | null>(null);
+  // La fiche vient de se charger (après un « Réessayer ») : la liste des sessions Claude est relue aussi.
+  const loadedOnce = t !== null;
+  // La carte du kanban reprend l'état de la fiche dès qu'il change (étape cochée, statut, titre),
+  // sans attendre la relecture du tableau (3 à 4 s avec GitHub).
+  const onPreviewRef = useRef(onPreview);
+  onPreviewRef.current = onPreview;
+  useEffect(() => {
+    if (!t) return;
+    const done = t.steps.filter((x) => x.done).length;
+    onPreviewRef.current?.(t.number, {
+      title: t.title,
+      status: t.status,
+      labels: t.labels,
+      steps_done: done,
+      steps_total: t.steps.length,
+      next_step: t.steps.find((x) => !x.done)?.text ?? null,
+    });
+  }, [t]);
+  const sessions = useClaudeSessions(number, live, loadedOnce);
+  const [busy, setBusy] = useState(false);
+  const [newStep, setNewStep] = useState('');
+  const [newPart, setNewPart] = useState('');
+  const [comment, setComment] = useState('');
+  const [linkKind, setLinkKind] = useState<(typeof LINK_KINDS)[number][0]>('bloqué par');
+  const [linkNum, setLinkNum] = useState('');
+  const [remTitle, setRemTitle] = useState('');
+  const [remAt, setRemAt] = useState('');
+  const [editTitle, setEditTitle] = useState<string | null>(null);
+  const [adding, setAdding] = useState<AddKind | null>(null);
+  const [hiddenFiles, setHiddenFiles] = useState<Set<string>>(() => new Set());
+  const [descOpen, setDescOpen] = useState(false);
+  const [descLong, setDescLong] = useState(false);
+  const [dropping, setDropping] = useState(false);
+
+  const fileInput = useRef<HTMLInputElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const backdropRef = useRef<HTMLButtonElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const descRef = useRef<HTMLDivElement | null>(null);
+  const sectionRefs = useRef<Partial<Record<AddKind, HTMLElement | null>>>({});
+  const cancelEdit = useRef(false);
+  const pendingDeletes = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+
+  const isDesktop = useMedia('(min-width: 1024px)');
+  const reduced = useMedia('(prefers-reduced-motion: reduce)');
+  // Souris et clavier physique : on annonce ⌘ Entrée ; au doigt, ça n'a pas de sens.
+  const canHover = useMedia('(hover: hover) and (pointer: fine)');
+  const isDesktopRef = useRef(isDesktop);
+  const reducedRef = useRef(reduced);
+  const numberRef = useRef(number);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    isDesktopRef.current = isDesktop;
+    reducedRef.current = reduced;
+    numberRef.current = number;
+    onCloseRef.current = onClose;
+  });
+
+  const titleId = `ticket-sheet-title-${number}`;
+  const keyBlur = useRef(false);
+
+  // ───────────── Position de la feuille (écrite à la main : un geste ne passe pas par React)
+  const place = useCallback((transform: string, animate: boolean, backdrop: number) => {
+    const anim = animate && !reducedRef.current;
+    const p = panelRef.current;
+    const b = backdropRef.current;
+    if (p) {
+      p.style.transition = anim ? `transform ${SHEET_MS}ms ${SHEET_EASE}` : 'none';
+      p.style.transform = transform;
+    }
+    if (b) {
+      b.style.transition = anim ? `opacity ${SHEET_MS}ms ${SHEET_EASE}` : 'none';
+      b.style.opacity = String(backdrop);
+    }
+  }, []);
+  const offscreen = () =>
+    isDesktopRef.current ? 'translate3d(calc(100% + 16px),0,0)' : 'translate3d(0,100%,0)';
+
+  const closingRef = useRef(false);
+  const requestClose = useCallback(
+    (after?: () => void) => {
+      if (closingRef.current) return;
+      closingRef.current = true;
+      place(offscreen(), true, 0);
+      const done = after ?? (() => onCloseRef.current());
+      if (reducedRef.current) done();
+      else setTimeout(done, SHEET_MS);
+    },
+    [place]
+  );
+  const requestCloseRef = useRef(requestClose);
+  requestCloseRef.current = requestClose;
+
+  // Entrée : posée hors écran avant la première peinture, puis glissée en place.
+  useLayoutEffect(() => {
+    place(offscreen(), false, 0);
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => place('translate3d(0,0,0)', true, 1));
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [place]);
+
+  // Focus : dans la feuille à l'ouverture, rendu à l'élément d'origine à la fermeture.
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    (closeBtnRef.current ?? panelRef.current)?.focus({ preventScroll: true });
+    return () => {
+      if (prev && prev !== document.body && document.contains(prev)) {
+        prev.focus({ preventScroll: true });
+        return;
+      }
+      // Fiche ouverte par un lien (notification, ?ticket=N) : rien à qui rendre le focus, on le
+      // pose sur le titre de la page plutôt que de le laisser tomber sur <body>.
+      const heading = document.querySelector<HTMLElement>('main h1');
+      if (heading) {
+        if (!heading.hasAttribute('tabindex')) heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+
+  // Retour d'Android et du navigateur : une entrée d'historique pour la feuille, pas une par ticket.
+  useEffect(() => {
+    mountedSheets++;
+    if (!ownsHistoryEntry())
+      // L'adresse porte le ticket ouvert : un rechargement rouvre la fiche, le lien se copie.
+      window.history.pushState(
+        { ticketSheet: numberRef.current, sheetId: SHEET_TOKEN },
+        '',
+        `?ticket=${numberRef.current}`
+      );
+    const onPop = () => {
+      if (!ownsHistoryEntry()) requestCloseRef.current();
+    };
+    window.addEventListener('popstate', onPop);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      mountedSheets--;
+      // Différé : un remontage immédiat (mode strict) garde l'entrée au lieu de la défaire.
+      setTimeout(() => {
+        if (mountedSheets === 0 && ownsHistoryEntry()) window.history.back();
+      }, 0);
+    };
+  }, []);
+  useEffect(() => {
+    if (ownsHistoryEntry())
+      window.history.replaceState(
+        { ...window.history.state, ticketSheet: number },
+        '',
+        `?ticket=${number}`
+      );
+  }, [number]);
+  // Titre de la fenêtre (onglet, sélecteur d'applis) : le ticket ouvert.
+  const sheetTitle = t?.title ?? preview?.title;
+  useEffect(() => {
+    if (!sheetTitle) return;
+    const before = document.title;
+    document.title = `#${number} ${sheetTitle} · Nova`;
+    return () => {
+      document.title = before;
+    };
+  }, [number, sheetTitle]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') requestCloseRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // Avant de rendre la main au Studio (qui pousse sa propre entrée de vue), on retire celle de la
+  // feuille : sinon elle resterait sous la nouvelle vue, et un retour tomberait dans le vide.
+  const leaveHistoryThen = (next: () => void) => {
+    if (!ownsHistoryEntry()) return next();
+    const fallback = setTimeout(go, 300);
+    function go() {
+      clearTimeout(fallback);
+      window.removeEventListener('popstate', go);
+      next();
+    }
+    window.addEventListener('popstate', go);
+    window.history.back();
+  };
+
+  // Piège de focus : Tab et Maj+Tab tournent dans la feuille.
+  const trapFocus = (e: React.KeyboardEvent) => {
+    if (e.key !== 'Tab' || !panelRef.current) return;
+    const items = Array.from(
+      panelRef.current.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      )
+    ).filter((el) => !el.hidden && el.getClientRects().length > 0);
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey && (active === first || active === panelRef.current)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && active === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+
+  // ───────────── Glissement vers le bas (téléphone)
+  const drag = useRef<{
+    id: number;
+    x0: number;
+    y0: number;
+    fromGrip: boolean;
+    active: boolean;
+    samples: { y: number; t: number }[];
+  } | null>(null);
+  const justDragged = useRef(false);
+
+  const onPointerDown = (e: React.PointerEvent) => {
+    if (isDesktopRef.current || closingRef.current) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('input, textarea, select, [contenteditable="true"], [role="menu"]')) return;
+    const fromGrip = Boolean(target.closest('[data-sheet-grip]'));
+    const scroller = scrollRef.current;
+    const inScroll = Boolean(scroller?.contains(target));
+    if (!fromGrip && !(inScroll && scroller && scroller.scrollTop <= 0)) return;
+    drag.current = {
+      id: e.pointerId,
+      x0: e.clientX,
+      y0: e.clientY,
+      fromGrip,
+      active: false,
+      samples: [],
+    };
+  };
+
+  const onPointerMove = (e: React.PointerEvent) => {
+    const d = drag.current;
+    if (!d || e.pointerId !== d.id) return;
+    if (!d.active) {
+      const dx = e.clientX - d.x0;
+      const dy = e.clientY - d.y0;
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      const scrolled = (scrollRef.current?.scrollTop ?? 0) > 0;
+      if (dy <= 0 || Math.abs(dx) > Math.abs(dy) || (!d.fromGrip && scrolled)) {
+        drag.current = null;
+        return;
+      }
+      d.active = true;
+      d.y0 = e.clientY;
+      panelRef.current?.setPointerCapture(e.pointerId);
+    }
+    const y = Math.max(0, e.clientY - d.y0);
+    const now = performance.now();
+    d.samples.push({ y, t: now });
+    while (d.samples.length > 2 && now - d.samples[0].t > 100) d.samples.shift();
+    const h = panelRef.current?.offsetHeight || window.innerHeight;
+    place(`translate3d(0,${y}px,0)`, false, Math.max(0, 1 - y / h));
+  };
+
+  const endDrag = (e: React.PointerEvent, cancelled: boolean) => {
+    const d = drag.current;
+    drag.current = null;
+    if (!d || e.pointerId !== d.id || !d.active) return;
+    justDragged.current = true;
+    setTimeout(() => (justDragged.current = false), 0);
+    const y = Math.max(0, e.clientY - d.y0);
+    const first = d.samples[0];
+    const last = d.samples[d.samples.length - 1];
+    const speed = first && last && last.t > first.t ? (last.y - first.y) / (last.t - first.t) : 0;
+    if (!cancelled && (y > DISMISS_PX || speed > DISMISS_SPEED)) requestClose();
+    else place('translate3d(0,0,0)', true, 1);
+  };
+
+  // Le contenu tout en haut tiré vers le bas : on empêche le défilement natif pour que les
+  // pointer events continuent (sans cela, le navigateur annule le geste en pointercancel).
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    let start: { y: number; top: boolean } | null = null;
+    const onStart = (e: TouchEvent) => {
+      start = { y: e.touches[0].clientY, top: el.scrollTop <= 0 };
+    };
+    const onMove = (e: TouchEvent) => {
+      if (isDesktopRef.current || !e.cancelable) return;
+      if (drag.current?.active) {
+        e.preventDefault();
+        return;
+      }
+      if (start?.top && el.scrollTop <= 0 && e.touches[0].clientY - start.y > 0) e.preventDefault();
+    };
+    el.addEventListener('touchstart', onStart, { passive: true });
+    el.addEventListener('touchmove', onMove, { passive: false });
+    return () => {
+      el.removeEventListener('touchstart', onStart);
+      el.removeEventListener('touchmove', onMove);
+    };
+  }, []);
+
+  // ───────────── Données
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setT(await call<TicketFull>(`/tickets/${number}`));
+      setLoadError(null);
+    } catch (e) {
+      // Pas de toast : l'erreur s'affiche dans la fiche, avec « Réessayer ».
+      setLoadError((e as Error).message);
+    }
+  }, [number]);
+  const loadRef = useRef(load);
+  loadRef.current = load;
+
+  // Rappels du ticket : la todo vit sur le Mac, inutile de relire tout le ticket sur GitHub.
+  useEffect(() => {
+    if (!todoRefreshKey) return;
+    let gone = false;
+    void call<Todo[]>('/todos')
+      .then((rows) => {
+        if (gone) return;
+        setT((cur) => (cur ? { ...cur, todo_list: rows.filter((r) => r.ticket === number) } : cur));
+      })
+      .catch(() => undefined);
+    return () => {
+      gone = true;
+    };
+  }, [todoRefreshKey, number]);
+
+  useEffect(() => {
+    setT(null);
+    setLoadError(null);
+    setEditTitle(null);
+    setAdding(null);
+    setDescOpen(false);
+    scrollRef.current?.scrollTo({ top: 0 });
+  }, [number]);
+  useEffect(() => {
+    void load();
+  }, [load, refreshKey]);
+
+  const patch = async (
+    body: Record<string, unknown>,
+    optimistic?: (x: TicketFull) => TicketFull
+  ) => {
+    if (t && optimistic) setT(optimistic(t));
+    setBusy(true);
+    try {
+      setT(
+        await call<TicketFull>(`/tickets/${number}`, {
+          method: 'PATCH',
+          body: JSON.stringify(body),
+        })
+      );
+      onChanged();
+    } catch (e) {
+      toast.error((e as Error).message);
+      void load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const createPart = async () => {
+    const title = newPart.trim();
+    if (!title) return;
+    setNewPart('');
+    setBusy(true);
+    try {
+      const child = await call<TicketFull>('/tickets', {
+        method: 'POST',
+        body: JSON.stringify({ title, parent: number, labels: t?.labels ?? [] }),
+      });
+      toast.success(`Partie #${child.number} créée`);
+      await load();
+      onChanged();
+    } catch (e) {
+      toast.error(`Création impossible : ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const upload = async (files: FileList | File[]) => {
+    const list = Array.from(files);
+    if (!list.length) return;
+    setBusy(true);
+    try {
+      for (const f of list) {
+        const fd = new FormData();
+        fd.append('file', f);
+        await call(`/tickets/${number}/files`, { method: 'POST', body: fd });
+      }
+      toast.success(list.length > 1 ? `${list.length} fichiers joints` : 'Fichier joint');
+      await load();
+      onChanged();
+    } catch (e) {
+      toast.error(`Envoi impossible : ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Suppression différée : le fichier disparaît tout de suite, l'appel ne part qu'après 5 s.
+  const removeFile = (name: string) => {
+    const n = number;
+    const key = `${n}:${name}`;
+    if (pendingDeletes.current.has(key)) return;
+    const unhide = () =>
+      setHiddenFiles((s) => {
+        const next = new Set(s);
+        next.delete(key);
+        return next;
+      });
+    setHiddenFiles((s) => new Set(s).add(key));
+    const timer = setTimeout(async () => {
+      pendingDeletes.current.delete(key);
+      try {
+        await call(`/tickets/${n}/files/${encodeURIComponent(name)}`, { method: 'DELETE' });
+        onChanged();
+        if (numberRef.current === n) await loadRef.current();
+      } catch (e) {
+        toast.error(`Suppression impossible : ${(e as Error).message}`);
+      } finally {
+        unhide();
+      }
+    }, 5000);
+    pendingDeletes.current.set(key, timer);
+    toast('Fichier supprimé', {
+      duration: 5000,
+      action: {
+        label: 'Annuler',
+        onClick: () => {
+          const pending = pendingDeletes.current.get(key);
+          if (pending === undefined) return;
+          clearTimeout(pending);
+          pendingDeletes.current.delete(key);
+          unhide();
+        },
+      },
+    });
+  };
+
+  const addReminder = async () => {
+    if (!remTitle.trim()) return;
+    try {
+      await call('/todos', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: remTitle.trim(),
+          remind_at: remAt,
+          ticket: number,
+          project: profileNow().ticket_project,
+        }),
+      });
+      setRemTitle('');
+      setRemAt('');
+      setAdding(null);
+      await load();
+      onChanged();
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+  };
+
+  const toggleTodo = async (id: number, done: boolean) => {
+    setT((x) =>
+      x ? { ...x, todo_list: x.todo_list.map((y) => (y.id === id ? { ...y, done } : y)) } : x
+    );
+    await call(`/todos/${id}`, { method: 'PATCH', body: JSON.stringify({ done }) }).catch(() =>
+      load()
+    );
+    onChanged();
+  };
+
+  const description = useMemo(
+    () =>
+      (t?.body ?? '')
+        .split('\n')
+        .filter((l) => !/^\s*[-*] \[[ xX]\] /.test(l) && !/^##\s*Étapes\s*$/.test(l))
+        .join('\n')
+        .trim(),
+    [t?.body]
+  );
+
+  // Description repliée au-delà de six lignes.
+  useEffect(() => {
+    const el = descRef.current;
+    if (!el) return;
+    const measure = () => {
+      if (!descOpen) setDescLong(el.scrollHeight > el.clientHeight + 2);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [description, descOpen]);
+
+  const unlink = (other: number, kind: string) =>
+    void patch({ link: other, link_kind: kind, unlink: true });
+
+  const startAdding = (kind: AddKind) => {
+    setAdding(kind);
+    requestAnimationFrame(() =>
+      sectionRefs.current[kind]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    );
+  };
+  const stopOnEscape = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      setAdding(null);
+    }
+  };
+
+  const copyLink = () => {
+    if (!t) return;
+    navigator.clipboard.writeText(t.url).then(
+      () => toast.success('Lien copié'),
+      () => toast.error('Copie impossible')
+    );
+  };
+
+  const files = t ? t.file_list.filter((f) => !hiddenFiles.has(`${number}:${f.name}`)) : [];
+  const hasLinks = t ? t.blocked_by_all.length + t.blocking.length > 0 : false;
+  const showParts = t ? t.children.length > 0 || adding === 'part' : false;
+  const showLinks = hasLinks || adding === 'link';
+  const showFiles = files.length > 0 || adding === 'file';
+  const showReminders = t ? t.todo_list.length > 0 || adding === 'reminder' : false;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center lg:items-stretch lg:justify-end lg:p-2.5"
+      role="dialog"
+      aria-modal="true"
+      {...(t ? { 'aria-labelledby': titleId } : { 'aria-label': `Ticket #${number}` })}
+    >
+      <button
+        ref={backdropRef}
+        type="button"
+        tabIndex={-1}
+        aria-hidden="true"
+        className="absolute inset-0 bg-black/50 opacity-0"
+        onClick={() => requestClose()}
+        aria-label="Fermer"
+      />
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        onKeyDown={trapFocus}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={(e) => endDrag(e, false)}
+        onPointerCancel={(e) => endDrag(e, true)}
+        onClickCapture={(e) => {
+          if (justDragged.current) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('Files')) {
+            e.preventDefault();
+            setDropping(true);
+          }
+        }}
+        onDragLeave={(e) => e.currentTarget === e.target && setDropping(false)}
+        onDrop={(e) => {
+          if (!e.dataTransfer.files.length) return;
+          e.preventDefault();
+          setDropping(false);
+          void upload(e.dataTransfer.files);
+        }}
+        className={cx(
+          'glass-thick rounded-t-glass lg:rounded-glass relative flex h-[calc(100dvh-env(safe-area-inset-top)-12px)] w-full flex-col overflow-hidden outline-none lg:h-full lg:w-[560px]',
+          dropping && 'ring-sys-blue/70 ring-2'
+        )}
+      >
+        <div data-sheet-grip className="shrink-0 touch-none lg:touch-auto">
+          <span
+            aria-hidden
+            className="bg-label-3 mx-auto mt-2 block h-[5px] w-9 rounded-full lg:hidden"
+          />
+          <header className="grid grid-cols-[1fr_auto_1fr] items-center px-2 pt-1 pb-1 lg:px-3 lg:pt-3">
+            <button
+              ref={closeBtnRef}
+              type="button"
+              onClick={() => requestClose()}
+              className="text-sys-blue text-body lg:text-subhead flex h-11 items-center justify-self-start rounded-full px-2 transition-opacity hover:opacity-80"
+            >
+              Fermer
+            </button>
+            <span className="text-label-2 text-footnote flex items-center gap-1.5 font-semibold tabular-nums">
+              #{number}
+              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-label="Enregistrement" />}
+            </span>
+            <span className="justify-self-end">
+              {t && (
+                <GlassMenu
+                  align="end"
+                  label="Plus d'actions"
+                  trigger={(open, toggle) => (
+                    <button
+                      type="button"
+                      onClick={toggle}
+                      aria-label="Plus d'actions"
+                      aria-haspopup="menu"
+                      aria-expanded={open}
+                      className="glass glass-press text-label-2 hover:text-label flex h-11 w-11 items-center justify-center rounded-full lg:h-9 lg:w-9"
+                    >
+                      <MoreHorizontal className="h-5 w-5 lg:h-4 lg:w-4" />
+                    </button>
+                  )}
+                >
+                  {(close) => (
+                    <>
+                      <MenuItem
+                        icon={ExternalLink}
+                        label="Ouvrir sur GitHub"
+                        action
+                        onClick={() => {
+                          close();
+                          window.open(t.url, '_blank', 'noopener,noreferrer');
+                        }}
+                      />
+                      <MenuItem
+                        icon={Copy}
+                        label="Copier le lien"
+                        action
+                        onClick={() => {
+                          close();
+                          copyLink();
+                        }}
+                      />
+                      <MenuItem
+                        icon={Pencil}
+                        label="Renommer"
+                        action
+                        onClick={() => {
+                          close();
+                          cancelEdit.current = false;
+                          setEditTitle(t.title);
+                        }}
+                      />
+                      <MenuItem
+                        icon={Paperclip}
+                        label="Joindre un fichier"
+                        action
+                        onClick={() => {
+                          close();
+                          fileInput.current?.click();
+                        }}
+                      />
+                    </>
+                  )}
+                </GlassMenu>
+              )}
+            </span>
+          </header>
+        </div>
+
+        <input
+          ref={fileInput}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            if (e.target.files) void upload(e.target.files);
+            e.target.value = '';
+          }}
+        />
+
+        <div
+          ref={scrollRef}
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 pb-[calc(env(safe-area-inset-bottom)+100px)] lg:px-5 lg:pb-24"
+        >
+          {!t && preview ? (
+            <div aria-busy={!loadError}>
+              <h2 className="text-label text-title2 font-bold tracking-[-0.01em]">
+                {preview.title}
+              </h2>
+              {preview.labels.length > 0 && (
+                <div className="text-footnote mt-2 flex flex-wrap gap-x-3 gap-y-1">
+                  {preview.labels.map((l) => (
+                    <LabelChip key={l} name={l} />
+                  ))}
+                </div>
+              )}
+              <p className="text-subhead text-label-2 mt-3 flex min-h-11 items-center gap-2 lg:min-h-8">
+                <span className={cx('h-2 w-2 rounded-full', STATUS_META[preview.status].dot)} />
+                {STATUS_META[preview.status].label}
+              </p>
+              {preview.next_step && (
+                <p className="text-subhead text-label-2 mt-2">
+                  <span className="text-label font-medium">Prochaine étape : </span>
+                  {preview.next_step}
+                </p>
+              )}
+              {loadError ? (
+                <LoadFailed message={loadError} onRetry={() => void load()} />
+              ) : (
+                <Loader2 className="text-label-2 mx-auto mt-10 h-5 w-5 animate-spin" />
+              )}
+            </div>
+          ) : !t ? (
+            loadError ? (
+              <LoadFailed message={loadError} onRetry={() => void load()} />
+            ) : (
+              <Loader2 className="text-label-2 mx-auto mt-16 h-5 w-5 animate-spin" />
+            )
+          ) : (
+            <>
+              {t.parent && (
+                <button
+                  type="button"
+                  onClick={() => onOpen(t.parent!.number)}
+                  className="text-label-2 hover:text-label text-footnote mb-1 flex min-h-11 max-w-full items-center gap-1.5 transition-colors lg:min-h-7"
+                >
+                  <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    Partie de #{t.parent.number} · {t.parent.title}
+                  </span>
+                </button>
+              )}
+              {editTitle === null ? (
+                <h2
+                  id={titleId}
+                  tabIndex={-1}
+                  onClick={() => {
+                    cancelEdit.current = false;
+                    setEditTitle(t.title);
+                  }}
+                  className="text-label text-title2 cursor-text font-bold tracking-[-0.01em]"
+                  title="Toucher pour renommer"
+                >
+                  {t.title}
+                </h2>
+              ) : (
+                <input
+                  id={titleId}
+                  autoFocus
+                  aria-label="Titre du ticket"
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  onBlur={() => {
+                    if (!cancelEdit.current && editTitle.trim() && editTitle !== t.title)
+                      void patch({ title: editTitle.trim() }, (x) => ({
+                        ...x,
+                        title: editTitle.trim(),
+                      }));
+                    cancelEdit.current = false;
+                    setEditTitle(null);
+                    // Validé ou annulé au clavier : le focus revient sur le titre, pas sur la page.
+                    if (keyBlur.current) {
+                      keyBlur.current = false;
+                      requestAnimationFrame(() => document.getElementById(titleId)?.focus());
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      keyBlur.current = true;
+                      e.currentTarget.blur();
+                    }
+                    if (e.key === 'Escape') {
+                      e.stopPropagation();
+                      cancelEdit.current = true;
+                      keyBlur.current = true;
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  className="bg-fill-3 text-label text-title2 focus:ring-sys-blue/50 -mx-2 w-[calc(100%+16px)] rounded-[12px] px-2 py-1 font-bold outline-none focus:ring-2"
+                />
+              )}
+              {t.labels.length > 0 && (
+                <div className="text-footnote mt-2 flex flex-wrap gap-x-3 gap-y-1">
+                  {t.labels.map((l) => (
+                    <LabelChip key={l} name={l} />
+                  ))}
+                </div>
+              )}
+
+              <div className="mt-3">
+                <GlassMenu
+                  label="Statut"
+                  trigger={(open, toggle) => (
+                    <button
+                      type="button"
+                      onClick={toggle}
+                      aria-haspopup="menu"
+                      aria-expanded={open}
+                      aria-label={`Statut : ${STATUS_META[t.status].label}`}
+                      className="bg-fill-2 hover:bg-fill text-label text-subhead lg:text-footnote flex h-11 items-center gap-2 rounded-full pr-3 pl-3.5 font-semibold transition-colors active:scale-[0.97] lg:h-8"
+                    >
+                      <span className={cx('h-2 w-2 rounded-full', STATUS_TONE[t.status])} />
+                      {STATUS_META[t.status].label}
+                      <ChevronDown className="text-label-2 h-4 w-4 lg:h-3.5 lg:w-3.5" />
+                    </button>
+                  )}
+                >
+                  {(close) =>
+                    STATUSES.map((s) => (
+                      <MenuItem
+                        key={s}
+                        icon={Circle}
+                        tone={STATUS_META[s].text}
+                        label={STATUS_META[s].label}
+                        checked={s === t.status}
+                        onClick={() => {
+                          close();
+                          if (s !== t.status)
+                            void patch({ status: s }, (x) => ({ ...x, status: s }));
+                        }}
+                      />
+                    ))
+                  }
+                </GlassMenu>
+              </div>
+
+              {t.blocked_by.length > 0 && (
+                <p className="bg-sys-red/12 text-sys-red rounded-card text-subhead lg:text-footnote mt-3 flex items-center gap-2.5 px-4 py-3">
+                  <Lock className="h-4 w-4 shrink-0 lg:h-3.5 lg:w-3.5" />
+                  Attend {t.blocked_by.map((b) => `#${b.number}`).join(', ')} avant de pouvoir
+                  avancer.
+                </p>
+              )}
+
+              {description && (
+                <div className="mt-5">
+                  <div
+                    ref={descRef}
+                    className={cx(
+                      MARKDOWN,
+                      !descOpen &&
+                        'max-h-[6lh] overflow-hidden [&_:is(p,ul,ol)]:my-0 [&_:is(p,ul,ol)+:is(p,ul,ol)]:mt-[1lh]'
+                    )}
+                  >
+                    <Streamdown>{description}</Streamdown>
+                  </div>
+                  {(descLong || descOpen) && (
+                    <button
+                      type="button"
+                      onClick={() => setDescOpen((o) => !o)}
+                      aria-expanded={descOpen}
+                      className="text-sys-blue text-body lg:text-subhead -ml-1 flex min-h-11 items-center px-1 lg:min-h-8"
+                    >
+                      {descOpen ? 'Moins' : 'Plus'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <Section
+                title="Plan"
+                sectionRef={(el) => {
+                  sectionRefs.current.step = el;
+                }}
+                aside={
+                  <Progress done={t.steps.filter((s) => s.done).length} total={t.steps.length} />
+                }
+              >
+                {(t.steps.length > 0 || adding === 'step') && (
+                  <Group>
+                    {t.steps.length > 0 && (
+                      <ul>
+                        {t.steps.map((s) => (
+                          <li key={s.index} className={cx(SEP, 'before:left-12')}>
+                            <button
+                              type="button"
+                              role="checkbox"
+                              aria-checked={s.done}
+                              onClick={() =>
+                                void patch({ step: s.index, step_done: !s.done }, (x) => ({
+                                  ...x,
+                                  steps: x.steps.map((y) =>
+                                    y.index === s.index ? { ...y, done: !s.done } : y
+                                  ),
+                                }))
+                              }
+                              className={cx(
+                                'flex min-h-11 w-full items-start gap-3 px-4 py-3 text-left lg:min-h-9 lg:py-2',
+                                ROW_HOVER
+                              )}
+                            >
+                              <span className="pt-px">
+                                <RoundCheck done={s.done} />
+                              </span>
+                              <span
+                                className={cx(
+                                  'text-body lg:text-subhead',
+                                  s.done ? 'text-label-2 line-through' : 'text-label'
+                                )}
+                              >
+                                {s.text}
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {adding === 'step' && (
+                      <AddRow
+                        sep={t.steps.length > 0}
+                        onSubmit={() => {
+                          if (!newStep.trim()) return;
+                          const text = newStep.trim();
+                          // L'étape apparaît tout de suite ; le serveur rend ensuite la liste exacte.
+                          void patch({ add_steps: [text] }, (x) => ({
+                            ...x,
+                            steps: [
+                              ...x.steps,
+                              {
+                                index: Math.max(0, ...x.steps.map((y) => y.index)) + 1,
+                                text,
+                                done: false,
+                              },
+                            ],
+                          }));
+                          setNewStep('');
+                        }}
+                      >
+                        <input
+                          autoFocus
+                          value={newStep}
+                          onChange={(e) => setNewStep(e.target.value)}
+                          onKeyDown={stopOnEscape}
+                          onBlur={() => !newStep.trim() && setAdding(null)}
+                          placeholder="Nouvelle étape"
+                          aria-label="Nouvelle étape"
+                          className={INPUT}
+                        />
+                      </AddRow>
+                    )}
+                  </Group>
+                )}
+                <div className={cx(t.steps.length > 0 || adding === 'step' ? 'mt-2' : '')}>
+                  <GlassMenu
+                    label="Ajouter"
+                    trigger={(open, toggle) => (
+                      <button
+                        type="button"
+                        onClick={toggle}
+                        aria-haspopup="menu"
+                        aria-expanded={open}
+                        className="cell cell-press rounded-card text-sys-blue text-body lg:text-subhead flex min-h-11 w-full items-center gap-3 px-4 lg:min-h-9"
+                      >
+                        <Plus className="h-5 w-5 shrink-0 lg:h-4 lg:w-4" strokeWidth={2.25} />
+                        Ajouter…
+                      </button>
+                    )}
+                  >
+                    {(close) => (
+                      <>
+                        <MenuItem
+                          icon={ListChecks}
+                          label="Une étape"
+                          action
+                          onClick={() => {
+                            close();
+                            startAdding('step');
+                          }}
+                        />
+                        <MenuItem
+                          icon={Layers}
+                          label="Une partie"
+                          action
+                          hint={`Sous-ticket de #${number}`}
+                          onClick={() => {
+                            close();
+                            startAdding('part');
+                          }}
+                        />
+                        <MenuItem
+                          icon={Link2}
+                          label="Un lien"
+                          action
+                          hint="Bloqué par, bloque, partie"
+                          onClick={() => {
+                            close();
+                            startAdding('link');
+                          }}
+                        />
+                        <MenuItem
+                          icon={Paperclip}
+                          label="Un fichier"
+                          action
+                          hint="Capture, log, maquette"
+                          onClick={() => {
+                            close();
+                            fileInput.current?.click();
+                            startAdding('file');
+                          }}
+                        />
+                        <MenuItem
+                          icon={Bell}
+                          label="Un rappel"
+                          action
+                          onClick={() => {
+                            close();
+                            startAdding('reminder');
+                          }}
+                        />
+                      </>
+                    )}
+                  </GlassMenu>
+                </div>
+              </Section>
+
+              {showParts && (
+                <Section
+                  title="Parties"
+                  sectionRef={(el) => {
+                    sectionRefs.current.part = el;
+                  }}
+                  aside={
+                    t.children.length > 0 ? (
+                      <Progress
+                        done={t.children.filter((c) => c.status === 'fait').length}
+                        total={t.children.length}
+                      />
+                    ) : null
+                  }
+                >
+                  <Group>
+                    {t.children.length > 0 && (
+                      <ul>
+                        {t.children.map((c) => (
+                          <RefRow
+                            key={c.number}
+                            r={c}
+                            onOpen={onOpen}
+                            onRemove={() => unlink(c.number, 'enfant')}
+                          />
+                        ))}
+                      </ul>
+                    )}
+                    {adding === 'part' && (
+                      <AddRow sep={t.children.length > 0} onSubmit={() => void createPart()}>
+                        <input
+                          autoFocus
+                          value={newPart}
+                          onChange={(e) => setNewPart(e.target.value)}
+                          onKeyDown={stopOnEscape}
+                          onBlur={() => !newPart.trim() && setAdding(null)}
+                          placeholder={`Nouvelle partie (sous-ticket de #${number})`}
+                          aria-label="Nouvelle partie"
+                          className={INPUT}
+                        />
+                      </AddRow>
+                    )}
+                  </Group>
+                </Section>
+              )}
+
+              {showLinks && (
+                <Section
+                  title="Liens"
+                  sectionRef={(el) => {
+                    sectionRefs.current.link = el;
+                  }}
+                >
+                  <Group>
+                    {hasLinks && (
+                      <ul>
+                        {t.blocked_by_all.map((r) => (
+                          <RefRow
+                            key={`b${r.number}`}
+                            r={r}
+                            kind="Bloqué par"
+                            onOpen={onOpen}
+                            onRemove={() => unlink(r.number, 'bloqué par')}
+                          />
+                        ))}
+                        {t.blocking.map((r) => (
+                          <RefRow
+                            key={`k${r.number}`}
+                            r={r}
+                            kind="Bloque"
+                            onOpen={onOpen}
+                            onRemove={() => unlink(r.number, 'bloque')}
+                          />
+                        ))}
+                      </ul>
+                    )}
+                    {adding === 'link' && (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const n = Number(linkNum.replace('#', ''));
+                          if (!n) return;
+                          setLinkNum('');
+                          void patch({ link: n, link_kind: linkKind });
+                        }}
+                        onKeyDown={stopOnEscape}
+                        className={cx(
+                          'flex flex-wrap items-center gap-2 px-3 py-2',
+                          hasLinks && cx(SEP, 'before:left-4')
+                        )}
+                      >
+                        <select
+                          value={linkKind}
+                          onChange={(e) => setLinkKind(e.target.value as typeof linkKind)}
+                          aria-label="Type de lien"
+                          className={cx(FIELD, 'shrink-0')}
+                        >
+                          {LINK_KINDS.map(([id, label]) => (
+                            <option key={id} value={id}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          autoFocus
+                          value={linkNum}
+                          onChange={(e) => setLinkNum(e.target.value)}
+                          inputMode="numeric"
+                          placeholder="#123"
+                          aria-label="Numéro du ticket"
+                          className={cx(FIELD, 'w-24 flex-1 lg:flex-none')}
+                        />
+                        <button type="submit" className={PILL_BTN}>
+                          Lier
+                        </button>
+                        <button type="button" onClick={() => setAdding(null)} className={TEXT_BTN}>
+                          Annuler
+                        </button>
+                      </form>
+                    )}
+                  </Group>
+                </Section>
+              )}
+
+              {showFiles && (
+                <Section
+                  title="Fichiers"
+                  sectionRef={(el) => {
+                    sectionRefs.current.file = el;
+                  }}
+                  aside={
+                    <button
+                      type="button"
+                      onClick={() => fileInput.current?.click()}
+                      className={PILL_BTN}
+                    >
+                      <Upload className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+                      Joindre
+                    </button>
+                  }
+                >
+                  {files.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => fileInput.current?.click()}
+                      className="rounded-card border-label-3 text-label-2 hover:text-label text-subhead lg:text-footnote w-full border border-dashed px-4 py-5 text-center transition-colors"
+                    >
+                      Dépose une capture, un log, une maquette… (gardé sur le Mac, lisible par
+                      Claude)
+                    </button>
+                  ) : (
+                    <ul className="grid grid-cols-2 gap-2">
+                      {files.map((f) => {
+                        const href = `${API}/tickets/${number}/files/${encodeURIComponent(f.name)}`;
+                        return (
+                          <li key={f.name} className="cell rounded-card overflow-hidden">
+                            <a
+                              href={href}
+                              target="_blank"
+                              rel="noreferrer"
+                              aria-label={`Ouvrir ${f.name}`}
+                              className="cell-press block"
+                            >
+                              {isImage(f.name) ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img src={href} alt={f.name} className="h-24 w-full object-cover" />
+                              ) : (
+                                <span className="bg-cell-2 flex h-24 items-center justify-center">
+                                  <FileText className="text-label-2 h-7 w-7" />
+                                </span>
+                              )}
+                            </a>
+                            <div className="flex items-center gap-1 py-1 pr-1 pl-3">
+                              <span className="min-w-0 flex-1">
+                                <span className="text-label text-footnote block truncate">
+                                  {f.name}
+                                </span>
+                                <span className="text-label-2 text-caption tabular-nums">
+                                  {fmtSize(f.size)}
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => removeFile(f.name)}
+                                className="text-label-2 hover:bg-sys-red/15 hover:text-sys-red flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition lg:h-7 lg:w-7"
+                                aria-label={`Supprimer ${f.name}`}
+                              >
+                                <Trash2 className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </Section>
+              )}
+
+              {showReminders && (
+                <Section
+                  title="Rappels"
+                  sectionRef={(el) => {
+                    sectionRefs.current.reminder = el;
+                  }}
+                >
+                  <Group>
+                    {t.todo_list.length > 0 && (
+                      <ul>
+                        {t.todo_list.map((td) => (
+                          <li
+                            key={td.id}
+                            className={cx(
+                              'flex min-h-11 items-center gap-1 pr-4 pl-1.5 lg:min-h-9',
+                              SEP,
+                              'before:left-12',
+                              ROW_HOVER
+                            )}
+                          >
+                            <button
+                              type="button"
+                              role="checkbox"
+                              aria-checked={td.done}
+                              onClick={() => void toggleTodo(td.id, !td.done)}
+                              className="flex h-11 w-11 shrink-0 items-center justify-center active:scale-90 lg:h-9 lg:w-9"
+                              aria-label={td.title}
+                            >
+                              <RoundCheck done={td.done} tone="green" />
+                            </button>
+                            {/* Téléphone : la date passe sous le titre, qui garde toute la largeur. */}
+                            <span className="min-w-0 flex-1 py-2.5">
+                              <span
+                                className={cx(
+                                  'text-body lg:text-subhead block',
+                                  td.done ? 'text-label-2 line-through' : 'text-label'
+                                )}
+                              >
+                                {td.title}
+                              </span>
+                              {(td.remind_at || td.due) && (
+                                <span className="text-sys-orange text-footnote mt-0.5 flex items-center gap-1 tabular-nums lg:hidden">
+                                  <Bell className="h-3 w-3" />
+                                  {shortDate(td.remind_at || td.due)}
+                                </span>
+                              )}
+                            </span>
+                            {(td.remind_at || td.due) && (
+                              <span className="text-sys-orange text-footnote hidden shrink-0 items-center gap-1 tabular-nums lg:flex">
+                                <Bell className="h-3 w-3" />
+                                {shortDate(td.remind_at || td.due)}
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {adding === 'reminder' && (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void addReminder();
+                        }}
+                        onKeyDown={stopOnEscape}
+                        className={cx(
+                          'flex flex-wrap items-center gap-2 px-3 py-2',
+                          t.todo_list.length > 0 && cx(SEP, 'before:left-4')
+                        )}
+                      >
+                        <input
+                          autoFocus
+                          value={remTitle}
+                          onChange={(e) => setRemTitle(e.target.value)}
+                          placeholder="Me rappeler de…"
+                          aria-label="Rappel"
+                          className={cx(INPUT, 'min-h-11 basis-full px-1 sm:basis-auto lg:min-h-8')}
+                        />
+                        <input
+                          type="datetime-local"
+                          lang="fr"
+                          value={remAt}
+                          onChange={(e) => setRemAt(e.target.value)}
+                          aria-label="Date du rappel"
+                          className={cx(
+                            FIELD,
+                            'flex-1 sm:flex-none',
+                            remAt ? 'text-sys-orange' : 'text-label-2'
+                          )}
+                        />
+                        <button type="submit" className={PILL_BTN}>
+                          Ajouter
+                        </button>
+                        <button type="button" onClick={() => setAdding(null)} className={TEXT_BTN}>
+                          Annuler
+                        </button>
+                      </form>
+                    )}
+                  </Group>
+                </Section>
+              )}
+
+              {sessions.length > 0 && onOpenConversation && (
+                <Section title="Claude">
+                  <ClaudeSessionList
+                    sessions={sessions}
+                    live={live}
+                    onStop={onStopSession}
+                    onOpen={(cid) =>
+                      requestClose(() => leaveHistoryThen(() => onOpenConversation(cid)))
+                    }
+                  />
+                </Section>
+              )}
+
+              {(t.prs?.length ?? 0) > 0 && (
+                <Section title="Pull requests">
+                  <PullRequestList prs={t.prs} />
+                </Section>
+              )}
+
+              <Section title="Journal">
+                {t.comments.length > 0 && (
+                  <Group>
+                    {t.comments.map((c, i) => (
+                      <div key={i} className={cx('px-4 py-3', SEP, 'before:left-4')}>
+                        <p className="text-label-2 text-footnote">
+                          {c.author && <span className="font-semibold">{c.author}</span>}
+                          {c.author && ' · '}
+                          {new Date(c.at).toLocaleString('fr-FR', {
+                            day: 'numeric',
+                            month: 'short',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </p>
+                        <div className={cx(MARKDOWN, 'mt-1')}>
+                          <Streamdown>{c.body}</Streamdown>
+                        </div>
+                      </div>
+                    ))}
+                  </Group>
+                )}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!comment.trim()) return;
+                    void patch({ comment: comment.trim() });
+                    setComment('');
+                  }}
+                  className="bg-fill-3 focus-within:ring-sys-blue/40 mt-2 flex items-end gap-2 rounded-[22px] py-1 pr-1 pl-4 transition-shadow focus-within:ring-2"
+                >
+                  <textarea
+                    value={comment}
+                    onChange={(e) => setComment(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey))
+                        e.currentTarget.form?.requestSubmit();
+                    }}
+                    rows={2}
+                    placeholder={`Note d'avancement, décision…${canHover ? ' (⌘ Entrée)' : ''}`}
+                    aria-label="Note au journal"
+                    className={cx(INPUT, 'resize-none py-2')}
+                  />
+                  <button
+                    type="submit"
+                    disabled={!comment.trim()}
+                    className="btn-tint flex h-11 w-11 shrink-0 items-center justify-center rounded-full lg:h-8 lg:w-8"
+                    aria-label="Ajouter au journal"
+                  >
+                    <Send className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+                  </button>
+                </form>
+              </Section>
+            </>
+          )}
+        </div>
+
+        {t && (
+          <div className="glass-thick absolute inset-x-0 bottom-0 rounded-none border-x-0! border-b-0! px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+12px)] lg:px-5 lg:pb-4">
+            {/* Claude travaille déjà sur ce ticket : on le suit au lieu d'en lancer un second. */}
+            <button
+              type="button"
+              onClick={() =>
+                requestClose(() =>
+                  leaveHistoryThen(() =>
+                    live.length > 0 && onOpenConversation
+                      ? onOpenConversation(live[0].conversation_id)
+                      : onAsk(ticketPrompt(number, t.title), number)
+                  )
+                )
+              }
+              className="btn-tint text-headline lg:text-subhead flex h-[50px] w-full items-center justify-center rounded-full font-semibold lg:h-10"
+            >
+              {live.length > 0 && onOpenConversation
+                ? 'Suivre Claude au travail'
+                : 'Confier à Claude'}
+            </button>
+          </div>
+        )}
+
+        {dropping && (
+          <div className="border-sys-blue/60 bg-sys-blue/10 text-sys-blue text-subhead pointer-events-none absolute inset-3 flex items-center justify-center rounded-[18px] border-2 border-dashed font-medium">
+            Lâche pour joindre au ticket #{number}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

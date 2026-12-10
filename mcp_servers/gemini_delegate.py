@@ -1,0 +1,193 @@
+"""Serveur MCP « jarvis-gemini » : délègue une tâche à Gemini CLI (mode headless avec ton compte Google)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import time
+from collections.abc import Awaitable, Callable
+from typing import Annotated, Any
+
+from pydantic import Field
+
+from backend.config import expand, settings
+from backend.events import report_progress
+from mcp_servers.registry import build_fastmcp, tool
+
+GROUP = "gemini"
+OnEvent = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+def _gemini_binary() -> str:
+    configured = settings.gemini.binary
+    from backend.oskit import tool_path
+
+    found = shutil.which(configured) or shutil.which("gemini", path=tool_path())
+    if not found:
+        raise FileNotFoundError("CLI « gemini » introuvable (brew install gemini-cli)")
+    return found
+
+
+def _summarize_tool(name: str, params: dict[str, Any]) -> str:
+    for key in ("file_path", "path", "command", "query", "url", "pattern"):
+        val = params.get(key)
+        if isinstance(val, str) and val:
+            return f"{name} · {val[:90]}"
+    return name
+
+
+async def run_gemini(
+    working_dir: str,
+    task: str,
+    *,
+    session_id: str | None = None,
+    model: str | None = None,
+    approval_mode: str | None = None,
+    on_event: OnEvent | None = None,
+) -> dict[str, Any]:
+    cwd = expand(working_dir or settings.gemini.default_project)
+    if not cwd.is_dir():
+        cwd = expand("~")
+    streaming = on_event is not None
+    mode = approval_mode or settings.gemini.approval_mode
+    argv = [
+        _gemini_binary(),
+        "-p",
+        task,
+        "--output-format",
+        "stream-json" if streaming else "json",
+        "--approval-mode",
+        mode,
+    ]
+    chosen_model = (model or settings.gemini.model).strip()
+    if chosen_model:
+        argv += ["-m", chosen_model]
+    if session_id:
+        argv += ["--resume", session_id]
+    for inc in settings.gemini.include_directories:
+        p = expand(inc)
+        if p.is_dir():
+            argv += ["--include-directories", str(p)]
+
+    from backend.mcp_hub import gemini_env
+
+    env = {**os.environ, **gemini_env()}  # serveurs MCP partagés (navigateur, mémoire) de mcp.yaml
+    from backend.oskit import tool_path
+
+    env["PATH"] = tool_path(env.get("PATH"))
+    from backend.setup import cloud_env
+
+    env.update(cloud_env())  # clés ANTHROPIC_API_KEY / GEMINI_API_KEY de l'assistant, si données
+
+    started = time.perf_counter()
+    proc = await asyncio.create_subprocess_exec(
+        *argv,
+        cwd=cwd,
+        env=env,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        limit=16 * 1024 * 1024,
+    )
+
+    found_session: str | None = session_id
+    used_model: str = chosen_model or "gemini"
+    chunks: list[str] = []
+    final_result: dict[str, Any] | None = None
+    raw_lines: list[str] = []
+    errors: list[str] = []
+
+    async def consume() -> None:
+        nonlocal found_session, used_model, final_result
+        assert proc.stdout is not None
+        async for raw in proc.stdout:
+            line = raw.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            raw_lines.append(line)
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+            etype = data.get("type")
+            if etype == "init":
+                found_session = data.get("session_id") or found_session
+                used_model = data.get("model") or used_model
+            elif etype == "message" and data.get("role") == "assistant":
+                content = data.get("content") or ""
+                if content:
+                    chunks.append(content)
+                    if on_event:
+                        await on_event({"kind": "delta", "text": content})
+            elif etype == "tool_use" and on_event:
+                await on_event({
+                    "kind": "tool",
+                    "text": _summarize_tool(data.get("tool_name", "?"), data.get("parameters") or {}),
+                })
+            elif etype == "error":
+                msg = data.get("message") or ""
+                if msg:
+                    errors.append(msg)
+            elif etype == "result":
+                final_result = data
+            elif not streaming and isinstance(data, dict) and "response" in data:
+                final_result = data
+
+    try:
+        await asyncio.wait_for(consume(), settings.gemini.timeout_s)
+        await proc.wait()
+    except TimeoutError:
+        proc.kill()
+        return {"ok": False, "error": f"Gemini CLI a dépassé {settings.gemini.timeout_s} s", "working_dir": str(cwd)}
+    except asyncio.CancelledError:
+        proc.kill()
+        raise
+
+    stderr = (await proc.stderr.read()).decode("utf-8", errors="replace") if proc.stderr else ""
+    text = "".join(chunks).strip()
+    if not text and final_result:
+        text = str(final_result.get("response") or "")
+    if final_result and final_result.get("status") == "error":
+        err = (final_result.get("error") or {}).get("message") or "; ".join(errors) or stderr
+        return {"ok": False, "error": err[-2000:], "session_id": found_session, "model": used_model}
+
+    ok = proc.returncode == 0 and bool(text or not errors)
+    if not ok:
+        err = "; ".join(errors) or stderr or "\n".join(raw_lines)
+        return {
+            "ok": False,
+            "error": err[-2000:] or f"code de sortie {proc.returncode}",
+            "session_id": found_session,
+            "model": used_model,
+        }
+
+    return {
+        "ok": True,
+        "result": text or "Terminé.",
+        "session_id": found_session,
+        "model": used_model,
+        "duration_ms": int((time.perf_counter() - started) * 1000),
+        "working_dir": str(cwd),
+    }
+
+
+@tool(group=GROUP, risk="write_local")
+async def delegate_to_gemini(
+    task: Annotated[str, Field(description="Consigne complète pour Gemini CLI (recherche web, analyse, marketing, synthèse)")],
+    working_dir: Annotated[str, Field(description="Dossier de travail optionnel")] = "",
+) -> dict[str, Any]:
+    """Délègue une tâche à Gemini CLI (avec ton compte Google) : veille concurrentielle, stratégie marketing,
+    analyse de gros contenus ou recherche approfondie."""
+
+    async def forward(event: dict[str, Any]) -> None:
+        if event.get("kind") == "tool":
+            await report_progress({"type": "tool_progress", "text": event["text"]})
+
+    return await run_gemini(working_dir, task, on_event=forward)
+
+
+if __name__ == "__main__":
+    build_fastmcp("jarvis-gemini", {GROUP}).run()

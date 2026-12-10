@@ -1,0 +1,43 @@
+# Modèle de config.local.yaml : copie ce fichier en config.local.yaml et garde seulement ce que tu changes.
+#   cp config.example.yaml config.local.yaml
+# config.local.yaml n'est pas suivi par git. Il est fusionné clé par clé par-dessus config.yaml (les
+# défauts neutres) : une clé absente garde sa valeur par défaut, une liste remplace la liste entière.
+# L'assistant de premier lancement de l'interface écrit ce fichier pour toi.
+
+user:
+  name: Camille                  # prénom utilisé par l'assistante (vide = elle ne nomme personne)
+  assistant_name: Nova           # nom de l'assistante
+
+mac:                             # la machine maison, celle qui fait tourner Nova (Mac, Windows ou Linux)
+  label: Mac mini                # nom affiché dans l'interface
+  model: gemma4:12b              # modèle Ollama local, voir docs/ia-locale.md (choix selon la RAM)
+  # base_url: http://127.0.0.1:11434
+
+desktop:                         # PC à GPU facultatif, réveillé à la demande (voir windows_node/)
+  label: PC du bureau
+  tailscale_ip: 100.101.102.103  # IP Tailscale du PC (donnée par setup_windows.ps1). Vide = pas de PC à GPU
+  model: gemma4:26b              # modèle qui tient dans la VRAM du PC
+  wol:
+    mac_address: "aa:bb:cc:dd:ee:ff"           # adresse MAC du PC, pour le Wake-on-LAN
+    broadcast_addresses: [192.168.1.255, 255.255.255.255]   # diffusion du réseau local du PC
+    ssh_relay: ""                # user@machine allumée sur le réseau du PC (réveil à distance), facultatif
+  # Le jeton de veille du PC se colle dans ~/.jarvis/power_token (chmod 600), jamais ici.
+
+memory_dir: ~/JarvisMemory       # mémoire de l'assistante (dossier synchronisé si tu veux)
+memory_mounts:                   # dossiers en lecture seule ajoutés à la mémoire (nom: chemin)
+  notes-projet: ~/Documents/notes-projet
+
+claude:
+  default_project: ~/Code        # dossier où Claude Code travaille par défaut
+
+work:
+  github_repo: camille/mon-projet   # « propriétaire/dépôt » : ses issues GitHub deviennent les tickets (vide = pas de tickets)
+  label: Mon projet                 # nom affiché des tickets
+  projects: [perso, mon-projet]     # projets proposés dans la todo
+
+router:
+  default_mode: auto             # auto | mac_only (machine maison) | pc_fixe (PC à GPU) | claude | gemini
+  privacy_keep_local: true       # mots de passe, fiches de paie, banque : jamais vers le cloud
+
+security:
+  permission_mode: auto          # ask | auto | unrestricted (Demander / Auto / Sans limite)

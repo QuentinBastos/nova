@@ -1,0 +1,285 @@
+# Nova
+
+**Ton assistante personnelle, chez toi.** Nova tourne sur une seule machine de la maison (Mac, PC Windows ou
+Linux) et tu t'en sers depuis tous tes appareils, téléphone compris, par une appli web installable (PWA). Elle
+range tes fichiers, tient ta todo et tes rappels, suit tes tickets GitHub, lit tes mails, garde une mémoire, et
+répond avec une IA **locale** (privée, gratuite), un **PC à GPU** réveillé à la demande, ou le **cloud** (Claude
+Code). Tout en français.
+
+- [Comment c'est fait](#comment-cest-fait)
+- [Démarrage rapide selon ton matériel](#démarrage-rapide-selon-ton-matériel)
+- [Installation pas à pas](#installation-pas-à-pas)
+- [Utiliser Nova depuis le téléphone](#utiliser-nova-depuis-le-téléphone)
+- [Ce que fait Nova](#ce-que-fait-nova)
+- [Sécurité](#sécurité)
+- [Dépannage](#dépannage)
+- [Configuration](#configuration)
+- [Développer](#développer)
+
+Guides : [IA locale, PC à GPU ou cloud](docs/ia-locale.md) ·
+[PC Windows à GPU](windows_node/WINDOWS_SESSION.md)
+
+## Comment c'est fait
+
+```text
+   Téléphone (Android, iPhone)        Autres ordinateurs          Machine maison elle-même
+   appli web installée (PWA)          navigateur ou PWA           http://127.0.0.1:8430
+              │                               │                              │
+              └──────── Tailscale (HTTPS, réseau privé chiffré) ─────────────┤
+                         code d'appairage la première fois                   │
+                                                                             ▼
+ ┌───────────────────────────── MACHINE MAISON (Mac, Windows ou Linux) ─────────────────────────────┐
+ │  Interface « Studio » (Next.js, :8430, n'écoute que sur 127.0.0.1)                               │
+ │        │ /backend/*                                                                              │
+ │        ▼                                                                                         │
+ │  Backend Nova (FastAPI, :8420) : agent, mémoire, todo et rappels, tickets, appairage, notifications│
+ │        │                         │                                  │                             │
+ │        ▼                         ▼                                  ▼                             │
+ │  IA locale : Ollama        Outils (MCP) : fichiers, mails,     Cloud : Claude Code,               │
+ │  (gemma4:12b…)             Bitwarden, navigateur, mémoire      Gemini (facultatif)                │
+ └────────┬─────────────────────────────────────────────────────────────────────────────────────────┘
+          │ facultatif : Wake-on-LAN puis Ollama sur le réseau Tailscale
+          ▼
+   PC à GPU (Windows) : gros modèles, réveillé à la demande, remis en veille ensuite
+```
+
+- **Une seule machine fait tout tourner** : la « machine maison ». Elle doit rester allumée quand tu veux
+  t'en servir depuis ailleurs (un Mac mini, un vieux portable sous Linux, un PC de bureau font l'affaire).
+- **Les autres appareils n'installent rien** de plus qu'un navigateur : l'interface s'installe comme une appli
+  depuis le navigateur. Pas d'App Store ni de Play Store.
+- **Le réseau** passe par [Tailscale](https://tailscale.com) (gratuit pour un usage perso) : HTTPS de bout en bout,
+  rien d'ouvert sur Internet ni sur ta box.
+
+## Démarrage rapide selon ton matériel
+
+### « J'ai seulement un Mac »
+
+Mac Apple Silicon conseillé (16 Go ou plus pour l'IA locale ; 8 Go : IA cloud).
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/QuentinBastos/nova/main/scripts/install.sh | bash -s -- --ollama --tailscale
+```
+
+Le navigateur s'ouvre sur l'assistant de premier lancement. Ensuite, [le téléphone](#utiliser-nova-depuis-le-téléphone).
+
+### « J'ai un PC avec GPU »
+
+Deux façons :
+
+- **Le PC est la machine maison** (allumé quand tu t'en sers) : dans PowerShell,
+  ```powershell
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/QuentinBastos/nova/main/scripts/install.ps1))) -Ollama -Tailscale
+  ```
+  Sous Linux avec une carte NVIDIA ou AMD : la commande `curl … | bash -s -- --ollama --tailscale` du Mac.
+- **Une petite machine reste allumée, le PC ne se réveille que pour les gros calculs** : installe Nova sur la
+  petite machine, puis le nœud GPU sur le PC (`windows_node/setup_windows.ps1`, voir
+  [le guide](docs/ia-locale.md#3-un-pc-à-gpu-en-plus-facultatif)) et renseigne-le dans l'assistant (« PC à GPU »).
+
+### « Je n'ai qu'un téléphone pour l'utiliser »
+
+Il faut quand même une machine maison qui reste allumée : un vieux portable, un mini PC ou un serveur Linux
+suffisent, même modestes, en choisissant l'**IA cloud** (Claude Code) dans l'assistant. Sur un serveur Linux :
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/QuentinBastos/nova/main/scripts/install.sh | bash -s -- --tailscale --no-open
+```
+
+ou avec Docker :
+
+```bash
+git clone https://github.com/QuentinBastos/nova.git nova && cd nova
+docker compose up -d --build
+docker compose exec nova python -m backend.devices code      # code d'appairage pour le téléphone
+sudo tailscale serve --bg --https=8430 http://127.0.0.1:8430  # publie l'interface sur ton tailnet
+```
+
+Tout le reste se fait depuis le téléphone : ouvre l'adresse Tailscale, entre le code, suis l'assistant.
+
+> Le dépôt est encore privé : les commandes `curl … | bash` et `irm …` marcheront quand il sera public. D'ici
+> là, clone le dépôt (avec accès) et lance `./scripts/install.sh` ou `.\scripts\install.ps1`.
+
+## Installation pas à pas
+
+### 1. Prérequis
+
+| Système | Il faut | L'installateur s'occupe de |
+|---|---|---|
+| macOS 13+ | `git` (`xcode-select --install`), Homebrew seulement pour `--ollama` | uv, Node.js 24, services launchd |
+| Linux (systemd) | `git`, `curl`, `tar`, `xz` | uv, Node.js 24, services systemd utilisateur |
+| Windows 10/11 | winget (déjà présent sur Windows 11) | git, uv, Node.js LTS, tâches planifiées |
+| Docker | Docker et Docker Compose | tout, dans deux conteneurs (`nova`, `ollama`) |
+
+Facultatif : [Ollama](https://ollama.com) (IA locale, voir [le guide](docs/ia-locale.md)), Claude Code (IA cloud),
+`gh` (tickets GitHub, puis `gh auth login`), Tailscale (accès depuis les autres appareils).
+
+### 2. Installer
+
+Depuis un dépôt cloné :
+
+```bash
+git clone https://github.com/QuentinBastos/nova.git ~/nova
+cd ~/nova
+./scripts/install.sh --ollama --tailscale
+```
+
+Windows (PowerShell, sans droits administrateur) :
+
+```powershell
+git clone https://github.com/QuentinBastos/nova.git $env:USERPROFILE\nova
+cd $env:USERPROFILE\nova
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Ollama -Tailscale
+```
+
+| Option | Effet |
+|---|---|
+| `--ollama` / `-Ollama` | installe Ollama et télécharge le modèle conseillé pour la machine |
+| `--model NOM` / `-Model NOM` | télécharge ce modèle à la place |
+| `--tailscale` / `-Tailscale` | publie l'interface en HTTPS sur ton tailnet |
+| `--no-open` / `-NoOpen` | n'ouvre pas le navigateur |
+| `--no-service` / `-NoService` | n'enregistre pas de service (lancement à la main) |
+
+Le script se relance sans risque (mise à jour comprise : `git pull` puis le script).
+
+Sur macOS, ne mets pas le dossier dans Bureau, Documents ou Téléchargements : macOS y bloque les services.
+
+### 3. Premier lancement
+
+Le navigateur de la machine maison ouvre `http://127.0.0.1:8430` : il est reconnu et appairé tout seul, puis
+l'**assistant** demande :
+
+1. ton prénom et le nom de la machine ;
+2. l'IA : **locale**, **cloud** ou **les deux**, avec le modèle conseillé pour ta machine (RAM, carte graphique)
+   et, en option, un PC à GPU et des clés API Claude ou Gemini ;
+3. les **tickets** : un dépôt GitHub dont les issues deviennent un kanban, ou pas de tickets (la todo et les
+   rappels restent) ;
+4. un récapitulatif. Nova redémarre une fois et le Studio s'ouvre.
+
+Tout se rechange plus tard : Réglages > « Relancer l'assistant de configuration », ou `config.local.yaml`.
+
+## Utiliser Nova depuis le téléphone
+
+1. Installe [Tailscale](https://tailscale.com/download) sur la machine maison et sur le téléphone, connecte les
+   deux au même compte. Dans la console Tailscale, active **MagicDNS** et les **certificats HTTPS**.
+2. Sur la machine maison : `./scripts/install.sh --tailscale` (ou `tailscale serve --bg --https=8430
+   http://127.0.0.1:8430`).
+3. Sur la machine maison, dans Nova : **Réglages > Appareils > Appairer un appareil**. Un code à 6 chiffres
+   s'affiche (10 minutes, usage unique) avec l'adresse à ouvrir, du genre
+   `https://ma-machine.ton-tailnet.ts.net:8430/`.
+4. Sur le téléphone, **scanne le QR code** affiché avec l'appareil photo (le code se remplit tout seul), ou
+   ouvre l'adresse et entre le code. Puis installe l'appli :
+   - **Android (Chrome)** : menu `⋮` > *Installer l'appli* (ou *Ajouter à l'écran d'accueil*) ;
+   - **iPhone (Safari)** : bouton Partager > *Sur l'écran d'accueil*. Sur iPhone, l'appli installée a son propre
+     stockage : ouvre-la depuis l'écran d'accueil et entre un **nouveau** code dedans.
+5. Pour les rappels sur le téléphone : vue Todo > « Notifs » > autoriser, puis « Tester » (iPhone : iOS 16.4 ou
+   plus, appli installée sur l'écran d'accueil).
+
+Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscale, code).
+
+## Ce que fait Nova
+
+- **Chat** : l'assistante agit avec des outils (fichiers, mémoire, shell, mails, navigateur, coffre Bitwarden),
+  délègue le code et les longues tâches à Claude Code, et demande ta validation pour ce qui modifie quelque chose.
+- **Aujourd'hui** : rappels en retard et du jour, tickets en cours et bloqués.
+- **Todo et rappels** : par projet, avec échéance et rappel daté ; notification sur la machine maison, dans le
+  Studio et sur le téléphone (Web Push).
+- **Tickets** (facultatif) : les issues d'un dépôt GitHub en kanban, avec étapes à cocher, sous-tickets, liens
+  « bloqué par », fichiers joints, PR liées, et « Confier à Claude ».
+- **Mémoire** : un dossier (`~/JarvisMemory`) indexé, partagé avec Claude et Gemini.
+- **Machines** : interrupteurs de l'IA locale et de la voix, réveil et mise en veille du PC à GPU, RAM de la
+  machine et applications qui la tiennent.
+- **Modes de permission** : *Demander* (tout est validé), *Auto* (lecture et rangement libres, le reste validé),
+  *Sans limite* (avec confirmation des actions critiques externes, réglable). Mots de passe, fiches de paie et
+  banque ne partent jamais dans le cloud.
+- **Compatible Ollama et OpenAI** : `/ollama/api/*` et `/v1/*` pour d'autres clients (Enchanted, scripts), avec
+  une clé API.
+
+Connecteurs (MCP) : une seule liste, [`mcp.yaml`](mcp.yaml), sert le modèle local, Claude et Gemini (Bitwarden,
+Playwright, Thunderbird, mémoire, todo et tickets). Ce qui n'est pas installé est ignoré.
+
+Selon le système, certaines fonctions manquent (bac à sable du shell hors macOS sans bubblewrap, notifications
+Linux sans `notify-send`, interrupteurs sans gestionnaire de services) : Nova les désactive et **Réglages > Cette
+machine** dit pourquoi.
+
+## Sécurité
+
+- **Appairage** : chaque appareil a son jeton (cookie HttpOnly), obtenu par un code à 6 chiffres affiché sur un
+  appareil déjà connecté (ou son QR code, qui porte le code dans le fragment de l'adresse : jamais envoyé au
+  serveur ni enregistré dans un journal). L'API, le flux temps réel et le WebSocket le demandent. Réglages >
+  Appareils liste les appareils, les renomme et en retire un d'un geste.
+- **Exceptions** : le navigateur de la machine maison (interface qui n'écoute que sur 127.0.0.1) et les outils
+  locaux (`~/.jarvis/app_token`). Les clients Ollama / OpenAI distants utilisent une **clé API**
+  (Réglages > Appareils), en `Authorization: Bearer <clé>`.
+- **Réseau** : le backend écoute sur 127.0.0.1:8420, l'interface sur 127.0.0.1:8430. **Ne publie jamais le port
+  8430 sur ton réseau local** (pas de `0.0.0.0`, pas de redirection de port sur la box) : passe par Tailscale.
+  Si tu mets quand même un autre proxy devant, mets `security.trust_local_browser: false`.
+- **Secrets** : clés cloud dans `~/.jarvis/cloud.env`, jeton du PC dans `~/.jarvis/power_token`, tous deux en 600 ;
+  le mot de passe maître de Bitwarden ne passe jamais par Nova.
+
+## Dépannage
+
+| Symptôme | Que faire |
+|---|---|
+| « Appairer cet appareil » sur la machine maison | Ouvre bien `http://127.0.0.1:8430` (pas l'adresse Tailscale) ; sinon donne un code : `.venv/bin/python -m backend.devices code` dans le dossier de Nova |
+| Plus d'accès depuis le téléphone, aucun appareil connecté | Sur la machine maison (au besoin par SSH) : `.venv/bin/python -m backend.devices code` |
+| La page ne s'ouvre pas sur le téléphone | Tailscale connecté des deux côtés ? `tailscale serve status` sur la machine maison ; HTTPS activé dans la console Tailscale |
+| « Hors connexion » dans le Studio | Le backend est arrêté : voir « Services » ci-dessous et le journal `backend.log` |
+| L'IA locale ne répond pas | `ollama list` ; modèle trop gros pour la mémoire (Réglages > IA locale et cloud) ; sur Mac avec 16 Go, quitte Docker Desktop |
+| Tickets vides ou « GitHub injoignable » | `gh auth status`, sinon `gh auth login` ; le dépôt doit être lisible par ce compte |
+| Pas de notification sur le téléphone | Adresse en HTTPS (Tailscale) ; appli installée ; iPhone : iOS 16.4+ ; Todo > Notifs > Tester |
+| Interrupteur grisé « service non installé » | Normal sans gestionnaire de services (Docker, WSL) : les services se gèrent hors de Nova |
+| Le port 8430 ou 8420 est déjà pris | Arrête l'autre programme (`lsof -i :8430` sur Mac et Linux, `netstat -ano` sous Windows) |
+| Refaire la configuration | Réglages > « Relancer l'assistant », ou supprime `config.local.yaml` puis recharge la page |
+
+**Services et journaux**
+
+| Système | État | Redémarrer | Journaux |
+|---|---|---|---|
+| macOS | `launchctl print gui/$(id -u)/com.jarvis.agent` | `launchctl kickstart -k gui/$(id -u)/com.jarvis.agent` (et `com.jarvis.ui`) | `~/.jarvis/logs/` |
+| Linux | `systemctl --user status nova-agent nova-ui` | `systemctl --user restart nova-agent nova-ui` | `~/.jarvis/logs/` |
+| Windows | `Get-ScheduledTask -TaskPath \Nova\` | `Stop-ScheduledTask` puis `Start-ScheduledTask -TaskPath \Nova\ -TaskName agent` | `%USERPROFILE%\.jarvis\logs\` |
+| Docker | `docker compose ps` | `docker compose restart nova` | `docker compose logs -f nova` |
+
+**Désinstaller** : arrête et supprime les services (macOS : `launchctl bootout gui/$(id -u)/com.jarvis.agent`, idem
+`com.jarvis.ui`, puis les `.plist` de `~/Library/LaunchAgents` ; Linux : `systemctl --user disable --now nova-agent
+nova-ui` puis les fichiers de `~/.config/systemd/user` ; Windows : `Unregister-ScheduledTask -TaskPath \Nova\
+-TaskName agent` et `ui`), puis le dossier de Nova. Tes données sont dans `~/.jarvis` et `~/JarvisMemory`.
+
+## Configuration
+
+| Fichier | Rôle |
+|---|---|
+| `config.yaml` | défauts neutres, suivis par git |
+| `config.local.yaml` | **ta** machine (écrit par l'assistant, non suivi), fusionné clé par clé par-dessus ; modèle commenté : [`config.example.yaml`](config.example.yaml) |
+| `mcp.yaml` | serveurs d'outils (MCP) partagés par le modèle local, Claude et Gemini |
+| `~/.jarvis/` | données : conversations, todo, appareils, jetons, clés cloud, journaux |
+| `~/JarvisMemory/` | mémoire de l'assistante (dossier synchronisable) |
+
+## Développer
+
+```text
+backend/       FastAPI : agent, routeur des cerveaux, mémoire, todo et tickets, appairage (devices.py),
+               adaptateurs par système (oskit.py), détection matérielle (hardware.py), assistant (setup.py)
+mcp_servers/   outils MCP (fichiers, mémoire, travail, délégation à Claude et Gemini, validation)
+livekit_app/   interface Next.js : Studio, PWA, service worker, appairage, assistant, Réglages
+voice_agent/   agent vocal LiveKit (facultatif, macOS)
+macos_app/     app de la barre des menus (facultative, macOS)
+windows_node/  nœud PC à GPU : Ollama, agent de veille, Wake-on-LAN
+scripts/       installateurs (install.sh, install.ps1, install_mac.sh) et utilitaires
+docker/        image et configuration du conteneur
+```
+
+```bash
+uv sync                                                    # Python 3.12
+.venv/bin/python -m uvicorn backend.main:app --port 8420   # backend
+cd livekit_app && npx pnpm@9.15.9 install
+NOVA_UI_HOST=127.0.0.1 npx pnpm@9.15.9 dev -H 127.0.0.1 -p 8430   # jamais sans -H : next dev écoute sinon sur tout le réseau
+npx tsc --noEmit -p . && npm run lint                      # dans livekit_app
+```
+
+Style de l'interface : matériaux « liquid glass » dans `livekit_app/styles/globals.css`, primitives partagées
+dans `components/studio/ui.tsx`, textes en français.
+
+## Licence
+
+[MIT](LICENSE). Le dossier `livekit_app/` part du modèle d'interface de LiveKit, sous licence Apache 2.0
+([`livekit_app/LICENSE`](livekit_app/LICENSE)).

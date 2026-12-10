@@ -1,0 +1,106 @@
+// Notifications de cet appareil (Web Push) : les rappels de la todo arrivent même Studio fermé.
+// Exige un contexte sécurisé : https://<machine>.ts.net:8430 sur le téléphone, ou localhost sur la machine maison.
+import { useCallback, useEffect, useState } from 'react';
+import { API } from './api';
+
+export type PushState = 'unsupported' | 'denied' | 'off' | 'on' | 'busy';
+
+function keyBytes(b64: string): Uint8Array<ArrayBuffer> {
+  const pad = '='.repeat((4 - (b64.length % 4)) % 4);
+  const raw = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+  const out = new Uint8Array(new ArrayBuffer(raw.length));
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+function supported(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    window.isSecureContext &&
+    'serviceWorker' in navigator &&
+    'PushManager' in window &&
+    'Notification' in window
+  );
+}
+
+export function registerJarvisWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !window.isSecureContext)
+    return Promise.resolve(null);
+  return navigator.serviceWorker.register('/sw.js').catch(() => null);
+}
+
+function deviceLabel(): string {
+  const ua = navigator.userAgent;
+  const android = /Android[^;)]*;\s*([^;)]+)/.exec(ua);
+  if (android) return android[1].trim();
+  if (/Macintosh/.test(ua)) return 'Mac';
+  return navigator.platform || 'Appareil';
+}
+
+export function usePushNotifications() {
+  const [state, setState] = useState<PushState>('busy');
+
+  const refresh = useCallback(async () => {
+    if (!supported()) return setState('unsupported');
+    if (Notification.permission === 'denied') return setState('denied');
+    const reg = await registerJarvisWorker();
+    const sub = await reg?.pushManager.getSubscription();
+    setState(sub ? 'on' : 'off');
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const enable = useCallback(async () => {
+    if (!supported()) return setState('unsupported');
+    setState('busy');
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') return setState(permission === 'denied' ? 'denied' : 'off');
+      const reg = await registerJarvisWorker();
+      if (!reg) throw new Error('service worker absent');
+      await navigator.serviceWorker.ready;
+      const { key } = await (await fetch(`${API}/push/key`)).json();
+      const sub =
+        (await reg.pushManager.getSubscription()) ??
+        (await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: keyBytes(key),
+        }));
+      const r = await fetch(`${API}/push/subscribe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subscription: sub.toJSON(), label: deviceLabel() }),
+      });
+      if (!r.ok) throw new Error(`${r.status}`);
+      setState('on');
+      return true;
+    } catch (e) {
+      await refresh();
+      throw e;
+    }
+  }, [refresh]);
+
+  const disable = useCallback(async () => {
+    setState('busy');
+    const reg = await registerJarvisWorker();
+    const sub = await reg?.pushManager.getSubscription();
+    if (sub) {
+      await fetch(`${API}/push/unsubscribe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ endpoint: sub.endpoint }),
+      }).catch(() => undefined);
+      await sub.unsubscribe().catch(() => undefined);
+    }
+    setState('off');
+  }, []);
+
+  const test = useCallback(async () => {
+    const r = await fetch(`${API}/push/test`, { method: 'POST' });
+    return (await r.json()).sent as number;
+  }, []);
+
+  return { state, enable, disable, test };
+}

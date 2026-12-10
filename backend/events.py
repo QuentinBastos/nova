@@ -1,0 +1,53 @@
+"""Diffusion d'événements vers les clients WebSocket, et canal de progression des outils."""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from fastapi import WebSocket
+
+log = logging.getLogger("jarvis.events")
+
+Sender = Callable[[dict[str, Any]], Awaitable[None]]
+
+# Un outil long (réveil du PC, Claude Code) publie sa progression ici ; l'agent
+# y branche l'émetteur du tour en cours. Hors tour (serveur MCP autonome) : muet.
+progress_sink: contextvars.ContextVar[Sender | None] = contextvars.ContextVar("progress_sink", default=None)
+
+
+async def report_progress(event: dict[str, Any]) -> None:
+    sink = progress_sink.get()
+    if sink is not None:
+        await sink(event)
+
+
+class Hub:
+    def __init__(self) -> None:
+        self._clients: set[WebSocket] = set()
+        self._lock = asyncio.Lock()
+
+    async def add(self, ws: WebSocket) -> None:
+        async with self._lock:
+            self._clients.add(ws)
+
+    async def remove(self, ws: WebSocket) -> None:
+        async with self._lock:
+            self._clients.discard(ws)
+
+    @property
+    def count(self) -> int:
+        return len(self._clients)
+
+    async def broadcast(self, event: dict[str, Any]) -> None:
+        for ws in list(self._clients):
+            try:
+                await ws.send_json(event)
+            except Exception:  # noqa: BLE001 - client parti
+                await self.remove(ws)
+
+
+hub = Hub()

@@ -1,0 +1,52 @@
+import type { MetadataRoute } from 'next';
+
+// Appli installable (ordinateurs et téléphones). Sur ordinateur, « window-controls-overlay » laisse l'appli
+// dessiner jusque dans la barre de titre, comme une fenêtre macOS à barre unifiée.
+export default function manifest(): MetadataRoute.Manifest {
+  return {
+    name: 'Nova',
+    short_name: 'Nova',
+    description: 'Assistante locale, tickets et todo',
+    start_url: '/',
+    scope: '/',
+    display: 'standalone',
+    display_override: ['window-controls-overlay', 'standalone'],
+    orientation: 'portrait',
+    background_color: '#000000',
+    theme_color: '#000000',
+    lang: 'fr',
+    // Menu de l'icône (clic droit dans le Dock, appui long sur Android).
+    shortcuts: [
+      {
+        name: "Aujourd'hui",
+        url: '/?view=today',
+        icons: [{ src: '/icons/jarvis-192.png', sizes: '192x192' }],
+      },
+      {
+        name: 'Nouvelle conversation',
+        url: '/?new=chat',
+        icons: [{ src: '/icons/jarvis-192.png', sizes: '192x192' }],
+      },
+      {
+        name: 'Tickets',
+        url: '/?view=tickets',
+        icons: [{ src: '/icons/jarvis-192.png', sizes: '192x192' }],
+      },
+      {
+        name: 'Todo',
+        url: '/?view=todo',
+        icons: [{ src: '/icons/jarvis-192.png', sizes: '192x192' }],
+      },
+    ],
+    icons: [
+      { src: '/icons/jarvis-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/icons/jarvis-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      {
+        src: '/icons/jarvis-maskable-512.png',
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'maskable',
+      },
+    ],
+  };
+}

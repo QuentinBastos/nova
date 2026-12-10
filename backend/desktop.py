@@ -1,0 +1,179 @@
+"""Pilotage de l'alimentation du PC fixe : Wake-on-LAN (local ou relais SSH), veille, warm-up."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import shlex
+import shutil
+import socket
+import time
+from typing import TYPE_CHECKING, Any
+
+import httpx
+
+from . import llm
+from .events import report_progress
+
+if TYPE_CHECKING:
+    from .router import Router
+
+log = logging.getLogger("jarvis.desktop")
+
+_MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
+
+
+def magic_packet(mac: str) -> bytes:
+    if not _MAC_RE.match(mac):
+        raise ValueError(f"Adresse MAC invalide : {mac!r}")
+    raw = bytes.fromhex(mac.replace(":", "").replace("-", ""))
+    return b"\xff" * 6 + raw * 16
+
+
+def send_local(mac: str, addresses: list[str], port: int) -> list[str]:
+    packet = magic_packet(mac)
+    sent = []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        for addr in addresses:
+            for _ in range(3):
+                try:
+                    sock.sendto(packet, (addr, port))
+                except OSError as exc:
+                    log.warning("WoL vers %s : %s", addr, exc)
+                    break
+            else:
+                sent.append(addr)
+    return sent
+
+
+async def send_via_ssh_relay(relay: str, mac: str, port: int) -> tuple[bool, str]:
+    """Le relais (machine allumée sur le LAN du PC, joignable par Tailscale) émet le paquet."""
+    magic_packet(mac)  # validation avant toute exécution distante
+    script = (
+        "import socket;"
+        f"p=b'\\xff'*6+bytes.fromhex('{mac.replace(':', '').replace('-', '')}')*16;"
+        "s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);"
+        "s.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1);"
+        f"[s.sendto(p,('255.255.255.255',{int(port)})) for _ in range(3)]"
+    )
+    proc = await asyncio.create_subprocess_exec(
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", relay, f"python3 -c {shlex.quote(script)}",
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), 15)
+    except TimeoutError:
+        proc.kill()
+        return False, "relais SSH : délai dépassé"
+    return proc.returncode == 0, (err or out).decode(errors="replace").strip()
+
+
+class DesktopPower:
+    def __init__(self, router: Router):
+        self.router = router
+        self.s = router.s.desktop
+        self._wake_lock = asyncio.Lock()
+        self.waking = False
+        self.wake_progress = 0
+        self.wake_stage = ""
+
+    def status_extra(self) -> dict[str, Any]:
+        return {"waking": self.waking, "wake_progress": self.wake_progress, "wake_stage": self.wake_stage,
+                "wol_configured": bool(self.s.wol.mac_address), "power_configured": bool(self.s.token())}
+
+    async def _progress(self, pct: int, stage: str) -> None:
+        self.wake_progress, self.wake_stage = pct, stage
+        event = {"type": "wake_progress", "pct": pct, "stage": stage}
+        await self.router.broadcast(event)
+        await report_progress({"type": "tool_progress", "text": stage})
+
+    async def wake(self, warmup: bool = True) -> dict[str, Any]:
+        if not self.s.enabled:
+            return {"ok": False, "error": "PC fixe non configuré (desktop.tailscale_ip vide)"}
+        if (await self.router.check("desktop", force=True)).online:
+            return {"ok": True, "already_online": True}
+        if not self.s.wol.mac_address:
+            return {"ok": False, "error": "Adresse MAC absente (desktop.wol.mac_address)"}
+        if self._wake_lock.locked():
+            return {"ok": False, "error": "Réveil déjà en cours"}
+
+        async with self._wake_lock:
+            self.waking = True
+            started = time.monotonic()
+            try:
+                channels = []
+                sent = await asyncio.to_thread(send_local, self.s.wol.mac_address,
+                                               self.s.wol.broadcast_addresses, self.s.wol.port)
+                if sent:
+                    channels.append("LAN")
+                if self.s.wol.ssh_relay and not shutil.which("ssh"):
+                    log.warning("Relais WoL configuré mais ssh introuvable : réveil local seulement")
+                elif self.s.wol.ssh_relay:
+                    ok, detail = await send_via_ssh_relay(self.s.wol.ssh_relay, self.s.wol.mac_address, self.s.wol.port)
+                    if ok:
+                        channels.append("relais SSH")
+                    else:
+                        log.warning("Relais WoL : %s", detail)
+                if not channels:
+                    return {"ok": False, "error": "Aucun paquet magique n'a pu partir"}
+                await self._progress(5, f"Paquet magique envoyé ({', '.join(channels)})")
+
+                timeout = self.s.wol.boot_timeout_s
+                while (elapsed := time.monotonic() - started) < timeout:
+                    if (await self.router.check("desktop", force=True)).online:
+                        break
+                    await self._progress(min(85, 5 + int(80 * elapsed / timeout)),
+                                         f"Attente du PC et d'Ollama… {int(elapsed)} s")
+                    await asyncio.sleep(self.s.wol.poll_interval_s)
+                else:
+                    await self._progress(0, "")
+                    return {"ok": False, "error": f"Le PC n'a pas répondu en {timeout} s (WoL activé dans le BIOS ? câble Ethernet ?)"}
+
+                result: dict[str, Any] = {"ok": True, "boot_s": round(time.monotonic() - started, 1)}
+                if warmup:
+                    await self._progress(90, f"Warm-up de {self.router.desktop_model} en VRAM…")
+                    try:
+                        result["warmup_s"] = await llm.warmup(self.router.desktop_engine())
+                    except Exception as exc:  # noqa: BLE001
+                        result["warmup_error"] = str(exc)
+                await self._progress(100, "PC fixe prêt")
+                await self.router.broadcast(await self.router.status_payload(force=True))
+                return result
+            finally:
+                self.waking = False
+                asyncio.get_running_loop().call_later(3, self._reset_progress)
+
+    def _reset_progress(self) -> None:
+        if not self.waking:
+            self.wake_progress, self.wake_stage = 0, ""
+
+    async def sleep(self, force: bool = False) -> dict[str, Any]:
+        if not self.s.enabled:
+            return {"ok": False, "error": "PC fixe non configuré"}
+        token = self.s.token()
+        if not token:
+            return {"ok": False, "error": "Jeton de veille absent (~/.jarvis/power_token)"}
+        try:
+            resp = await llm.client().post(
+                f"{self.s.power_url}/sleep", json={"force": force},
+                headers={"Authorization": f"Bearer {token}"}, timeout=8,
+            )
+        except httpx.HTTPError as exc:
+            return {"ok": False, "error": f"Agent d'alimentation injoignable ({type(exc).__name__})"}
+        if resp.status_code == 409:
+            return {"ok": False, "busy": True, "error": resp.json().get("detail", "Ollama est en train de générer")}
+        if resp.status_code >= 400:
+            return {"ok": False, "error": f"HTTP {resp.status_code} : {resp.text[:200]}"}
+        self.router.mark_offline("desktop", "mise en veille demandée")
+        await self.router.broadcast(await self.router.status_payload())
+        return {"ok": True, **resp.json()}
+
+    async def warmup(self, model: str | None = None) -> dict[str, Any]:
+        if not (await self.router.check("desktop", force=True)).online:
+            return {"ok": False, "error": "PC fixe hors ligne"}
+        try:
+            return {"ok": True, "seconds": await llm.warmup(self.router.desktop_engine(model))}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}

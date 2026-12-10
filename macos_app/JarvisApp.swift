@@ -1,0 +1,453 @@
+// Nova : application de la barre des menus macOS (barre de menus, démarrage automatique léger).
+// Aucun serveur IA ou vocal ne démarre au boot : tout se pilote par des interrupteurs dédiés
+// (Studio léger, IA Mac Ollama, Voix LiveKit, PC Fixe WoL/Veille). ⌥Espace ouvre Jarvis Studio.
+// Compilation : swiftc -parse-as-library -O JarvisApp.swift -framework Cocoa -framework Carbon
+
+import Carbon.HIToolbox
+import Cocoa
+
+private let studioURL = "http://127.0.0.1:8430/"
+private let backendBase = "http://127.0.0.1:8420"
+private let studioLabels = ["com.jarvis.agent", "com.jarvis.ui"]
+private let ollamaLabels = ["com.jarvis.ollama"]
+private let voiceLabels = ["com.jarvis.livekit", "com.jarvis.voice"]
+private let allServiceLabels = studioLabels + ollamaLabels + voiceLabels
+private let chromeBinary = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+/// Requête vers le backend avec le jeton des outils locaux (~/.jarvis/app_token, écrit par le backend).
+private func backendRequest(_ path: String) -> URLRequest? {
+    guard let url = URL(string: backendBase + path) else { return nil }
+    var req = URLRequest(url: url)
+    let tokenURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".jarvis/app_token")
+    if let token = try? String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+       !token.isEmpty {
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    }
+    return req
+}
+
+@main
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var statusItem: NSStatusItem!
+    private var hotKeyRef: EventHotKeyRef?
+    private var studioProcess: Process?
+    private var desktopOnline = false
+    private var desktopLabel = "PC à GPU"   // nom du PC, lu dans /api/status (config de la machine)
+
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        app.run()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        buildStatusItem()
+        registerHotKey()
+        let pkill = Process()
+        pkill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        pkill.arguments = ["-f", "user-data-dir=\(studioProfile)"]
+        try? pkill.run()
+        pkill.waitUntilExit()
+        Thread.sleep(forTimeInterval: 0.3)
+        refreshIcon()
+        Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            self?.refreshIcon()
+            self?.pollDesktopStatus()
+        }
+    }
+
+    private let studioProfile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".jarvis/chrome-profile").path
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if let app = studioApp {
+            app.unhide()
+            app.activate()
+        } else {
+            toggleStudioWindow()
+        }
+        return false
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        studioProcess?.terminate()
+    }
+
+    // MARK: Fenêtre Jarvis Studio (Chrome mode application, profil dédié pour WebRTC/micro)
+
+    private var studioApp: NSRunningApplication? {
+        // Appli installée (logo Jarvis dans le Dock) : on la retrouve par son identifiant.
+        if let shim = installedStudioApp(),
+           let bundleId = Bundle(url: shim)?.bundleIdentifier,
+           let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first {
+            return running
+        }
+        guard let pid = studioProcess?.processIdentifier, studioProcess?.isRunning == true else { return nil }
+        return NSRunningApplication(processIdentifier: pid)
+    }
+
+    // Le Studio installé comme appli par Chrome, depuis le profil de Jarvis : il a son propre logo dans le
+    // Dock, Spotlight et ⌘Tab. Sans lui, repli sur une fenêtre Chrome (--app), rangée sous l'icône de Chrome.
+    private func installedStudioApp() -> URL? {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Applications/Chrome Apps.localized")
+        guard let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+            return nil
+        }
+        for app in items where app.pathExtension == "app" {
+            guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) else { continue }
+            let dataDir = info["CrAppModeUserDataDir"] as? String ?? ""
+            let name = info["CrAppModeShortcutName"] as? String ?? app.deletingPathExtension().lastPathComponent
+            let url = info["CrAppModeShortcutURL"] as? String ?? ""
+            // Installée depuis le profil de Nova ou depuis le Chrome principal : même appli (ancien nom Jarvis).
+            if ["Nova", "Jarvis"].contains(name) && (dataDir.contains(".jarvis/chrome-profile") || url.hasPrefix(studioURL)) { return app }
+        }
+        return nil
+    }
+
+    func toggleStudioWindow() {
+        // Si le Studio léger (agent + ui) est coupé, ⌥Espace le démarre SANS allumer Ollama ni la Voix.
+        if !groupOn(studioLabels) {
+            setGroup(studioLabels, on: true) { [weak self] in
+                self?.whenStudioReady { self?.openOrToggleChrome() }
+            }
+            return
+        }
+        openOrToggleChrome()
+    }
+
+    private func openOrToggleChrome() {
+        if let app = studioApp {
+            if app.isActive && !app.isHidden {
+                app.hide()
+            } else {
+                app.unhide()
+                app.activate()
+            }
+            return
+        }
+        if let shim = installedStudioApp() {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.openApplication(at: shim, configuration: config) { _, error in
+                if let error { NSLog("Nova : ouverture de l'appli Studio impossible (\(error))") }
+            }
+            return
+        }
+        guard FileManager.default.isExecutableFile(atPath: chromeBinary) else {
+            NSWorkspace.shared.open(URL(string: studioURL)!)
+            return
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: chromeBinary)
+        process.arguments = [
+            "--app=\(studioURL)", "--user-data-dir=\(studioProfile)", "--window-size=1360,860",
+            "--autoplay-policy=no-user-gesture-required", "--no-first-run", "--no-default-browser-check",
+            "--disable-features=Translate,TranslateUI",
+        ]
+        process.terminationHandler = { [weak self] _ in DispatchQueue.main.async { self?.studioProcess = nil } }
+        do {
+            try process.run()
+            studioProcess = process
+        } catch {
+            NSLog("Nova : lancement de Chrome impossible (\(error))")
+            NSWorkspace.shared.open(URL(string: studioURL)!)
+        }
+    }
+
+    // MARK: Barre de menus : clic = Studio, clic droit = switches & contrôle
+
+    private func buildStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = statusItem.button {
+            button.image = menubarImage(ai: true, studio: true)
+            button.target = self
+            button.action = #selector(statusItemClicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+    }
+
+    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        guard let event = NSApp.currentEvent else { return }
+        refreshIcon()
+        if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
+            let menu = NSMenu()
+
+            let openItem = NSMenuItem(title: "Ouvrir Nova (⌥Espace)", action: #selector(menuOpenStudio), keyEquivalent: "")
+            openItem.target = self
+            menu.addItem(openItem)
+            menu.addItem(.separator())
+
+            let studioItem = NSMenuItem(title: "Studio (Backend + WebApp)", action: #selector(menuToggleStudio), keyEquivalent: "")
+            studioItem.target = self
+            studioItem.state = groupOn(studioLabels) ? .on : .off
+            menu.addItem(studioItem)
+
+            let ollamaItem = NSMenuItem(title: "IA Mac (Ollama 12B)", action: #selector(menuToggleOllama), keyEquivalent: "")
+            ollamaItem.target = self
+            ollamaItem.state = groupOn(ollamaLabels) ? .on : .off
+            menu.addItem(ollamaItem)
+
+            let voiceItem = NSMenuItem(title: "Voix locale (LiveKit + Whisper)", action: #selector(menuToggleVoice), keyEquivalent: "")
+            voiceItem.target = self
+            voiceItem.state = groupOn(voiceLabels) ? .on : .off
+            menu.addItem(voiceItem)
+
+            let pcTitle = desktopOnline ? "\(desktopLabel) (En ligne · Mettre en veille)" : "\(desktopLabel) (Réveiller WoL)"
+            let pcItem = NSMenuItem(title: pcTitle, action: #selector(menuToggleDesktop), keyEquivalent: "")
+            pcItem.target = self
+            pcItem.state = desktopOnline ? .on : .off
+            pcItem.isEnabled = groupOn(["com.jarvis.agent"])
+            menu.addItem(pcItem)
+
+            menu.addItem(.separator())
+            let allOn = NSMenuItem(title: "Tout activer (Mac + Studio + Voix)", action: #selector(menuAllOn), keyEquivalent: "")
+            allOn.target = self
+            menu.addItem(allOn)
+
+            let allOff = NSMenuItem(title: "Tout couper (libérer la RAM)", action: #selector(menuAllOff), keyEquivalent: "")
+            allOff.target = self
+            menu.addItem(allOff)
+
+            menu.addItem(.separator())
+            let memItem = NSMenuItem(title: "Ouvrir ~/JarvisMemory", action: #selector(menuOpenMemory), keyEquivalent: "")
+            memItem.target = self
+            menu.addItem(memItem)
+
+            let restartItem = NSMenuItem(title: "Redémarrer les services actifs", action: #selector(menuRestartActive), keyEquivalent: "")
+            restartItem.target = self
+            menu.addItem(restartItem)
+
+            let quitItem = NSMenuItem(title: "Quitter Nova", action: #selector(menuQuit), keyEquivalent: "q")
+            quitItem.target = self
+            menu.addItem(quitItem)
+
+            statusItem.menu = menu
+            statusItem.button?.performClick(nil)
+            statusItem.menu = nil
+        } else {
+            toggleStudioWindow()
+        }
+    }
+
+    @objc private func menuOpenStudio() { toggleStudioWindow() }
+    @objc private func menuToggleStudio() {
+        let next = !groupOn(studioLabels)
+        if !next {
+            studioProcess?.terminate()
+            studioProcess = nil
+        }
+        setGroup(studioLabels, on: next)
+    }
+
+    @objc private func menuToggleOllama() {
+        let on = !groupOn(ollamaLabels)
+        guard !on || confirmDespiteDocker() else { return }
+        setGroup(ollamaLabels, on: on)
+    }
+
+    // Docker Desktop réserve sa RAM entière (8 Go par défaut) : avec le modèle local (~8 Go), 16 Go
+    // ne suffisent pas. On prévient avant d'allumer l'IA Mac ; Jarvis passe par Claude si elle reste coupée.
+    private func dockerReservedGB() -> Double? {
+        let ps = Process()
+        ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+        ps.arguments = ["-axo", "args="]
+        let pipe = Pipe()
+        ps.standardOutput = pipe
+        guard (try? ps.run()) != nil else { return nil }
+        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        ps.waitUntilExit()
+        guard let line = out.split(separator: "\n").first(where: { $0.contains("com.docker.virtualization") }) else {
+            return nil
+        }
+        if let r = line.range(of: #"--memoryMiB\s+(\d+)"#, options: .regularExpression),
+           let mib = Double(line[r].split(separator: " ").last ?? "") {
+            return mib / 1024
+        }
+        return 0
+    }
+
+    private func confirmDespiteDocker() -> Bool {
+        guard let gb = dockerReservedGB() else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Docker tourne déjà"
+        let reserved = gb > 0 ? String(format: "%.0f Go", gb) : "une grosse part"
+        alert.informativeText = "Il réserve \(reserved) de RAM. Avec l'IA Mac (~8 Go), le Mac va saturer et ralentir. "
+            + "Coupe Docker d'abord, ou laisse Nova passer par Claude."
+        alert.addButton(withTitle: "Laisser coupée")
+        alert.addButton(withTitle: "Allumer quand même")
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+    @objc private func menuToggleVoice() { setGroup(voiceLabels, on: !groupOn(voiceLabels)) }
+
+    @objc private func menuToggleDesktop() {
+        let path = desktopOnline ? "/api/desktop/sleep" : "/api/desktop/wake"
+        guard var req = backendRequest(path) else { return }
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if desktopOnline { req.httpBody = Data("{\"force\":false}".utf8) }
+        URLSession.shared.dataTask(with: req) { [weak self] _, _, _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self?.pollDesktopStatus() }
+        }.resume()
+    }
+
+    @objc private func menuAllOn() {
+        let labels = confirmDespiteDocker() ? allServiceLabels : allServiceLabels.filter { !ollamaLabels.contains($0) }
+        setGroup(labels, on: true)
+    }
+    @objc private func menuAllOff() {
+        studioProcess?.terminate()
+        studioProcess = nil
+        setGroup(allServiceLabels, on: false)
+    }
+
+    @objc private func menuQuit() { NSApp.terminate(nil) }
+
+    @objc private func menuOpenMemory() {
+        NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("JarvisMemory"))
+    }
+
+    @objc private func menuRestartActive() {
+        for label in allServiceLabels where isRunning(label) {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            task.arguments = ["kickstart", "-k", "\(launchDomain)/\(label)"]
+            try? task.run()
+        }
+    }
+
+    // MARK: Gestion launchd granulaire
+
+    private let launchDomain = "gui/\(getuid())"
+    private let agentsDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents")
+
+    @discardableResult
+    private func launchctl(_ args: [String]) -> Int32 {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        task.arguments = args
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        guard (try? task.run()) != nil else { return -1 }
+        task.waitUntilExit()
+        return task.terminationStatus
+    }
+
+    private func isRunning(_ label: String) -> Bool {
+        launchctl(["print", "\(launchDomain)/\(label)"]) == 0
+    }
+
+    private func groupOn(_ labels: [String]) -> Bool {
+        labels.contains { isRunning($0) }
+    }
+
+    private func setGroup(_ labels: [String], on: Bool, then done: (() -> Void)? = nil) {
+        statusItem.button?.appearsDisabled = true
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            for label in labels {
+                let plist = agentsDir.appendingPathComponent("\(label).plist").path
+                guard FileManager.default.fileExists(atPath: plist) else { continue }
+                if on {
+                    launchctl(["enable", "\(launchDomain)/\(label)"])
+                    if !isRunning(label) {
+                        launchctl(["bootstrap", launchDomain, plist])
+                    }
+                } else {
+                    launchctl(["disable", "\(launchDomain)/\(label)"])
+                    launchctl(["bootout", "\(launchDomain)/\(label)"])
+                }
+            }
+            if !on {
+                for _ in 0..<60 {
+                    if !labels.contains(where: { isRunning($0) }) { break }
+                    Thread.sleep(forTimeInterval: 0.5)
+                }
+            }
+            DispatchQueue.main.async {
+                self.statusItem.button?.appearsDisabled = false
+                self.refreshIcon()
+                done?()
+            }
+        }
+    }
+
+    // Logo plein = IA active, logo en contour = Studio seul, lune = tout coupé.
+    private func menubarImage(ai: Bool, studio: Bool) -> NSImage? {
+        let name = ai ? "MenubarTemplate" : (studio ? "MenubarStudioTemplate" : nil)
+        let image = name.flatMap { Bundle.main.image(forResource: $0) }
+            ?? NSImage(systemSymbolName: ai ? "sparkles" : (studio ? "bolt.horizontal.circle" : "moon.zzz"),
+                       accessibilityDescription: "Nova")
+        image?.size = NSSize(width: 18, height: 18)
+        image?.isTemplate = true
+        return image
+    }
+
+    private func refreshIcon() {
+        let studio = groupOn(studioLabels)
+        let ai = groupOn(ollamaLabels) || groupOn(voiceLabels) || desktopOnline
+        statusItem.button?.image = menubarImage(ai: ai, studio: studio)
+        let stateDesc = ai ? "Serveurs IA actifs" : (studio ? "Studio léger actif (IA coupée)" : "En veille (0 serveur)")
+        statusItem.button?.toolTip = "Nova : \(stateDesc)"
+    }
+
+    private func pollDesktopStatus() {
+        guard groupOn(["com.jarvis.agent"]), let req = backendRequest("/api/status") else {
+            desktopOnline = false
+            return
+        }
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+            guard let data,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let nodes = obj["nodes"] as? [String: Any],
+                  let desk = nodes["desktop"] as? [String: Any],
+                  let online = desk["online"] as? Bool else { return }
+            let label = desk["label"] as? String
+            DispatchQueue.main.async {
+                self?.desktopOnline = online
+                if let label, !label.isEmpty { self?.desktopLabel = label }
+                self?.refreshIcon()
+            }
+        }.resume()
+    }
+
+    private func whenStudioReady(_ action: @escaping () -> Void) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let url = URL(string: studioURL)!
+            for _ in 0..<120 {
+                let semaphore = DispatchSemaphore(value: 0)
+                var ok = false
+                URLSession.shared.dataTask(with: url) { _, response, _ in
+                    ok = (response as? HTTPURLResponse)?.statusCode == 200
+                    semaphore.signal()
+                }.resume()
+                semaphore.wait()
+                if ok { break }
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+            DispatchQueue.main.async(execute: action)
+        }
+    }
+
+    // MARK: Raccourci global ⌥Espace (Carbon)
+
+    private func registerHotKey() {
+        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, userData in
+            guard let userData else { return noErr }
+            let delegate = Unmanaged<AppDelegate>.fromOpaque(userData).takeUnretainedValue()
+            DispatchQueue.main.async { delegate.toggleStudioWindow() }
+            return noErr
+        }, 1, &eventType, selfPtr, nil)
+        let hotKeyID = EventHotKeyID(signature: OSType(0x4A52_5653), id: 1) // 'JRVS'
+        let status = RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
+        if status != noErr {
+            NSLog("Nova : raccourci ⌥Espace indisponible (\(status))")
+        }
+    }
+}

@@ -1,0 +1,14 @@
+.git
+.venv
+**/__pycache__
+**/node_modules
+livekit_app/.next
+livekit_app/.env*
+voice_agent
+macos_app
+brand
+face
+bench
+frontend
+config.local.yaml
+*.log
