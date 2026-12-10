@@ -6,22 +6,30 @@
 #
 # ou depuis un dépôt cloné :  powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 [options]
 #
-# Options : -Dir DOSSIER (défaut %USERPROFILE%\nova), -Ollama, -Model NOM, -Tailscale, -NoOpen, -NoService
+# Options : -Dir DOSSIER (défaut %USERPROFILE%\nova), -Ollama, -Model NOM, -Tailscale, -Voice, -NoOpen, -NoService
 #
 # Ce que fait le script, sans droits administrateur : git, uv et Node.js LTS par winget s'ils manquent,
 # dépendances Python, construction de l'interface, deux tâches planifiées à l'ouverture de session
-# (\Nova\agent et \Nova\ui, relancées si elles s'arrêtent), puis ouverture de l'assistant de premier lancement
-# sur http://127.0.0.1:8430. Relançable sans risque.
+# (\Nova\agent et \Nova\ui, relancées si elles s'arrêtent), identité « Nova » des notifications Windows, puis
+# ouverture de l'assistant de premier lancement sur http://127.0.0.1:8430. Relançable sans risque.
+#
+# -Voice ajoute la voix : faster-whisper et kokoro-onnx, modèles Kokoro (%USERPROFILE%\.nova\models\kokoro),
+# Whisper small préchargé, serveur livekit-server (%LOCALAPPDATA%\Nova\bin, somme SHA-256 vérifiée), agent vocal
+# (voice_agent) et deux tâches \Nova\livekit et \Nova\voice, désactivées : l'interrupteur « Voix » de
+# Réglages > Machines les allume.
 [CmdletBinding()]
 param(
     [string]$Dir = $(if ($env:NOVA_DIR) { $env:NOVA_DIR } else { Join-Path $env:USERPROFILE 'nova' }),
     [switch]$Ollama,
     [string]$Model = '',
     [switch]$Tailscale,
+    [switch]$Voice,
     [switch]$NoOpen,
     [switch]$NoService
 )
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 sur un Windows 10 ancien peut encore proposer TLS 1.0 par défaut : GitHub exige TLS 1.2.
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $RepoUrl = if ($env:NOVA_REPO) { $env:NOVA_REPO } else { 'https://github.com/QuentinBastos/nova.git' }
 $Pnpm = 'pnpm@9.15.9'
 if ($Model) { $Ollama = $true }
@@ -46,6 +54,67 @@ function Ensure-Tool([string]$Command, [string]$WingetId, [string]$Label) {
     Refresh-Path
     if (-not (Get-Command $Command -ErrorAction SilentlyContinue)) { Die "$Label introuvable après installation (ouvre une nouvelle console et relance)." }
     Ok "$Label installé"
+}
+
+# Commande native sans arrêt du script sur sa sortie d'erreur (Windows PowerShell 5.1 transforme stderr en
+# erreurs, fatales avec 'Stop'). Rend le code de sortie. -Quiet jette la sortie.
+function Invoke-Native([string]$Exe, [string[]]$Arguments, [switch]$Quiet) {
+    $ErrorActionPreference = 'Continue'
+    if ($Quiet) { & $Exe @Arguments 2>&1 | Out-Null } else { & $Exe @Arguments 2>&1 | ForEach-Object { "$_" } | Out-Host }
+    return $LASTEXITCODE
+}
+
+# Sortie d'une commande native, en lignes de texte ; rien si elle échoue.
+function Invoke-NativeOutput([string]$Exe, [string[]]$Arguments) {
+    $ErrorActionPreference = 'Continue'
+    try { & $Exe @Arguments 2>&1 | ForEach-Object { "$_" } } catch { }
+}
+
+# Téléchargement vers un fichier .part renommé à la fin : jamais de fichier tronqué à sa place.
+function Save-Download([string]$Url, [string]$Dest) {
+    $part = "$Dest.part"
+    $ProgressPreference = 'SilentlyContinue'   # la barre de progression de 5.1 ralentit énormément le transfert
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $part -ErrorAction Stop
+        Move-Item -LiteralPath $part -Destination $Dest -Force
+        return $true
+    } catch {
+        Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+        Warn "téléchargement impossible : $Url ($($_.Exception.Message))"
+        return $false
+    }
+}
+
+# Identité « Nova.Studio » des notifications (applis non empaquetées) : le Centre de notifications affiche
+# « Nova » et la planète. Le backend refait le même enregistrement avant son premier toast.
+function Register-NotificationIdentity([string]$RepoDir) {
+    $key = 'HKCU:\Software\Classes\AppUserModelId\Nova.Studio'
+    # New-Item -Force sur une clé existante l'effacerait avec ses valeurs : on ne la crée que si elle manque.
+    if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
+    New-ItemProperty -LiteralPath $key -Name 'DisplayName' -Value 'Nova' -PropertyType String -Force | Out-Null
+    $icon = Join-Path $RepoDir 'livekit_app\public\icons\nova-192.png'
+    if (Test-Path -LiteralPath $icon) {
+        New-ItemProperty -LiteralPath $key -Name 'IconUri' -Value $icon -PropertyType String -Force | Out-Null
+    }
+}
+
+# Tâche planifiée à l'ouverture de session, relancée si elle s'arrête. -Disabled : créée éteinte, sauf si elle
+# existait déjà allumée (une réinstallation garde l'état choisi par l'interrupteur).
+function Register-NovaTask([string]$Name, [switch]$Disabled) {
+    $existing = Get-ScheduledTask -TaskPath '\Nova\' -TaskName $Name -ErrorAction SilentlyContinue
+    $keepOn = $existing -and ($existing.State -ne 'Disabled')
+    $Action = New-ScheduledTaskAction -Execute 'powershell.exe' `
+        -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Runner`" -Name $Name"
+    Stop-ScheduledTask -TaskPath '\Nova\' -TaskName $Name -ErrorAction SilentlyContinue
+    Register-ScheduledTask -TaskPath '\Nova\' -TaskName $Name -Action $Action -Trigger $Trigger `
+        -Settings $Settings -Principal $Principal -Force | Out-Null
+    if ($Disabled -and -not $keepOn) {
+        Disable-ScheduledTask -TaskPath '\Nova\' -TaskName $Name | Out-Null
+        Ok "\Nova\$Name (éteinte : interrupteur « Voix » de Réglages > Machines)"
+    } else {
+        Start-ScheduledTask -TaskPath '\Nova\' -TaskName $Name
+        Ok "\Nova\$Name"
+    }
 }
 
 # ---------------------------------------------------------------- dépôt
@@ -80,10 +149,19 @@ if (Get-Command claude -ErrorAction SilentlyContinue) { Ok 'claude (Claude Code)
 
 # ---------------------------------------------------------------- Python
 Step 'Environnement Python (uv, Python 3.12)'
-uv sync --frozen
-if ($LASTEXITCODE -ne 0) { uv sync; if ($LASTEXITCODE -ne 0) { Die 'uv sync a échoué' } }
+$VenvPython = Join-Path $Repo '.venv\Scripts\python.exe'
+# Sans -Voice, une voix déjà installée est gardée (uv sync retire les paquets d'un extra absent).
+$VoiceExtra = $Voice -or ((Test-Path -LiteralPath $VenvPython) -and ((Invoke-Native $VenvPython @('-c', 'import faster_whisper') -Quiet) -eq 0))
+$SyncArgs = @()
+if ($VoiceExtra) { $SyncArgs = @('--extra', 'voice') }
+uv sync --frozen @SyncArgs
+if ($LASTEXITCODE -ne 0) { uv sync @SyncArgs; if ($LASTEXITCODE -ne 0) { Die 'uv sync a échoué' } }
 New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE '.nova'), (Join-Path $env:USERPROFILE 'NovaMemory') | Out-Null
-Ok '.venv prêt'
+Ok $(if ($VoiceExtra) { '.venv prêt (voix comprise)' } else { '.venv prêt' })
+
+Step 'Notifications Windows (identité « Nova »)'
+try { Register-NotificationIdentity $Repo; Ok 'HKCU\Software\Classes\AppUserModelId\Nova.Studio' }
+catch { Warn "identité des notifications non enregistrée : $($_.Exception.Message)" }
 
 # ---------------------------------------------------------------- interface
 Step "Construction de l'interface"
@@ -104,6 +182,89 @@ if ($Ollama) {
     Ensure-Tool ollama 'Ollama.Ollama' 'Ollama'
 }
 
+# ---------------------------------------------------------------- voix (facultatif)
+$LiveKitExe = Join-Path $env:LOCALAPPDATA 'Nova\bin\livekit-server.exe'
+if ($Voice) {
+    Step 'Voix : modèles Kokoro (synthèse)'
+    # Dossier de config.yaml (voice.tts_model_path = ~/.nova/models/kokoro/...) : ~ vaut %USERPROFILE% sous Windows.
+    $Kokoro = Join-Path $env:USERPROFILE '.nova\models\kokoro'
+    New-Item -ItemType Directory -Force -Path $Kokoro | Out-Null
+    $KokoroBase = 'https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0'
+    foreach ($File in 'kokoro-v1.0.onnx', 'voices-v1.0.bin') {
+        $Dest = Join-Path $Kokoro $File
+        if (-not ((Test-Path -LiteralPath $Dest) -and (Get-Item -LiteralPath $Dest).Length -gt 0)) {
+            $null = Save-Download "$KokoroBase/$File" $Dest
+        }
+        if ((Test-Path -LiteralPath $Dest) -and (Get-Item -LiteralPath $Dest).Length -gt 0) { Ok $File } else { Warn "$File absent (synthèse vocale désactivée)" }
+    }
+
+    Step 'Voix : Whisper small (transcription)'
+    # Préchargé pour que la première dictée ne télécharge rien.
+    $Code = Invoke-Native $VenvPython @('-c', "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8')") -Quiet
+    if ($Code -eq 0) { Ok 'Whisper small en cache' } else { Warn 'Whisper non préchargé (il se téléchargera à la première dictée)' }
+
+    Step 'Voix : serveur LiveKit'
+    $Arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $LkArch = if ($Arch -eq 'ARM64') { 'arm64' } else { 'amd64' }
+    $LkVersion = $env:NOVA_LIVEKIT_VERSION
+    if (-not $LkVersion) {
+        try {
+            $LkVersion = ([string](Invoke-RestMethod -UseBasicParsing -Uri 'https://api.github.com/repos/livekit/livekit/releases/latest' -ErrorAction Stop).tag_name).TrimStart('v')
+        } catch {
+            $LkVersion = '1.14.0'
+            Warn "dernière version de LiveKit inconnue (API GitHub injoignable) : $LkVersion"
+        }
+    }
+    $Current = ''
+    if (Test-Path -LiteralPath $LiveKitExe) { $Current = ((Invoke-NativeOutput $LiveKitExe @('--version')) -join ' ') }
+    if ($Current -match ('(^|[^\d.])' + [regex]::Escape($LkVersion) + '($|[^\d.])')) {
+        Ok "livekit-server $LkVersion déjà installé"
+    } else {
+        $Zip = "livekit_${LkVersion}_windows_$LkArch.zip"
+        $Base = "https://github.com/livekit/livekit/releases/download/v$LkVersion"
+        $Tmp = Join-Path ([IO.Path]::GetTempPath()) ('nova-livekit-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $Tmp | Out-Null
+        try {
+            $ZipPath = Join-Path $Tmp $Zip
+            $SumsPath = Join-Path $Tmp 'checksums.txt'
+            if (-not (Save-Download "$Base/$Zip" $ZipPath)) { throw "archive $Zip introuvable" }
+            if (-not (Save-Download "$Base/checksums.txt" $SumsPath)) { throw 'checksums.txt introuvable : archive non vérifiable, pas installée' }
+            $Line = Get-Content -LiteralPath $SumsPath | Where-Object { $_ -match ('\s\*?' + [regex]::Escape($Zip) + '\s*$') } | Select-Object -First 1
+            if (-not $Line) { throw "$Zip absent de checksums.txt : archive non vérifiable, pas installée" }
+            $Expected = ($Line.Trim() -split '\s+')[0].ToLowerInvariant()
+            $Actual = (Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($Expected -ne $Actual) { throw "somme SHA-256 de $Zip incorrecte (attendu $Expected, obtenu $Actual)" }
+            Ok "somme SHA-256 vérifiée ($Zip)"
+            $Unzip = Join-Path $Tmp 'x'
+            Expand-Archive -LiteralPath $ZipPath -DestinationPath $Unzip -Force
+            $Found = Get-ChildItem -LiteralPath $Unzip -Recurse -Filter 'livekit-server.exe' | Select-Object -First 1
+            if (-not $Found) { throw "livekit-server.exe absent de $Zip" }
+            # Le binaire en service est verrouillé : on arrête la tâche et le processus avant de le remplacer.
+            Stop-ScheduledTask -TaskPath '\Nova\' -TaskName 'livekit' -ErrorAction SilentlyContinue
+            Get-Process -Name 'livekit-server' -ErrorAction SilentlyContinue |
+                Where-Object { $_.Path -eq $LiveKitExe } | Stop-Process -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $LiveKitExe) | Out-Null
+            Copy-Item -LiteralPath $Found.FullName -Destination $LiveKitExe -Force
+            Ok "livekit-server $LkVersion ($LiveKitExe)"
+        } catch {
+            Warn "serveur LiveKit non installé : $($_.Exception.Message)"
+        } finally {
+            Remove-Item -LiteralPath $Tmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Step 'Voix : agent vocal (voice_agent)'
+    Set-Location (Join-Path $Repo 'voice_agent')
+    if ((Invoke-Native 'uv' @('sync')) -eq 0) {
+        # Modèles de l'agent (détection de voix, fin de tour de parole) téléchargés une fois pour toutes.
+        if ((Invoke-Native 'uv' @('run', 'python', 'agent.py', 'download-files') -Quiet) -eq 0) { Ok 'voice_agent\.venv et modèles' }
+        else { Warn 'modèles de l''agent vocal non téléchargés (ils le seront au premier démarrage)' }
+    } else {
+        Warn 'uv sync de voice_agent a échoué : agent vocal indisponible'
+    }
+    Set-Location $Repo
+}
+
 # ---------------------------------------------------------------- tâches planifiées
 if (-not $NoService) {
     Step 'Tâches planifiées \Nova\agent et \Nova\ui'
@@ -113,14 +274,11 @@ if (-not $NoService) {
         -MultipleInstances IgnoreNew
     $Trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
     $Principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
-    foreach ($Name in 'agent', 'ui') {
-        $Action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-            -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$Runner`" -Name $Name"
-        Stop-ScheduledTask -TaskPath '\Nova\' -TaskName $Name -ErrorAction SilentlyContinue
-        Register-ScheduledTask -TaskPath '\Nova\' -TaskName $Name -Action $Action -Trigger $Trigger `
-            -Settings $Settings -Principal $Principal -Force | Out-Null
-        Start-ScheduledTask -TaskPath '\Nova\' -TaskName $Name
-        Ok "\Nova\$Name"
+    foreach ($Name in 'agent', 'ui') { Register-NovaTask $Name }
+    if ($Voice) {
+        Step 'Tâches planifiées de la voix \Nova\livekit et \Nova\voice'
+        if (Test-Path -LiteralPath $LiveKitExe) { Register-NovaTask 'livekit' -Disabled } else { Warn "\Nova\livekit non créée : $LiveKitExe absent" }
+        Register-NovaTask 'voice' -Disabled
     }
 
     Step 'Démarrage'
@@ -168,3 +326,4 @@ Write-Host "  Sur cette machine : http://127.0.0.1:8430/  (l'assistant de premie
 Write-Host '  Téléphone et autres appareils : Tailscale des deux côtés, relance avec -Tailscale, puis ouvre'
 Write-Host "  https://<nom-de-la-machine>.<tailnet>.ts.net:8430/ et entre le code d'appairage"
 Write-Host "  (Réglages > Appareils, ou : cd $Repo ; .venv\Scripts\python.exe -m backend.devices code)."
+if ($Voice) { Write-Host '  Voix : allume l''interrupteur « Voix » dans Réglages > Machines (tâches \Nova\livekit et \Nova\voice).' }
