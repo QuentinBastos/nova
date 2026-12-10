@@ -155,7 +155,17 @@ $VoiceExtra = $Voice -or ((Test-Path -LiteralPath $VenvPython) -and ((Invoke-Nat
 $SyncArgs = @()
 if ($VoiceExtra) { $SyncArgs = @('--extra', 'voice') }
 uv sync --frozen @SyncArgs
-if ($LASTEXITCODE -ne 0) { uv sync @SyncArgs; if ($LASTEXITCODE -ne 0) { Die 'uv sync a échoué' } }
+if ($LASTEXITCODE -ne 0) {
+    uv sync @SyncArgs
+    if ($LASTEXITCODE -ne 0) {
+        if (-not $VoiceExtra) { Die 'uv sync a échoué' }
+        # Voix impossible ici (ctranslate2 n'a pas de wheel pour Windows ARM64, par exemple) : Nova s'installe sans.
+        Warn 'dépendances de la voix impossibles à installer sur cette machine : Nova continue sans la voix'
+        $VoiceExtra = $false; $Voice = $false
+        uv sync --frozen
+        if ($LASTEXITCODE -ne 0) { uv sync; if ($LASTEXITCODE -ne 0) { Die 'uv sync a échoué' } }
+    }
+}
 New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE '.nova'), (Join-Path $env:USERPROFILE 'NovaMemory') | Out-Null
 Ok $(if ($VoiceExtra) { '.venv prêt (voix comprise)' } else { '.venv prêt' })
 

@@ -63,3 +63,37 @@ def test_routes_reservees_a_la_machine_maison():
     assert phone.get("/api/status").status_code == 200
     assert phone.post("/api/notify/desktop", json={"title": "T"}, headers={"X-Nova": "1"}).status_code == 403
     assert phone.get("/api/notify/stream").status_code == 403
+
+
+def test_outil_mcp_envoie_le_jeton_local(monkeypatch):
+    """Sans le jeton, POST /api/notify/desktop serait refusé dès que trust_local_clients est faux."""
+    import io
+    import urllib.request
+
+    from backend import devices
+
+    seen = {}
+
+    def fake_urlopen(req, timeout):
+        seen.update({k.lower(): v for k, v in req.header_items()})
+        return io.BytesIO(b'{"delivered": true}')
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    assert oskit._post_to_backend("T", "x", "Glass", None) is True
+    for key, value in devices.local_headers().items():
+        assert seen[key.lower()] == value
+
+
+def test_interrupteur_linux_persistant(monkeypatch):
+    """Comme launchctl enable/disable et schtasks /ENABLE//DISABLE : l'état survit au redémarrage."""
+    for flag, value in (("IS_MAC", False), ("IS_WIN", False)):
+        monkeypatch.setattr(oskit, flag, value)
+    calls = []
+
+    async def fake_run(*args, **kwargs):
+        calls.append(args)
+        return 0, ""
+    monkeypatch.setattr(oskit, "run", fake_run)
+    asyncio.run(oskit.service_set("voice", True))
+    asyncio.run(oskit.service_set("voice", False))
+    assert calls == [("systemctl", "--user", "enable", "--now", "nova-voice.service"),
+                     ("systemctl", "--user", "disable", "--now", "nova-voice.service")]

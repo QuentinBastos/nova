@@ -19,6 +19,7 @@ def _machine(monkeypatch, system: str, machine: str, cuda: int | None) -> None:
         fake = types.ModuleType("ctranslate2")
         fake.get_cuda_device_count = lambda: cuda  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "ctranslate2", fake)
+    monkeypatch.setattr(voice, "_cuda_probe", lambda: True)   # Whisper tourne sur le GPU
 
 
 @pytest.mark.parametrize("system, machine, cuda, expected", [
@@ -108,3 +109,10 @@ def test_processeur_sans_repli(monkeypatch):
     _fake_whisper(monkeypatch, fail_load={"cpu"}, fail_run=set())
     with pytest.raises(RuntimeError):
         asyncio.run(voice.Voice(VoiceCfg()).transcribe(b"x"))
+
+
+def test_gpu_vu_mais_inutilisable(monkeypatch):
+    """Pilote NVIDIA présent mais cuDNN absent : l'essai à part échoue, Whisper reste sur le processeur."""
+    _machine(monkeypatch, "Linux", "x86_64", 1)
+    monkeypatch.setattr(voice, "_cuda_probe", lambda: False)
+    assert voice.stt_device("auto", "int8") == ("cpu", "int8")

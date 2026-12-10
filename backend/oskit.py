@@ -52,13 +52,19 @@ def os_label() -> str:
 
 
 async def run(*argv: str, timeout: float = 20, stdin: bytes | None = None,
-              env: dict[str, str] | None = None) -> tuple[int, str]:
-    """Lance un programme sans shell. (127, …) s'il est absent, (124, …) au-delà du délai."""
+              env: dict[str, str] | None = None, no_window: bool = False) -> tuple[int, str]:
+    """Lance un programme sans shell. (127, …) s'il est absent, (124, …) au-delà du délai.
+    `no_window` (Windows) : le programme n'a aucune console, ni la sienne ni celle de Nova."""
+    extra: dict[str, Any] = {}
+    if no_window and IS_WIN:
+        import subprocess
+
+        extra["creationflags"] = subprocess.CREATE_NO_WINDOW
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv, stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-            env=(os.environ | env) if env else None,
+            env=(os.environ | env) if env else None, **extra,
         )
     except (FileNotFoundError, PermissionError, NotImplementedError) as exc:
         return 127, str(exc)
@@ -142,10 +148,12 @@ def _post_to_backend(title: str, text: str, sound: str, url: str | None) -> bool
     import json
     import urllib.request
 
+    from .devices import local_headers   # jeton des outils locaux (~/.nova/app_token)
+
     req = urllib.request.Request(
         _API.rstrip("/") + "/api/notify/desktop",
         data=json.dumps({"title": title, "body": text, "url": url, "sound": sound}).encode(),
-        headers={"Content-Type": "application/json", "X-Nova": "1"}, method="POST")
+        headers={"Content-Type": "application/json", "X-Nova": "1", **local_headers()}, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=3) as resp:  # noqa: S310 - adresse locale fixe
             return bool(json.loads(resp.read() or b"{}").get("delivered"))
@@ -301,14 +309,15 @@ async def _notify_windows(title: str, text: str, sound: str | None, url: str | N
         "NOVA_ICON_PATH": str(icon) if icon else "",
         "NOVA_SILENT": "" if sound else "1",
     }
-    base = [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand"]
-    code, out = await run(*base, _win_encoded(_WIN_TOAST), timeout=20, env=env)
+    # Pas de -WindowStyle Hidden : il cacherait la console de Nova lancé à la main. Aucune console à la place.
+    base = [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand"]
+    code, out = await run(*base, _win_encoded(_WIN_TOAST), timeout=20, env=env, no_window=True)
     if code == 0:
         return True
     if code == 3:  # l'utilisateur a coupé les notifications de Nova : son choix est respecté, pas de bulle
         return False
     log.info("Toast Windows impossible (code %s), repli sur la bulle : %s", code, out.strip()[-300:])
-    code, out = await run(*base, _win_encoded(_WIN_BALLOON), timeout=20, env=env)
+    code, out = await run(*base, _win_encoded(_WIN_BALLOON), timeout=20, env=env, no_window=True)
     if code != 0:
         log.warning("Bulle Windows impossible (code %s) : %s", code, out.strip()[-300:])
     return code == 0
@@ -423,7 +432,8 @@ async def service_set(name: str, enabled: bool) -> tuple[bool, str]:
             await run("schtasks", "/End", "/TN", sid)
             code, out = await run("schtasks", "/Change", "/TN", sid, "/DISABLE")
         return code == 0, out.strip()[-200:]
-    code, out = await run("systemctl", "--user", "start" if enabled else "stop", sid, timeout=60)
+    # Comme sur macOS et Windows : l'état choisi survit à un redémarrage (enable/disable), et s'applique tout de suite.
+    code, out = await run("systemctl", "--user", "enable" if enabled else "disable", "--now", sid, timeout=60)
     return code == 0, out.strip()[-200:]
 
 

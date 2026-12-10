@@ -77,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             self?.refreshIcon()
             self?.pollDesktopStatus()
+            self?.recheckNotifyAuthorization()
         }
     }
 
@@ -535,6 +536,19 @@ extension AppDelegate: UNUserNotificationCenterDelegate, URLSessionDataDelegate 
         }
     }
 
+    /// Notifications coupées dans Réglages Système pendant que le flux est ouvert : on le ferme, le backend
+    /// retombe alors sur osascript au lieu de perdre les alertes ; la reconnexion attend le retour de l'autorisation.
+    func recheckNotifyAuthorization() {
+        guard notifyTask != nil else { return }
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            guard ![.authorized, .provisional].contains(settings.authorizationStatus) else { return }
+            DispatchQueue.main.async {
+                appLog("notifications coupées dans Réglages Système : flux fermé")
+                self?.notifyTask?.cancel()
+            }
+        }
+    }
+
     private func retryNotifyStream(after seconds: TimeInterval) {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in self?.connectNotifyStream() }
     }
@@ -576,8 +590,12 @@ extension AppDelegate: UNUserNotificationCenterDelegate, URLSessionDataDelegate 
         if event["sound"] is String { content.sound = .default }
         if let url = event["url"] as? String { content.userInfo = ["url": url] }
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request) { error in
-            if let error { appLog("notification non affichée (\(error))") }
+        UNUserNotificationCenter.current().add(request) { [weak self] error in
+            guard let error else { return }
+            appLog("notification non affichée (\(error))")
+            if (error as? UNError)?.code == .notificationsNotAllowed {
+                DispatchQueue.main.async { [weak self] in self?.notifyTask?.cancel() }
+            }
         }
     }
 

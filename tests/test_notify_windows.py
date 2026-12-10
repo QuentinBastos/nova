@@ -35,8 +35,8 @@ def fake_run(monkeypatch):
     calls: list[dict] = []
     codes: list[int] = []
 
-    async def run(*argv, timeout=20, stdin=None, env=None):
-        calls.append({"argv": list(argv), "env": dict(env or {})})
+    async def run(*argv, timeout=20, stdin=None, env=None, no_window=False):
+        calls.append({"argv": list(argv), "env": dict(env or {}), "no_window": no_window})
         return (codes.pop(0) if codes else 0), ""
 
     monkeypatch.setattr(oskit, "run", run)
@@ -181,3 +181,13 @@ def test_vraie_notification_windows(monkeypatch):
         assert winreg.QueryValueEx(key, "IconUri")[0].endswith("nova-192.png")
     if os.environ.get("NOVA_TEST_NOTIFY_STRICT") == "1":
         assert shown
+
+
+def test_aucune_console_cachee_ni_ouverte(windows, fake_run):
+    """Pas de -WindowStyle Hidden (il cacherait la console de Nova lancé à la main) : PowerShell part sans console."""
+    calls, codes = fake_run
+    codes[:] = [1, 0]           # toast en échec, puis bulle
+    assert notify("T", "x") is True
+    assert len(calls) == 2
+    for call in calls:
+        assert "-WindowStyle" not in call["argv"] and call["no_window"] is True

@@ -4,6 +4,7 @@ première demande."""
 from __future__ import annotations
 
 import asyncio
+import functools
 import importlib.util
 import io
 import logging
@@ -12,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .config import VoiceCfg, expand
+from .config import ROOT, VoiceCfg, expand
 
 log = logging.getLogger("nova.voice")
 
@@ -38,17 +39,43 @@ def _cuda_device_count() -> int:
         return 0
 
 
+# Essai réel de Whisper sur le GPU, dans un processus à part : sans cuDNN 9, CTranslate2 appelle abort() (pas une
+# exception Python) et ferait tomber tout le backend. Le résultat est gardé pour la durée du processus.
+_CUDA_PROBE = (
+    "import numpy as np, ctranslate2 as c\n"
+    "from faster_whisper import WhisperModel\n"
+    "from backend.config import settings\n"
+    "m = WhisperModel(settings.voice.stt_model, device='cuda', compute_type='float16')\n"
+    "m.model.encode(c.StorageView.from_array(np.zeros((1, 80, 3000), np.float32)))\n"
+)
+
+
+@functools.lru_cache(maxsize=1)
+def _cuda_probe() -> bool:
+    import subprocess
+    import sys
+
+    try:
+        done = subprocess.run([sys.executable, "-c", _CUDA_PROBE], cwd=ROOT, capture_output=True, timeout=300)
+    except Exception:  # noqa: BLE001 - délai dépassé, Python introuvable : processeur
+        return False
+    if done.returncode != 0:
+        log.warning("GPU NVIDIA vu mais Whisper n'y tourne pas (cuBLAS 12 / cuDNN 9 ?) : processeur. %s",
+                    done.stderr.decode(errors="replace").strip()[-300:])
+    return done.returncode == 0
+
+
 def stt_device(requested: str, compute_type: str) -> tuple[str, str]:
     """(périphérique, type de calcul) de Whisper.
 
-    « auto » : cuda si CTranslate2 voit un GPU NVIDIA, mps sur un Mac Apple Silicon, sinon le processeur.
+    « auto » : cuda si CTranslate2 voit un GPU NVIDIA et que Whisper y tourne vraiment (essai à part), mps sur un Mac Apple Silicon, sinon le processeur.
     Les GPU calculent en float16 ; le processeur garde `compute_type` (int8 par défaut).
     """
     device = (requested or "auto").strip().lower()
     if device == "auto":
         if platform.system() == "Darwin" and platform.machine() == "arm64":
             device = "mps"
-        elif _cuda_device_count() > 0:
+        elif _cuda_device_count() > 0 and _cuda_probe():
             device = "cuda"
         else:
             device = "cpu"
@@ -76,7 +103,7 @@ class Voice:
             if self._stt is None:
                 from faster_whisper import WhisperModel
 
-                device, compute = stt_device(self.cfg.stt_device, self.cfg.stt_compute_type)
+                device, compute = await asyncio.to_thread(stt_device, self.cfg.stt_device, self.cfg.stt_compute_type)
                 log.info("Chargement de Whisper %s (%s, %s)…", self.cfg.stt_model, device, compute)
                 try:
                     self._stt = await asyncio.to_thread(WhisperModel, self.cfg.stt_model, device=device,
