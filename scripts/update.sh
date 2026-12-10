@@ -47,7 +47,7 @@ fi
 
 build() {
   # La voix (faster-whisper) n'est réinstallée que si elle l'était déjà.
-  if .venv/bin/python -c "import faster_whisper" 2>/dev/null; then uv sync --extra voice; else uv sync; fi || return 1
+  if .venv/bin/python -c "import faster_whisper" 2>/dev/null; then uv sync --frozen --extra voice; else uv sync --frozen; fi || return 1
   (cd livekit_app && npx --yes "$PNPM" install --frozen-lockfile && npx --yes "$PNPM" build) || return 1
   if [[ -d voice_agent/.venv ]]; then (cd voice_agent && uv sync) || return 1; fi
   .venv/bin/python -c "import backend.main" || return 1
