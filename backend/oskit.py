@@ -419,10 +419,9 @@ async def service_set(name: str, enabled: bool) -> tuple[bool, str]:
             code, out = await run("schtasks", "/Run", "/TN", sid)
         else:
             # Comme launchctl disable sur macOS : éteint ET ne repart pas à la prochaine ouverture de session.
-            code, out = await run("schtasks", "/End", "/TN", sid)
-            disabled, msg = await run("schtasks", "/Change", "/TN", sid, "/DISABLE")
-            if disabled != 0:
-                code, out = disabled, msg
+            # /End échoue quand rien ne tourne : seul le résultat de /DISABLE compte.
+            await run("schtasks", "/End", "/TN", sid)
+            code, out = await run("schtasks", "/Change", "/TN", sid, "/DISABLE")
         return code == 0, out.strip()[-200:]
     code, out = await run("systemctl", "--user", "start" if enabled else "stop", sid, timeout=60)
     return code == 0, out.strip()[-200:]

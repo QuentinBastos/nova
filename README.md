@@ -131,11 +131,23 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Ollama -Tailscal
 |---|---|
 | `--ollama` / `-Ollama` | installe Ollama et télécharge le modèle conseillé pour la machine |
 | `--model NOM` / `-Model NOM` | télécharge ce modèle à la place |
+| `--voice` / `-Voice` | installe la voix locale : Whisper (transcription), Kokoro (synthèse), serveur LiveKit et agent vocal (quelques centaines de Mo de modèles) |
 | `--tailscale` / `-Tailscale` | publie l'interface en HTTPS sur ton tailnet |
 | `--no-open` / `-NoOpen` | n'ouvre pas le navigateur |
 | `--no-service` / `-NoService` | n'enregistre pas de service (lancement à la main) |
 
-Le script se relance sans risque (mise à jour comprise : `git pull` puis le script).
+Le script se relance sans risque (mise à jour comprise : `git pull` puis le script). Une voix déjà installée est
+gardée même sans `--voice`.
+
+**La voix** (Linux, Windows et macOS) : livekit-server vient des releases officielles de GitHub, somme de
+contrôle vérifiée (Linux : `~/.local/bin`, sans sudo ; Windows : `%LOCALAPPDATA%\Nova\bin` ; macOS : Homebrew).
+Ses services (`nova-livekit` et `nova-voice` en systemd utilisateur, tâches `\Nova\livekit` et `\Nova\voice`
+sous Windows, `com.nova.livekit` et `com.nova.voice` sur macOS) sont installés éteints : l'interrupteur Voix de
+Réglages > Machines les allume et les éteint. Journaux : `~/.nova/logs/livekit.log` et `voice.log`. Avec
+`--no-service`, le script affiche les commandes pour la lancer à la main. `voice.stt_device: auto` prend le GPU
+NVIDIA (cuda, avec cuBLAS et cuDNN 9), sinon le GPU Apple, sinon le processeur ; si le GPU échoue, Nova
+repasse seule sur le processeur. Sous Windows, livekit-server peut déclencher une alerte du pare-feu au premier
+lancement : il n'écoute que la machine elle-même.
 
 Sur macOS, ne mets pas le dossier dans Bureau, Documents ou Téléchargements : macOS y bloque les services.
 
@@ -188,7 +200,11 @@ Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscal
 - **Dictée** : le bouton micro du chat transcrit ta voix sur la machine maison (Whisper, rien ne part ailleurs).
 - **Notifications** (Réglages > Notifications) : alertes quand une session « Confier à Claude » finit ou
   échoue, quand une tâche longue se termine, quand un agent bloque un ticket ; résumé du matin à l'heure choisie
-  (rappels, tickets, ce que les agents ont fait la nuit).
+  (rappels, tickets, ce que les agents ont fait la nuit). Sur la machine maison, elles portent le nom et la
+  planète de Nova et un clic ouvre la bonne page : sur macOS par Nova.app (autorise-la dans Réglages Système >
+  Notifications), sous Windows en vraies notifications du Centre de notifications (identité `Nova.Studio`,
+  enregistrée sans droits administrateur ; une bulle prend le relais sans Centre de notifications), sous Linux
+  par notify-send. Sur Android, la petite planète blanche s'affiche dans la barre d'état.
 - **Recherche** dans les conversations (titres et messages), rangées par date.
 - **Machines** : interrupteurs de l'IA locale et de la voix, réveil et mise en veille du PC à GPU, RAM de la
   machine et applications qui la tiennent.
@@ -289,7 +305,7 @@ backend/       FastAPI : agent, routeur des cerveaux, mémoire, todo et tickets,
                adaptateurs par système (oskit.py), détection matérielle (hardware.py), assistant (setup.py)
 mcp_servers/   outils MCP (fichiers, mémoire, travail, délégation à Claude et Gemini, validation)
 livekit_app/   interface Next.js : Studio, PWA, service worker, appairage, assistant, Réglages
-voice_agent/   agent vocal LiveKit (facultatif, macOS)
+voice_agent/   agent vocal LiveKit (facultatif : --voice / -Voice)
 macos_app/     app de la barre des menus (facultative, macOS)
 windows_node/  nœud PC à GPU : Ollama, agent de veille, Wake-on-LAN
 scripts/       installateurs (install.sh, install.ps1, install_mac.sh) et utilitaires
