@@ -82,7 +82,7 @@ if (Get-Command claude -ErrorAction SilentlyContinue) { Ok 'claude (Claude Code)
 Step 'Environnement Python (uv, Python 3.12)'
 uv sync --frozen
 if ($LASTEXITCODE -ne 0) { uv sync; if ($LASTEXITCODE -ne 0) { Die 'uv sync a échoué' } }
-New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE '.jarvis'), (Join-Path $env:USERPROFILE 'JarvisMemory') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $env:USERPROFILE '.nova'), (Join-Path $env:USERPROFILE 'NovaMemory') | Out-Null
 Ok '.venv prêt'
 
 # ---------------------------------------------------------------- interface
@@ -128,12 +128,12 @@ if (-not $NoService) {
     foreach ($i in 1..60) {
         try { Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8420/api/health' -TimeoutSec 2 | Out-Null; $ready = $true; break } catch { Start-Sleep -Seconds 1 }
     }
-    if ($ready) { Ok 'backend prêt' } else { Warn "le backend ne répond pas encore : $env:USERPROFILE\.jarvis\logs\backend.log" }
+    if ($ready) { Ok 'backend prêt' } else { Warn "le backend ne répond pas encore : $env:USERPROFILE\.nova\logs\backend.log" }
     $ready = $false
     foreach ($i in 1..60) {
         try { Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8430/' -TimeoutSec 2 | Out-Null; $ready = $true; break } catch { Start-Sleep -Seconds 1 }
     }
-    if ($ready) { Ok 'interface prête' } else { Warn "l'interface ne répond pas encore : $env:USERPROFILE\.jarvis\logs\ui.log" }
+    if ($ready) { Ok 'interface prête' } else { Warn "l'interface ne répond pas encore : $env:USERPROFILE\.nova\logs\ui.log" }
 }
 
 if ($Ollama) {

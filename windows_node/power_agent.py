@@ -1,10 +1,10 @@
-"""Agent d'alimentation du PC fixe Windows (service NSSM « JarvisPowerAgent »).
+"""Agent d'alimentation du PC fixe Windows (service NSSM « NovaPowerAgent »).
 
 Écoute UNIQUEMENT sur l'IP Tailscale (port 8421), protégé par jeton Bearer.
 POST /sleep : veille standard S3 (compatible Wake-on-LAN), refusée si Ollama est en train de générer.
 
-Variables : JARVIS_TAILSCALE_IP (obligatoire), JARVIS_POWER_TOKEN_FILE ou JARVIS_POWER_TOKEN,
-JARVIS_POWER_PORT (8421), JARVIS_OLLAMA_URL (http://<ip tailscale>:11434).
+Variables : NOVA_TAILSCALE_IP (obligatoire), NOVA_POWER_TOKEN_FILE ou NOVA_POWER_TOKEN,
+NOVA_POWER_PORT (8421), NOVA_OLLAMA_URL (http://<ip tailscale>:11434).
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
-DATA_DIR = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "JarvisPowerAgent"
+DATA_DIR = Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "NovaPowerAgent"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
@@ -35,19 +35,19 @@ logging.basicConfig(
 )
 log = logging.getLogger("power_agent")
 
-TAILSCALE_IP = os.environ.get("JARVIS_TAILSCALE_IP", "").strip()
-PORT = int(os.environ.get("JARVIS_POWER_PORT", "8421"))
-OLLAMA_URL = os.environ.get("JARVIS_OLLAMA_URL", f"http://{TAILSCALE_IP}:11434").rstrip("/")
-BUSY_CPU_PERCENT = float(os.environ.get("JARVIS_BUSY_CPU_PERCENT", "20"))
-BUSY_GPU_PERCENT = float(os.environ.get("JARVIS_BUSY_GPU_PERCENT", "15"))
+TAILSCALE_IP = os.environ.get("NOVA_TAILSCALE_IP", "").strip()
+PORT = int(os.environ.get("NOVA_POWER_PORT", "8421"))
+OLLAMA_URL = os.environ.get("NOVA_OLLAMA_URL", f"http://{TAILSCALE_IP}:11434").rstrip("/")
+BUSY_CPU_PERCENT = float(os.environ.get("NOVA_BUSY_CPU_PERCENT", "20"))
+BUSY_GPU_PERCENT = float(os.environ.get("NOVA_BUSY_GPU_PERCENT", "15"))
 STARTED_AT = time.time()
 
 
 def load_token() -> str:
-    path = os.environ.get("JARVIS_POWER_TOKEN_FILE", "")
+    path = os.environ.get("NOVA_POWER_TOKEN_FILE", "")
     if path and Path(path).is_file():
         return Path(path).read_text(encoding="utf-8").strip()
-    return os.environ.get("JARVIS_POWER_TOKEN", "").strip()
+    return os.environ.get("NOVA_POWER_TOKEN", "").strip()
 
 
 TOKEN = load_token()
@@ -152,7 +152,7 @@ def suspend_later(delay_s: float = 1.5) -> None:
 
 
 # ---------------------------------------------------------------- API
-app = FastAPI(title="Jarvis Power Agent", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Nova Power Agent", docs_url=None, redoc_url=None, openapi_url=None)
 
 
 class SleepBody(BaseModel):
@@ -180,9 +180,9 @@ def sleep(body: SleepBody) -> dict[str, Any]:
 
 if __name__ == "__main__":
     if not TAILSCALE_IP.startswith("100."):
-        sys.exit("JARVIS_TAILSCALE_IP doit être l'IP Tailscale (100.x.y.z) : l'agent n'écoute jamais sur le LAN.")
+        sys.exit("NOVA_TAILSCALE_IP doit être l'IP Tailscale (100.x.y.z) : l'agent n'écoute jamais sur le LAN.")
     if len(TOKEN) < 32:
-        sys.exit("Jeton absent ou trop court (JARVIS_POWER_TOKEN_FILE).")
+        sys.exit("Jeton absent ou trop court (NOVA_POWER_TOKEN_FILE).")
     # Au démarrage, l'interface Tailscale peut ne pas encore avoir son IP : on attend plutôt que de planter.
     for _ in range(60):
         if any(a.address == TAILSCALE_IP for addrs in psutil.net_if_addrs().values() for a in addrs):

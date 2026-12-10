@@ -142,8 +142,8 @@ fi
 step "Environnement Python (uv, Python 3.12)"
 uv sync --frozen 2>/dev/null || uv sync
 ok ".venv prêt"
-mkdir -p "$HOME/.jarvis" "$HOME/JarvisMemory"
-chmod 700 "$HOME/.jarvis"
+mkdir -p "$HOME/.nova" "$HOME/NovaMemory"
+chmod 700 "$HOME/.nova"
 
 # ---------------------------------------------------------------- interface
 step "Construction de l'interface"
@@ -170,13 +170,13 @@ if [[ $WITH_OLLAMA == 1 ]]; then
 fi
 
 # ---------------------------------------------------------------- services
-LOGS="$HOME/.jarvis/logs"; mkdir -p "$LOGS"
+LOGS="$HOME/.nova/logs"; mkdir -p "$LOGS"
 PY="$REPO/.venv/bin/python"
 NEXT="$REPO/livekit_app/node_modules/next/dist/bin/next"
 SVC_PATH="$HOME/.local/bin:$(dirname "$NODE_BIN"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 if [[ $SERVICES == 1 && "$OS" == macos ]]; then
-  step "Services launchd (com.jarvis.agent, com.jarvis.ui)"
+  step "Services launchd (com.nova.agent, com.nova.ui)"
   AGENTS="$HOME/Library/LaunchAgents"; mkdir -p "$AGENTS"; UIDN="$(id -u)"
   plist() {  # label, dossier, journal, variables (k=v;…), programme et arguments…
     local label=$1 dir=$2 log=$3 envs=$4; shift 4
@@ -202,9 +202,9 @@ PLIST
     for _ in $(seq 1 20); do launchctl print "gui/$UIDN/$label" >/dev/null 2>&1 || break; sleep 0.5; done
     launchctl bootstrap "gui/$UIDN" "$AGENTS/$label.plist"
   }
-  plist com.jarvis.agent "$REPO" backend "PYTHONUNBUFFERED=1" \
+  plist com.nova.agent "$REPO" backend "PYTHONUNBUFFERED=1" \
     "$PY" -m uvicorn backend.main:app --host 127.0.0.1 --port "$API_PORT" --no-access-log
-  plist com.jarvis.ui "$REPO/livekit_app" ui "NOVA_UI_HOST=127.0.0.1" \
+  plist com.nova.ui "$REPO/livekit_app" ui "NOVA_UI_HOST=127.0.0.1" \
     "$NODE_BIN" "$NEXT" start -H 127.0.0.1 -p "$UI_PORT"
   ok "journaux : $LOGS"
 elif [[ $SERVICES == 1 && "$OS" == linux ]]; then

@@ -1,24 +1,24 @@
 // Nova : application de la barre des menus macOS (barre de menus, démarrage automatique léger).
 // Aucun serveur IA ou vocal ne démarre au boot : tout se pilote par des interrupteurs dédiés
-// (Studio léger, IA Mac Ollama, Voix LiveKit, PC Fixe WoL/Veille). ⌥Espace ouvre Jarvis Studio.
-// Compilation : swiftc -parse-as-library -O JarvisApp.swift -framework Cocoa -framework Carbon
+// (Studio léger, IA Mac Ollama, Voix LiveKit, PC Fixe WoL/Veille). ⌥Espace ouvre Nova Studio.
+// Compilation : swiftc -parse-as-library -O NovaApp.swift -framework Cocoa -framework Carbon
 
 import Carbon.HIToolbox
 import Cocoa
 
 private let studioURL = "http://127.0.0.1:8430/"
 private let backendBase = "http://127.0.0.1:8420"
-private let studioLabels = ["com.jarvis.agent", "com.jarvis.ui"]
-private let ollamaLabels = ["com.jarvis.ollama"]
-private let voiceLabels = ["com.jarvis.livekit", "com.jarvis.voice"]
+private let studioLabels = ["com.nova.agent", "com.nova.ui"]
+private let ollamaLabels = ["com.nova.ollama"]
+private let voiceLabels = ["com.nova.livekit", "com.nova.voice"]
 private let allServiceLabels = studioLabels + ollamaLabels + voiceLabels
 private let chromeBinary = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
-/// Requête vers le backend avec le jeton des outils locaux (~/.jarvis/app_token, écrit par le backend).
+/// Requête vers le backend avec le jeton des outils locaux (~/.nova/app_token, écrit par le backend).
 private func backendRequest(_ path: String) -> URLRequest? {
     guard let url = URL(string: backendBase + path) else { return nil }
     var req = URLRequest(url: url)
-    let tokenURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".jarvis/app_token")
+    let tokenURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".nova/app_token")
     if let token = try? String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
        !token.isEmpty {
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -58,7 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private let studioProfile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".jarvis/chrome-profile").path
+    private let studioProfile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".nova/chrome-profile").path
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
@@ -76,10 +76,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         studioProcess?.terminate()
     }
 
-    // MARK: Fenêtre Jarvis Studio (Chrome mode application, profil dédié pour WebRTC/micro)
+    // MARK: Fenêtre Nova Studio (Chrome mode application, profil dédié pour WebRTC/micro)
 
     private var studioApp: NSRunningApplication? {
-        // Appli installée (logo Jarvis dans le Dock) : on la retrouve par son identifiant.
+        // Appli installée (logo Nova dans le Dock) : on la retrouve par son identifiant.
         if let shim = installedStudioApp(),
            let bundleId = Bundle(url: shim)?.bundleIdentifier,
            let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first {
@@ -89,7 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return NSRunningApplication(processIdentifier: pid)
     }
 
-    // Le Studio installé comme appli par Chrome, depuis le profil de Jarvis : il a son propre logo dans le
+    // Le Studio installé comme appli par Chrome, depuis le profil de Nova : il a son propre logo dans le
     // Dock, Spotlight et ⌘Tab. Sans lui, repli sur une fenêtre Chrome (--app), rangée sous l'icône de Chrome.
     private func installedStudioApp() -> URL? {
         let dir = FileManager.default.homeDirectoryForCurrentUser
@@ -102,8 +102,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let dataDir = info["CrAppModeUserDataDir"] as? String ?? ""
             let name = info["CrAppModeShortcutName"] as? String ?? app.deletingPathExtension().lastPathComponent
             let url = info["CrAppModeShortcutURL"] as? String ?? ""
-            // Installée depuis le profil de Nova ou depuis le Chrome principal : même appli (ancien nom Jarvis).
-            if ["Nova", "Jarvis"].contains(name) && (dataDir.contains(".jarvis/chrome-profile") || url.hasPrefix(studioURL)) { return app }
+            // Installée depuis le profil de Nova ou depuis le Chrome principal : même appli (ancien nom Nova).
+            if ["Nova", "Nova"].contains(name) && (dataDir.contains(".nova/chrome-profile") || url.hasPrefix(studioURL)) { return app }
         }
         return nil
     }
@@ -200,7 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let pcItem = NSMenuItem(title: pcTitle, action: #selector(menuToggleDesktop), keyEquivalent: "")
             pcItem.target = self
             pcItem.state = desktopOnline ? .on : .off
-            pcItem.isEnabled = groupOn(["com.jarvis.agent"])
+            pcItem.isEnabled = groupOn(["com.nova.agent"])
             menu.addItem(pcItem)
 
             menu.addItem(.separator())
@@ -213,7 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(allOff)
 
             menu.addItem(.separator())
-            let memItem = NSMenuItem(title: "Ouvrir ~/JarvisMemory", action: #selector(menuOpenMemory), keyEquivalent: "")
+            let memItem = NSMenuItem(title: "Ouvrir la mémoire de Nova", action: #selector(menuOpenMemory), keyEquivalent: "")
             memItem.target = self
             menu.addItem(memItem)
 
@@ -250,7 +250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     // Docker Desktop réserve sa RAM entière (8 Go par défaut) : avec le modèle local (~8 Go), 16 Go
-    // ne suffisent pas. On prévient avant d'allumer l'IA Mac ; Jarvis passe par Claude si elle reste coupée.
+    // ne suffisent pas. On prévient avant d'allumer l'IA Mac ; Nova passe par Claude si elle reste coupée.
     private func dockerReservedGB() -> Double? {
         let ps = Process()
         ps.executableURL = URL(fileURLWithPath: "/bin/ps")
@@ -309,7 +309,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuQuit() { NSApp.terminate(nil) }
 
     @objc private func menuOpenMemory() {
-        NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("JarvisMemory"))
+        // Le dossier vient de la config (memory_dir) : le backend le donne ; à défaut, ~/NovaMemory.
+        let fallback = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("NovaMemory")
+        guard let req = backendRequest("/api/memory/stats") else { NSWorkspace.shared.open(fallback); return }
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            let dir = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["dir"] as? String
+            DispatchQueue.main.async {
+                NSWorkspace.shared.open(dir.map { URL(fileURLWithPath: $0) } ?? fallback)
+            }
+        }.resume()
     }
 
     @objc private func menuRestartActive() {
@@ -396,7 +404,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func pollDesktopStatus() {
-        guard groupOn(["com.jarvis.agent"]), let req = backendRequest("/api/status") else {
+        guard groupOn(["com.nova.agent"]), let req = backendRequest("/api/status") else {
             desktopOnline = false
             return
         }

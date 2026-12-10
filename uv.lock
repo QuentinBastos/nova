@@ -557,7 +557,7 @@ wheels = [
 ]
 
 [[package]]
-name = "jarvis"
+name = "nova"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

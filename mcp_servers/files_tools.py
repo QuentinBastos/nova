@@ -1,4 +1,4 @@
-"""Serveur MCP « jarvis-files » : gestion complète des fichiers du Mac, fiches de paie (PDF/OCR), tri et apps."""
+"""Serveur MCP « nova-files » : gestion complète des fichiers du Mac, fiches de paie (PDF/OCR), tri et apps."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def files_list(
     try:
         items = sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
     except PermissionError:
-        return {"error": f"Permission refusée sur {target}. Accorde 'Accès complet au disque' à Jarvis dans Réglages Système."}
+        return {"error": f"Permission refusée sur {target}. Accorde 'Accès complet au disque' à Nova dans Réglages Système."}
 
     for p in items:
         if not show_hidden and p.name.startswith("."):
@@ -161,7 +161,7 @@ async def files_read_document(
             text = out.decode("utf-8", errors="replace").strip()
         if not text and ocr and shutil.which("pdftoppm") and shutil.which("tesseract"):
             method = "pdf_ocr"
-            tmp = p.parent / f".jarvis_ocr_{p.stem}"
+            tmp = p.parent / f".nova_ocr_{p.stem}"
             tmp.mkdir(exist_ok=True)
             try:
                 p_ppm = await asyncio.create_subprocess_exec(
@@ -361,4 +361,4 @@ def _list_apps_other(windows: bool) -> dict[str, Any]:
 
 
 if __name__ == "__main__":
-    build_fastmcp("jarvis-files", {GROUP}).run()
+    build_fastmcp("nova-files", {GROUP}).run()

@@ -1,4 +1,4 @@
-"""Serveur MCP « jarvis-gemini » : délègue une tâche à Gemini CLI (mode headless avec ton compte Google)."""
+"""Serveur MCP « nova-gemini » : délègue une tâche à Gemini CLI (mode headless avec ton compte Google)."""
 
 from __future__ import annotations
 
@@ -190,4 +190,4 @@ async def delegate_to_gemini(
 
 
 if __name__ == "__main__":
-    build_fastmcp("jarvis-gemini", {GROUP}).run()
+    build_fastmcp("nova-gemini", {GROUP}).run()

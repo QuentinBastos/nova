@@ -1,4 +1,4 @@
-"""Serveur MCP « jarvis-claude » : délègue une tâche d'ingénierie à Claude Code (CLI, mode headless).
+"""Serveur MCP « nova-claude » : délègue une tâche d'ingénierie à Claude Code (CLI, mode headless).
 
     uv run python -m mcp_servers.claude_delegate
 """
@@ -41,9 +41,9 @@ def _summarize_tool_input(name: str, data: dict[str, Any]) -> str:
     return name
 
 
-# Lancé par Jarvis : passer par ses outils plutôt que par le shell, dont chaque commande non lue
+# Lancé par Nova : passer par ses outils plutôt que par le shell, dont chaque commande non lue
 # seule attend une validation dans le Studio (et personne ne la voit si on parle depuis le téléphone).
-def jarvis_hint() -> str:
+def nova_hint() -> str:
     user = settings.user.name.strip()
     who = f"l'assistante de {user}" if user else "l'assistante personnelle de la machine"
     tickets = (f", et tickets / plans {settings.work.display} = issues GitHub de {settings.work.github_repo} : un plan "
@@ -51,15 +51,15 @@ def jarvis_hint() -> str:
                "commentaires") if settings.work.enabled else ""
     return (
         f"Tu es lancé par {settings.user.assistant_name or 'Nova'}, {who}, qui te parle en français : réponds en "
-        "français, en tutoyant. Quand un outil MCP de Jarvis couvre la demande, utilise-le au lieu du shell : "
-        "jarvis-apps (RAM de la machine, fermer une application, réveiller ou endormir le PC à GPU), jarvis-memory "
+        "français, en tutoyant. Quand un outil MCP de Nova couvre la demande, utilise-le au lieu du shell : "
+        "nova-apps (RAM de la machine, fermer une application, réveiller ou endormir le PC à GPU), nova-memory "
         "(sa mémoire, dont un éventuel profil/machines.md qui décrit les machines), thunderbird (mails), playwright "
-        f"(navigateur), jarvis-work (todo{tickets}). "
+        f"(navigateur), nova-work (todo{tickets}). "
         "Toute action qui modifie quelque chose passe par une validation dans le Studio."
     )
 
 
-LOGIN_HINT = ("Le profil Claude de Jarvis n'est pas connecté. Dans un terminal : "
+LOGIN_HINT = ("Le profil Claude de Nova n'est pas connecté. Dans un terminal : "
               "CLAUDE_CONFIG_DIR={dir} claude, puis /login avec ton compte perso.")
 
 
@@ -76,13 +76,13 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
     streaming = on_event is not None
     from backend.mcp_hub import claude_mcp_args
 
-    # Mode Demander : même les éditions passent par la validation du Studio (jarvis-permission).
+    # Mode Demander : même les éditions passent par la validation du Studio (nova-permission).
     perm = "default" if studio_mode == "ask" else settings.claude.permission_mode
     # Une consigne dictée en liste (« - corrige… ») serait lue comme une option de la CLI : une espace
     # devant suffit à en faire un texte.
     prompt = f" {task}" if task.startswith("-") else task
     argv = [_claude_binary(), "-p", prompt, "--output-format", "stream-json" if streaming else "json",
-            "--permission-mode", perm, *claude_mcp_args(), "--append-system-prompt", jarvis_hint()]
+            "--permission-mode", perm, *claude_mcp_args(), "--append-system-prompt", nova_hint()]
     if streaming:
         argv.append("--verbose")
     if settings.claude.allowed_tools:
@@ -100,7 +100,7 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
     from backend.setup import cloud_env
 
     env.update(cloud_env())  # clés ANTHROPIC_API_KEY / GEMINI_API_KEY de l'assistant, si données
-    # Profil Claude propre à Jarvis (compte perso) : ni les connecteurs ni le compte du travail.
+    # Profil Claude propre à Nova (compte perso) : ni les connecteurs ni le compte du travail.
     if settings.claude.config_dir.strip():
         profile = expand(settings.claude.config_dir)
         profile.mkdir(parents=True, exist_ok=True)
@@ -189,4 +189,4 @@ async def delegate_to_claude_code(
 
 
 if __name__ == "__main__":
-    build_fastmcp("jarvis-claude", {GROUP}).run()
+    build_fastmcp("nova-claude", {GROUP}).run()

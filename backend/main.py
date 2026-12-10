@@ -1,4 +1,4 @@
-"""Serveur Jarvis : FastAPI + WebSocket + SSE multi-appareils, switches de services, politiques de permission."""
+"""Serveur Nova : FastAPI + WebSocket + SSE multi-appareils, switches de services, politiques de permission."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from .spoken import MODE_NAMES
 from .voice import Voice, suffix_for
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s : %(message)s")
-log = logging.getLogger("jarvis")
+log = logging.getLogger("nova")
 
 MODE_NAMES["gemini"] = Mode.GEMINI
 
@@ -113,7 +113,7 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(reminders_forever(), name="reminders"),
         asyncio.create_task(mcp_hub.start(), name="mcp"),
     ]
-    log.info("Jarvis prêt (mode léger) sur http://%s:%s", settings.server.host, settings.server.port)
+    log.info("Nova prêt (mode léger) sur http://%s:%s", settings.server.host, settings.server.port)
     yield
     for task in tasks:
         task.cancel()
@@ -122,7 +122,7 @@ async def lifespan(_: FastAPI):
     await llm.close()
 
 
-app = FastAPI(title="Jarvis", lifespan=lifespan)
+app = FastAPI(title="Nova", lifespan=lifespan)
 
 # Garde contre les requêtes forgées par une page tierce ouverte sur le Mac ou le téléphone : un
 # formulaire ou un fetch « no-cors » peut faire un POST sans corps, multipart ou texte vers le
@@ -314,7 +314,7 @@ async def _studio_actor(request: Request, call_next: Any) -> Any:
 @app.exception_handler(devices.DevicesUnreadable)
 async def _devices_unreadable(_: Request, exc: devices.DevicesUnreadable) -> JSONResponse:
     log.error("%s", exc)
-    return JSONResponse({"detail": "Liste des appareils illisible (~/.jarvis/devices.json) : rien n'a été modifié"},
+    return JSONResponse({"detail": "Liste des appareils illisible (~/.nova/devices.json) : rien n'a été modifié"},
                         status_code=503)
 
 
@@ -732,7 +732,7 @@ async def clock() -> dict[str, Any]:
 
 @app.get("/api/activity")
 async def activity() -> list[dict[str, Any]]:
-    """Ce que Jarvis fait en ce moment, par conversation (point animé et barre d'état du Studio)."""
+    """Ce que Nova fait en ce moment, par conversation (point animé et barre d'état du Studio)."""
     return list(agent.activity.values())
 
 
@@ -765,7 +765,7 @@ async def quit_app(body: QuitAppBody) -> dict[str, Any]:
 
 @app.post("/api/agent-permission")
 async def agent_permission(body: AgentPermissionBody) -> dict[str, Any]:
-    """Appelé par jarvis-permission : Claude Code demande s'il peut lancer un outil."""
+    """Appelé par nova-permission : Claude Code demande s'il peut lancer un outil."""
     allow, message = await agent.decide_external(body.tool_name, body.input)
     return {"allow": allow, "message": message}
 
@@ -1000,7 +1000,7 @@ class WorkChanged(BaseModel):
 
 @app.post("/api/work/changed")
 async def work_changed(body: WorkChanged) -> dict[str, bool]:
-    """Signal des outils MCP jarvis-work (sessions Claude, Nova) : le Studio recharge tout de suite."""
+    """Signal des outils MCP nova-work (sessions Claude, Nova) : le Studio recharge tout de suite."""
     await _work_changed(body.kind)
     return {"ok": True}
 

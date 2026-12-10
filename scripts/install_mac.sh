@@ -9,10 +9,10 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_DIR="$HOME/Applications/Nova.app"
-OLD_APP_DIR="$HOME/Applications/Jarvis.app"   # ancien nom, retiré à l'installation
+OLD_APP_DIR="$HOME/Applications/Nova.app"   # ancien nom, retiré à l'installation
 AGENTS="$HOME/Library/LaunchAgents"
-LOGS="$HOME/Library/Logs/Jarvis"
-DATA="$HOME/.jarvis"
+LOGS="$HOME/Library/Logs/Nova"
+DATA="$HOME/.nova"
 UID_NUM="$(id -u)"
 WITH_VOICE=1; WITH_MODELS=1; APP_ONLY=0
 for arg in "$@"; do
@@ -39,10 +39,10 @@ reload_agent() { # $1 = label
 build_app() {
   step "Compilation de Nova.app"
   local build; build="$(mktemp -d)"
-  swiftc -parse-as-library -O "$REPO/macos_app/JarvisApp.swift" \
+  swiftc -parse-as-library -O "$REPO/macos_app/NovaApp.swift" \
     -framework Cocoa -framework Carbon -o "$build/Nova" 2> >(grep -v DVTFilePath >&2)
   pkill -x Nova 2>/dev/null || true
-  pkill -x Jarvis 2>/dev/null || true
+  pkill -x Nova 2>/dev/null || true
   rm -rf "$APP_DIR" "$OLD_APP_DIR"
   mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
   cp "$build/Nova" "$APP_DIR/Contents/MacOS/Nova"
@@ -55,28 +55,28 @@ build_app() {
   ok "$APP_DIR"
 }
 
-login_item() {  # ouvre Nova.app à la connexion (étiquette com.jarvis.app gardée : services et permissions)
-  cat > "$AGENTS/com.jarvis.app.plist" <<PLIST
+login_item() {  # ouvre Nova.app à la connexion (étiquette com.nova.app gardée : services et permissions)
+  cat > "$AGENTS/com.nova.app.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key><string>com.jarvis.app</string>
+  <key>Label</key><string>com.nova.app</string>
   <key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-g</string><string>$APP_DIR</string></array>
   <key>RunAtLoad</key><true/>
 </dict></plist>
 PLIST
-  reload_agent com.jarvis.app || open "$APP_DIR"
-  ok "com.jarvis.app (ouvre Nova.app à la connexion)"
+  reload_agent com.nova.app || open "$APP_DIR"
+  ok "com.nova.app (ouvre Nova.app à la connexion)"
 }
 
 case "$REPO" in
   "$HOME/Desktop"*|"$HOME/Documents"*|"$HOME/Downloads"*)
     echo "Le dépôt est dans un dossier protégé par macOS ($REPO)." >&2
-    echo "Un service launchd y reste bloqué sur une autorisation invisible : déplace-le, ex. ~/Developer/jarvis." >&2
+    echo "Un service launchd y reste bloqué sur une autorisation invisible : déplace-le, ex. ~/Developer/nova." >&2
     exit 1 ;;
 esac
 
-mkdir -p "$AGENTS" "$LOGS" "$DATA" "$HOME/JarvisMemory" "$HOME/Applications"
+mkdir -p "$AGENTS" "$LOGS" "$DATA" "$HOME/NovaMemory" "$HOME/Applications"
 chmod 700 "$DATA"
 
 if [[ $APP_ONLY == 1 ]]; then build_app; login_item; exit 0; fi
@@ -94,28 +94,28 @@ ok "brew, uv, node, swiftc"
 step "Ollama (service launchd avec flash attention + cache KV q8_0)"
 if [[ -d /Applications/Ollama.app ]]; then
   # App officielle : elle lit l'environnement de launchd ; un agent le repose à chaque ouverture de session.
-  cat > "$AGENTS/com.jarvis.ollama-env.plist" <<PLIST
+  cat > "$AGENTS/com.nova.ollama-env.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key><string>com.jarvis.ollama-env</string>
+  <key>Label</key><string>com.nova.ollama-env</string>
   <key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string>
     <string>launchctl setenv OLLAMA_FLASH_ATTENTION 1; launchctl setenv OLLAMA_KV_CACHE_TYPE q8_0; launchctl setenv OLLAMA_KEEP_ALIVE 10m</string></array>
   <key>RunAtLoad</key><true/>
 </dict></plist>
 PLIST
-  reload_agent com.jarvis.ollama-env
+  reload_agent com.nova.ollama-env
   osascript -e 'quit app "Ollama"' 2>/dev/null || true; sleep 2; open -a Ollama
   ok "Ollama.app relancée avec les variables"
 else
   command -v ollama >/dev/null || brew install ollama
   brew services stop ollama >/dev/null 2>&1 || true   # un seul serveur sur le port 11434
   OLLAMA_BIN="$(command -v ollama)"
-  cat > "$AGENTS/com.jarvis.ollama.plist" <<PLIST
+  cat > "$AGENTS/com.nova.ollama.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key><string>com.jarvis.ollama</string>
+  <key>Label</key><string>com.nova.ollama</string>
   <key>ProgramArguments</key><array><string>$OLLAMA_BIN</string><string>serve</string></array>
   <key>EnvironmentVariables</key><dict>
     <key>OLLAMA_HOST</key><string>127.0.0.1:11434</string>
@@ -130,8 +130,8 @@ else
   <key>StandardErrorPath</key><string>$LOGS/ollama.log</string>
 </dict></plist>
 PLIST
-  reload_agent com.jarvis.ollama
-  ok "Service com.jarvis.ollama ($OLLAMA_BIN)"
+  reload_agent com.nova.ollama
+  ok "Service com.nova.ollama ($OLLAMA_BIN)"
 fi
 for _ in $(seq 1 30); do curl -sf http://127.0.0.1:11434/api/tags >/dev/null && break; sleep 1; done
 curl -sf http://127.0.0.1:11434/api/tags >/dev/null && ok "Ollama répond" || warn "Ollama ne répond pas encore"
@@ -167,15 +167,15 @@ step "Jeton de veille du PC fixe"
 if [[ -s "$DATA/power_token" ]]; then
   ok "déjà présent ($DATA/power_token)"
 else
-  warn "Colle le jeton affiché par setup_windows.ps1 dans $DATA/power_token (chmod 600), puis : launchctl kickstart -k gui/$UID_NUM/com.jarvis.agent"
+  warn "Colle le jeton affiché par setup_windows.ps1 dans $DATA/power_token (chmod 600), puis : launchctl kickstart -k gui/$UID_NUM/com.nova.agent"
 fi
 
-step "Service backend com.jarvis.agent"
-cat > "$AGENTS/com.jarvis.agent.plist" <<PLIST
+step "Service backend com.nova.agent"
+cat > "$AGENTS/com.nova.agent.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>Label</key><string>com.jarvis.agent</string>
+  <key>Label</key><string>com.nova.agent</string>
   <key>WorkingDirectory</key><string>$REPO</string>
   <key>ProgramArguments</key><array>
     <string>$REPO/.venv/bin/python</string><string>-m</string><string>uvicorn</string>
@@ -193,7 +193,7 @@ cat > "$AGENTS/com.jarvis.agent.plist" <<PLIST
   <key>StandardErrorPath</key><string>$LOGS/backend.log</string>
 </dict></plist>
 PLIST
-reload_agent com.jarvis.agent
+reload_agent com.nova.agent
 ok "logs : $LOGS/backend.log"
 
 step "Interface vocale LiveKit (serveur local, agent vocal, orbe)"
@@ -224,9 +224,9 @@ PLIST
   reload_agent "$label"
 }
 # Le port 3000 est souvent pris (Docker) : l'interface écoute sur 127.0.0.1:8430, jamais au-delà du Mac.
-service_plist com.jarvis.livekit "$REPO" livekit "$(command -v livekit-server)" --dev --bind 127.0.0.1 --node-ip 127.0.0.1
-service_plist com.jarvis.voice "$REPO/voice_agent" voice "$(command -v uv)" run python agent.py start
-service_plist com.jarvis.ui "$REPO/livekit_app" ui "$(command -v pnpm)" exec next start -H 127.0.0.1 -p 8430
+service_plist com.nova.livekit "$REPO" livekit "$(command -v livekit-server)" --dev --bind 127.0.0.1 --node-ip 127.0.0.1
+service_plist com.nova.voice "$REPO/voice_agent" voice "$(command -v uv)" run python agent.py start
+service_plist com.nova.ui "$REPO/livekit_app" ui "$(command -v pnpm)" exec next start -H 127.0.0.1 -p 8430
 ok "orbe : http://127.0.0.1:8430 (⌥Espace)"
 
 step "Désactivation du démarrage auto d'OpenClaw et des serveurs lourds"
@@ -240,6 +240,6 @@ step "Ouverture de Nova à la connexion"
 login_item
 
 step "Mise en veille initiale des serveurs (pilotage par switch dans Nova.app)"
-"$REPO/scripts/jarvis_power.sh" off all >/dev/null || true
+"$REPO/scripts/nova_power.sh" off all >/dev/null || true
 ok "Serveurs arrêtés et désactivés au boot (démarrent via Nova.app ou ⌥Espace)"
 printf '\n\033[1;32mNova.app est installée. ⌥Espace pour ouvrir Nova, clic droit sur l icône pour les interrupteurs.\033[0m\n'

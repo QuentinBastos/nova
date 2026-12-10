@@ -206,7 +206,7 @@ export function SetupWizard({
       <div className="w-full max-w-lg">
         <div className="mb-6 text-center">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/icons/jarvis-mark.svg" alt="" className="mx-auto mb-3 h-12 w-12" />
+          <img src="/icons/nova-mark.svg" alt="" className="mx-auto mb-3 h-12 w-12" />
           <h1 className="text-label text-title2 font-bold tracking-tight">
             {initial.needed ? 'Bienvenue dans Nova' : 'Configuration de Nova'}
           </h1>
@@ -334,7 +334,7 @@ export function SetupWizard({
                     />
                   </Field>
                   <p className="text-label-3 text-footnote">
-                    Les clés restent sur la machine maison (fichier ~/.jarvis/cloud.env, lisible par
+                    Les clés restent sur la machine maison (fichier ~/.nova/cloud.env, lisible par
                     toi seul), jamais dans la configuration ni sur les autres appareils.
                   </p>
                 </div>

@@ -1,5 +1,5 @@
 [project]
-name = "jarvis"
+name = "nova"
 version = "0.1.0"
 description = "Assistant personnel local-first macOS, hybride Mac / PC fixe / Claude Code"
 requires-python = ">=3.12,<3.13"

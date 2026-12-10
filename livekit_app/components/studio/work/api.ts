@@ -1,6 +1,6 @@
 // Données « travail » partagées par le Studio : todo du Mac et tickets (GitHub Issues).
-// Jarvis, Claude lancé par Jarvis et toutes les sessions Claude Code du Mac écrivent les mêmes données
-// (serveur MCP jarvis-work) : on recharge sur l'événement « work » et toutes les 30 s, page visible.
+// Nova, Claude lancé par Nova et toutes les sessions Claude Code du Mac écrivent les mêmes données
+// (serveur MCP nova-work) : on recharge sur l'événement « work » et toutes les 30 s, page visible.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { profileNow } from '../profile';
 import { macNow } from './clock';
@@ -232,8 +232,8 @@ if (typeof window !== 'undefined') {
 // Dernière version connue du tableau et de la todo, gardée sur l'appareil : au lancement (le téléphone
 // qui sort de veille, Tailscale qui se reconnecte), l'écran s'affiche tout de suite avec elles, et
 // le bandeau dit leur heure si Nova ne répond pas.
-const CACHE_BOARD = 'jarvis.cache.board';
-const CACHE_TODOS = 'jarvis.cache.todos';
+const CACHE_BOARD = 'nova.cache.board';
+const CACHE_TODOS = 'nova.cache.todos';
 function readCache<T>(key: string): { at: number; rows: T } | null {
   try {
     const raw = localStorage.getItem(key);

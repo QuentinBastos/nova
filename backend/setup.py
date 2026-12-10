@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from .config import LOCAL_CONFIG_PATH, _read_yaml, deep_merge, settings
 
-log = logging.getLogger("jarvis.setup")
+log = logging.getLogger("nova.setup")
 
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _MAC = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
@@ -45,7 +45,7 @@ class SetupBody(BaseModel):
     desktop: SetupDesktop = Field(default_factory=SetupDesktop)
     tickets_repo: str = Field(default="", max_length=120)
     tickets_label: str = Field(default="", max_length=40)
-    # Clés cloud facultatives : jamais dans config.local.yaml, mais dans ~/.jarvis/cloud.env (chmod 600).
+    # Clés cloud facultatives : jamais dans config.local.yaml, mais dans ~/.nova/cloud.env (chmod 600).
     # Vide = inchangée. Claude Code peut aussi se connecter par compte (claude, puis /login).
     anthropic_api_key: str = Field(default="", max_length=300)
     gemini_api_key: str = Field(default="", max_length=300)

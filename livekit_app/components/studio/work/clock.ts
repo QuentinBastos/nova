@@ -3,7 +3,7 @@
 // (voyage) comptait « aujourd'hui » et « en retard » à sa propre heure et proposait « ce soir 18h »
 // à la mauvaise heure. `macNow()` rend une Date dont les champs locaux sont l'heure murale du Mac.
 
-const KEY = 'jarvis.tz';
+const KEY = 'nova.tz';
 
 let macTz: string | null = (() => {
   try {

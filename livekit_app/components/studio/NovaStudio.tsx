@@ -60,7 +60,7 @@ import { resumePrompt } from './work/agent';
 import { type TicketCard, todoBucket, useWorkData } from './work/api';
 import { syncMacClock } from './work/clock';
 import { installNovaHeader } from './work/novaFetch';
-import { registerJarvisWorker } from './work/push';
+import { registerNovaWorker } from './work/push';
 
 installNovaHeader();
 
@@ -147,7 +147,7 @@ function extractScreenshotUrl(preview?: string): string | undefined {
   return match ? `/backend${match[0]}` : undefined;
 }
 
-export function JarvisStudio() {
+export function NovaStudio() {
   const profile = useProfile();
   useEffect(() => {
     void refreshProfile();
@@ -236,7 +236,7 @@ export function JarvisStudio() {
     viewRef.current = v;
     setViewState(v);
     try {
-      localStorage.setItem('jarvis.view', v);
+      localStorage.setItem('nova.view', v);
     } catch {
       /* navigation privée */
     }
@@ -249,11 +249,11 @@ export function JarvisStudio() {
     // vue qu'elle montrait, elle l'emporte sur la dernière vue mémorisée (peut-être d'un autre onglet).
     const fromHistory: unknown = window.history.state?.view;
     try {
-      const saved = localStorage.getItem('jarvis.view');
+      const saved = localStorage.getItem('nova.view');
       if (isView(fromHistory)) initial = fromHistory;
       else if (isView(saved)) initial = saved;
       else if (saved === 'work') initial = 'tickets';
-      setMachinesOpen(localStorage.getItem('jarvis.machines') === '1');
+      setMachinesOpen(localStorage.getItem('nova.machines') === '1');
     } catch {
       /* navigation privée */
     }
@@ -303,10 +303,10 @@ export function JarvisStudio() {
       openFromUrl(window.location.href);
       window.history.replaceState(window.history.state, '', window.location.pathname);
     }
-    void registerJarvisWorker();
+    void registerNovaWorker();
     if (!('serviceWorker' in navigator)) return;
     const onMsg = (e: MessageEvent) => {
-      if (e.data?.type === 'jarvis-open') openFromUrl(String(e.data.url));
+      if (e.data?.type === 'nova-open') openFromUrl(String(e.data.url));
     };
     navigator.serviceWorker.addEventListener('message', onMsg);
     return () => navigator.serviceWorker.removeEventListener('message', onMsg);
@@ -897,7 +897,7 @@ export function JarvisStudio() {
   const toggleMachines = () => {
     setMachinesOpen((o) => {
       try {
-        localStorage.setItem('jarvis.machines', o ? '0' : '1');
+        localStorage.setItem('nova.machines', o ? '0' : '1');
       } catch {
         /* navigation privée */
       }
@@ -1168,7 +1168,7 @@ export function JarvisStudio() {
       >
         <div className="flex items-center gap-2.5 px-4 pt-4 pb-3">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/icons/jarvis-mark.svg" alt="" className="h-8 w-8" />
+          <img src="/icons/nova-mark.svg" alt="" className="h-8 w-8" />
           <div className="min-w-0 flex-1">
             <p className="text-label text-[16px] leading-tight font-semibold">Nova</p>
             <p className="text-label-2 text-caption">Studio</p>
@@ -1503,7 +1503,7 @@ export function JarvisStudio() {
                   <div className="pb-6">
                     <div className="mb-8 text-center lg:mb-10">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src="/icons/jarvis-mark.svg" alt="" className="mx-auto mb-4 h-14 w-14" />
+                      <img src="/icons/nova-mark.svg" alt="" className="mx-auto mb-4 h-14 w-14" />
                       <h1 className="text-label text-title1 font-bold tracking-tight">
                         Que veux-tu que je fasse ?
                       </h1>

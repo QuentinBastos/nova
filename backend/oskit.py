@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-log = logging.getLogger("jarvis.oskit")
+log = logging.getLogger("nova.oskit")
 
 if sys.platform == "darwin":
     OS = "macos"
@@ -145,7 +145,7 @@ GROUPS: dict[str, list[str]] = {
 
 def service_id(name: str) -> str:
     if IS_MAC:
-        return f"com.jarvis.{name}"
+        return f"com.nova.{name}"
     if IS_WIN:
         return f"\\Nova\\{name}"
     return f"nova-{name}.service"
@@ -409,7 +409,7 @@ async def capabilities(desktop: Any = None) -> dict[str, Any]:
     sleep = {"available": bool(desktop is not None and desktop.enabled and desktop.token()),
              "detail": "agent d'alimentation du PC (windows_node/power_agent.py)"}
     if desktop is not None and desktop.enabled and not desktop.token():
-        sleep["detail"] = "jeton de veille absent (~/.jarvis/power_token)"
+        sleep["detail"] = "jeton de veille absent (~/.nova/power_token)"
     elif desktop is not None and not desktop.enabled:
         sleep["detail"] = "aucun PC à GPU configuré"
     return {

@@ -1,4 +1,4 @@
-"""Serveur MCP « jarvis-macos » : mémoire, presse-papier, web, shell sandboxé, alimentation du PC fixe.
+"""Serveur MCP « nova-macos » : mémoire, presse-papier, web, shell sandboxé, alimentation du PC fixe.
 
 Utilisé en processus par le backend, ou en serveur MCP autonome :
     uv run python -m mcp_servers.macos_tools
@@ -67,7 +67,7 @@ def _safe_path(rel: str, write: bool = False) -> Path:
 
 @tool(group=GROUP)
 def memory_list(subdir: Annotated[str, Field(description="Sous-dossier relatif, vide pour la racine")] = "") -> dict[str, Any]:
-    """Liste les fichiers et dossiers de la mémoire ~/JarvisMemory (les dossiers montés en lecture seule,
+    """Liste les fichiers et dossiers de la mémoire ~/NovaMemory (les dossiers montés en lecture seule,
     comme la mémoire de Claude Code sur un projet, apparaissent à la racine)."""
     base = _safe_path(subdir)
     if not base.is_dir():
@@ -83,8 +83,8 @@ def memory_list(subdir: Annotated[str, Field(description="Sous-dossier relatif, 
 
 
 @tool(group=GROUP)
-def memory_read(path: Annotated[str, Field(description="Chemin relatif dans ~/JarvisMemory")]) -> dict[str, Any]:
-    """Lit un fichier texte de la mémoire ~/JarvisMemory."""
+def memory_read(path: Annotated[str, Field(description="Chemin relatif dans ~/NovaMemory")]) -> dict[str, Any]:
+    """Lit un fichier texte de la mémoire ~/NovaMemory."""
     target = _safe_path(path)
     if not target.is_file():
         return {"error": f"Fichier introuvable : {path}"}
@@ -104,11 +104,11 @@ def _confirm_write(args: dict[str, Any], _ctx: dict[str, Any]) -> str | None:
 
 @tool(group=GROUP, risk="write_local", confirm=_confirm_write)
 def memory_write(
-    path: Annotated[str, Field(description="Chemin relatif dans ~/JarvisMemory, ex. Notes/idees.md")],
+    path: Annotated[str, Field(description="Chemin relatif dans ~/NovaMemory, ex. Notes/idees.md")],
     content: Annotated[str, Field(description="Contenu à écrire")],
     mode: Annotated[Literal["overwrite", "append"], Field(description="overwrite ou append")] = "append",
 ) -> dict[str, Any]:
-    """Écrit ou complète un fichier de la mémoire ~/JarvisMemory (écraser un fichier existant demande confirmation)."""
+    """Écrit ou complète un fichier de la mémoire ~/NovaMemory (écraser un fichier existant demande confirmation)."""
     target = _safe_path(path, write=True)
     target.parent.mkdir(parents=True, exist_ok=True)
     if mode == "append" and target.exists():
@@ -124,7 +124,7 @@ async def memory_search(
     query: Annotated[str, Field(description="Question ou mots-clés")],
     top_k: Annotated[int, Field(ge=1, le=10)] = 5,
 ) -> dict[str, Any]:
-    """Recherche sémantique (RAG bge-m3) dans les notes et documents de ~/JarvisMemory."""
+    """Recherche sémantique (RAG bge-m3) dans les notes et documents de ~/NovaMemory."""
     store = get_store()
     hits = await store.search(query, top_k=top_k, min_score=0.3)
     if not hits:
@@ -436,4 +436,4 @@ async def desktop_status() -> dict[str, Any]:
 
 
 if __name__ == "__main__":
-    build_fastmcp("jarvis-macos", {GROUP}).run()
+    build_fastmcp("nova-macos", {GROUP}).run()

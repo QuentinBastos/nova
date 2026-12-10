@@ -23,7 +23,7 @@ function supported(): boolean {
   );
 }
 
-export function registerJarvisWorker(): Promise<ServiceWorkerRegistration | null> {
+export function registerNovaWorker(): Promise<ServiceWorkerRegistration | null> {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !window.isSecureContext)
     return Promise.resolve(null);
   return navigator.serviceWorker.register('/sw.js').catch(() => null);
@@ -43,7 +43,7 @@ export function usePushNotifications() {
   const refresh = useCallback(async () => {
     if (!supported()) return setState('unsupported');
     if (Notification.permission === 'denied') return setState('denied');
-    const reg = await registerJarvisWorker();
+    const reg = await registerNovaWorker();
     const sub = await reg?.pushManager.getSubscription();
     setState(sub ? 'on' : 'off');
   }, []);
@@ -58,7 +58,7 @@ export function usePushNotifications() {
     try {
       const permission = await Notification.requestPermission();
       if (permission !== 'granted') return setState(permission === 'denied' ? 'denied' : 'off');
-      const reg = await registerJarvisWorker();
+      const reg = await registerNovaWorker();
       if (!reg) throw new Error('service worker absent');
       await navigator.serviceWorker.ready;
       const { key } = await (await fetch(`${API}/push/key`)).json();
@@ -84,7 +84,7 @@ export function usePushNotifications() {
 
   const disable = useCallback(async () => {
     setState('busy');
-    const reg = await registerJarvisWorker();
+    const reg = await registerNovaWorker();
     const sub = await reg?.pushManager.getSubscription();
     if (sub) {
       await fetch(`${API}/push/unsubscribe`, {

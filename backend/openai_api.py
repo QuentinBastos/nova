@@ -1,7 +1,7 @@
 """API compatible OpenAI, servie sous /v1, pour l'agent vocal LiveKit (et tout client OpenAI).
 
-- POST /v1/chat/completions : le cerveau Jarvis (routage, outils, mémoire, Claude Code), en SSE.
-  Les modes sont des modèles : jarvis-auto, jarvis-mac, jarvis-pc, jarvis-claude.
+- POST /v1/chat/completions : le cerveau Nova (routage, outils, mémoire, Claude Code), en SSE.
+  Les modes sont des modèles : nova-auto, nova-mac, nova-pc, nova-claude.
 - POST /v1/audio/transcriptions : l'oreille, faster-whisper local (format Whisper).
 - POST /v1/audio/speech : la voix, Kokoro local (WAV).
 
@@ -32,7 +32,7 @@ if TYPE_CHECKING:
     from .router import Router
     from .voice import Voice
 
-log = logging.getLogger("jarvis.openai_api")
+log = logging.getLogger("nova.openai_api")
 
 
 class Turn:
@@ -52,7 +52,7 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
 
     @api.get("/models")
     async def models() -> dict[str, Any]:
-        return {"object": "list", "data": [{"id": name, "object": "model", "created": 0, "owned_by": "jarvis"}
+        return {"object": "list", "data": [{"id": name, "object": "model", "created": 0, "owned_by": "nova"}
                                            for name in VIRTUAL_MODELS]}
 
     # ------------------------------------------------------------------ oreille et voix
@@ -100,14 +100,14 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
     @api.post("/chat/completions")
     async def chat(request: Request) -> Any:
         body = await request.json()
-        model = str(body.get("model") or "jarvis-auto")
+        model = str(body.get("model") or "nova-auto")
         messages = [_flatten(m) for m in body.get("messages") or [] if isinstance(m, dict)]
         user_turns = [m for m in messages if m["role"] == "user" and m["content"].strip()]
         if not user_turns:
             return JSONResponse({"error": {"message": "aucun message utilisateur"}}, status_code=400)
         text = user_turns[-1]["content"].strip()
-        session = request.headers.get("x-jarvis-session") or _conversation_id(messages)
-        spoken = request.headers.get("x-jarvis-spoken", "0") == "1"
+        session = request.headers.get("x-nova-session") or _conversation_id(messages)
+        spoken = request.headers.get("x-nova-spoken", "0") == "1"
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
 
         async def pieces() -> AsyncIterator[str]:
@@ -131,8 +131,8 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
                 yield f"Mode {m.group(1)}."
                 return
 
-            # jarvis-auto suit le mode choisi (interface, voix) ; les autres modèles forcent leur mode.
-            mode = router.mode if model.split(":")[0] == "jarvis-auto" else _mode_for(model)
+            # nova-auto suit le mode choisi (interface, voix) ; les autres modèles forcent leur mode.
+            mode = router.mode if model.split(":")[0] == "nova-auto" else _mode_for(model)
             turn = Turn()
 
             async def on_broker(event: dict[str, Any]) -> None:
@@ -200,7 +200,7 @@ async def _drain(turn: Turn, session: str) -> AsyncIterator[str]:
 
 
 def _flatten(message: dict[str, Any]) -> dict[str, Any]:
-    """Contenu OpenAI (texte ou liste de parties) vers le format de l'agent Jarvis."""
+    """Contenu OpenAI (texte ou liste de parties) vers le format de l'agent Nova."""
     content = message.get("content")
     if isinstance(content, list):
         content = " ".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")

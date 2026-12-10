@@ -6,7 +6,7 @@
 	<string>AppIcon</string>
     <key>CFBundleName</key><string>Nova</string>
     <key>CFBundleDisplayName</key><string>Nova</string>
-    <key>CFBundleIdentifier</key><string>com.jarvis.app</string>
+    <key>CFBundleIdentifier</key><string>com.nova.app</string>
     <key>CFBundleExecutable</key><string>Nova</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>

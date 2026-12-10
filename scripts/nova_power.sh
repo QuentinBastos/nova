@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Contrôle granulaire des services Jarvis (aucun serveur lourd ne démarre automatiquement).
-#   ./scripts/jarvis_power.sh status [all|studio|ollama|voice]
-#   ./scripts/jarvis_power.sh on|off|toggle [all|studio|ollama|voice]
-#   ./scripts/jarvis_power.sh disable-openclaw
+# Contrôle granulaire des services Nova (aucun serveur lourd ne démarre automatiquement).
+#   ./scripts/nova_power.sh status [all|studio|ollama|voice]
+#   ./scripts/nova_power.sh on|off|toggle [all|studio|ollama|voice]
+#   ./scripts/nova_power.sh disable-openclaw
 set -uo pipefail
 
 DOMAIN="gui/$(id -u)"
 AGENTS="$HOME/Library/LaunchAgents"
-STUDIO_LABELS=(com.jarvis.agent com.jarvis.ui)
-OLLAMA_LABELS=(com.jarvis.ollama)
-VOICE_LABELS=(com.jarvis.livekit com.jarvis.voice)
+STUDIO_LABELS=(com.nova.agent com.nova.ui)
+OLLAMA_LABELS=(com.nova.ollama)
+VOICE_LABELS=(com.nova.livekit com.nova.voice)
 ALL_LABELS=("${STUDIO_LABELS[@]}" "${OLLAMA_LABELS[@]}" "${VOICE_LABELS[@]}")
 
 labels_for() {
@@ -34,8 +34,8 @@ group_on() {
 off_labels() {
   local targets=("$@")
   for label in "${targets[@]}"; do
-    if [[ "$label" == "com.jarvis.ui" ]]; then
-      pkill -f "user-data-dir=$HOME/.jarvis/chrome-profile" 2>/dev/null || true
+    if [[ "$label" == "com.nova.ui" ]]; then
+      pkill -f "user-data-dir=$HOME/.nova/chrome-profile" 2>/dev/null || true
     fi
     [[ -f "$AGENTS/$label.plist" ]] || continue
     launchctl disable "$DOMAIN/$label" 2>/dev/null || true

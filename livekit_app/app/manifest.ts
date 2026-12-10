@@ -20,29 +20,29 @@ export default function manifest(): MetadataRoute.Manifest {
       {
         name: "Aujourd'hui",
         url: '/?view=today',
-        icons: [{ src: '/icons/jarvis-192.png', sizes: '192x192' }],
+        icons: [{ src: '/icons/nova-192.png', sizes: '192x192' }],
       },
       {
         name: 'Nouvelle conversation',
         url: '/?new=chat',
-        icons: [{ src: '/icons/jarvis-192.png', sizes: '192x192' }],
+        icons: [{ src: '/icons/nova-192.png', sizes: '192x192' }],
       },
       {
         name: 'Tickets',
         url: '/?view=tickets',
-        icons: [{ src: '/icons/jarvis-192.png', sizes: '192x192' }],
+        icons: [{ src: '/icons/nova-192.png', sizes: '192x192' }],
       },
       {
         name: 'Todo',
         url: '/?view=todo',
-        icons: [{ src: '/icons/jarvis-192.png', sizes: '192x192' }],
+        icons: [{ src: '/icons/nova-192.png', sizes: '192x192' }],
       },
     ],
     icons: [
-      { src: '/icons/jarvis-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-      { src: '/icons/jarvis-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/icons/nova-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/icons/nova-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
       {
-        src: '/icons/jarvis-maskable-512.png',
+        src: '/icons/nova-maskable-512.png',
         sizes: '512x512',
         type: 'image/png',
         purpose: 'maskable',

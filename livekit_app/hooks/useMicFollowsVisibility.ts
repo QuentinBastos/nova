@@ -4,7 +4,7 @@ import { useEffect } from 'react';
 import { useLocalParticipant } from '@livekit/components-react';
 
 /**
- * Micro coupé dès que Jarvis n'est plus à l'écran (fenêtre masquée par ⌥Espace, écran du téléphone
+ * Micro coupé dès que Nova n'est plus à l'écran (fenêtre masquée par ⌥Espace, écran du téléphone
  * verrouillé, autre appli au premier plan), rétabli au retour s'il était ouvert. Sans cela, l'orbe
  * masquée continuerait d'écouter la pièce et répondrait à la télé.
  */

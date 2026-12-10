@@ -3,7 +3,7 @@
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
 
-const ICON = '/icons/jarvis-192.png';
+const ICON = '/icons/nova-192.png';
 // Même origine que l'appli : Next relaie /backend/* vers le backend local (next.config.ts).
 const TODO_API = '/backend/api/todos/';
 
@@ -81,7 +81,7 @@ self.addEventListener('notificationclick', (event) => {
       const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       for (const client of windows) {
         if (new URL(client.url).origin === self.location.origin) {
-          client.postMessage({ type: 'jarvis-open', url });
+          client.postMessage({ type: 'nova-open', url });
           return client.focus();
         }
       }

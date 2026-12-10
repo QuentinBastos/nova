@@ -16,7 +16,7 @@ from . import llm
 from .config import Settings
 from .llm import ChatChunk, Engine, EngineError, ModelMissingError
 
-log = logging.getLogger("jarvis.router")
+log = logging.getLogger("nova.router")
 
 
 class Mode(StrEnum):

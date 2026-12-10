@@ -5,7 +5,7 @@
 // 2. assistant de premier lancement tant que la machine maison n'est pas configurée ;
 // 3. le Studio.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { JarvisStudio } from './JarvisStudio';
+import { NovaStudio } from './NovaStudio';
 import { PairScreen, guessDeviceName } from './PairScreen';
 import { type SetupState, SetupWizard } from './Setup';
 import { refreshProfile } from './profile';
@@ -121,6 +121,6 @@ export function NovaGate() {
   if (phase === 'setup' && setup) return <SetupWizard initial={setup} onDone={finished} />;
   if (reconfigure && setup)
     return <SetupWizard initial={setup} onDone={finished} onCancel={() => setReconfigure(false)} />;
-  if (phase === 'studio') return <JarvisStudio key={generation} />;
+  if (phase === 'studio') return <NovaStudio key={generation} />;
   return <div className="min-h-dvh" aria-busy="true" />;
 }

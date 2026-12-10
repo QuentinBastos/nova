@@ -5,9 +5,9 @@
   appairé (Réglages > Appareils) ou donné par `python -m backend.devices code` ; il reçoit un jeton gardé
   dans un cookie HttpOnly.
 - Les clients Ollama / OpenAI (Enchanted, scripts) utilisent une clé API : `Authorization: Bearer <clé>`.
-- L'app de la barre des menus et les outils locaux lisent `~/.jarvis/app_token` (chmod 600).
+- L'app de la barre des menus et les outils locaux lisent `~/.nova/app_token` (chmod 600).
 
-Seule l'empreinte SHA-256 des jetons est gardée (`~/.jarvis/devices.json`) : le fichier ne permet pas de se
+Seule l'empreinte SHA-256 des jetons est gardée (`~/.nova/devices.json`) : le fichier ne permet pas de se
 faire passer pour un appareil.
 """
 
@@ -208,7 +208,7 @@ def ensure_app_token() -> str:
 
 
 def local_headers() -> dict[str, str]:
-    """En-tête d'un outil local qui appelle le backend (lu dans ~/.jarvis/app_token)."""
+    """En-tête d'un outil local qui appelle le backend (lu dans ~/.nova/app_token)."""
     try:
         token = _app_token_path().read_text(encoding="utf-8").strip()
     except OSError:

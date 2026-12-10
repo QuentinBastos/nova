@@ -1,7 +1,7 @@
 """Outils « travail » : todo perso (machine maison) et tickets / plans (GitHub Issues du dépôt configuré).
 
-Servis au modèle local de Jarvis, à Claude lancé par Jarvis, et à toutes les sessions Claude Code du Mac
-(serveur MCP « jarvis-work », déclaré au niveau utilisateur) :
+Servis au modèle local de Nova, à Claude lancé par Nova, et à toutes les sessions Claude Code du Mac
+(serveur MCP « nova-work », déclaré au niveau utilisateur) :
 
     uv run python -m mcp_servers.work_tools
 """
@@ -234,4 +234,4 @@ async def ticket_attach(
 
 
 if __name__ == "__main__":
-    build_fastmcp("jarvis-work", {GROUP}).run()
+    build_fastmcp("nova-work", {GROUP}).run()

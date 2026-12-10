@@ -1,6 +1,6 @@
 """Travail : todo perso (SQLite sur la machine maison) et tickets (GitHub Issues du dépôt `work.github_repo`).
 
-- Todo : ~/.jarvis/tasks.db, privée, marche hors ligne. Une tâche porte un projet (perso, travail…).
+- Todo : ~/.nova/tasks.db, privée, marche hors ligne. Une tâche porte un projet (perso, travail…).
 - Tickets : issues GitHub, lues et écrites par `gh` (déjà connecté sur le Mac). Un PLAN est un ticket dont
   le corps porte des étapes à cocher (`- [ ] …`). Statut = ouvert / « en cours » / « bloqué » / fermé (fait).
   Les sessions Claude, cloud comprises, y accèdent avec `gh` ; une PR « Fixes #12 » ferme le ticket.
@@ -463,7 +463,7 @@ def _describe(name: str, args: dict[str, Any], result: Any) -> tuple[int | None,
 
 def _writes(fn: Any) -> Any:
     """Écriture sur un ticket : vide le cache du tableau de CE processus (backend ou outils MCP
-    jarvis-work, qui ont chacun le leur), même si l'écriture échoue à mi-chemin, et note l'action réussie
+    nova-work, qui ont chacun le leur), même si l'écriture échoue à mi-chemin, et note l'action réussie
     avec son auteur."""
     sig = inspect.signature(fn)
 
@@ -652,7 +652,7 @@ async def _ensure_status_labels() -> None:
     names = {lbl["name"] for lbl in existing}
     for name, color in STATUS_LABELS.items():
         if name not in names:
-            await _run_gh("label", "create", name, "-R", REPO, "--color", color, "--description", "Statut (Jarvis)")
+            await _run_gh("label", "create", name, "-R", REPO, "--color", color, "--description", "Statut (Nova)")
 
 
 def _steps_md(steps: list[str]) -> str:

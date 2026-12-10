@@ -1,7 +1,7 @@
-"""Agent vocal Jarvis pour LiveKit.
+"""Agent vocal Nova pour LiveKit.
 
 LiveKit tient la conversation : micro, détection de la parole (Silero, local), fin de tour,
-interruptions, lecture. Tout le reste est le backend Jarvis, par son API compatible OpenAI :
+interruptions, lecture. Tout le reste est le backend Nova, par son API compatible OpenAI :
 l'oreille (Whisper local), le cerveau (routage Mac / PC fixe / Claude Code, outils, mémoire)
 et la voix (Kokoro local). Rien ne sort du Mac.
 
@@ -26,9 +26,9 @@ os.environ.setdefault("LIVEKIT_URL", "ws://127.0.0.1:7880")
 os.environ.setdefault("LIVEKIT_API_KEY", "devkey")
 os.environ.setdefault("LIVEKIT_API_SECRET", "secret")
 
-JARVIS = os.environ.get("JARVIS_OPENAI_URL", "http://127.0.0.1:8420/v1")
-GREETING = os.environ.get("JARVIS_GREETING", "Je t’écoute.")
-log = logging.getLogger("jarvis.voice_agent")
+NOVA = os.environ.get("NOVA_OPENAI_URL", "http://127.0.0.1:8420/v1")
+GREETING = os.environ.get("NOVA_GREETING", "Je t’écoute.")
+log = logging.getLogger("nova.voice_agent")
 
 
 def prewarm(proc: JobProcess) -> None:
@@ -40,8 +40,8 @@ async def _prime() -> None:
     """Préchauffe le cerveau pendant le message d'accueil (voix, oreille, préfixe du prompt en cache)."""
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as client:
-            async with client.post(f"{JARVIS}/prime", json={"greeting": GREETING}) as resp:
-                log.info("Jarvis préchauffé en %s s", (await resp.json()).get("seconds"))
+            async with client.post(f"{NOVA}/prime", json={"greeting": GREETING}) as resp:
+                log.info("Nova préchauffé en %s s", (await resp.json()).get("seconds"))
     except Exception as exc:  # noqa: BLE001
         log.warning("Préchauffage impossible : %s", exc)
 
@@ -53,19 +53,19 @@ async def entrypoint(ctx: JobContext) -> None:
 
     session = AgentSession(
         vad=ctx.proc.userdata["vad"],
-        stt=openai.STT(model="whisper-1", language="fr", base_url=JARVIS, api_key="local", use_realtime=False),
-        llm=openai.LLM(model="jarvis-auto", base_url=JARVIS, api_key="local",
-                       extra_headers={"x-jarvis-session": session_id, "x-jarvis-spoken": "1"},
+        stt=openai.STT(model="whisper-1", language="fr", base_url=NOVA, api_key="local", use_realtime=False),
+        llm=openai.LLM(model="nova-auto", base_url=NOVA, api_key="local",
+                       extra_headers={"x-nova-session": session_id, "x-nova-spoken": "1"},
                        timeout=180),
-        tts=openai.TTS(model="tts-1", voice="jarvis", base_url=JARVIS, api_key="local",
+        tts=openai.TTS(model="tts-1", voice="nova", base_url=NOVA, api_key="local",
                        response_format="wav", sample_rate=24000),
         # Fin de tour 0,4 s après le silence. Pas de génération anticipée : le cerveau exécute ses outils
         # côté serveur (minuteur, note, commande), et une réponse anticipée puis annulée parce que
         # l'utilisateur reprend la parole les aurait lancés deux fois. Elle ne faisait gagner que 0,4 s.
         turn_handling={"endpointing": {"min_delay": 0.4}, "preemptive_generation": {"enabled": False}},
     )
-    # Le cerveau a ses propres consignes côté Jarvis ; celles-ci ne servent qu'au cadre LiveKit.
-    await session.start(room=ctx.room, agent=Agent(instructions="Tu es Jarvis. Réponds en français."))
+    # Le cerveau a ses propres consignes côté Nova ; celles-ci ne servent qu'au cadre LiveKit.
+    await session.start(room=ctx.room, agent=Agent(instructions="Tu es Nova. Réponds en français."))
     await session.say(GREETING, allow_interruptions=True)
     await priming
 

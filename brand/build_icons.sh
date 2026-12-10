@@ -30,10 +30,10 @@ render nova-menubar-studio.svg "$REPO/macos_app/MenubarStudioTemplate@2x.png" 36
 
 # Studio (appli web : ordinateurs et téléphones)
 ICONS="$REPO/livekit_app/public/icons"
-render nova-icon.svg "$ICONS/jarvis-192.png" 192
-render nova-icon.svg "$ICONS/jarvis-512.png" 512
-render nova-maskable.svg "$ICONS/jarvis-maskable-512.png" 512
+render nova-icon.svg "$ICONS/nova-192.png" 192
+render nova-icon.svg "$ICONS/nova-512.png" 512
+render nova-maskable.svg "$ICONS/nova-maskable-512.png" 512
 render nova-maskable.svg "$ICONS/apple-touch-icon.png" 180
 render nova-favicon.svg "$REPO/livekit_app/app/icon.png" 192
-cp nova-mark.svg "$ICONS/jarvis-mark.svg"
+cp nova-mark.svg "$ICONS/nova-mark.svg"
 echo "icônes régénérées"

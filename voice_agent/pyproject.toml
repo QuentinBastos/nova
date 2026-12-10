@@ -1,7 +1,7 @@
 [project]
-name = "jarvis-voice-agent"
+name = "nova-voice-agent"
 version = "0.1.0"
-description = "Agent vocal LiveKit : VAD et tours de parole par LiveKit, cerveau, oreille et voix par le backend Jarvis"
+description = "Agent vocal LiveKit : VAD et tours de parole par LiveKit, cerveau, oreille et voix par le backend Nova"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "livekit-agents[openai,silero,turn-detector]>=1.3",

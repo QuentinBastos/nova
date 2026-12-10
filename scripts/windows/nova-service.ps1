@@ -5,7 +5,7 @@ param(
 )
 $ErrorActionPreference = 'Continue'
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$Logs = Join-Path $env:USERPROFILE '.jarvis\logs'
+$Logs = Join-Path $env:USERPROFILE '.nova\logs'
 New-Item -ItemType Directory -Force -Path $Logs | Out-Null
 $Log = Join-Path $Logs ($(if ($Name -eq 'agent') { 'backend.log' } else { 'ui.log' }))
 $env:PYTHONUNBUFFERED = '1'

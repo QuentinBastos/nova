@@ -1,7 +1,7 @@
-"""Serveur MCP « jarvis-permission » : Claude Code y demande l'autorisation de chaque action.
+"""Serveur MCP « nova-permission » : Claude Code y demande l'autorisation de chaque action.
 
-Branché par `--permission-prompt-tool mcp__jarvis-permission__approve`. La décision vient du backend
-Jarvis, qui applique le mode choisi dans le Studio (Demander / Auto / Sans limite) et, s'il le faut,
+Branché par `--permission-prompt-tool mcp__nova-permission__approve`. La décision vient du backend
+Nova, qui applique le mode choisi dans le Studio (Demander / Auto / Sans limite) et, s'il le faut,
 affiche la demande sur le machine maison et téléphone.
 """
 
@@ -17,19 +17,19 @@ try:  # mcp 2.x a renommé FastMCP en MCPServer
 except ImportError:
     from mcp.server.fastmcp import FastMCP
 
-API = os.environ.get("JARVIS_API", "http://127.0.0.1:8420")
+API = os.environ.get("NOVA_API", "http://127.0.0.1:8420")
 
 
 def _auth() -> dict[str, str]:
-    """Jeton des outils locaux (~/.jarvis/app_token), écrit par le backend au démarrage."""
-    path = os.path.expanduser(os.environ.get("JARVIS_APP_TOKEN_FILE", "~/.jarvis/app_token"))
+    """Jeton des outils locaux (~/.nova/app_token), écrit par le backend au démarrage."""
+    path = os.path.expanduser(os.environ.get("NOVA_APP_TOKEN_FILE", "~/.nova/app_token"))
     try:
         with open(path, encoding="utf-8") as fh:
             token = fh.read().strip()
     except OSError:
         return {}
     return {"Authorization": f"Bearer {token}"} if token else {}
-mcp = FastMCP("jarvis-permission")
+mcp = FastMCP("nova-permission")
 
 
 @mcp.tool(structured_output=False)  # réponse en texte seul : Claude lit le JSON du bloc texte

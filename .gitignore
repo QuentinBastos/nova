@@ -16,3 +16,6 @@ dist/
 
 # Configuration propre à la machine (assistant de premier lancement)
 config.local.yaml
+
+# Documents propres à cette installation (journaux, notes) : jamais publiés
+private/

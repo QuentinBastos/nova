@@ -32,7 +32,7 @@ from .mcp_hub import _CRITICAL, _READ, McpToolSpec, mcp_hub
 from .memory import MemoryStore
 from .router import Mode, Router
 
-log = logging.getLogger("jarvis.agent")
+log = logging.getLogger("nova.agent")
 
 JOURS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
@@ -376,7 +376,7 @@ class Agent:
             memory.kv_get("confirm_critical_external", settings.security.confirm_critical_external)
         )
         self._session_allowed: dict[str, set[str]] = {}
-        self.activity: dict[str, dict[str, Any]] = {}  # conversation -> ce que Jarvis y fait en ce moment
+        self.activity: dict[str, dict[str, Any]] = {}  # conversation -> ce que Nova y fait en ce moment
 
     def tools(self) -> list[dict[str, Any]]:
         """Noyau d'outils maison + outils MCP locaux (Bitwarden…), pas plus : un petit modèle se perd au-delà."""
@@ -394,7 +394,7 @@ class Agent:
         spoken: bool = False,
         ticket: int | None = None,
     ) -> str:
-        """Traite un message et diffuse en direct ce que Jarvis est en train de faire (Studio, téléphone).
+        """Traite un message et diffuse en direct ce que Nova est en train de faire (Studio, téléphone).
 
         `ticket` : la conversation part d'un ticket (« Confier à Claude »). Elle reste rattachée au
         ticket, suites comprises, et la fiche du ticket suit son état (en cours, finie, échouée)."""
@@ -792,7 +792,7 @@ class Agent:
 
     # ------------------------------------------------------------------ actions de Claude Code
     async def decide_external(self, tool_name: str, args: dict[str, Any], origin: str = "Claude") -> tuple[bool, str]:
-        """Politique du Studio appliquée aux outils de Claude Code (via jarvis-permission)."""
+        """Politique du Studio appliquée aux outils de Claude Code (via nova-permission)."""
         short = tool_name.split("__")[-1]
         reason: str | None = None
         if tool_name in _CLAUDE_READ or (tool_name.startswith("mcp__") and _READ.search(short)):

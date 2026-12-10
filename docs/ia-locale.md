@@ -78,7 +78,7 @@ Si la machine maison est modeste mais qu'un PC de jeu dort à côté, Nova peut 
    `powershell -ExecutionPolicy Bypass -File .\windows_node\setup_windows.ps1`
    (Ollama, agent de veille, pare-feu limité à Tailscale ; affiche l'IP Tailscale, l'adresse MAC et le jeton).
 2. Dans l'assistant de Nova : « PC à GPU », avec l'IP et l'adresse MAC.
-3. Sur la machine maison : coller le jeton dans `~/.jarvis/power_token` (`chmod 600`).
+3. Sur la machine maison : coller le jeton dans `~/.nova/power_token` (`chmod 600`).
 
 Le Wake-on-LAN doit être activé dans le BIOS du PC, câble Ethernet branché.
 
@@ -88,10 +88,10 @@ Le Wake-on-LAN doit être activé dans le BIOS du PC, câble Ethernet branché.
 
 ```bash
 npm install -g @anthropic-ai/claude-code
-CLAUDE_CONFIG_DIR=~/.jarvis/claude claude     # puis /login avec ton compte Claude
+CLAUDE_CONFIG_DIR=~/.nova/claude claude     # puis /login avec ton compte Claude
 ```
 
-Nova utilise un profil Claude à lui (`~/.jarvis/claude`), séparé de ton Claude Code habituel. Sans compte, une
+Nova utilise un profil Claude à lui (`~/.nova/claude`), séparé de ton Claude Code habituel. Sans compte, une
 **clé API** Anthropic (https://console.anthropic.com) se colle dans l'assistant (étape « Intelligence », choix
 « Cloud » ou « Les deux »).
 
@@ -106,7 +106,7 @@ npm install -g @google/gemini-cli
 
 ### Où vont les clés
 
-Dans `~/.jarvis/cloud.env` (lisible par toi seul), jamais dans `config.local.yaml` ni sur les autres appareils.
+Dans `~/.nova/cloud.env` (lisible par toi seul), jamais dans `config.local.yaml` ni sur les autres appareils.
 Nova les passe à Claude Code et à Gemini CLI quand il les lance. Pour en retirer une : supprime la ligne du
 fichier, puis relance Nova.
 

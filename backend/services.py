@@ -14,7 +14,7 @@ from typing import Any
 
 from . import oskit
 
-log = logging.getLogger("jarvis.services")
+log = logging.getLogger("nova.services")
 
 GROUPS = oskit.GROUPS
 

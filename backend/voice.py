@@ -13,7 +13,7 @@ from typing import Any
 
 from .config import VoiceCfg, expand
 
-log = logging.getLogger("jarvis.voice")
+log = logging.getLogger("nova.voice")
 
 
 def strip_markdown(text: str) -> str:

@@ -16,10 +16,10 @@ import yaml
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parent.parent
-CONFIG_PATH = Path(os.environ.get("JARVIS_CONFIG", ROOT / "config.yaml"))
-LOCAL_CONFIG_PATH = Path(os.environ.get("JARVIS_CONFIG_LOCAL", ROOT / "config.local.yaml"))
+CONFIG_PATH = Path(os.environ.get("NOVA_CONFIG", ROOT / "config.yaml"))
+LOCAL_CONFIG_PATH = Path(os.environ.get("NOVA_CONFIG_LOCAL", ROOT / "config.local.yaml"))
 # Défauts propres à un déploiement (ex. docker/config.docker.yaml), glissés entre config.yaml et le fichier local.
-EXTRA_DEFAULTS_PATH = Path(os.environ["JARVIS_CONFIG_DEFAULTS"]) if os.environ.get("JARVIS_CONFIG_DEFAULTS") else None
+EXTRA_DEFAULTS_PATH = Path(os.environ["NOVA_CONFIG_DEFAULTS"]) if os.environ.get("NOVA_CONFIG_DEFAULTS") else None
 
 
 def expand(path: str) -> Path:
@@ -69,7 +69,7 @@ class DesktopNodeCfg(BaseModel):
     think: bool | None = False
     keep_alive: str = "30m"
     power_token: str = ""
-    power_token_file: str = "~/.jarvis/power_token"
+    power_token_file: str = "~/.nova/power_token"
     wol: WolCfg = Field(default_factory=WolCfg)
 
     @property
@@ -85,7 +85,7 @@ class DesktopNodeCfg(BaseModel):
         return f"http://{self.tailscale_ip}:{self.power_port}"
 
     def token(self) -> str:
-        env = os.environ.get("JARVIS_POWER_TOKEN", "").strip()
+        env = os.environ.get("NOVA_POWER_TOKEN", "").strip()
         if env:
             return env
         path = expand(self.power_token_file)
@@ -115,16 +115,16 @@ class ClaudeCfg(BaseModel):
     permission_mode: str = "acceptEdits"
     allowed_tools: list[str] = Field(default_factory=list)
     model: str = ""
-    # Profil Claude propre à Jarvis (compte perso), distinct de celui de Claude Code au travail.
+    # Profil Claude propre à Nova (compte perso), distinct de celui de Claude Code au travail.
     # Vide = profil par défaut (~/.claude).
-    config_dir: str = "~/.jarvis/claude"
+    config_dir: str = "~/.nova/claude"
 
 
 class GeminiCfg(BaseModel):
     # Gemini CLI n'accepte plus les comptes Google perso (juin 2026) : coupé, ses tâches vont à Claude.
     enabled: bool = False
     binary: str = "gemini"
-    default_project: str = "~/JarvisMemory"
+    default_project: str = "~/NovaMemory"
     timeout_s: int = 900
     approval_mode: str = "auto_edit"   # default | auto_edit | yolo | plan
     model: str = ""
@@ -137,8 +137,8 @@ class VoiceCfg(BaseModel):
     stt_compute_type: str = "int8"
     stt_device: str = "auto"
     language: str = "fr"
-    tts_model_path: str = "~/.jarvis/models/kokoro/kokoro-v1.0.onnx"
-    tts_voices_path: str = "~/.jarvis/models/kokoro/voices-v1.0.bin"
+    tts_model_path: str = "~/.nova/models/kokoro/kokoro-v1.0.onnx"
+    tts_voices_path: str = "~/.nova/models/kokoro/voices-v1.0.bin"
     tts_voice: str = "ff_siwis"
     tts_lang: str = "fr-fr"
     tts_speed: float = 1.1
@@ -194,11 +194,11 @@ class WorkCfg(BaseModel):
 class Settings(BaseModel):
     server: ServerCfg = Field(default_factory=ServerCfg)
     user: UserCfg = Field(default_factory=UserCfg)
-    memory_dir: str = "~/JarvisMemory"
+    memory_dir: str = "~/NovaMemory"
     # Dossiers montés en LECTURE SEULE dans la mémoire (nom -> chemin) : indexés et lisibles par
-    # Jarvis sous « nom/… », jamais écrits. Ex. la mémoire de Claude Code sur un projet.
+    # Nova sous « nom/… », jamais écrits. Ex. la mémoire de Claude Code sur un projet.
     memory_mounts: dict[str, str] = Field(default_factory=dict)
-    data_dir: str = "~/.jarvis"
+    data_dir: str = "~/.nova"
     mac: MacNodeCfg = Field(default_factory=MacNodeCfg)
     desktop: DesktopNodeCfg = Field(default_factory=DesktopNodeCfg)
     router: RouterCfg = Field(default_factory=RouterCfg)

@@ -28,8 +28,8 @@ COPY --from=ui /app/livekit_app /app/livekit_app
 ENV HOME=/data \
     PATH=/app/.venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
-    JARVIS_CONFIG_LOCAL=/data/config.local.yaml \
-    JARVIS_CONFIG_DEFAULTS=/app/docker/config.docker.yaml \
+    NOVA_CONFIG_LOCAL=/data/config.local.yaml \
+    NOVA_CONFIG_DEFAULTS=/app/docker/config.docker.yaml \
     NOVA_UI_HOST=0.0.0.0
 VOLUME /data
 EXPOSE 8430

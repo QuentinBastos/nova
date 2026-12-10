@@ -85,7 +85,7 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
       <form onSubmit={submit} className="w-full max-w-sm">
         <div className="mb-6 text-center">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/icons/jarvis-mark.svg" alt="" className="mx-auto mb-3 h-12 w-12" />
+          <img src="/icons/nova-mark.svg" alt="" className="mx-auto mb-3 h-12 w-12" />
           <h1 className="text-label text-title2 font-bold tracking-tight">Appairer cet appareil</h1>
           <p className="text-label-2 text-subhead mx-auto mt-2 max-w-xs">
             Sur un appareil déjà connecté à Nova (ou sur la machine maison), ouvre Réglages puis «

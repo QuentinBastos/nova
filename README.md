@@ -181,7 +181,7 @@ Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscal
   Studio et sur le téléphone (Web Push).
 - **Tickets** (facultatif) : les issues d'un dépôt GitHub en kanban, avec étapes à cocher, sous-tickets, liens
   « bloqué par », fichiers joints, PR liées, et « Confier à Claude ».
-- **Mémoire** : un dossier (`~/JarvisMemory`) indexé, partagé avec Claude et Gemini.
+- **Mémoire** : un dossier (`~/NovaMemory`) indexé, partagé avec Claude et Gemini.
 - **Machines** : interrupteurs de l'IA locale et de la voix, réveil et mise en veille du PC à GPU, RAM de la
   machine et applications qui la tiennent.
 - **Modes de permission** : *Demander* (tout est validé), *Auto* (lecture et rangement libres, le reste validé),
@@ -192,6 +192,17 @@ Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscal
 
 Connecteurs (MCP) : une seule liste, [`mcp.yaml`](mcp.yaml), sert le modèle local, Claude et Gemini (Bitwarden,
 Playwright, Thunderbird, mémoire, todo et tickets). Ce qui n'est pas installé est ignoré.
+
+Les outils de travail et de mémoire de Nova servent aussi à **toutes tes sessions Claude Code** (todo, tickets,
+mémoire partagée). Depuis le dossier de Nova :
+
+```bash
+claude mcp add -s user nova-work -e PYTHONPATH=$PWD -- $PWD/.venv/bin/python -m mcp_servers.work_tools
+claude mcp add -s user nova-memory -e PYTHONPATH=$PWD -- $PWD/.venv/bin/python -m mcp_servers.memory_server
+```
+
+Chaque action d'une session sur un ticket est notée avec son auteur (« Claude Code (terminal) »…) : le Studio le
+montre sur la carte et propose de suivre l'activité au lieu de lancer un doublon.
 
 Selon le système, certaines fonctions manquent (bac à sable du shell hors macOS sans bubblewrap, notifications
 Linux sans `notify-send`, interrupteurs sans gestionnaire de services) : Nova les désactive et **Réglages > Cette
@@ -204,12 +215,12 @@ machine** dit pourquoi.
   serveur ni enregistré dans un journal). L'API, le flux temps réel et le WebSocket le demandent. Réglages >
   Appareils liste les appareils, les renomme et en retire un d'un geste.
 - **Exceptions** : le navigateur de la machine maison (interface qui n'écoute que sur 127.0.0.1) et les outils
-  locaux (`~/.jarvis/app_token`). Les clients Ollama / OpenAI distants utilisent une **clé API**
+  locaux (`~/.nova/app_token`). Les clients Ollama / OpenAI distants utilisent une **clé API**
   (Réglages > Appareils), en `Authorization: Bearer <clé>`.
 - **Réseau** : le backend écoute sur 127.0.0.1:8420, l'interface sur 127.0.0.1:8430. **Ne publie jamais le port
   8430 sur ton réseau local** (pas de `0.0.0.0`, pas de redirection de port sur la box) : passe par Tailscale.
   Si tu mets quand même un autre proxy devant, mets `security.trust_local_browser: false`.
-- **Secrets** : clés cloud dans `~/.jarvis/cloud.env`, jeton du PC dans `~/.jarvis/power_token`, tous deux en 600 ;
+- **Secrets** : clés cloud dans `~/.nova/cloud.env`, jeton du PC dans `~/.nova/power_token`, tous deux en 600 ;
   le mot de passe maître de Bitwarden ne passe jamais par Nova.
 
 ## Dépannage
@@ -231,15 +242,15 @@ machine** dit pourquoi.
 
 | Système | État | Redémarrer | Journaux |
 |---|---|---|---|
-| macOS | `launchctl print gui/$(id -u)/com.jarvis.agent` | `launchctl kickstart -k gui/$(id -u)/com.jarvis.agent` (et `com.jarvis.ui`) | `~/.jarvis/logs/` |
-| Linux | `systemctl --user status nova-agent nova-ui` | `systemctl --user restart nova-agent nova-ui` | `~/.jarvis/logs/` |
-| Windows | `Get-ScheduledTask -TaskPath \Nova\` | `Stop-ScheduledTask` puis `Start-ScheduledTask -TaskPath \Nova\ -TaskName agent` | `%USERPROFILE%\.jarvis\logs\` |
+| macOS | `launchctl print gui/$(id -u)/com.nova.agent` | `launchctl kickstart -k gui/$(id -u)/com.nova.agent` (et `com.nova.ui`) | `~/.nova/logs/` |
+| Linux | `systemctl --user status nova-agent nova-ui` | `systemctl --user restart nova-agent nova-ui` | `~/.nova/logs/` |
+| Windows | `Get-ScheduledTask -TaskPath \Nova\` | `Stop-ScheduledTask` puis `Start-ScheduledTask -TaskPath \Nova\ -TaskName agent` | `%USERPROFILE%\.nova\logs\` |
 | Docker | `docker compose ps` | `docker compose restart nova` | `docker compose logs -f nova` |
 
-**Désinstaller** : arrête et supprime les services (macOS : `launchctl bootout gui/$(id -u)/com.jarvis.agent`, idem
-`com.jarvis.ui`, puis les `.plist` de `~/Library/LaunchAgents` ; Linux : `systemctl --user disable --now nova-agent
+**Désinstaller** : arrête et supprime les services (macOS : `launchctl bootout gui/$(id -u)/com.nova.agent`, idem
+`com.nova.ui`, puis les `.plist` de `~/Library/LaunchAgents` ; Linux : `systemctl --user disable --now nova-agent
 nova-ui` puis les fichiers de `~/.config/systemd/user` ; Windows : `Unregister-ScheduledTask -TaskPath \Nova\
--TaskName agent` et `ui`), puis le dossier de Nova. Tes données sont dans `~/.jarvis` et `~/JarvisMemory`.
+-TaskName agent` et `ui`), puis le dossier de Nova. Tes données sont dans `~/.nova` et `~/NovaMemory`.
 
 ## Configuration
 
@@ -248,8 +259,8 @@ nova-ui` puis les fichiers de `~/.config/systemd/user` ; Windows : `Unregister-S
 | `config.yaml` | défauts neutres, suivis par git |
 | `config.local.yaml` | **ta** machine (écrit par l'assistant, non suivi), fusionné clé par clé par-dessus ; modèle commenté : [`config.example.yaml`](config.example.yaml) |
 | `mcp.yaml` | serveurs d'outils (MCP) partagés par le modèle local, Claude et Gemini |
-| `~/.jarvis/` | données : conversations, todo, appareils, jetons, clés cloud, journaux |
-| `~/JarvisMemory/` | mémoire de l'assistante (dossier synchronisable) |
+| `~/.nova/` | données : conversations, todo, appareils, jetons, clés cloud, journaux |
+| `~/NovaMemory/` | mémoire de l'assistante (dossier synchronisable) |
 
 ## Développer
 

@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { cx } from './ui';
 
 // Panneau « Mémoire de la machine » : RAM utilisée, swap, et les applications qui la tiennent,
-// fermables d'un clic (deuxième clic pour confirmer). Claude et Jarvis restent protégés.
+// fermables d'un clic (deuxième clic pour confirmer). Claude et Nova restent protégés.
 
 type AppRow = {
   name: string;

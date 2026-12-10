@@ -1,17 +1,17 @@
-# Nova (projet « jarvis ») : défauts neutres, communs à toutes les installations.
+# Nova : défauts neutres, communs à toutes les installations.
 # Ce qui est propre à TA machine (prénom, PC à GPU, dépôt des tickets…) va dans config.local.yaml,
 # non suivi par git et fusionné clé par clé par-dessus ce fichier. Modèle commenté : config.example.yaml.
 # Les chemins acceptent ~ et $VARIABLES. Le jeton de veille ne vit PAS ici :
-# il est lu dans l'ordre JARVIS_POWER_TOKEN (env), puis desktop.power_token_file.
+# il est lu dans l'ordre NOVA_POWER_TOKEN (env), puis desktop.power_token_file.
 
 server:
   host: 127.0.0.1
   port: 8420
   ui_url: http://127.0.0.1:8430/
 
-memory_dir: ~/JarvisMemory        # dossier synchronisé (iCloud, Syncthing...) indexé par le RAG
+memory_dir: ~/NovaMemory        # dossier synchronisé (iCloud, Syncthing...) indexé par le RAG
 memory_mounts: {}                   # nom: chemin, monté en lecture seule et indexé (jamais écrit par Nova)
-data_dir: ~/.jarvis               # SQLite, modèles vocaux, jeton
+data_dir: ~/.nova               # SQLite, modèles vocaux, jeton
 
 user:
   name: ""                        # prénom utilisé par l'assistante (vide = elle ne nomme personne)
@@ -36,7 +36,7 @@ desktop:                          # PC à GPU facultatif, réveillé à la deman
   num_ctx: 32768
   think: false
   keep_alive: 30m
-  power_token_file: ~/.jarvis/power_token
+  power_token_file: ~/.nova/power_token
   wol:
     mac_address: ""                # adresse MAC du PC (donnée par setup_windows.ps1). Vide = pas de réveil
     broadcast_addresses: [255.255.255.255]   # ajoute l'adresse de diffusion de ta box, ex. 192.168.1.255
@@ -65,18 +65,18 @@ claude:
   permission_mode: acceptEdits    # écrit des fichiers sans demander ; les commandes non listées sont refusées
   allowed_tools: ["Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(ls:*)", "Bash(npm test:*)", "Bash(npm run:*)", "Bash(make:*)"]
   model: ""                       # vide = modèle par défaut de Claude Code
-  config_dir: ~/.jarvis/claude    # profil Claude propre à Nova, séparé de ton profil Claude Code habituel
+  config_dir: ~/.nova/claude    # profil Claude propre à Nova, séparé de ton profil Claude Code habituel
 
 gemini:
   enabled: false                  # Gemini CLI fermé aux comptes Google perso : veille et marketing vont à Claude
   binary: gemini
-  default_project: ~/JarvisMemory
+  default_project: ~/NovaMemory
   timeout_s: 900
   approval_mode: auto_edit        # default | auto_edit | yolo | plan ; Sans limite passe en yolo
   model: ""                       # vide = modèle par défaut du compte Google
   include_directories: []
 
-# Bitwarden, navigateur, mémoire partagée : voir mcp.yaml (serveurs MCP communs à Jarvis, Claude et Gemini).
+# Bitwarden, navigateur, mémoire partagée : voir mcp.yaml (serveurs MCP communs à Nova, Claude et Gemini).
 
 work:
   github_repo: ""                 # « propriétaire/dépôt » dont les issues sont les tickets. Vide = pas de tickets
@@ -88,8 +88,8 @@ voice:
   stt_compute_type: int8          # sur le processeur ; le GPU prend float16
   stt_device: auto                # auto | mps | cpu : mps (GPU Apple) transcrit ~4x plus vite
   language: fr
-  tts_model_path: ~/.jarvis/models/kokoro/kokoro-v1.0.onnx
-  tts_voices_path: ~/.jarvis/models/kokoro/voices-v1.0.bin
+  tts_model_path: ~/.nova/models/kokoro/kokoro-v1.0.onnx
+  tts_voices_path: ~/.nova/models/kokoro/voices-v1.0.bin
   tts_voice: ff_siwis
   tts_lang: fr-fr
   tts_speed: 1.1

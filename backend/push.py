@@ -1,7 +1,7 @@
 """Notifications Web Push vers les appareils où le Studio est installé (téléphone, navigateur de la machine maison).
 
 Le contenu est chiffré pour l'appareil (RFC 8291) : le service de push du navigateur (FCM pour Chrome
-Android) ne transporte qu'un message illisible. Clés VAPID et abonnements restent dans ~/.jarvis.
+Android) ne transporte qu'un message illisible. Clés VAPID et abonnements restent dans ~/.nova.
 """
 
 from __future__ import annotations
@@ -19,9 +19,9 @@ from pywebpush import WebPushException, webpush
 
 from .config import settings
 
-log = logging.getLogger("jarvis.push")
+log = logging.getLogger("nova.push")
 # Le « sub » VAPID n'est qu'un contact pour le service de push : pas d'adresse personnelle.
-_CLAIMS = {"sub": "mailto:jarvis@localhost.invalid"}
+_CLAIMS = {"sub": "mailto:nova@localhost.invalid"}
 
 
 def _key_path() -> Path:
@@ -106,7 +106,7 @@ async def send_all(title: str, body: str, url: str = "/", tag: str = "", todo_id
     subs = _load()
     if not subs:
         return 0
-    message: dict[str, Any] = {"title": title, "body": body, "url": url, "tag": tag or f"jarvis-{time.time()}"}
+    message: dict[str, Any] = {"title": title, "body": body, "url": url, "tag": tag or f"nova-{time.time()}"}
     if todo_id is not None:
         message["todo_id"] = int(todo_id)
     if badge is not None:

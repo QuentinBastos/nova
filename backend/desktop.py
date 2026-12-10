@@ -19,7 +19,7 @@ from .events import report_progress
 if TYPE_CHECKING:
     from .router import Router
 
-log = logging.getLogger("jarvis.desktop")
+log = logging.getLogger("nova.desktop")
 
 _MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
 
@@ -154,7 +154,7 @@ class DesktopPower:
             return {"ok": False, "error": "PC fixe non configuré"}
         token = self.s.token()
         if not token:
-            return {"ok": False, "error": "Jeton de veille absent (~/.jarvis/power_token)"}
+            return {"ok": False, "error": "Jeton de veille absent (~/.nova/power_token)"}
         try:
             resp = await llm.client().post(
                 f"{self.s.power_url}/sleep", json={"force": force},

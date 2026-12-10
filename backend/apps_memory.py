@@ -20,8 +20,9 @@ from typing import Any
 from . import oskit
 
 HOME = os.path.expanduser("~")
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep   # processus de Nova elle-même
 
-# Ce que Jarvis ne ferme jamais : la session Claude en cours (Studio, délégations) et Jarvis lui-même.
+# Ce que Nova ne ferme jamais : la session Claude en cours (Studio, délégations) et Nova lui-même.
 PROTECTED = {
     "Claude": "Claude fait tourner cette session et les délégations de Nova : ferme-le toi-même si besoin.",
     "Claude Code": "Ce sont les sessions Claude Code en cours (dont celles de Nova) : ferme-les depuis leur terminal.",
@@ -80,7 +81,7 @@ def _classify(path: str) -> tuple[str, str, bool]:
         return "Claude Code", "process", False
     if "ollama" in path:
         return "Ollama", "process", False
-    if "/Developer/jarvis/" in path:
+    if path.startswith(_REPO):
         return "Nova", "process", False
     m = re.search(r"/([^/]+)\.app/", path)
     if m:

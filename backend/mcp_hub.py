@@ -1,9 +1,9 @@
 """Serveurs MCP partagés (mcp.yaml) : client pour le modèle local, fichiers de config pour Claude et Gemini.
 
 Une seule déclaration sert trois consommateurs :
-- le modèle local de Jarvis, qui parle aux serveurs `local` par ce module (client MCP stdio) ;
-- Claude Code, qui reçoit `~/.jarvis/mcp/claude.json` par `--mcp-config` ;
-- Gemini CLI, qui reçoit `~/.jarvis/mcp/gemini-system.json` par GEMINI_CLI_SYSTEM_SETTINGS_PATH.
+- le modèle local de Nova, qui parle aux serveurs `local` par ce module (client MCP stdio) ;
+- Claude Code, qui reçoit `~/.nova/mcp/claude.json` par `--mcp-config` ;
+- Gemini CLI, qui reçoit `~/.nova/mcp/gemini-system.json` par GEMINI_CLI_SYSTEM_SETTINGS_PATH.
 """
 
 from __future__ import annotations
@@ -26,13 +26,13 @@ from mcp_servers.registry import RiskLevel, ToolSpec
 
 from .config import ROOT, expand, settings
 
-log = logging.getLogger("jarvis.mcp")
+log = logging.getLogger("nova.mcp")
 
-CONFIG_FILE = Path(os.environ.get("JARVIS_MCP_CONFIG", ROOT / "mcp.yaml"))
+CONFIG_FILE = Path(os.environ.get("NOVA_MCP_CONFIG", ROOT / "mcp.yaml"))
 OUT_DIR = settings.data_path / "mcp"
 CLAUDE_CONFIG = OUT_DIR / "claude.json"
 GEMINI_SETTINGS = OUT_DIR / "gemini-system.json"
-PERMISSION_SERVER = "jarvis-permission"
+PERMISSION_SERVER = "nova-permission"
 PERMISSION_TOOL = f"mcp__{PERMISSION_SERVER}__approve"
 
 _CRITICAL = re.compile(r"(send|delete|remove|trash|post|publish|reply|forward|share|purchase|pay|revoke|invite|approve|deny|quit|kill)", re.I)
@@ -87,7 +87,7 @@ def load_servers() -> dict[str, ServerDef]:
 # ====================================================================== configs Claude / Gemini
 def _permission_bridge() -> dict[str, Any]:
     return {"command": sys.executable, "args": ["-m", "mcp_servers.permission_bridge"],
-            "env": {"PYTHONPATH": str(ROOT), "JARVIS_API": f"http://127.0.0.1:{settings.server.port}"}}
+            "env": {"PYTHONPATH": str(ROOT), "NOVA_API": f"http://127.0.0.1:{settings.server.port}"}}
 
 
 def write_client_configs() -> None:
@@ -98,7 +98,7 @@ def write_client_configs() -> None:
     claude: dict[str, Any] = {PERMISSION_SERVER: _permission_bridge()}
     for s in servers.values():
         if "claude" in s.targets:
-            # NOVA_ACTOR : les outils jarvis-work savent que l'écriture vient d'un Claude lancé par Nova.
+            # NOVA_ACTOR : les outils nova-work savent que l'écriture vient d'un Claude lancé par Nova.
             claude[s.name] = {"command": s.command, "args": s.args, "env": {**s.env, "NOVA_ACTOR": "claude-nova"}}
     CLAUDE_CONFIG.write_text(json.dumps({"mcpServers": claude}, indent=2), encoding="utf-8")
 
@@ -107,7 +107,7 @@ def write_client_configs() -> None:
         if "gemini" in s.targets:
             gemini[s.name] = {"command": s.command, "args": s.args, "trust": s.trust,
                               "env": {**s.env, "NOVA_ACTOR": "gemini-nova"}}
-    # Ne s'applique qu'aux Gemini lancés par Jarvis : sans confiance du dossier, Gemini coupe tout MCP.
+    # Ne s'applique qu'aux Gemini lancés par Nova : sans confiance du dossier, Gemini coupe tout MCP.
     # Ces réglages « système » remplacent la clé security entière : on reprend celle de l'utilisateur
     # (mode de connexion OAuth compris), sinon Gemini redemande à se connecter.
     user_security: dict[str, Any] = {}

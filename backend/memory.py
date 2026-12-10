@@ -1,4 +1,4 @@
-"""Mémoire : historique SQLite persistant + RAG local (bge-m3 via Ollama) sur ~/JarvisMemory."""
+"""Mémoire : historique SQLite persistant + RAG local (bge-m3 via Ollama) sur ~/NovaMemory."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import numpy as np
 from . import llm
 from .config import settings
 
-log = logging.getLogger("jarvis.memory")
+log = logging.getLogger("nova.memory")
 
 INDEXED_SUFFIXES = {".md", ".markdown", ".txt", ".org", ".rst", ".json", ".yaml", ".yml", ".csv",
                     ".py", ".js", ".ts", ".tsx", ".html", ".css", ".sh", ".swift", ".php", ".sql"}
@@ -288,6 +288,6 @@ def get_store() -> MemoryStore:
     global _store
     if _store is None:
         from .config import settings
-        _store = MemoryStore(settings.data_path / "jarvis.sqlite3", settings.memory_path,
+        _store = MemoryStore(settings.data_path / "nova.sqlite3", settings.memory_path,
                              settings.mac.base_url, settings.mac.embed_model)
     return _store

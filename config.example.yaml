@@ -21,9 +21,9 @@ desktop:                         # PC à GPU facultatif, réveillé à la demand
     mac_address: "aa:bb:cc:dd:ee:ff"           # adresse MAC du PC, pour le Wake-on-LAN
     broadcast_addresses: [192.168.1.255, 255.255.255.255]   # diffusion du réseau local du PC
     ssh_relay: ""                # user@machine allumée sur le réseau du PC (réveil à distance), facultatif
-  # Le jeton de veille du PC se colle dans ~/.jarvis/power_token (chmod 600), jamais ici.
+  # Le jeton de veille du PC se colle dans ~/.nova/power_token (chmod 600), jamais ici.
 
-memory_dir: ~/JarvisMemory       # mémoire de l'assistante (dossier synchronisé si tu veux)
+memory_dir: ~/NovaMemory       # mémoire de l'assistante (dossier synchronisé si tu veux)
 memory_mounts:                   # dossiers en lecture seule ajoutés à la mémoire (nom: chemin)
   notes-projet: ~/Documents/notes-projet
 

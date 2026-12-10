@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Accès à Jarvis depuis le téléphone (ou tout appareil du réseau Tailscale), en HTTPS, sans rien ouvrir
+# Accès à Nova depuis le téléphone (ou tout appareil du réseau Tailscale), en HTTPS, sans rien ouvrir
 # sur Internet ni sur le Wi-Fi :
 #   https://<mac>.<tailnet>.ts.net:8430/   Nova (appli installable sur le téléphone)
 # La signalisation LiveKit passe par :8443 ; le son (WebRTC) va directement à l'IP Tailscale du Mac.
@@ -15,7 +15,7 @@ DNS="$("$TS" status --json | /usr/bin/python3 -c 'import json,sys; print(json.lo
 [[ "$DNS" == *.ts.net ]] || { echo "MagicDNS inactif : active-le sur https://login.tailscale.com/admin/dns" >&2; exit 1; }
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-DATA="$HOME/.jarvis"; UID_NUM="$(id -u)"
+DATA="$HOME/.nova"; UID_NUM="$(id -u)"
 mkdir -p "$DATA"; chmod 700 "$DATA"
 
 # Clés LiveKit robustes (les clés de développement « devkey/secret » ne servent qu'en local pur).
@@ -46,7 +46,7 @@ chmod 600 "$DATA/livekit.yaml"
 
 # Le serveur LiveKit lit ce fichier ; l'interface et l'agent vocal prennent les mêmes clés.
 /usr/bin/sed -i '' "s|<string>--dev</string>.*</array>|<string>--config</string><string>$DATA/livekit.yaml</string></array>|" \
-  "$HOME/Library/LaunchAgents/com.jarvis.livekit.plist"
+  "$HOME/Library/LaunchAgents/com.nova.livekit.plist"
 set_env() {  # fichier, clé, valeur
   touch "$1"; /usr/bin/sed -i '' "/^$2=/d" "$1"; echo "$2=$3" >> "$1"
 }
@@ -57,7 +57,7 @@ for f in "$REPO/livekit_app/.env.local" "$REPO/voice_agent/.env"; do
   chmod 600 "$f"
 done
 
-for label in com.jarvis.livekit com.jarvis.ui com.jarvis.voice; do
+for label in com.nova.livekit com.nova.ui com.nova.voice; do
   launchctl bootout "gui/$UID_NUM/$label" 2>/dev/null || true
   for _ in $(seq 1 20); do launchctl print "gui/$UID_NUM/$label" >/dev/null 2>&1 || break; sleep 0.5; done
   launchctl bootstrap "gui/$UID_NUM" "$HOME/Library/LaunchAgents/$label.plist"
@@ -69,7 +69,7 @@ done
 
 cat <<MSG
 
-Jarvis est joignable depuis tes appareils Tailscale :
+Nova est joignable depuis tes appareils Tailscale :
   Orbe        https://$DNS:8430/
 
 Sur le téléphone : ouvre l'adresse de l'orbe dans Chrome, menu ⋮ > « Ajouter à l'écran d'accueil »

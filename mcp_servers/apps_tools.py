@@ -30,7 +30,7 @@ async def quit_app(
     name: Annotated[str, Field(description="Nom exact tel que donné par apps_memory_usage (ex. Docker, Google Chrome, Discord, Émulateur Android)")],
 ) -> dict[str, Any]:
     """Ferme proprement une application pour libérer de la RAM (Docker : arrêt de sa machine virtuelle,
-    émulateur Android et simulateur iOS : arrêt des appareils). Claude et Jarvis ne sont jamais fermés."""
+    émulateur Android et simulateur iOS : arrêt des appareils). Claude et Nova ne sont jamais fermés."""
     return await apps_memory.quit_app(name)
 
 
@@ -39,4 +39,4 @@ if __name__ == "__main__":
     from mcp_servers import macos_tools
 
     names = {"apps_memory_usage", "quit_app", "wake_desktop_pc", "sleep_desktop_pc", "desktop_status"}
-    build_fastmcp("jarvis-apps", {GROUP, macos_tools.GROUP}, names=names).run()
+    build_fastmcp("nova-apps", {GROUP, macos_tools.GROUP}, names=names).run()

@@ -1,9 +1,9 @@
-"""API compatible Ollama, servie sous /ollama : n'importe quel client Ollama (dont l'app Jarvis
-dérivée d'Enchanted) parle à Jarvis sans le savoir.
+"""API compatible Ollama, servie sous /ollama : n'importe quel client Ollama (dont l'app Nova
+dérivée d'Enchanted) parle à Nova sans le savoir.
 
-Les quatre modes de Jarvis y apparaissent comme quatre « modèles » : choisir le modèle, c'est
+Les quatre modes de Nova y apparaissent comme quatre « modèles » : choisir le modèle, c'est
 choisir le mode. Le routage, la bascule Mac, les outils, la mémoire et la délégation à Claude Code
-restent côté Jarvis. Les confirmations de sécurité ne passent pas par ce flux : elles partent sur
+restent côté Nova. Les confirmations de sécurité ne passent pas par ce flux : elles partent sur
 le WebSocket /ws, que l'app écoute en parallèle.
 """
 
@@ -26,11 +26,11 @@ if TYPE_CHECKING:
     from .agent import Agent
 
 VIRTUAL_MODELS: dict[str, tuple[Mode, str]] = {
-    "jarvis-auto": (Mode.AUTO, "Auto : règles, Claude, Gemini, PC fixe ou Mac"),
-    "jarvis-mac": (Mode.MAC_ONLY, "Modèle local du Mac"),
-    "jarvis-pc": (Mode.PC_FIXE, "PC à GPU"),
-    "jarvis-claude": (Mode.CLAUDE, "Claude Code"),
-    "jarvis-gemini": (Mode.GEMINI, "Gemini CLI (compte Google)"),
+    "nova-auto": (Mode.AUTO, "Auto : règles, Claude, Gemini, PC fixe ou Mac"),
+    "nova-mac": (Mode.MAC_ONLY, "Modèle local du Mac"),
+    "nova-pc": (Mode.PC_FIXE, "PC à GPU"),
+    "nova-claude": (Mode.CLAUDE, "Claude Code"),
+    "nova-gemini": (Mode.GEMINI, "Gemini CLI (compte Google)"),
 }
 TOOL_LABELS = {
     "memory_search": "mémoire", "memory_read": "mémoire", "memory_write": "écriture mémoire", "memory_list": "mémoire",
@@ -67,11 +67,11 @@ def build_router(agent: Agent) -> APIRouter:
     @api.get("/", response_class=PlainTextResponse)
     @api.head("/", response_class=PlainTextResponse)
     async def root() -> str:
-        return "Jarvis is running"
+        return "Nova is running"
 
     @api.get("/api/version")
     async def version() -> dict[str, str]:
-        return {"version": "0.0.0-jarvis"}
+        return {"version": "0.0.0-nova"}
 
     @api.get("/api/tags")
     async def tags() -> dict[str, Any]:
@@ -80,7 +80,7 @@ def build_router(agent: Agent) -> APIRouter:
             {
                 "name": f"{name}:latest", "model": f"{name}:latest", "modified_at": stamp, "size": 0,
                 "digest": hashlib.sha256(name.encode()).hexdigest(),
-                "details": {"parent_model": "", "format": "jarvis", "family": "jarvis", "families": ["jarvis"],
+                "details": {"parent_model": "", "format": "nova", "family": "nova", "families": ["nova"],
                             "parameter_size": "", "quantization_level": "", "description": desc},
             }
             for name, (_mode, desc) in VIRTUAL_MODELS.items()
@@ -89,16 +89,16 @@ def build_router(agent: Agent) -> APIRouter:
     @api.post("/api/show")
     async def show(request: Request) -> dict[str, Any]:
         body = await request.json()
-        name = str(body.get("model") or body.get("name") or "jarvis-auto")
+        name = str(body.get("model") or body.get("name") or "nova-auto")
         return {"modelfile": "", "parameters": "", "template": "", "capabilities": ["completion", "tools"],
-                "details": {"parent_model": "", "format": "jarvis", "family": "jarvis", "families": ["jarvis"],
+                "details": {"parent_model": "", "format": "nova", "family": "nova", "families": ["nova"],
                             "parameter_size": "", "quantization_level": ""},
-                "model_info": {"jarvis.mode": _mode_for(name).value}}
+                "model_info": {"nova.mode": _mode_for(name).value}}
 
     @api.post("/api/chat")
     async def chat(request: Request) -> Any:
         body = await request.json()
-        model = str(body.get("model") or "jarvis-auto")
+        model = str(body.get("model") or "nova-auto")
         messages = [m for m in body.get("messages") or [] if isinstance(m, dict)]
         last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
         if last_user is None or not str(last_user.get("content", "")).strip():
@@ -152,7 +152,7 @@ def build_router(agent: Agent) -> APIRouter:
                         eval_duration = int(eval_count / tps * 1e9) if tps else elapsed_ns
                         yield chunk("", done=True, done_reason="stop", total_duration=elapsed_ns,
                                     eval_count=eval_count, eval_duration=eval_duration,
-                                    jarvis_engine=event.get("engine"), jarvis_model=event.get("model"))
+                                    nova_engine=event.get("engine"), nova_model=event.get("model"))
             finally:
                 if not task.done():
                     task.cancel()  # le client a coupé (bouton Stop) : on arrête la génération

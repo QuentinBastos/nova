@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import WebSocket
 
-log = logging.getLogger("jarvis.events")
+log = logging.getLogger("nova.events")
 
 Sender = Callable[[dict[str, Any]], Awaitable[None]]
 

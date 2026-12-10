@@ -1,13 +1,13 @@
 ﻿#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-  Prépare le PC fixe Windows comme nœud de calcul Jarvis (Ollama sur RX 7900 XT + agent d'alimentation).
+  Prépare le PC fixe Windows comme nœud de calcul Nova (Ollama sur RX 7900 XT + agent d'alimentation).
 
 .DESCRIPTION
   - détecte l'IP Tailscale, coupe l'hibernation, active le Wake-on-LAN de la carte Ethernet ;
   - installe NSSM et enregistre deux services démarrés au boot (avant ouverture de session) :
       OllamaService     : ollama serve sur <IP Tailscale>:11434 (flash attention, KV q8_0, RX 7900 XT seule)
-      JarvisPowerAgent  : windows_node\power_agent.py sur <IP Tailscale>:8421, jeton Bearer
+      NovaPowerAgent  : windows_node\power_agent.py sur <IP Tailscale>:8421, jeton Bearer
   - pare-feu : 11434 et 8421 ouverts au seul sous-réseau Tailscale 100.64.0.0/10 ;
   - télécharge les modèles et affiche le bloc à recopier dans config.yaml sur le Mac.
 
@@ -27,7 +27,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $RepoNode = $PSScriptRoot
-$DataDir = Join-Path $env:ProgramData 'JarvisPowerAgent'
+$DataDir = Join-Path $env:ProgramData 'NovaPowerAgent'
 $OllamaLogDir = Join-Path $env:ProgramData 'OllamaService'
 $TokenFile = Join-Path $DataDir 'power_token'
 $TailscaleCidr = '100.64.0.0/10'
@@ -68,7 +68,7 @@ Ok "IP Tailscale : $TailscaleIp"
 Step 'Alimentation : hibernation coupée, veille S3, Wake-on-LAN'
 powercfg -h off | Out-Null   # coupe aussi le démarrage rapide, qui empêche souvent le WoL
 # Minuteurs de réveil coupés : sinon Windows Update ou une tâche planifiée rallume le PC la nuit,
-# et la VRAM / le courant partent sans que Jarvis l'ait demandé. Seul le WoL (le switch du Studio) le réveille.
+# et la VRAM / le courant partent sans que Nova l'ait demandé. Seul le WoL (le switch du Studio) le réveille.
 powercfg /SETACVALUEINDEX SCHEME_CURRENT SUB_SLEEP RTCWAKE 0 | Out-Null
 powercfg /SETACTIVE SCHEME_CURRENT | Out-Null
 Ok 'Hibernation désactivée'
@@ -152,7 +152,7 @@ Ok "nssm   : $Nssm"
 Get-Process 'ollama app', 'ollama' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 $startup = Join-Path $UserProfile 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Ollama.lnk'
 if (Test-Path $startup) { Remove-Item $startup -Force; Ok "Démarrage automatique de l'appli Ollama retiré" }
-Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*ollama*' -and $_.DisplayName -notlike 'Jarvis*' } |
+Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*ollama*' -and $_.DisplayName -notlike 'Nova*' } |
     ForEach-Object { Disable-NetFirewallRule -Name $_.Name; Warn "Règle pare-feu « $($_.DisplayName) » désactivée (trop large)" }
 
 function Install-NssmService($name, $exe, $arguments, [hashtable]$envVars, $logDir, $displayName) {
@@ -190,7 +190,7 @@ Install-NssmService 'OllamaService' $OllamaExe 'serve' @{
     OLLAMA_MAX_LOADED_MODELS = '1'
     # Pas de HIP_VISIBLE_DEVICES : sur le 7800X3D, le périphérique ROCm 0 est l'iGPU (gfx1036), et « 0 » masquait
     # la RX 7900 XT (repli Vulkan). Ollama écarte seul l'iGPU (pas de rocBLAS pour gfx1036, iGPU ignoré par défaut).
-} $OllamaLogDir 'Ollama (Jarvis, RX 7900 XT)'
+} $OllamaLogDir 'Ollama (Nova, RX 7900 XT)'
 # La CLI de l'utilisateur doit viser le service, pas 127.0.0.1.
 [Environment]::SetEnvironmentVariable('OLLAMA_HOST', "${TailscaleIp}:$OllamaPort", 'Machine')
 $env:OLLAMA_HOST = "${TailscaleIp}:$OllamaPort"
@@ -204,7 +204,7 @@ $gpuLine = Select-String -Path (Join-Path $OllamaLogDir 'OllamaService.log') -Pa
 if ($gpuLine) { Ok "GPU : $($gpuLine.Line.Trim())" } else { Warn 'RX 7900 XT pas encore visible dans le journal (normal avant le premier chargement de modèle).' }
 
 # ------------------------------------------------------------------ agent d'alimentation
-Step 'Service JarvisPowerAgent'
+Step 'Service NovaPowerAgent'
 if ($RotateToken -or -not (Test-Path $TokenFile)) {
     $bytes = New-Object byte[] 32
     [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
@@ -220,29 +220,29 @@ Ok "Jeton dans $TokenFile (lisible par SYSTEM et les administrateurs seulement)"
 $env:UV_PYTHON_INSTALL_DIR = Join-Path $DataDir 'python'
 $venv = Join-Path $DataDir 'venv'
 # Sinon python.exe du venv est verrouillé par le service en cours et uv échoue (accès refusé) à la réinstallation.
-if (Get-Service JarvisPowerAgent -ErrorAction SilentlyContinue) {
-    Stop-Service JarvisPowerAgent -Force -ErrorAction SilentlyContinue
+if (Get-Service NovaPowerAgent -ErrorAction SilentlyContinue) {
+    Stop-Service NovaPowerAgent -Force -ErrorAction SilentlyContinue
     Get-Process python -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$venv*" } | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 & $Uv venv --python 3.12 $venv --allow-existing | Out-Null
 & $Uv pip install --python (Join-Path $venv 'Scripts\python.exe') -r (Join-Path $RepoNode 'requirements.txt') | Out-Null
 $agentPy = Join-Path $DataDir 'power_agent.py'
 Copy-Item (Join-Path $RepoNode 'power_agent.py') $agentPy -Force
-Install-NssmService 'JarvisPowerAgent' (Join-Path $venv 'Scripts\python.exe') "`"$agentPy`"" @{
-    JARVIS_TAILSCALE_IP     = $TailscaleIp
-    JARVIS_POWER_PORT       = "$PowerPort"
-    JARVIS_POWER_TOKEN_FILE = $TokenFile
-    JARVIS_OLLAMA_URL       = $ollamaUrl
-} $DataDir 'Jarvis Power Agent'
+Install-NssmService 'NovaPowerAgent' (Join-Path $venv 'Scripts\python.exe') "`"$agentPy`"" @{
+    NOVA_TAILSCALE_IP     = $TailscaleIp
+    NOVA_POWER_PORT       = "$PowerPort"
+    NOVA_POWER_TOKEN_FILE = $TokenFile
+    NOVA_OLLAMA_URL       = $ollamaUrl
+} $DataDir 'Nova Power Agent'
 $agentUp = $false
 foreach ($i in 1..20) {
     try { Invoke-RestMethod "http://${TailscaleIp}:$PowerPort/health" -TimeoutSec 2 | Out-Null; $agentUp = $true; break } catch { Start-Sleep 1 }
 }
-if ($agentUp) { Ok "Agent d'alimentation sur http://${TailscaleIp}:$PowerPort" } else { Warn "Agent muet : voir $DataDir\JarvisPowerAgent.log" }
+if ($agentUp) { Ok "Agent d'alimentation sur http://${TailscaleIp}:$PowerPort" } else { Warn "Agent muet : voir $DataDir\NovaPowerAgent.log" }
 
 # ------------------------------------------------------------------ pare-feu
 Step 'Pare-feu : Tailscale uniquement'
-foreach ($rule in @(@{Name = 'Jarvis Ollama (Tailscale)'; Port = $OllamaPort }, @{Name = 'Jarvis Power Agent (Tailscale)'; Port = $PowerPort })) {
+foreach ($rule in @(@{Name = 'Nova Ollama (Tailscale)'; Port = $OllamaPort }, @{Name = 'Nova Power Agent (Tailscale)'; Port = $PowerPort })) {
     Get-NetFirewallRule -DisplayName $rule.Name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     New-NetFirewallRule -DisplayName $rule.Name -Direction Inbound -Protocol TCP -LocalPort $rule.Port `
         -RemoteAddress $TailscaleCidr -Action Allow -Profile Any | Out-Null
@@ -268,7 +268,7 @@ Write-Host @"
       wol:
         mac_address: "$MacAddress"
 
-  Jeton de veille (une seule ligne, dans ~/.jarvis/power_token, chmod 600) :
+  Jeton de veille (une seule ligne, dans ~/.nova/power_token, chmod 600) :
     $token
 
   Test depuis le Mac :
