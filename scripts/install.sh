@@ -498,8 +498,10 @@ $(printf '\033[1;32m')Nova est installée.$(printf '\033[0m')
   (Réglages > Appareils, ou : cd $REPO && $PY -m backend.devices code).
   Guide complet : $REPO/README.md
 MSG
-if [[ $VOICE_READY == 1 ]]; then
+if [[ $VOICE_READY == 1 && $SERVICES == 1 ]]; then
   echo "  Voix : allume l'interrupteur Voix (Réglages > Machines), puis parle à Nova depuis l'interface."
+elif [[ $VOICE_READY == 1 ]]; then
+  echo "  Voix : lance livekit-server puis l'agent vocal (commandes ci-dessus), puis parle à Nova depuis l'interface."
 elif [[ $WITH_VOICE == 0 && $KEEP_VOICE == 0 ]]; then
   echo "  Voix (dictée, conversation) : relance ce script avec --voice."
 fi
