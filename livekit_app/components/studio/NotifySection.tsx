@@ -1,0 +1,119 @@
+'use client';
+
+// Réglages > Notifications : alertes des agents (fin de session, ticket bloqué) et résumé du matin.
+import { useCallback, useEffect, useState } from 'react';
+import { toast } from 'sonner';
+import { SectionHeader, Switch } from './ui';
+
+type Settings = { agents: boolean; morning_time: string };
+
+export function NotifySection({ open }: { open: boolean }) {
+  const [s, setS] = useState<Settings | null>(null);
+  const [time, setTime] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const r = await fetch('/backend/api/notify/settings', { cache: 'no-store' });
+      if (!r.ok) return;
+      const data = (await r.json()) as Settings;
+      setS(data);
+      setTime(data.morning_time);
+    } catch {
+      /* hors connexion */
+    }
+  }, []);
+  useEffect(() => {
+    if (open) void load();
+  }, [open, load]);
+
+  const save = async (patch: Partial<Settings>) => {
+    const r = await fetch('/backend/api/notify/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (r.ok) setS((await r.json()) as Settings);
+    else toast.error('Réglage non enregistré');
+  };
+
+  const tryMorning = async () => {
+    setBusy(true);
+    try {
+      const r = await fetch('/backend/api/notify/morning', { method: 'POST' });
+      if (!r.ok) throw new Error(String(r.status));
+      const m = (await r.json()) as { title: string; body: string };
+      toast.success(m.title, { description: m.body });
+    } catch {
+      toast.error('Résumé non envoyé');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!s) return null;
+  return (
+    <section aria-labelledby="settings-notify" className="space-y-2">
+      <SectionHeader>
+        <span id="settings-notify" className="text-label-2 text-footnote font-semibold uppercase">
+          Notifications
+        </span>
+      </SectionHeader>
+      <div className="cell rounded-card divide-separator divide-y overflow-hidden">
+        <div className="flex items-center gap-3 px-4 py-3">
+          <div className="min-w-0 flex-1">
+            <p className="text-label text-subhead">Alertes des agents</p>
+            <p className="text-label-2 text-footnote">
+              Session « Confier à Claude » finie ou en échec, tâche de plus de 3 min terminée,
+              ticket passé à « bloqué » par un agent.
+            </p>
+          </div>
+          <Switch
+            on={s.agents}
+            onChange={() => void save({ agents: !s.agents })}
+            label="Alertes des agents"
+          />
+        </div>
+        <div className="space-y-2 px-4 py-3">
+          <div className="flex items-center gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-label text-subhead">Résumé du matin</p>
+              <p className="text-label-2 text-footnote">
+                Rappels du jour, tickets en cours et bloqués, ce que les agents ont fait cette nuit.
+              </p>
+            </div>
+            <Switch
+              on={Boolean(s.morning_time)}
+              onChange={() => void save({ morning_time: s.morning_time ? '' : time || '08:00' })}
+              label="Résumé du matin"
+            />
+          </div>
+          {s.morning_time && (
+            <div className="flex items-center gap-2">
+              <label className="text-label-2 text-footnote" htmlFor="morning-time">
+                Heure
+              </label>
+              <input
+                id="morning-time"
+                type="time"
+                value={time}
+                onChange={(e) => setTime(e.target.value)}
+                onBlur={() => time && time !== s.morning_time && void save({ morning_time: time })}
+                className="bg-fill-2 text-label rounded-[10px] px-2.5 py-1.5 text-[16px] lg:text-[14px]"
+              />
+              <span className="flex-1" />
+              <button
+                type="button"
+                onClick={() => void tryMorning()}
+                disabled={busy}
+                className="text-sys-blue text-subhead font-semibold disabled:opacity-50"
+              >
+                Essayer maintenant
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}

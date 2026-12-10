@@ -370,6 +370,8 @@ class Agent:
         self.s = settings
         self.router = router
         self.memory = memory
+        # Appelé à la fin de chaque tour (conversation, texte, ticket, état, durée) : alertes du téléphone.
+        self.on_turn_finished: Any = None
         self.broker = broker
         self.permission_mode = str(memory.kv_get("permission_mode", settings.security.permission_mode))
         if self.permission_mode not in {"ask", "auto", "unrestricted"}:
@@ -437,6 +439,11 @@ class Agent:
                     state = "failed"
                 self.memory.set_meta(cid, ticket_state=state, ticket_ended=time.time())
             await self._set_activity(cid, {"active": False})
+            if self.on_turn_finished is not None:
+                try:
+                    self.on_turn_finished(cid, text, ticket, state, time.time() - started)
+                except Exception:  # noqa: BLE001 - une alerte ratée ne touche pas au tour
+                    log.exception("alerte de fin de tour")
 
     async def _set_activity(self, cid: str, fields: dict[str, Any]) -> None:
         current = self.activity.get(cid, {}) if fields.get("active", True) else {}

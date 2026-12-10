@@ -1,0 +1,172 @@
+"""Alertes : ce qui mérite une notification sans que tu regardes le Studio.
+
+- Fin d'une session « Confier à Claude » (finie, échouée, interrompue), ou d'une tâche de plus de 3 minutes.
+- Un agent (Claude, Gemini, outil) passe un ticket à « bloqué » ; quand c'est toi, pas d'alerte.
+- Résumé du matin à l'heure choisie : rappels du jour, tickets, ce que les agents ont fait cette nuit.
+
+Les réglages vivent dans la base (Réglages > Notifications), sans redémarrage : `notify_agents` (vrai par
+défaut) et `morning_time` (« 08:00 », vide = pas de résumé).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from datetime import datetime, timedelta
+from typing import Any
+
+from . import oskit, push, work
+from .config import settings
+
+log = logging.getLogger("nova.alerts")
+
+LONG_TASK_S = 180
+_memory: Any = None
+
+
+def setup(memory: Any) -> None:
+    global _memory
+    _memory = memory
+
+
+def get_settings() -> dict[str, Any]:
+    return {
+        "agents": bool(_memory.kv_get("notify_agents", True)) if _memory else True,
+        "morning_time": str(_memory.kv_get("morning_time", "08:00") or "") if _memory else "",
+    }
+
+
+def save_settings(agents: bool | None = None, morning_time: str | None = None) -> dict[str, Any]:
+    if agents is not None:
+        _memory.kv_set("notify_agents", bool(agents))
+    if morning_time is not None:
+        value = morning_time.strip()
+        if value:
+            datetime.strptime(value, "%H:%M")   # ValueError si l'heure est mal écrite
+        _memory.kv_set("morning_time", value)
+    return get_settings()
+
+
+async def _notify(title: str, body: str, url: str, tag: str) -> None:
+    """Téléphone (push) et machine maison ; un canal qui échoue n'empêche pas l'autre."""
+    for send in (push.send_all(title, body, url=url, tag=tag), oskit.notify(title, body)):
+        try:
+            await asyncio.wait_for(send, 20)
+        except Exception:  # noqa: BLE001
+            log.exception("alerte %s", tag)
+
+
+async def turn_finished(cid: str, title: str, ticket: int | None, state: str, duration_s: float) -> None:
+    """Fin d'un tour : alerte pour une session de ticket, ou pour une tâche longue."""
+    if not get_settings()["agents"] or state == "cancelled":
+        return
+    if ticket is not None:
+        what = {"done": "a fini", "failed": "a échoué sur", "interrupted": "s'est arrêté sur"}.get(state, "a fini")
+        await _notify(f"Claude {what} le ticket #{ticket}", _short(title, 120), f"/?ticket={ticket}", f"ticket-{ticket}")
+    elif duration_s >= LONG_TASK_S:
+        verdict = "Tâche finie" if state == "done" else "Tâche en échec"
+        await _notify(verdict, f"{_short(title, 100)} ({int(duration_s // 60)} min)", f"/?c={cid}", f"conv-{cid}")
+
+
+async def ticket_status(number: int, status: str, actor: str) -> None:
+    """Un agent a changé le statut d'un ticket : seul « bloqué » mérite une alerte."""
+    if status != "bloqué" or actor == "studio" or not get_settings()["agents"]:
+        return
+    who = work.ACTOR_LABELS.get(actor, actor)
+    await _notify(f"Ticket #{number} bloqué", f"{who} a passé le ticket à « bloqué » : il attend quelque chose.",
+                  f"/?ticket={number}", f"ticket-{number}")
+
+
+async def morning_summary() -> dict[str, str]:
+    """Texte du résumé du matin (rappels, tickets, nuit des agents)."""
+    today = datetime.now().strftime("%Y-%m-%d")
+    due = [t for t in work.todo_list() if not t["done"] and (t["remind_at"] or t["due"])
+           and (t["remind_at"] or t["due"])[:10] <= today]
+    parts: list[str] = []
+    if due:
+        titles = ", ".join(_short(t["title"], 38) for t in due[:3])
+        parts.append(f"{len(due)} rappel{'s' if len(due) > 1 else ''} aujourd'hui ({titles}"
+                     f"{', …' if len(due) > 3 else ''})")
+    else:
+        parts.append("aucun rappel aujourd'hui")
+    if settings.work.enabled:
+        try:
+            board = await work.ticket_board()
+            running = sum(1 for t in board if t["status"] == "en cours")
+            blocked = sum(1 for t in board if t["status"] == "bloqué")
+            parts.append(f"{running} ticket{'s' if running > 1 else ''} en cours"
+                         + (f", {blocked} bloqué{'s' if blocked > 1 else ''}" if blocked else ""))
+        except Exception:  # noqa: BLE001 - GitHub injoignable : le résumé part sans les tickets
+            pass
+        night = _night_activity()
+        if night:
+            parts.append(night)
+    name = settings.user.name.strip()
+    return {"title": f"Bonjour {name}" if name else "Bonjour", "body": " · ".join(parts)}
+
+
+def _short(text: str, n: int) -> str:
+    """Coupe à une limite de mot, avec « … »."""
+    text = " ".join(text.split())
+    if len(text) <= n:
+        return text
+    cut = text[:n].rsplit(" ", 1)[0]
+    return (cut or text[:n]).rstrip(" ,;:") + "…"
+
+
+def _night_activity() -> str:
+    """« Cette nuit : Claude Code a avancé #988, #991 » (actions des agents depuis 20 h la veille)."""
+    since = (datetime.now() - timedelta(days=1)).replace(hour=20, minute=0, second=0).timestamp()
+    try:
+        with work._activity_db() as con:
+            rows = con.execute(
+                "SELECT ticket, actor FROM ticket_activity WHERE at >= ? AND actor NOT IN ('studio', 'nova') "
+                "ORDER BY at", (since,)).fetchall()
+    except Exception:  # noqa: BLE001
+        return ""
+    if not rows:
+        return ""
+    by_actor: dict[str, list[int]] = {}
+    for r in rows:
+        tickets = by_actor.setdefault(work.ACTOR_LABELS.get(r["actor"], r["actor"]), [])
+        if r["ticket"] not in tickets:
+            tickets.append(r["ticket"])
+    said = [f"{who} a avancé {', '.join(f'#{n}' for n in ns[:4])}" for who, ns in by_actor.items()]
+    return "cette nuit : " + " ; ".join(said)
+
+
+async def send_morning() -> dict[str, str]:
+    summary = await morning_summary()
+    await _notify(summary["title"], summary["body"], "/?view=today", "morning")
+    return summary
+
+
+async def morning_forever() -> None:
+    """Toutes les 30 s : le résumé part une fois par jour, à l'heure choisie (rattrapé dans l'heure qui suit
+    si la machine dormait)."""
+    while True:
+        try:
+            at = get_settings()["morning_time"]
+            if at:
+                now = datetime.now()
+                hh, mm = (int(x) for x in at.split(":"))
+                target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                today = now.strftime("%Y-%m-%d")
+                if target <= now < target + timedelta(hours=1) and _memory.kv_get("morning_sent") != today:
+                    _memory.kv_set("morning_sent", today)
+                    await send_morning()
+        except Exception:  # noqa: BLE001 - un résumé raté ne doit pas tuer la boucle
+            log.exception("résumé du matin")
+        await asyncio.sleep(30)
+
+
+def schedule(coro: Any) -> None:
+    """Lance une alerte sans retarder ce qui l'a déclenchée."""
+    task = asyncio.get_running_loop().create_task(coro)
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
+_tasks: set[asyncio.Task[Any]] = set()
+_started = time.time()

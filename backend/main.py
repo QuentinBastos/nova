@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from mcp_servers import macos_tools
 
-from . import apps_memory, devices, hardware, llm, oskit, push, services, setup, work
+from . import alerts, apps_memory, devices, hardware, llm, oskit, push, services, setup, work
 from .agent import Agent, ConfirmBroker
 from .config import settings
 from .desktop import DesktopPower
@@ -55,7 +55,9 @@ saved_model = memory.kv_get("desktop_model")
 if saved_model in {settings.desktop.model, *settings.desktop.alt_models}:
     router.desktop_model = saved_model
 macos_tools.runtime.desktop = desktop
-work.set_default_actor("nova")   # outils de travail appelés par le modèle local, dans ce processus
+work.set_default_actor("nova")
+alerts.setup(memory)
+agent.on_turn_finished = lambda *a: alerts.schedule(alerts.turn_finished(*a))   # outils de travail appelés par le modèle local, dans ce processus
 macos_tools.runtime.broadcast = hub.broadcast
 
 _SSE_HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
@@ -111,6 +113,7 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(router.poll_forever(), name="poll"),
         asyncio.create_task(memory.reindex_forever(300), name="reindex"),
         asyncio.create_task(reminders_forever(), name="reminders"),
+        asyncio.create_task(alerts.morning_forever(), name="morning"),
         asyncio.create_task(mcp_hub.start(), name="mcp"),
     ]
     log.info("Nova prêt (mode léger) sur http://%s:%s", settings.server.host, settings.server.port)
@@ -130,7 +133,7 @@ app = FastAPI(title="Nova", lifespan=lifespan)
 # que seul le Studio pose (X-Nova). Les API Ollama et OpenAI (clients tiers) ne sont pas concernées.
 _GUARDED_POST = (
     "/api/services/", "/api/desktop/", "/api/memory/reindex", "/api/voice/preload",
-    "/api/push/test", "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices",
+    "/api/push/test", "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices", "/api/notify/",
 )
 
 
@@ -584,6 +587,30 @@ async def create_api_key(body: ApiKeyBody) -> dict[str, Any]:
     return {"key": token, "device": device}
 
 
+class NotifySettings(BaseModel):
+    agents: bool | None = None
+    morning_time: str | None = Field(default=None, max_length=5)
+
+
+@app.get("/api/notify/settings")
+async def get_notify_settings() -> dict[str, Any]:
+    return alerts.get_settings()
+
+
+@app.post("/api/notify/settings")
+async def post_notify_settings(body: NotifySettings) -> dict[str, Any]:
+    try:
+        return alerts.save_settings(body.agents, body.morning_time)
+    except ValueError as exc:
+        raise HTTPException(400, "Heure attendue sous la forme HH:MM") from exc
+
+
+@app.post("/api/notify/morning")
+async def notify_morning_now() -> dict[str, str]:
+    """Envoie le résumé du matin tout de suite (bouton « Essayer » des Réglages)."""
+    return await alerts.send_morning()
+
+
 @app.get("/api/setup")
 async def get_setup() -> dict[str, Any]:
     """Assistant de premier lancement : faut-il l'afficher, valeurs actuelles et machine détectée."""
@@ -998,12 +1025,18 @@ async def _work_changed(kind: str) -> None:
 
 class WorkChanged(BaseModel):
     kind: Literal["todo", "ticket"] = "ticket"
+    # Changement de statut fait par un agent (outils jarvis-work / nova-work) : alerte si « bloqué ».
+    ticket: int | None = None
+    status: str | None = None
+    actor: str | None = None
 
 
 @app.post("/api/work/changed")
 async def work_changed(body: WorkChanged) -> dict[str, bool]:
     """Signal des outils MCP nova-work (sessions Claude, Nova) : le Studio recharge tout de suite."""
     await _work_changed(body.kind)
+    if body.ticket and body.status:
+        alerts.schedule(alerts.ticket_status(body.ticket, body.status, body.actor or "outil"))
     return {"ok": True}
 
 

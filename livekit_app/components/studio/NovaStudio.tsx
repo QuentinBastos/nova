@@ -40,6 +40,7 @@ import { AiGuideSection } from './AiGuideSection';
 import { DevicesSection } from './DevicesSection';
 import { DockerWarning } from './DockerWarning';
 import { MemoryPanel } from './MemoryPanel';
+import { NotifySection } from './NotifySection';
 import { SettingsSheet } from './SettingsSheet';
 import { ShortcutsDialog, useShortcuts } from './Shortcuts';
 import { refreshProfile, useProfile } from './profile';
@@ -315,16 +316,21 @@ export function NovaStudio() {
 
   // Liens des notifications et des raccourcis de l'icône : /?ticket=12 ouvre la fiche,
   // /?view=today|chat|tickets|todo une vue (work = ancien nom de la todo), /?new=chat une conversation.
+  // openConversation est défini plus bas ; les liens des notifications passent par ce relais stable.
+  const openConversationRef = useRef<((cid: string) => Promise<void>) | null>(null);
   const openFromUrl = useCallback(
     (href: string) => {
       const params = new URL(href, window.location.origin).searchParams;
       const ticket = Number(params.get('ticket'));
       const v = params.get('view');
+      const conv = params.get('c');
       if (ticket && ticketsOnRef.current) {
         setView('tickets');
         setOpenTicket(ticket);
       } else if (v === 'work') setView('todo');
       else if (isView(v)) setView(v);
+      // Notification d'une tâche longue finie : ouvre sa conversation.
+      if (conv) void openConversationRef.current?.(conv);
       if (params.get('new') === 'chat') {
         setView('chat');
         streamOwnerRef.current++;
@@ -424,6 +430,7 @@ export function NovaStudio() {
     },
     [scrollToBottom, setView, closeDrawer]
   );
+  openConversationRef.current = openConversation;
 
   // Flux SSE temps réel : statut des nœuds, switches et demandes de confirmation synchronisées
   useEffect(() => {
@@ -2068,6 +2075,7 @@ export function NovaStudio() {
 
       <SettingsSheet open={settingsOpen} onClose={closeSettings}>
         <DevicesSection open={settingsOpen} />
+        <NotifySection open={settingsOpen} />
         <AiGuideSection open={settingsOpen} />
       </SettingsSheet>
 

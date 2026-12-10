@@ -18,7 +18,7 @@ from mcp_servers.registry import build_fastmcp, tool
 GROUP = "work"
 
 
-def _changed(kind: str) -> None:
+def _changed(kind: str, ticket: int | None = None, status: str | None = None) -> None:
     """Prévient le Studio qu'un ticket ou la todo vient de changer (rafraîchissement immédiat sur tous
     les appareils). Ce serveur MCP tourne hors du backend : on lui envoie un signal, sans jamais bloquer
     l'outil si le Studio est coupé."""
@@ -31,7 +31,8 @@ def _changed(kind: str) -> None:
     try:
         req = urllib.request.Request(
             f"http://127.0.0.1:{settings.server.port}/api/work/changed",
-            data=json.dumps({"kind": kind}).encode(),
+            data=json.dumps({"kind": kind, "ticket": ticket, "status": status,
+                             "actor": work.current_actor()}).encode(),
             headers={"Content-Type": "application/json", **local_headers()},
             method="POST",
         )
@@ -139,7 +140,7 @@ async def ticket_set_status(
 ) -> dict[str, Any]:
     """Change le statut d'un ticket : à faire, en cours, bloqué, fait."""
     res = await work.ticket_set_status(number, status)
-    _changed("ticket")
+    _changed("ticket", ticket=number, status=status)
     return res
 
 
