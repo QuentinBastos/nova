@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from mcp_servers import macos_tools
 
-from . import alerts, apps_memory, devices, hardware, llm, oskit, push, services, setup, work
+from . import alerts, apps_memory, devices, hardware, llm, maintenance, oskit, push, services, setup, updater, work
 from .agent import Agent, ConfirmBroker
 from .config import settings
 from .desktop import DesktopPower
@@ -114,6 +114,7 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(memory.reindex_forever(300), name="reindex"),
         asyncio.create_task(reminders_forever(), name="reminders"),
         asyncio.create_task(alerts.morning_forever(), name="morning"),
+        asyncio.create_task(maintenance.backup_forever(memory), name="backup"),
         asyncio.create_task(mcp_hub.start(), name="mcp"),
     ]
     log.info("Nova prêt (mode léger) sur http://%s:%s", settings.server.host, settings.server.port)
@@ -133,7 +134,7 @@ app = FastAPI(title="Nova", lifespan=lifespan)
 # que seul le Studio pose (X-Nova). Les API Ollama et OpenAI (clients tiers) ne sont pas concernées.
 _GUARDED_POST = (
     "/api/services/", "/api/desktop/", "/api/memory/reindex", "/api/voice/preload",
-    "/api/push/test", "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices", "/api/notify/",
+    "/api/push/test", "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices", "/api/notify/", "/api/backup", "/api/update",
 )
 
 
@@ -762,6 +763,38 @@ async def clock() -> dict[str, Any]:
 async def activity() -> list[dict[str, Any]]:
     """Ce que Nova fait en ce moment, par conversation (point animé et barre d'état du Studio)."""
     return list(agent.activity.values())
+
+
+@app.get("/api/health/details")
+async def health_details() -> dict[str, Any]:
+    """État de santé (Réglages) : services, erreurs récentes, quota GitHub, disque, sauvegardes."""
+    return await maintenance.health()
+
+
+@app.post("/api/backup")
+async def backup_now() -> dict[str, Any]:
+    """Sauvegarde immédiate (bouton des Réglages) ; sinon elle part chaque nuit à 3 h 30."""
+    return await asyncio.to_thread(maintenance.backup_now)
+
+
+@app.get("/api/update")
+async def update_check() -> dict[str, Any]:
+    """Nouvelle version disponible ? (récupère le dépôt sans rien changer)."""
+    return {**await updater.check(), "status": updater.status()}
+
+
+@app.post("/api/update")
+async def update_start() -> dict[str, Any]:
+    """Lance la mise à jour (détachée) : Nova redémarre à la fin, ou revient en arrière si ça casse."""
+    try:
+        return updater.start()
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/update/status")
+async def update_status() -> dict[str, Any]:
+    return updater.status()
 
 
 @app.get("/api/system")
