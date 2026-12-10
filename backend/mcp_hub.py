@@ -98,13 +98,15 @@ def write_client_configs() -> None:
     claude: dict[str, Any] = {PERMISSION_SERVER: _permission_bridge()}
     for s in servers.values():
         if "claude" in s.targets:
-            claude[s.name] = {"command": s.command, "args": s.args, **({"env": s.env} if s.env else {})}
+            # NOVA_ACTOR : les outils jarvis-work savent que l'écriture vient d'un Claude lancé par Nova.
+            claude[s.name] = {"command": s.command, "args": s.args, "env": {**s.env, "NOVA_ACTOR": "claude-nova"}}
     CLAUDE_CONFIG.write_text(json.dumps({"mcpServers": claude}, indent=2), encoding="utf-8")
 
     gemini: dict[str, Any] = {}
     for s in servers.values():
         if "gemini" in s.targets:
-            gemini[s.name] = {"command": s.command, "args": s.args, "trust": s.trust, **({"env": s.env} if s.env else {})}
+            gemini[s.name] = {"command": s.command, "args": s.args, "trust": s.trust,
+                              "env": {**s.env, "NOVA_ACTOR": "gemini-nova"}}
     # Ne s'applique qu'aux Gemini lancés par Jarvis : sans confiance du dossier, Gemini coupe tout MCP.
     # Ces réglages « système » remplacent la clé security entière : on reprend celle de l'utilisateur
     # (mode de connexion OAuth compris), sinon Gemini redemande à se connecter.

@@ -56,6 +56,7 @@ import { CountBadge, GlassMenu, IconButton, MenuItem, MenuLabel, Switch, cx } fr
 import { TicketSheet } from './work/TicketSheet';
 import { TodayView } from './work/TodayView';
 import { TicketsView, TodoView, WorkStrip, requestNewTicket } from './work/Workspace';
+import { resumePrompt } from './work/agent';
 import { type TicketCard, todoBucket, useWorkData } from './work/api';
 import { syncMacClock } from './work/clock';
 import { installNovaHeader } from './work/novaFetch';
@@ -315,7 +316,7 @@ export function JarvisStudio() {
   const abortRef = useRef<AbortController | null>(null);
   const streamOwnerRef = useRef(0);
   // Demande confiée à Claude pendant que Nova répond : elle part à la fin de la réponse.
-  const queuedAskRef = useRef<{ prompt: string; ticket?: number }[]>([]);
+  const queuedAskRef = useRef<{ prompt: string; ticket?: number; conversationId?: string }[]>([]);
   // Le dernier envoi a échoué (Mac injoignable) : la file attend au lieu de tout perdre d'un coup.
   const queueFailedRef = useRef(false);
   const [queueKick, setQueueKick] = useState(0);
@@ -664,13 +665,13 @@ export function JarvisStudio() {
   // `ticket` : la conversation reste rattachée à ce ticket (sa fiche suit la session).
   const sendMessage = async (
     overrideText?: string,
-    opts?: { fresh?: boolean; mode?: Mode; ticket?: number }
+    opts?: { fresh?: boolean; mode?: Mode; ticket?: number; conversationId?: string }
   ) => {
     const text = (overrideText ?? input).trim();
     if (!text || streaming) return;
     if (!overrideText) setInput('');
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
-    const cid = opts?.fresh ? null : activeCid;
+    const cid = opts?.conversationId ?? (opts?.fresh ? null : activeCid);
     // Un tour tourne encore dans cette conversation (session détachée, lancée ailleurs).
     if (cid && activity[cid]) {
       toast('Une réponse est encore en cours dans cette conversation.');
@@ -923,6 +924,27 @@ export function JarvisStudio() {
     }
     void sendMessage(prompt, { fresh: true, mode: 'claude', ticket });
   };
+  // « Reprendre avec Claude » : la dernière session du ticket repart dans SA conversation (Claude y
+  // retrouve tout ce qu'il a déjà fait), au lieu d'une nouvelle session qui repartirait de zéro.
+  const resumeClaude = async (conversationId: string, ticket: number) => {
+    setOpenTicket(null);
+    const prompt = resumePrompt(ticket);
+    if (streaming) {
+      queuedAskRef.current.push({ prompt, ticket, conversationId });
+      toast('Reprise envoyée à Claude dès que Nova a fini de répondre.');
+      return;
+    }
+    await openConversation(conversationId);
+    setTimeout(() => textareaRef.current?.focus(), 80);
+    void sendMessage(prompt, { conversationId, mode: 'claude', ticket });
+  };
+  const resumeClaudeRef = useRef(resumeClaude);
+  resumeClaudeRef.current = resumeClaude;
+  const resumeClaudeStable = useCallback(
+    (conversationId: string, ticket: number) =>
+      void resumeClaudeRef.current(conversationId, ticket),
+    []
+  );
   // Rappels stables passés aux vues mémoïsées (la dernière version d'askClaude est lue au clic).
   const askClaudeRef = useRef(askClaude);
   askClaudeRef.current = askClaude;
@@ -939,6 +961,24 @@ export function JarvisStudio() {
   const claudeTickets = useMemo(
     () => new Set(claudeKey ? claudeKey.split(',').map(Number) : []),
     [claudeKey]
+  );
+  // Conversation de la session en cours, par ticket (« Suivre Claude au travail » depuis une carte).
+  const liveCidKey = Object.values(activity)
+    .filter((a) => typeof a.ticket === 'number')
+    .map((a) => `${a.ticket}:${a.conversation_id}`)
+    .sort()
+    .join(',');
+  const liveCids = useMemo(
+    () =>
+      new Map(
+        liveCidKey
+          ? liveCidKey.split(',').map((p) => {
+              const [n, cid] = p.split(':');
+              return [Number(n), cid] as [number, string];
+            })
+          : []
+      ),
+    [liveCidKey]
   );
   // Sessions Claude du ticket ouvert : tableau stable tant que rien ne change pour CE ticket (la
   // fiche ne se redessine pas à chaque morceau de réponse du chat).
@@ -1003,8 +1043,12 @@ export function JarvisStudio() {
       });
       return;
     }
-    const { prompt, ticket } = queuedAskRef.current.shift()!;
-    void sendMessage(prompt, { fresh: true, mode: 'claude', ticket });
+    const { prompt, ticket, conversationId } = queuedAskRef.current.shift()!;
+    if (conversationId)
+      void openConversation(conversationId).then(() =>
+        sendMessage(prompt, { conversationId, mode: 'claude', ticket })
+      );
+    else void sendMessage(prompt, { fresh: true, mode: 'claude', ticket });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [streaming, queueKick]);
 
@@ -1418,6 +1462,9 @@ export function JarvisStudio() {
             onOpen={setOpenTicket}
             onAsk={askClaudeStable}
             working={claudeTickets}
+            liveCids={liveCids}
+            onResume={resumeClaudeStable}
+            onOpenConversation={openConversation}
           />
         )}
         {view === 'todo' && <TodoView data={work} onOpen={setOpenTicket} />}
@@ -1929,6 +1976,7 @@ export function JarvisStudio() {
           onOpen={setOpenTicket}
           onChanged={() => void work.reload()}
           onAsk={askClaude}
+          onResume={resumeClaudeStable}
           live={sheetLive}
           onStopSession={(cid) => void stopConversation(cid)}
           onPreview={previewCard}

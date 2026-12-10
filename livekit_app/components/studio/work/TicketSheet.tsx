@@ -32,6 +32,7 @@ import { GlassMenu, MenuItem, SectionHeader, cx } from '../ui';
 import { LabelChip, Progress } from './Board';
 import { ClaudeSessionList, useClaudeSessions } from './ClaudeSessions';
 import { PullRequestList } from './PullRequests';
+import { agentActionLabel, agentState, ago } from './agent';
 import {
   API,
   STATUSES,
@@ -277,6 +278,7 @@ export function TicketSheet({
   onOpen,
   onChanged,
   onAsk,
+  onResume,
   onOpenConversation,
   onStopSession,
   onPreview,
@@ -302,6 +304,8 @@ export function TicketSheet({
   onOpen: (n: number) => void;
   onChanged: () => void;
   onAsk: (prompt: string, ticket?: number) => void;
+  /** « Reprendre avec Claude » : relance la dernière session du ticket dans sa conversation. */
+  onResume?: (conversationId: string, ticket: number) => void;
 }) {
   const [t, setT] = useState<TicketFull | null>(null);
   // La fiche vient de se charger (après un « Réessayer ») : la liste des sessions Claude est relue aussi.
@@ -323,6 +327,23 @@ export function TicketSheet({
     });
   }, [t]);
   const sessions = useClaudeSessions(number, live, loadedOnce);
+  // Qui travaille sur ce ticket : décide du bouton du bas (suivre, voir l'activité, reprendre, confier).
+  const lastSession = sessions[0];
+  const agent = agentState(
+    {
+      status: t?.status ?? preview?.status ?? 'à faire',
+      last_activity: t?.activity?.[0] ?? preview?.last_activity ?? null,
+      session: lastSession
+        ? {
+            conversation_id: lastSession.conversation_id,
+            state: lastSession.state,
+            ended_at: lastSession.ended_at,
+          }
+        : (preview?.session ?? null),
+    },
+    live[0]?.conversation_id ?? null
+  );
+  const activityRef = useRef<HTMLDivElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [newStep, setNewStep] = useState('');
   const [newPart, setNewPart] = useState('');
@@ -1632,6 +1653,27 @@ export function TicketSheet({
                 </Section>
               )}
 
+              {(t.activity?.length ?? 0) > 0 && (
+                <div ref={activityRef}>
+                  <Section title="Activité">
+                    <Group>
+                      {t.activity!.slice(0, 8).map((a, i) => (
+                        <div key={i} className={cx('px-4 py-2.5', SEP, 'before:left-4')}>
+                          <p className="text-subhead text-label">
+                            <span className={cx('font-semibold', a.external && 'text-sys-green')}>
+                              {a.actor_label}
+                            </span>
+                            {' · '}
+                            {a.action}
+                          </p>
+                          <p className="text-label-2 text-footnote">{ago(a.at)}</p>
+                        </div>
+                      ))}
+                    </Group>
+                  </Section>
+                </div>
+              )}
+
               <Section title="Journal">
                 {t.comments.length > 0 && (
                   <Group>
@@ -1691,24 +1733,56 @@ export function TicketSheet({
 
         {t && (
           <div className="glass-thick absolute inset-x-0 bottom-0 rounded-none border-x-0! border-b-0! px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+12px)] lg:px-5 lg:pb-4">
-            {/* Claude travaille déjà sur ce ticket : on le suit au lieu d'en lancer un second. */}
+            {/* Le geste suit la situation : suivre la session en cours, voir l'activité d'un agent hors de
+                l'appli (pas de doublon), reprendre la dernière session, ou confier le ticket à Claude. */}
+            {agent.kind === 'external' && (
+              <p className="text-footnote text-label-2 mb-2 text-center">
+                <span className="text-sys-green font-semibold">{agent.activity.actor_label}</span>
+                {' · '}
+                {agent.activity.action} · {ago(agent.activity.at)}
+              </p>
+            )}
+            {agent.kind === 'resume' && agent.session.ended_at && (
+              <p className="text-footnote text-label-2 mb-2 text-center">
+                Dernière session Claude {ago(agent.session.ended_at)}
+              </p>
+            )}
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                if (agent.kind === 'external') {
+                  activityRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  return;
+                }
                 requestClose(() =>
-                  leaveHistoryThen(() =>
-                    live.length > 0 && onOpenConversation
-                      ? onOpenConversation(live[0].conversation_id)
-                      : onAsk(ticketPrompt(number, t.title), number)
-                  )
-                )
-              }
+                  leaveHistoryThen(() => {
+                    if (agent.kind === 'live' && agent.conversationId && onOpenConversation)
+                      onOpenConversation(agent.conversationId);
+                    else if (agent.kind === 'resume' && onResume)
+                      onResume(agent.conversationId, number);
+                    else onAsk(ticketPrompt(number, t.title), number);
+                  })
+                );
+              }}
               className="btn-tint text-headline lg:text-subhead flex h-[50px] w-full items-center justify-center rounded-full font-semibold lg:h-10"
             >
-              {live.length > 0 && onOpenConversation
-                ? 'Suivre Claude au travail'
-                : 'Confier à Claude'}
+              {agentActionLabel(agent)}
             </button>
+            {(agent.kind === 'external' || agent.kind === 'resume') && (
+              <button
+                type="button"
+                onClick={() =>
+                  requestClose(() =>
+                    leaveHistoryThen(() => onAsk(ticketPrompt(number, t.title), number))
+                  )
+                }
+                className="text-label-2 text-footnote hit-44 relative mx-auto mt-1.5 block"
+              >
+                {agent.kind === 'external'
+                  ? 'Confier à Claude quand même'
+                  : 'Nouvelle session Claude'}
+              </button>
+            )}
           </div>
         )}
 

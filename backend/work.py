@@ -9,9 +9,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import copy
 import functools
+import inspect
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -340,16 +343,145 @@ def invalidate_board() -> None:
         _board_raw = (0.0, _board_raw[1])
 
 
+# ---------------------------------------------------------------- qui touche un ticket
+# Chaque écriture réussie est notée avec son auteur, pour que le Studio dise « Claude Code (terminal) a coché
+# l'étape 2 il y a 4 min » au lieu de proposer « Confier à Claude » sur un ticket où quelqu'un travaille déjà.
+# L'auteur vient, dans l'ordre : d'un réglage explicite (routes du Studio : toi ; modèle local : Nova), de
+# NOVA_ACTOR (posé par Nova dans la config MCP des Claude et Gemini qu'elle lance), des variables que Claude
+# Code (CLAUDECODE, CLAUDE_CODE_ENTRYPOINT) et Gemini CLI (GEMINI_CLI) posent pour leurs outils.
+ACTOR_LABELS = {
+    "studio": "Toi",
+    "nova": "Nova",
+    "claude-nova": "Claude (dans Nova)",
+    "gemini-nova": "Gemini (dans Nova)",
+    "claude-code-desktop": "Claude Code (app)",
+    "claude-code-cli": "Claude Code (terminal)",
+    "claude-code": "Claude Code",
+    "gemini-cli": "Gemini CLI",
+    "outil": "Outil externe",
+}
+# Agents qui travaillent hors du Studio : leur action récente signale « quelqu'un est déjà dessus ».
+EXTERNAL_ACTORS = {"claude-code-desktop", "claude-code-cli", "claude-code", "gemini-cli", "outil"}
+_actor: contextvars.ContextVar[str | None] = contextvars.ContextVar("work_actor", default=None)
+_default_actor: str | None = None
+
+
+def set_default_actor(actor: str) -> None:
+    """Auteur des écritures de ce processus quand rien d'autre n'est précisé (le backend : Nova)."""
+    global _default_actor
+    _default_actor = actor
+
+
+def acting_as(actor: str) -> contextvars.Token[str | None]:
+    """Auteur des écritures de la tâche en cours (ex. une route du Studio : « studio »)."""
+    return _actor.set(actor)
+
+
+def current_actor() -> str:
+    explicit = _actor.get() or os.environ.get("NOVA_ACTOR", "").strip()
+    if explicit:
+        return explicit
+    if os.environ.get("CLAUDECODE") == "1" or os.environ.get("CLAUDE_CODE_ENTRYPOINT"):
+        entry = os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")
+        return "claude-code-desktop" if "desktop" in entry else "claude-code-cli" if entry == "cli" else "claude-code"
+    if os.environ.get("GEMINI_CLI") == "1":
+        return "gemini-cli"
+    return _default_actor or "outil"
+
+
+def _activity_db() -> sqlite3.Connection:
+    con = _db()
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS ticket_activity (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ticket INTEGER NOT NULL,
+            actor TEXT NOT NULL,
+            action TEXT NOT NULL,
+            at REAL NOT NULL
+        )"""
+    )
+    con.execute("CREATE INDEX IF NOT EXISTS ticket_activity_t ON ticket_activity(ticket, at)")
+    return con
+
+
+def record_activity(ticket: int, action: str, actor: str | None = None) -> None:
+    try:
+        with _activity_db() as con:
+            con.execute("INSERT INTO ticket_activity (ticket, actor, action, at) VALUES (?,?,?,?)",
+                        (int(ticket), actor or current_actor(), action[:200], time.time()))
+            # 60 jours suffisent : au-delà, la fiche montre le journal GitHub.
+            con.execute("DELETE FROM ticket_activity WHERE at < ?", (time.time() - 60 * 86400,))
+    except sqlite3.Error:
+        pass   # le journal d'activité est un confort : il ne doit jamais faire échouer l'écriture
+
+
+def _activity_row(r: sqlite3.Row) -> dict[str, Any]:
+    return {"actor": r["actor"], "actor_label": ACTOR_LABELS.get(r["actor"], r["actor"]),
+            "action": r["action"], "at": r["at"], "external": r["actor"] in EXTERNAL_ACTORS}
+
+
+def ticket_activity(ticket: int, limit: int = 15) -> list[dict[str, Any]]:
+    with _activity_db() as con:
+        rows = con.execute("SELECT * FROM ticket_activity WHERE ticket=? ORDER BY at DESC LIMIT ?",
+                           (int(ticket), limit)).fetchall()
+    return [_activity_row(r) for r in rows]
+
+
+def last_activity_map() -> dict[int, dict[str, Any]]:
+    """Dernière action de chaque ticket (une requête pour tout le tableau)."""
+    with _activity_db() as con:
+        rows = con.execute(
+            "SELECT a.* FROM ticket_activity a JOIN (SELECT ticket, MAX(at) m FROM ticket_activity GROUP BY ticket) "
+            "l ON a.ticket = l.ticket AND a.at = l.m").fetchall()
+    return {r["ticket"]: _activity_row(r) for r in rows}
+
+
+def _describe(name: str, args: dict[str, Any], result: Any) -> tuple[int | None, str]:
+    """(ticket, phrase courte) d'une écriture, pour le journal d'activité."""
+    number = args.get("number")
+    if name == "ticket_create":
+        number = result.get("number") if isinstance(result, dict) else None
+        return number, "ticket créé"
+    if name == "ticket_set_status":
+        return number, f"statut passé à « {args.get('status')} »"
+    if name == "ticket_step":
+        step = args.get("step")
+        label = f"étape {int(step) + 1}" if str(step).isdigit() else f"étape « {str(step)[:40]} »"
+        return number, f"{label} {'cochée' if args.get('done', True) else 'décochée'}"
+    if name == "ticket_add_steps":
+        n = len(args.get("steps") or [])
+        return number, f"{n} étape{'s' if n > 1 else ''} ajoutée{'s' if n > 1 else ''}"
+    if name == "ticket_comment":
+        text = " ".join(str(args.get("text", "")).split())
+        return number, f"note au journal : {text[:80]}{'…' if len(text) > 80 else ''}"
+    if name == "ticket_edit":
+        return number, "ticket modifié"
+    if name == "ticket_link":
+        return number, f"lien {'retiré' if args.get('remove') else 'ajouté'} ({args.get('kind')} #{args.get('other')})"
+    return number, "ticket modifié"
+
+
 def _writes(fn: Any) -> Any:
     """Écriture sur un ticket : vide le cache du tableau de CE processus (backend ou outils MCP
-    jarvis-work, qui ont chacun le leur), même si l'écriture échoue à mi-chemin."""
+    jarvis-work, qui ont chacun le leur), même si l'écriture échoue à mi-chemin, et note l'action réussie
+    avec son auteur."""
+    sig = inspect.signature(fn)
 
     @functools.wraps(fn)
     async def wrapper(*args: Any, **kwargs: Any) -> Any:
         try:
-            return await fn(*args, **kwargs)
+            result = await fn(*args, **kwargs)
         finally:
             invalidate_board()
+        try:
+            bound = sig.bind(*args, **kwargs)
+            bound.apply_defaults()
+            number, action = _describe(fn.__name__, dict(bound.arguments), result)
+            if number:
+                record_activity(int(number), action)
+        except Exception:  # noqa: BLE001 - jamais au détriment de l'écriture elle-même
+            pass
+        return result
 
     return wrapper
 
@@ -402,7 +534,14 @@ def attention_count() -> int:
 async def ticket_board(closed_days: int = 14) -> list[dict[str, Any]]:
     """Tous les tickets ouverts plus ceux fermés depuis `closed_days` jours."""
     # Lignes recalculées à chaque appel : fichiers et rappels locaux restent à jour sans GitHub.
-    return [_board_row(copy.deepcopy(i)) for i in await _board_nodes(closed_days)]
+    rows = [_board_row(copy.deepcopy(i)) for i in await _board_nodes(closed_days)]
+    try:
+        last = last_activity_map()
+    except sqlite3.Error:
+        last = {}
+    for row in rows:
+        row["last_activity"] = last.get(row["number"])
+    return rows
 
 
 async def ticket_get(number: int) -> dict[str, Any]:
@@ -430,6 +569,10 @@ async def ticket_get(number: int) -> dict[str, Any]:
         for c in issue["comments"]["nodes"]
     ]
     out["prs"] = _linked_prs(issue)
+    try:
+        out["activity"] = ticket_activity(number)
+    except sqlite3.Error:
+        out["activity"] = []
     return out
 
 
@@ -476,6 +619,7 @@ async def _node_ids(*numbers: int) -> list[str]:
 LINK_KINDS = ("parent", "enfant", "bloqué par", "bloque")
 
 
+@_writes
 @_writes
 async def ticket_link(number: int, other: int, kind: str, remove: bool = False) -> dict[str, Any]:
     """Lie deux tickets. kind (vu depuis `number`) : parent (other est le parent), enfant (other est une
@@ -653,6 +797,7 @@ def ticket_save_file(number: int, name: str, data: bytes) -> dict[str, Any]:
     d.mkdir(parents=True, exist_ok=True)
     target = _free_name(d, name)
     target.write_bytes(data)
+    record_activity(number, f"fichier joint : {target.name}")
     return {"name": target.name, "size": len(data), "path": str(target)}
 
 
@@ -679,6 +824,7 @@ def ticket_file_path(number: int, name: str) -> Path:
 
 def ticket_delete_file(number: int, name: str) -> dict[str, Any]:
     ticket_file_path(number, name).unlink()
+    record_activity(number, "fichier joint retiré")
     return {"ok": True}
 
 

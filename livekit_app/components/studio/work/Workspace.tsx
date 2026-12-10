@@ -125,10 +125,16 @@ function TicketsViewInner({
   onOpen,
   onAsk,
   working,
+  liveCids,
+  onResume,
+  onOpenConversation,
 }: {
   data: WorkData;
   /** Tickets sur lesquels une session Claude travaille en ce moment. */
   working?: ReadonlySet<number>;
+  liveCids?: ReadonlyMap<number, string>;
+  onResume?: (conversationId: string, ticket: number) => void;
+  onOpenConversation?: (conversationId: string) => void;
   onOpen: (n: number) => void;
   /** « Confier à Claude » depuis le menu d'une carte : envoie la consigne au chat. */
   onAsk?: (prompt: string, ticket?: number) => void;
@@ -356,6 +362,9 @@ function TicketsViewInner({
             onMove={(n, s) => void move(n, s)}
             onAsk={onAsk}
             working={working}
+            liveCids={liveCids}
+            onResume={onResume}
+            onOpenConversation={onOpenConversation}
           />
         )}
       </div>

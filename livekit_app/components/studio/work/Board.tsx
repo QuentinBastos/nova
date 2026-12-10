@@ -18,6 +18,7 @@ import {
 import { toast } from 'sonner';
 import { profileNow, ticketPrompt } from '../profile';
 import { ContextMenu, MenuGrid, MenuItem, MenuLabel, MenuSeparator, cx } from '../ui';
+import { RECENT_EXTERNAL_S, agentActionLabel, agentState, ago } from './agent';
 import { LABEL_NAME, STATUSES, STATUS_META, type TicketCard, type TicketStatus, call } from './api';
 import { macNow } from './clock';
 
@@ -181,6 +182,10 @@ function Card({
     t.todos > 0 && plural(t.todos, 'rappel', 'rappels'),
     t.steps_total > 0 && `${t.steps_done} étapes faites sur ${t.steps_total}`,
     working && 'Claude travaille dessus',
+    !working &&
+      t.last_activity &&
+      t.last_activity.actor !== 'studio' &&
+      `${t.last_activity.actor_label} : ${t.last_activity.action}, ${ago(t.last_activity.at)}`,
   ]
     .filter(Boolean)
     .join(', ');
@@ -281,6 +286,7 @@ function Card({
             Claude
           </span>
         )}
+        {!working && <ActivityLine t={t} />}
         {t.labels.slice(0, 2).map((l) => (
           <span key={l} className="flex items-center gap-1.5">
             <LabelChip name={l} />
@@ -353,10 +359,18 @@ export function Board({
   onMove,
   onAsk,
   working,
+  liveCids,
+  onResume,
+  onOpenConversation,
 }: {
   rows: TicketCard[];
   /** Tickets sur lesquels une session Claude travaille en ce moment. */
   working?: ReadonlySet<number>;
+  /** Conversation de la session Claude en cours, par ticket. */
+  liveCids?: ReadonlyMap<number, string>;
+  /** « Reprendre avec Claude » : relance la dernière session du ticket, dans sa conversation. */
+  onResume?: (conversationId: string, ticket: number) => void;
+  onOpenConversation?: (conversationId: string) => void;
   onOpen: (n: number) => void;
   onMove: (n: number, status: TicketStatus) => void;
   /** Envoie une consigne au chat (« Confier à Claude »). */
@@ -564,6 +578,9 @@ export function Board({
               onOpen={onOpen}
               onMove={onMove}
               onAsk={onAsk}
+              liveCid={liveCids?.get(menu.card.number) ?? null}
+              onResume={onResume}
+              onOpenConversation={onOpenConversation}
             />
           )}
         </ContextMenu>
@@ -578,13 +595,29 @@ function CardMenu({
   onOpen,
   onMove,
   onAsk,
+  liveCid = null,
+  onResume,
+  onOpenConversation,
 }: {
   card: TicketCard;
   close: (then?: () => void) => void;
   onOpen: (n: number) => void;
   onMove: (n: number, status: TicketStatus) => void;
   onAsk?: (prompt: string, ticket?: number) => void;
+  liveCid?: string | null;
+  onResume?: (conversationId: string, ticket: number) => void;
+  onOpenConversation?: (conversationId: string) => void;
 }) {
+  const agent = agentState(t, liveCid);
+  // Le geste qui correspond à la situation : suivre, voir l'activité, reprendre ou confier.
+  const agentAction = () => {
+    if (agent.kind === 'live') {
+      if (agent.conversationId && onOpenConversation) onOpenConversation(agent.conversationId);
+      else onOpen(t.number);
+    } else if (agent.kind === 'external') onOpen(t.number);
+    else if (agent.kind === 'resume' && onResume) onResume(agent.conversationId, t.number);
+    else onAsk?.(ticketPrompt(t.number, t.title), t.number);
+  };
   // Ferme le menu (et, au doigt, sa feuille et son entrée d'historique), puis lance l'action.
   const run = (fn: () => void) => () => close(fn);
   const copy = async () => {
@@ -651,8 +684,8 @@ function CardMenu({
         <MenuItem
           action
           icon={Sparkles}
-          label="Confier à Claude"
-          onClick={run(() => onAsk(ticketPrompt(t.number, t.title), t.number))}
+          label={agentActionLabel(agent)}
+          onClick={run(agentAction)}
         />
       )}
       {/* Copier et ouvrir partent dans le geste même (Safari les refuse hors du clic), puis on ferme. */}
@@ -675,5 +708,25 @@ function CardMenu({
         }}
       />
     </>
+  );
+}
+
+/** « Claude Code (terminal) · il y a 4 min » : dernière action d'un autre que toi, depuis moins d'une semaine. */
+function ActivityLine({ t }: { t: TicketCard }) {
+  const a = t.last_activity;
+  if (!a || a.actor === 'studio') return null;
+  const age = Date.now() / 1000 - a.at;
+  if (age > 7 * 86400) return null;
+  const active = a.external && age < RECENT_EXTERNAL_S;
+  return (
+    <span
+      className={cx('flex min-w-0 items-center gap-1', active ? 'text-sys-green font-medium' : '')}
+      title={`${a.actor_label} : ${a.action}`}
+    >
+      {active && <span aria-hidden className="bg-sys-green h-1.5 w-1.5 shrink-0 rounded-full" />}
+      <span className="truncate">
+        {a.actor_label} · {ago(a.at)}
+      </span>
+    </span>
   );
 }

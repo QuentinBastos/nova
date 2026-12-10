@@ -55,6 +55,7 @@ saved_model = memory.kv_get("desktop_model")
 if saved_model in {settings.desktop.model, *settings.desktop.alt_models}:
     router.desktop_model = saved_model
 macos_tools.runtime.desktop = desktop
+work.set_default_actor("nova")   # outils de travail appelés par le modèle local, dans ce processus
 macos_tools.runtime.broadcast = hub.broadcast
 
 _SSE_HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
@@ -300,6 +301,14 @@ async def _require_device(request: Request, call_next: Any) -> Any:
         return await call_next(request)
     return JSONResponse({"detail": "Appareil non appairé : entre le code d'appairage", "pairing": True},
                         status_code=401, headers={"WWW-Authenticate": "Bearer"})
+
+
+@app.middleware("http")
+async def _studio_actor(request: Request, call_next: Any) -> Any:
+    """Les écritures de tickets faites par les routes du Studio sont les tiennes (journal d'activité)."""
+    if request.method != "GET" and request.url.path.startswith("/api/tickets"):
+        work.acting_as("studio")
+    return await call_next(request)
 
 
 @app.exception_handler(devices.DevicesUnreadable)
@@ -1052,9 +1061,30 @@ async def ticket_board() -> list[dict[str, Any]]:
     if not settings.work.enabled:
         return []
     try:
-        return await work.ticket_board()
+        rows = await work.ticket_board()
     except RuntimeError as exc:
         raise HTTPException(502, f"GitHub : {exc}") from exc
+    for row in rows:
+        row["session"] = _last_session(row["number"])
+    return rows
+
+
+def _last_session(number: int) -> dict[str, Any] | None:
+    """Dernière session « Confier à Claude » du ticket (lancée dans l'appli), pour proposer de la reprendre."""
+    try:
+        convs = memory.conversations_for_ticket(number, limit=1)
+    except Exception:  # noqa: BLE001
+        return None
+    if not convs:
+        return None
+    c = convs[0]
+    meta = c["meta"]
+    live = c["id"] in agent.activity
+    state = "running" if live else (meta.get("ticket_state") or "done")
+    if state == "running" and not live:
+        state = "interrupted"
+    return {"conversation_id": c["id"], "state": state,
+            "ended_at": None if live else meta.get("ticket_ended") or c["updated_at"]}
 
 
 @app.get("/api/tickets/{number}")

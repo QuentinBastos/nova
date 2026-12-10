@@ -44,6 +44,24 @@ export type TicketCard = {
   todos: number;
   /** Première étape non cochée, null s'il n'en reste aucune. */
   next_step: string | null;
+  /** Dernière action notée sur le ticket (qui, quoi, quand), toutes sources confondues. */
+  last_activity?: TicketActivity | null;
+  /** Dernière session « Confier à Claude » lancée dans l'appli pour ce ticket. */
+  session?: TicketSession | null;
+};
+export type TicketActivity = {
+  actor: string;
+  actor_label: string;
+  action: string;
+  /** Secondes depuis 1970. */
+  at: number;
+  /** Agent qui travaille hors du Studio (Claude Code, Gemini CLI, outil externe). */
+  external: boolean;
+};
+export type TicketSession = {
+  conversation_id: string;
+  state: 'running' | 'done' | 'failed' | 'interrupted' | string;
+  ended_at: number | null;
 };
 export type PullRequest = {
   number: number;
@@ -68,6 +86,8 @@ export type TicketFull = TicketCard & {
   comments: { author: string; at: string; body: string }[];
   /** PR liées : celles qui ferment le ticket puis celles qui le mentionnent. */
   prs: PullRequest[];
+  /** Journal des actions (Studio, Nova, Claude, Gemini, outils), la plus récente d'abord. */
+  activity?: TicketActivity[];
 };
 
 export const API = '/backend/api';
