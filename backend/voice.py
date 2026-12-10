@@ -1,4 +1,5 @@
-"""Voix 100 % locale : faster-whisper (STT, GPU Apple si possible) et kokoro-onnx (TTS), chargés à la première demande."""
+"""Voix 100 % locale : faster-whisper (STT, sur le GPU NVIDIA ou Apple si possible) et kokoro-onnx (TTS), chargés à la
+première demande."""
 
 from __future__ import annotations
 
@@ -27,10 +28,38 @@ def strip_markdown(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _cuda_device_count() -> int:
+    """Nombre de GPU NVIDIA que voit CTranslate2 (le moteur de faster-whisper) ; 0 s'il n'y en a pas ou sans CUDA."""
+    try:
+        import ctranslate2
+
+        return int(ctranslate2.get_cuda_device_count())
+    except Exception:  # noqa: BLE001 - pilote absent, bibliothèque sans CUDA : pas de GPU
+        return 0
+
+
+def stt_device(requested: str, compute_type: str) -> tuple[str, str]:
+    """(périphérique, type de calcul) de Whisper.
+
+    « auto » : cuda si CTranslate2 voit un GPU NVIDIA, mps sur un Mac Apple Silicon, sinon le processeur.
+    Les GPU calculent en float16 ; le processeur garde `compute_type` (int8 par défaut).
+    """
+    device = (requested or "auto").strip().lower()
+    if device == "auto":
+        if platform.system() == "Darwin" and platform.machine() == "arm64":
+            device = "mps"
+        elif _cuda_device_count() > 0:
+            device = "cuda"
+        else:
+            device = "cpu"
+    return device, ("float16" if device in ("cuda", "mps") else compute_type)
+
+
 class Voice:
     def __init__(self, cfg: VoiceCfg):
         self.cfg = cfg
         self._stt: Any = None
+        self._stt_device = "cpu"
         self._tts: Any = None
         self._stt_lock = asyncio.Lock()
         self._tts_lock = asyncio.Lock()
@@ -47,19 +76,26 @@ class Voice:
             if self._stt is None:
                 from faster_whisper import WhisperModel
 
-                device = self.cfg.stt_device
-                if device == "auto":
-                    device = "mps" if platform.system() == "Darwin" and platform.machine() == "arm64" else "cpu"
-                log.info("Chargement de Whisper %s (%s)…", self.cfg.stt_model, device)
+                device, compute = stt_device(self.cfg.stt_device, self.cfg.stt_compute_type)
+                log.info("Chargement de Whisper %s (%s, %s)…", self.cfg.stt_model, device, compute)
                 try:
-                    compute = "float16" if device == "mps" else self.cfg.stt_compute_type
                     self._stt = await asyncio.to_thread(WhisperModel, self.cfg.stt_model, device=device,
                                                         compute_type=compute)
-                except Exception:  # noqa: BLE001 - backend GPU expérimental : repli sur le processeur
+                    self._stt_device = device
+                except Exception:
+                    if device == "cpu":
+                        raise
+                    # GPU indisponible (pilote, CUDA, cuDNN, backend expérimental) : repli sur le processeur.
                     log.exception("Whisper sur %s impossible, repli sur le processeur", device)
-                    self._stt = await asyncio.to_thread(WhisperModel, self.cfg.stt_model, device="cpu",
-                                                        compute_type=self.cfg.stt_compute_type)
+                    await self._stt_on_cpu()
             return self._stt
+
+    async def _stt_on_cpu(self) -> None:
+        from faster_whisper import WhisperModel
+
+        self._stt = await asyncio.to_thread(WhisperModel, self.cfg.stt_model, device="cpu",
+                                            compute_type=self.cfg.stt_compute_type)
+        self._stt_device = "cpu"
 
     async def _tts_model(self) -> Any:
         async with self._tts_lock:
@@ -73,16 +109,27 @@ class Voice:
 
     async def transcribe(self, audio: bytes, suffix: str = ".webm") -> str:
         model = await self._stt_model()
+        device = self._stt_device
+        # Décodage maison : le décodeur de faster-whisper passe à av.open une option que
+        # les PyAV récents refusent. On lui donne directement le signal 16 kHz mono.
+        samples = await asyncio.to_thread(decode_audio, audio)
 
-        def run() -> str:
-            # Décodage maison : le décodeur de faster-whisper passe à av.open une option que
-            # les PyAV récents refusent. On lui donne directement le signal 16 kHz mono.
-            samples = decode_audio(audio)
-            segments, _ = model.transcribe(samples, language=self.cfg.language, beam_size=1,
-                                           vad_filter=True, condition_on_previous_text=False)
+        def run(m: Any) -> str:
+            segments, _ = m.transcribe(samples, language=self.cfg.language, beam_size=1,
+                                       vad_filter=True, condition_on_previous_text=False)
             return " ".join(s.text.strip() for s in segments).strip()
 
-        return await asyncio.to_thread(run)
+        try:
+            return await asyncio.to_thread(run, model)
+        except Exception:
+            if device == "cpu":
+                raise
+            # Un GPU peut charger le modèle puis échouer au calcul (cuDNN ou cuBLAS absents) : processeur.
+            log.exception("Transcription sur %s impossible, repli sur le processeur", device)
+            async with self._stt_lock:
+                if self._stt is model:
+                    await self._stt_on_cpu()
+            return await asyncio.to_thread(run, self._stt)
 
     async def synthesize(self, text: str) -> bytes:
         import soundfile as sf
