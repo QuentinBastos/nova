@@ -50,7 +50,7 @@ def save_settings(agents: bool | None = None, morning_time: str | None = None) -
 
 async def _notify(title: str, body: str, url: str, tag: str) -> None:
     """Téléphone (push) et machine maison ; un canal qui échoue n'empêche pas l'autre."""
-    for send in (push.send_all(title, body, url=url, tag=tag), oskit.notify(title, body)):
+    for send in (push.send_all(title, body, url=url, tag=tag), oskit.notify(title, body, url=url)):
         try:
             await asyncio.wait_for(send, 20)
         except Exception:  # noqa: BLE001

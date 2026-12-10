@@ -100,6 +100,28 @@ def notifications_available() -> tuple[bool, str]:
     return False, "notify-send absent : installe libnotify-bin (Debian/Ubuntu) ou libnotify (Fedora, Arch)"
 
 
+# Icône planète des notifications (Windows, Linux ; macOS passe par Nova.app et son icône).
+NOTIFY_ICON = Path(__file__).resolve().parent.parent / "livekit_app" / "public" / "icons" / "nova-192.png"
+# Adresse du Studio sur la machine maison, pour qu'un clic sur la notification ouvre la bonne page.
+STUDIO_URL = os.environ.get("NOVA_STUDIO_URL", "http://127.0.0.1:8430")
+
+
+def studio_link(url: str | None) -> str | None:
+    """Chemin du Studio (« /?ticket=7 ») en adresse complète ; None si rien à ouvrir."""
+    if not url:
+        return None
+    return url if url.startswith(("http://", "https://")) else STUDIO_URL.rstrip("/") + "/" + url.lstrip("/")
+
+
+async def _notify_mac(title: str, text: str, sound: str, url: str | None) -> bool:
+    # Textes en arguments (accents intacts, aucune injection).
+    script = ("on run argv\n"
+              "display notification (item 2 of argv) with title (item 1 of argv) sound name (item 3 of argv)\n"
+              "end run")
+    code, _ = await run("osascript", "-e", script, title, text, sound, timeout=10)
+    return code == 0
+
+
 _WIN_TOAST = r"""
 $Title = $env:NOVA_TITLE; $Text = $env:NOVA_TEXT
 Add-Type -AssemblyName System.Windows.Forms
@@ -112,24 +134,35 @@ $n.Dispose()
 """
 
 
-async def notify(title: str, text: str, sound: str = "Glass") -> bool:
-    """Notification sur la machine maison. Faux (sans erreur) si le système n'en a pas."""
+async def _notify_windows(title: str, text: str, sound: str, url: str | None) -> bool:
+    # Textes dans l'environnement, jamais dans le script : rien n'est interprété.
+    code, _ = await run("powershell", "-NoProfile", "-NonInteractive", "-Command", _WIN_TOAST,
+                        timeout=15, env={"NOVA_TITLE": title, "NOVA_TEXT": text})
+    return code == 0
+
+
+async def _notify_linux(title: str, text: str, sound: str, url: str | None) -> bool:
+    args = ["notify-send", "--app-name=Nova"]
+    if NOTIFY_ICON.is_file():
+        args.append(f"--icon={NOTIFY_ICON}")
+    code, _ = await run(*args, title, text, timeout=10)
+    return code == 0
+
+
+async def notify(title: str, text: str, sound: str = "Glass", url: str | None = None) -> bool:
+    """Notification sur la machine maison. Faux (sans erreur) si le système n'en a pas.
+
+    `url` : page du Studio à ouvrir au clic (chemin « /?ticket=7 » ou adresse complète), si le système le permet.
+    """
     ok, _ = notifications_available()
     if not ok:
         return False
+    link = studio_link(url)
     if IS_MAC:
-        # Textes en arguments (accents intacts, aucune injection).
-        script = ("on run argv\n"
-                  "display notification (item 2 of argv) with title (item 1 of argv) sound name (item 3 of argv)\n"
-                  "end run")
-        code, _ = await run("osascript", "-e", script, title, text, sound, timeout=10)
-    elif IS_WIN:
-        # Textes dans l'environnement, jamais dans le script : rien n'est interprété.
-        code, _ = await run("powershell", "-NoProfile", "-NonInteractive", "-Command", _WIN_TOAST,
-                            timeout=15, env={"NOVA_TITLE": title, "NOVA_TEXT": text})
-    else:
-        code, _ = await run("notify-send", "--app-name=Nova", title, text, timeout=10)
-    return code == 0
+        return await _notify_mac(title, text, sound, link)
+    if IS_WIN:
+        return await _notify_windows(title, text, sound, link)
+    return await _notify_linux(title, text, sound, link)
 
 
 # ====================================================================== services d'arrière-plan
