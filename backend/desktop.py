@@ -48,15 +48,27 @@ def send_local(mac: str, addresses: list[str], port: int) -> list[str]:
     return sent
 
 
-async def send_via_ssh_relay(relay: str, mac: str, port: int) -> tuple[bool, str]:
-    """Le relais (machine allumée sur le LAN du PC, joignable par Tailscale) émet le paquet."""
+async def send_via_ssh_relay(relay: str, mac: str, port: int, addresses: list[str] | None = None) -> tuple[bool, str]:
+    """Le relais (machine allumée sur le LAN du PC, joignable par Tailscale) émet le paquet.
+
+    Vers chaque adresse de diffusion configurée (ex. 192.168.1.255) en plus de 255.255.255.255 : sur un relais
+    à plusieurs interfaces (Wi-Fi et Ethernet, ponts Docker ou de machines virtuelles), 255.255.255.255 ne part
+    que par une seule interface, pas forcément celle du réseau du PC."""
     magic_packet(mac)  # validation avant toute exécution distante
+    targets = []
+    for addr in [*(addresses or []), "255.255.255.255"]:
+        try:
+            socket.inet_aton(addr)   # seulement des adresses IPv4 : rien d'autre n'entre dans le script distant
+        except OSError:
+            continue
+        if addr not in targets:
+            targets.append(addr)
     script = (
         "import socket;"
         f"p=b'\\xff'*6+bytes.fromhex('{mac.replace(':', '').replace('-', '')}')*16;"
         "s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);"
         "s.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1);"
-        f"[s.sendto(p,('255.255.255.255',{int(port)})) for _ in range(3)]"
+        f"[s.sendto(p,(a,{int(port)})) for a in {targets!r} for _ in range(3)]"
     )
     proc = await asyncio.create_subprocess_exec(
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", relay, f"python3 -c {shlex.quote(script)}",
@@ -111,7 +123,8 @@ class DesktopPower:
                 if self.s.wol.ssh_relay and not shutil.which("ssh"):
                     log.warning("Relais WoL configuré mais ssh introuvable : réveil local seulement")
                 elif self.s.wol.ssh_relay:
-                    ok, detail = await send_via_ssh_relay(self.s.wol.ssh_relay, self.s.wol.mac_address, self.s.wol.port)
+                    ok, detail = await send_via_ssh_relay(self.s.wol.ssh_relay, self.s.wol.mac_address, self.s.wol.port,
+                                                         self.s.wol.broadcast_addresses)
                     if ok:
                         channels.append("relais SSH")
                     else:
@@ -129,7 +142,9 @@ class DesktopPower:
                     await asyncio.sleep(self.s.wol.poll_interval_s)
                 else:
                     await self._progress(0, "")
-                    return {"ok": False, "error": f"Le PC n'a pas répondu en {timeout} s (WoL activé dans le BIOS ? câble Ethernet ?)"}
+                    return {"ok": False, "error": f"Le PC n'a pas répondu en {timeout} s : vérifie sur le PC le Wake-on-LAN du "
+                                               "BIOS et de la carte réseau, le « démarrage rapide » de Windows "
+                                               "(à couper) et le câble Ethernet"}
 
                 result: dict[str, Any] = {"ok": True, "boot_s": round(time.monotonic() - started, 1)}
                 if warmup:

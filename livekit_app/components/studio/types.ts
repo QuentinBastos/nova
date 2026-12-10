@@ -62,6 +62,8 @@ export interface ConversationSummary {
   id: string;
   title: string;
   updated_at: number;
+  /** Recherche : passage d'un message qui contient les mots cherchés. */
+  excerpt?: string;
 }
 
 export interface ToolInvocation {
@@ -90,6 +92,8 @@ export interface ChatMessage {
   errorText?: string;
   /** Texte à renvoyer avec « Réessayer » (échec d'envoi). */
   retryText?: string;
+  /** Bascule de moteur en cours de réponse : qui a lâché, pourquoi, et le début abandonné. */
+  fallback?: { from: string; to: string; reason: string; partial: string };
 }
 
 export interface ConfirmRequest {

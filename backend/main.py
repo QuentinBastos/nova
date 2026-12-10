@@ -860,8 +860,9 @@ async def warmup_desktop(body: ModelBody) -> dict[str, Any]:
 
 
 @app.get("/api/conversations")
-async def conversations() -> list[dict[str, Any]]:
-    return memory.list_conversations()
+async def conversations(q: str = "", limit: int = 50) -> list[dict[str, Any]]:
+    """Conversations récentes ; `q` cherche dans les titres et le contenu des messages."""
+    return memory.list_conversations(limit=max(1, min(limit, 200)), query=q[:100])
 
 
 @app.get("/api/conversations/{cid}")

@@ -113,9 +113,32 @@ class MemoryStore:
                        "WHERE conversation_id=? ORDER BY id", (cid,))
         return [dict(r) for r in rows]
 
-    def list_conversations(self, limit: int = 50) -> list[dict[str, Any]]:
-        rows = self._q("SELECT id, title, updated_at FROM conversations ORDER BY updated_at DESC LIMIT ?", (limit,))
-        return [dict(r) for r in rows]
+    def list_conversations(self, limit: int = 50, query: str = "") -> list[dict[str, Any]]:
+        """Conversations les plus récentes ; avec `query`, celles dont le titre ou un message le contient
+        (avec un extrait du passage trouvé)."""
+        q = query.strip()
+        if not q:
+            rows = self._q("SELECT id, title, updated_at FROM conversations ORDER BY updated_at DESC LIMIT ?", (limit,))
+            return [dict(r) for r in rows]
+        like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        rows = self._q(
+            "SELECT c.id, c.title, c.updated_at, "
+            "(SELECT m.content FROM messages m WHERE m.conversation_id = c.id AND m.content LIKE ? ESCAPE '\\' "
+            " ORDER BY m.id DESC LIMIT 1) AS hit "
+            "FROM conversations c WHERE c.title LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages m "
+            "WHERE m.conversation_id = c.id AND m.content LIKE ? ESCAPE '\\') ORDER BY c.updated_at DESC LIMIT ?",
+            (like, like, like, limit),
+        )
+        out = []
+        for r in rows:
+            d = {"id": r["id"], "title": r["title"], "updated_at": r["updated_at"]}
+            hit = r["hit"] or ""
+            i = hit.lower().find(q.lower())
+            if i >= 0:
+                start = max(0, i - 40)
+                d["excerpt"] = ("…" if start else "") + " ".join(hit[start:i + len(q) + 60].split())
+            out.append(d)
+        return out
 
     def delete_conversation(self, cid: str) -> None:
         self._q("DELETE FROM messages WHERE conversation_id=?", (cid,))

@@ -43,6 +43,7 @@ import { MemoryPanel } from './MemoryPanel';
 import { SettingsSheet } from './SettingsSheet';
 import { ShortcutsDialog, useShortcuts } from './Shortcuts';
 import { refreshProfile, useProfile } from './profile';
+import { installStreamdownFr } from './streamdownFr';
 import type {
   ChatMessage,
   ConfirmRequest,
@@ -141,6 +142,18 @@ const QUICK_PROMPTS = [
   },
 ];
 
+/** Groupe de date d'une conversation (liste de gauche) : Aujourd'hui, Hier, 7 derniers jours, Plus ancien. */
+function dayGroup(updatedAtS: number): string {
+  const d = new Date(updatedAtS * 1000);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const days = Math.floor((today.getTime() - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
+  if (days <= 0) return "Aujourd'hui";
+  if (days === 1) return 'Hier';
+  if (days < 7) return '7 derniers jours';
+  return 'Plus ancien';
+}
+
 function extractScreenshotUrl(preview?: string): string | undefined {
   if (!preview) return undefined;
   const match = preview.match(/\/api\/screenshots\/[A-Za-z0-9_.-]+\.png/);
@@ -151,6 +164,7 @@ export function NovaStudio() {
   const profile = useProfile();
   useEffect(() => {
     void refreshProfile();
+    installStreamdownFr();
   }, []);
   // Sans dépôt de tickets configuré, la vue Tickets disparaît (rien n'est masqué avant de le savoir).
   const ticketsOn = profile.tickets_enabled || !profile.known;
@@ -163,6 +177,29 @@ export function NovaStudio() {
   const [permMode, setPermMode] = useState<PermissionMode>('auto');
   const [confirmCritical, setConfirmCritical] = useState<boolean>(true);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  // Recherche dans les conversations (titres et messages), côté machine maison.
+  const [convQuery, setConvQuery] = useState('');
+  const [convResults, setConvResults] = useState<ConversationSummary[] | null>(null);
+  useEffect(() => {
+    const q = convQuery.trim();
+    if (q.length < 2) {
+      setConvResults(null);
+      return;
+    }
+    let alive = true;
+    const t = setTimeout(async () => {
+      try {
+        const r = await fetch(`/backend/api/conversations?q=${encodeURIComponent(q)}`);
+        if (alive && r.ok) setConvResults(await r.json());
+      } catch {
+        /* hors connexion : la liste reste celle d'avant */
+      }
+    }, 250);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [convQuery]);
   const [activeCid, setActiveCid] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
@@ -635,7 +672,9 @@ export function NovaStudio() {
   const deleteConv = (cid: string, e: React.MouseEvent) => {
     e.stopPropagation();
     const removed = conversations.find((c) => c.id === cid);
+    const wasOpen = activeCid === cid && view === 'chat';
     setConversations((list) => list.filter((c) => c.id !== cid));
+    setConvResults((list) => list && list.filter((c) => c.id !== cid));
     if (activeCid === cid) {
       setActiveCid(null);
       setMessages([]);
@@ -655,6 +694,8 @@ export function NovaStudio() {
           undone = true;
           clearTimeout(timer);
           void loadConversations();
+          // La conversation affichée au moment de la suppression revient à l'écran.
+          if (wasOpen) void openConversation(cid);
         },
       },
     });
@@ -771,7 +812,21 @@ export function NovaStudio() {
           } else if (ev.type === 'fallback') {
             setMessages((prev) =>
               prev.map((m) =>
-                m.id === assistantId ? { ...m, content: '', engine: ev.to, tools: m.tools } : m
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      content: '',
+                      engine: ev.to,
+                      tools: m.tools,
+                      // Le début abandonné reste consultable (replié), au lieu de disparaître sans trace.
+                      fallback: {
+                        from: String(ev.from ?? ''),
+                        to: String(ev.to ?? ''),
+                        reason: String(ev.reason ?? ''),
+                        partial: m.content,
+                      },
+                    }
+                  : m
               )
             );
             toast.warning(`Bascule ${ev.from} → ${ev.to}`);
@@ -1209,43 +1264,75 @@ export function NovaStudio() {
         {/* Conversations */}
         <div className="min-h-28 flex-1 overflow-y-auto px-2.5 pt-3 pb-2">
           <p className="text-label-2 text-caption mb-1 px-3 font-semibold">Conversations</p>
+          {(conversations.length > 5 || convQuery) && (
+            <label className="mx-1 mb-1.5 block">
+              <span className="sr-only">Chercher dans les conversations</span>
+              <input
+                type="search"
+                value={convQuery}
+                onChange={(e) => setConvQuery(e.target.value)}
+                onKeyDown={(e) => e.key === 'Escape' && setConvQuery('')}
+                placeholder="Chercher…"
+                className="bg-fill-2 text-label placeholder:text-label-3 focus-visible:ring-sys-blue h-9 w-full rounded-[10px] px-3 text-[16px] outline-none focus-visible:ring-2 lg:h-8 lg:text-[13px]"
+              />
+            </label>
+          )}
           {conversations.length === 0 && (
             <p className="text-label-2 text-footnote px-3 py-2">Aucune pour l&apos;instant.</p>
           )}
+          {convResults && convResults.length === 0 && (
+            <p className="text-label-2 text-footnote px-3 py-2">
+              Rien trouvé pour « {convQuery.trim()} ».
+            </p>
+          )}
           <div className="space-y-0.5">
-            {conversations.map((c) => (
-              <div
-                key={c.id}
-                className={cx(
-                  'group flex h-10 items-center rounded-[12px] transition-colors lg:h-8',
-                  activeCid === c.id && view === 'chat'
-                    ? 'glass-selected'
-                    : 'text-label-2 hover:text-label hover:bg-white/[0.06]'
-                )}
-              >
-                <button
-                  type="button"
-                  onClick={() => void openConversation(c.id)}
-                  aria-current={activeCid === c.id && view === 'chat' ? 'page' : undefined}
-                  className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-[12px] pl-3 text-left text-[14px] lg:text-[13px]"
-                >
-                  {activity[c.id] && (
-                    <span
-                      className="bg-sys-blue h-2 w-2 shrink-0 rounded-full"
-                      title={activity[c.id].label}
-                    />
+            {(convResults ?? conversations).map((c, i, list) => (
+              <div key={c.id}>
+                {!convResults &&
+                  dayGroup(c.updated_at) !== (i > 0 ? dayGroup(list[i - 1].updated_at) : '') && (
+                    <p className="text-label-3 text-caption px-3 pt-2 pb-0.5">
+                      {dayGroup(c.updated_at)}
+                    </p>
                   )}
-                  <span className="min-w-0 flex-1 truncate">{c.title}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => deleteConv(c.id, e)}
-                  className="text-label-2 hover:text-sys-red flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 lg:h-8 lg:w-8 [@media(hover:none)]:opacity-100"
-                  title="Supprimer"
-                  aria-label={`Supprimer la conversation « ${c.title} »`}
+                <div
+                  className={cx(
+                    'group flex min-h-10 items-center rounded-[12px] transition-colors lg:min-h-8',
+                    activeCid === c.id && view === 'chat'
+                      ? 'glass-selected'
+                      : 'text-label-2 hover:text-label hover:bg-white/[0.06]'
+                  )}
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => void openConversation(c.id)}
+                    aria-current={activeCid === c.id && view === 'chat' ? 'page' : undefined}
+                    className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-[12px] pl-3 text-left text-[14px] lg:text-[13px]"
+                  >
+                    {activity[c.id] && (
+                      <span
+                        className="bg-sys-blue h-2 w-2 shrink-0 rounded-full"
+                        title={activity[c.id].label}
+                      />
+                    )}
+                    <span className="min-w-0 flex-1 py-1">
+                      <span className="block truncate">{c.title}</span>
+                      {c.excerpt && (
+                        <span className="text-label-3 line-clamp-2 block text-[12px] leading-snug">
+                          {c.excerpt}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => deleteConv(c.id, e)}
+                    className="text-label-2 hover:text-sys-red flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 lg:h-8 lg:w-8 [@media(hover:none)]:opacity-100"
+                    title="Supprimer"
+                    aria-label={`Supprimer la conversation « ${c.title} »`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -1581,6 +1668,25 @@ export function NovaStudio() {
                             {msg.tokens_per_s && <span>{msg.tokens_per_s} tok/s</span>}
                             {msg.duration_ms && (
                               <span>{(msg.duration_ms / 1000).toFixed(1)} s</span>
+                            )}
+                          </div>
+                        )}
+
+                        {msg.fallback && (
+                          <div className="text-footnote text-label-2 bg-fill-3 rounded-[12px] px-3 py-2">
+                            <p>
+                              Réponse reprise par{' '}
+                              <span className="text-label">{msg.fallback.to}</span>
+                              {msg.fallback.from ? ` : ${msg.fallback.from} n’a pas pu finir` : ''}
+                              {msg.fallback.reason ? ` (${msg.fallback.reason})` : ''}.
+                            </p>
+                            {msg.fallback.partial.trim() && (
+                              <details className="mt-1">
+                                <summary className="cursor-pointer">Début abandonné</summary>
+                                <p className="mt-1 whitespace-pre-wrap opacity-80">
+                                  {msg.fallback.partial}
+                                </p>
+                              </details>
                             )}
                           </div>
                         )}
