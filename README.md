@@ -95,9 +95,6 @@ sudo tailscale serve --bg --https=8430 http://127.0.0.1:8430  # publie l'interfa
 
 Tout le reste se fait depuis le téléphone : ouvre l'adresse Tailscale, entre le code, suis l'assistant.
 
-> Le dépôt est encore privé : les commandes `curl … | bash` et `irm …` marcheront quand il sera public. D'ici
-> là, clone le dépôt (avec accès) et lance `./scripts/install.sh` ou `.\scripts\install.ps1`.
-
 ## Installation pas à pas
 
 ### 1. Prérequis
