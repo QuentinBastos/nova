@@ -182,6 +182,14 @@ Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscal
 - **Tickets** (facultatif) : les issues d'un dépôt GitHub en kanban, avec étapes à cocher, sous-tickets, liens
   « bloqué par », fichiers joints, PR liées, et « Confier à Claude ».
 - **Mémoire** : un dossier (`~/NovaMemory`) indexé, partagé avec Claude et Gemini.
+- **Partager vers Nova** (Android) : depuis n'importe quelle appli, « Partager » un lien ou un texte vers Nova
+  pour en faire une tâche, une note dans la mémoire ou une demande. Réinstalle l'appli après une mise à jour
+  pour qu'Android la propose.
+- **Dictée** : le bouton micro du chat transcrit ta voix sur la machine maison (Whisper, rien ne part ailleurs).
+- **Notifications** (Réglages > Notifications) : alertes quand une session « Confier à Claude » finit ou
+  échoue, quand une tâche longue se termine, quand un agent bloque un ticket ; résumé du matin à l'heure choisie
+  (rappels, tickets, ce que les agents ont fait la nuit).
+- **Recherche** dans les conversations (titres et messages), rangées par date.
 - **Machines** : interrupteurs de l'IA locale et de la voix, réveil et mise en veille du PC à GPU, RAM de la
   machine et applications qui la tiennent.
 - **Modes de permission** : *Demander* (tout est validé), *Auto* (lecture et rangement libres, le reste validé),
@@ -252,6 +260,18 @@ machine** dit pourquoi.
 nova-ui` puis les fichiers de `~/.config/systemd/user` ; Windows : `Unregister-ScheduledTask -TaskPath \Nova\
 -TaskName agent` et `ui`), puis le dossier de Nova. Tes données sont dans `~/.nova` et `~/NovaMemory`.
 
+## Entretien
+
+Réglages > Entretien :
+
+- **Mise à jour en un clic** : récupère la dernière version, met à jour les dépendances, reconstruit et relance ;
+  si une étape échoue, Nova revient seule à la version d'avant (`scripts/update.sh`, journal dans
+  `~/.nova/logs/update.log`). macOS et Linux ; sous Windows, relance `install.ps1`.
+- **État de santé** : services, erreurs récentes des journaux, quota GitHub, place sur le disque.
+- **Sauvegarde de nuit** à 3 h 30 (ou à la demande) : conversations, todo, appareils, abonnements aux
+  notifications et configuration locale, dans `~/.nova/backups/` (7 jours gardés). Pour restaurer : arrête Nova,
+  recopie les fichiers du jour voulu dans `~/.nova/` (et `config.local.yaml` dans le dossier de Nova), relance.
+
 ## Configuration
 
 | Fichier | Rôle |
@@ -282,6 +302,7 @@ uv sync                                                    # Python 3.12
 cd livekit_app && npx pnpm@9.15.9 install
 NOVA_UI_HOST=127.0.0.1 npx pnpm@9.15.9 dev -H 127.0.0.1 -p 8430   # jamais sans -H : next dev écoute sinon sur tout le réseau
 npx tsc --noEmit -p . && npm run lint                      # dans livekit_app
+uv run pytest -q                                           # tests du backend (dossiers temporaires)
 ```
 
 Style de l'interface : matériaux « liquid glass » dans `livekit_app/styles/globals.css`, primitives partagées
