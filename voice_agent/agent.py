@@ -3,7 +3,7 @@
 LiveKit tient la conversation : micro, détection de la parole (Silero, local), fin de tour,
 interruptions, lecture. Tout le reste est le backend Nova, par son API compatible OpenAI :
 l'oreille (Whisper local), le cerveau (routage Mac / PC fixe / Claude Code, outils, mémoire)
-et la voix (Kokoro local). Rien ne sort du Mac.
+et la voix (Kokoro local). Rien ne sort de la machine.
 
     uv run python agent.py start     # service
     uv run python agent.py dev       # développement, rechargement à chaud

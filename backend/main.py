@@ -1041,7 +1041,8 @@ async def stt(audio: UploadFile = File(...)) -> dict[str, Any]:
 @app.post("/api/voice/tts")
 async def tts(body: TtsBody) -> Response:
     if not voice.availability()["tts"]:
-        raise HTTPException(503, "kokoro-onnx ou ses modèles absents (scripts/install_mac.sh)")
+        raise HTTPException(503, "kokoro-onnx ou ses modèles absents (scripts/install.sh --voice, "
+                                 "ou scripts/install_mac.sh sur Mac)")
     return Response(await voice.synthesize(body.text), media_type="audio/wav")
 
 

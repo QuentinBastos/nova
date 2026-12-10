@@ -86,7 +86,8 @@ work:
 voice:
   stt_model: small                # tiny | base | small | medium | large-v3-turbo
   stt_compute_type: int8          # sur le processeur ; le GPU prend float16
-  stt_device: auto                # auto | mps | cpu : mps (GPU Apple) transcrit ~4x plus vite
+  stt_device: auto                # auto | cuda | mps | cpu : auto prend le GPU NVIDIA (cuda) ou Apple (mps)
+                                  # s'il y en a un, sinon le processeur (repli processeur si le GPU échoue)
   language: fr
   tts_model_path: ~/.nova/models/kokoro/kokoro-v1.0.onnx
   tts_voices_path: ~/.nova/models/kokoro/voices-v1.0.bin

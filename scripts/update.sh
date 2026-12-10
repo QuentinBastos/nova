@@ -55,10 +55,12 @@ build() {
 
 restart() {
   [[ -n "${NOVA_UPDATE_NO_RESTART:-}" ]] && { echo "(services non relancés : NOVA_UPDATE_NO_RESTART)"; return; }
+  # L'agent vocal n'est relancé que s'il tourne (la voix reste éteinte tant que son interrupteur l'est).
   if [[ "$(uname -s)" == Darwin ]]; then
-    for n in ui agent; do launchctl kickstart -k "gui/$(id -u)/com.nova.$n" 2>/dev/null; done
+    for n in ui agent voice; do launchctl kickstart -k "gui/$(id -u)/com.nova.$n" 2>/dev/null; done
   elif command -v systemctl >/dev/null; then
     systemctl --user restart nova-ui.service nova-agent.service
+    systemctl --user try-restart nova-voice.service 2>/dev/null
   fi
 }
 

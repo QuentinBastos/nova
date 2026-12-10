@@ -9,6 +9,9 @@
 #   --dir DOSSIER    où cloner Nova (défaut : ~/nova) quand le script est lancé hors d'un dépôt
 #   --ollama         installe aussi Ollama (IA locale) et télécharge le modèle conseillé pour la machine
 #   --model NOM      modèle Ollama à télécharger (sinon celui conseillé selon la RAM / VRAM)
+#   --voice          installe aussi la voix locale : Whisper (transcription), Kokoro (synthèse), serveur LiveKit
+#                    et agent vocal (services nova-livekit et nova-voice, allumés par l'interrupteur Voix de
+#                    Réglages > Machines). Quelques centaines de Mo de modèles.
 #   --tailscale      publie l'interface sur le tailnet (tailscale serve, HTTPS) pour le téléphone
 #   --no-open        n'ouvre pas le navigateur à la fin
 #   --no-service     n'enregistre pas les services (lancement à la main)
@@ -17,14 +20,17 @@
 #   uv (Python), Node.js 24 (dans ~/.local/share/nova/node si absent ou trop ancien), dépendances Python,
 #   construction de l'interface, services (launchd sur macOS, systemd utilisateur sous Linux), puis ouverture de
 #   l'assistant de premier lancement sur http://127.0.0.1:8430.
-# Relançable sans risque : il met à jour ce qui existe.
+#   Avec --voice : modèles Kokoro (dossier de voice.tts_model_path), Whisper en cache, livekit-server
+#   (Linux : dernière version publiée sur GitHub, somme de contrôle vérifiée, dans ~/.local/bin ; macOS : Homebrew),
+#   agent vocal (voice_agent/.venv). Ses services sont installés mais ne démarrent pas seuls.
+# Relançable sans risque : il met à jour ce qui existe (et garde la voix si elle est déjà installée).
 # « A && ok || warn » : ok() ne peut pas échouer, la forme courte est voulue.
 # shellcheck disable=SC2015
 set -euo pipefail
 
 REPO_URL="${NOVA_REPO:-https://github.com/QuentinBastos/nova.git}"
 TARGET_DIR="${NOVA_DIR:-$HOME/nova}"
-WITH_OLLAMA=0; MODEL=""; WITH_TAILSCALE=0; OPEN=1; SERVICES=1
+WITH_OLLAMA=0; MODEL=""; WITH_VOICE=0; WITH_TAILSCALE=0; OPEN=1; SERVICES=1
 NODE_MAJOR=24
 PNPM="pnpm@9.15.9"
 UI_PORT=8430; API_PORT=8420
@@ -34,10 +40,11 @@ while [[ $# -gt 0 ]]; do
     --dir) TARGET_DIR="$2"; shift ;;
     --ollama) WITH_OLLAMA=1 ;;
     --model) MODEL="$2"; WITH_OLLAMA=1; shift ;;
+    --voice) WITH_VOICE=1 ;;
     --tailscale) WITH_TAILSCALE=1 ;;
     --no-open) OPEN=0 ;;
     --no-service) SERVICES=0 ;;
-    -h|--help) sed -n '2,22p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true; exit 0 ;;
+    -h|--help) sed -n '2,29p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true; exit 0 ;;
     *) echo "Option inconnue : $1" >&2; exit 2 ;;
   esac
   shift
@@ -140,10 +147,24 @@ fi
 
 # ---------------------------------------------------------------- Python
 step "Environnement Python (uv, Python 3.12)"
-uv sync --frozen 2>/dev/null || uv sync
-ok ".venv prêt"
+# Un uv sync sans l'extra « voice » désinstalle la voix : on la garde si elle est déjà là (comme scripts/update.sh).
+if [[ $WITH_VOICE == 0 && -x .venv/bin/python ]] && .venv/bin/python -c "import faster_whisper" 2>/dev/null; then
+  KEEP_VOICE=1
+else
+  KEEP_VOICE=0
+fi
+if [[ $WITH_VOICE == 1 || $KEEP_VOICE == 1 ]]; then
+  uv sync --frozen --extra voice 2>/dev/null || uv sync --extra voice
+  ok ".venv prêt (avec la voix)"
+  [[ $KEEP_VOICE == 1 ]] && ok "voix déjà installée : gardée (--voice pour la mettre à jour entièrement)"
+else
+  uv sync --frozen 2>/dev/null || uv sync
+  ok ".venv prêt"
+fi
 mkdir -p "$HOME/.nova" "$HOME/NovaMemory"
 chmod 700 "$HOME/.nova"
+LOGS="$HOME/.nova/logs"; mkdir -p "$LOGS"
+PY="$REPO/.venv/bin/python"
 
 # ---------------------------------------------------------------- interface
 step "Construction de l'interface"
@@ -169,21 +190,122 @@ if [[ $WITH_OLLAMA == 1 ]]; then
   ok "ollama $(ollama --version 2>/dev/null | awk '{print $NF}')"
 fi
 
+# ---------------------------------------------------------------- voix (facultatif)
+VOICE_READY=0
+LK=""
+VOICE_PY="$REPO/voice_agent/.venv/bin/python"
+fetch() {  # adresse, destination : téléchargement atomique (.part puis mv), reprend un .part interrompu
+  local url=$1 dest=$2
+  [[ -s "$dest" ]] && return 0
+  mkdir -p "$(dirname "$dest")"
+  if ! curl -fL -C - --retry 3 --progress-bar -o "$dest.part" "$url"; then
+    rm -f "$dest.part"
+    curl -fL --retry 3 --progress-bar -o "$dest.part" "$url" || { rm -f "$dest.part"; return 1; }
+  fi
+  mv -f "$dest.part" "$dest"
+}
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
+
+livekit_linux() {  # livekit-server : archive officielle de la dernière version, dans ~/.local/bin (sans sudo)
+  local arch tag ver have tmp file sum
+  arch=$([[ "$NODE_ARCH" == x64 ]] && echo amd64 || echo arm64)
+  LK="$(command -v livekit-server || true)"
+  if [[ -n "$LK" && "$LK" != "$HOME/.local/bin/livekit-server" ]]; then
+    ok "livekit-server déjà installé ($LK)"; return 0
+  fi
+  LK="$HOME/.local/bin/livekit-server"
+  tag="$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/livekit/livekit/releases/latest || true)"
+  ver="${tag##*/v}"
+  have="$("$LK" --version 2>/dev/null | awk '{print $NF}' || true)"
+  if [[ ! "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    [[ -x "$LK" ]] && { warn "dernière version de LiveKit inconnue : on garde la $have"; return 0; }
+    warn "dernière version de LiveKit introuvable (GitHub injoignable ?)"; return 1
+  fi
+  if [[ "$have" == "$ver" ]]; then ok "livekit-server $ver ($LK)"; return 0; fi
+  file="livekit_${ver}_linux_${arch}.tar.gz"
+  tmp="$(mktemp -d)"
+  sum="$(curl -fsSL "https://github.com/livekit/livekit/releases/download/v$ver/checksums.txt" \
+    | awk -v f="$file" '$2 == f {print $1}' || true)"
+  if [[ -z "$sum" ]]; then warn "somme de contrôle de $file introuvable"; rm -rf "$tmp"; return 1; fi
+  if ! curl -fL --retry 3 --progress-bar -o "$tmp/$file" "https://github.com/livekit/livekit/releases/download/v$ver/$file"; then
+    warn "téléchargement de $file impossible"; rm -rf "$tmp"; return 1
+  fi
+  if [[ "$(sha256 "$tmp/$file")" != "$sum" ]]; then warn "somme de contrôle de $file incorrecte"; rm -rf "$tmp"; return 1; fi
+  tar -xzf "$tmp/$file" -C "$tmp" livekit-server || { rm -rf "$tmp"; return 1; }
+  mkdir -p "$HOME/.local/bin"
+  if ! { install -m 755 "$tmp/livekit-server" "$LK.new" && mv -f "$LK.new" "$LK"; }; then
+    warn "copie de livekit-server dans ~/.local/bin impossible"; rm -rf "$tmp" "$LK.new"; return 1
+  fi
+  rm -rf "$tmp"
+  ok "livekit-server $ver ($LK)"
+}
+
+install_voice() {
+  local paths kmodel kvoices stt base
+  # Dossier des modèles Kokoro et modèle Whisper : ceux de la configuration (voice.tts_model_path…).
+  paths="$("$PY" -c 'from backend.config import settings as s, expand as e; v = s.voice
+print(e(v.tts_model_path)); print(e(v.tts_voices_path)); print(v.stt_model)' 2>/dev/null || true)"
+  kmodel="$(sed -n 1p <<< "$paths")"; kvoices="$(sed -n 2p <<< "$paths")"; stt="$(sed -n 3p <<< "$paths")"
+  kmodel="${kmodel:-$HOME/.nova/models/kokoro/kokoro-v1.0.onnx}"
+  kvoices="${kvoices:-$HOME/.nova/models/kokoro/voices-v1.0.bin}"
+  base="https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+  fetch "$base/kokoro-v1.0.onnx" "$kmodel" && ok "Kokoro : $kmodel" || { warn "modèle Kokoro non téléchargé"; return 1; }
+  fetch "$base/voices-v1.0.bin" "$kvoices" && ok "Kokoro : $kvoices" || { warn "voix Kokoro non téléchargées"; return 1; }
+
+  # Préchargement de Whisper : le premier Push-to-Talk ne télécharge rien.
+  "$PY" -c "import sys; from faster_whisper import WhisperModel; WhisperModel(sys.argv[1], device='cpu', compute_type='int8')" \
+    "${stt:-small}" && ok "Whisper ${stt:-small} en cache" || warn "Whisper non préchargé (il se téléchargera au premier usage)"
+  local dev
+  dev="$("$PY" -c 'from backend.config import settings as s; from backend.voice import stt_device
+print(*stt_device(s.voice.stt_device, s.voice.stt_compute_type))' 2>/dev/null || true)"
+  [[ -n "$dev" ]] && ok "transcription sur : $dev"
+  if [[ "$dev" != cuda* ]] && command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1; then
+    warn "GPU NVIDIA présent mais non vu par CTranslate2 : pilote et CUDA 12 requis, la transcription reste sur le processeur"
+  elif [[ "$dev" == cuda* ]]; then
+    ok "GPU NVIDIA : il faut aussi cuBLAS et cuDNN 9 pour CUDA 12, sinon Nova repasse sur le processeur"
+  fi
+
+  if [[ "$OS" == macos ]]; then
+    if ! command -v livekit-server >/dev/null; then
+      command -v brew >/dev/null || { warn "Homebrew requis pour livekit-server sur macOS (https://brew.sh)"; return 1; }
+      brew install livekit || return 1
+    fi
+    LK="$(command -v livekit-server)"
+    ok "livekit-server ($LK)"
+  else
+    livekit_linux || return 1
+  fi
+
+  # Agent vocal LiveKit : son propre environnement, et ses modèles (détection de la parole, fin de tour).
+  (cd "$REPO/voice_agent" && { uv sync --frozen 2>/dev/null || uv sync; }) || { warn "voice_agent : uv sync a échoué"; return 1; }
+  if (cd "$REPO/voice_agent" && uv run python agent.py download-files) > "$LOGS/voice-download.log" 2>&1; then
+    ok "agent vocal prêt (voice_agent/.venv)"
+  else
+    warn "modèles de l'agent vocal non téléchargés : voir $LOGS/voice-download.log"; return 1
+  fi
+}
+
+if [[ $WITH_VOICE == 1 ]]; then
+  step "Voix locale (Whisper, Kokoro, LiveKit)"
+  if install_voice; then VOICE_READY=1
+  else warn "voix incomplète : relance le script avec --voice (rien n'est cassé, le reste de Nova fonctionne)"
+  fi
+fi
+
 # ---------------------------------------------------------------- services
-LOGS="$HOME/.nova/logs"; mkdir -p "$LOGS"
-PY="$REPO/.venv/bin/python"
 NEXT="$REPO/livekit_app/node_modules/next/dist/bin/next"
 SVC_PATH="$HOME/.local/bin:$(dirname "$NODE_BIN"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 
 if [[ $SERVICES == 1 && "$OS" == macos ]]; then
   step "Services launchd (com.nova.agent, com.nova.ui)"
   AGENTS="$HOME/Library/LaunchAgents"; mkdir -p "$AGENTS"; UIDN="$(id -u)"
+  # ON_DEMAND=1 plist … : service lancé seulement par son interrupteur (Réglages > Machines), pas au démarrage.
   plist() {  # label, dossier, journal, variables (k=v;…), programme et arguments…
     local label=$1 dir=$2 log=$3 envs=$4; shift 4
-    local args="" env=""
+    local args="" env="" was=0 demand="${ON_DEMAND:-0}"
     for a in "$@"; do args+="<string>$a</string>"; done
     IFS=';' read -ra kv <<< "$envs"
-    for pair in "${kv[@]}"; do [[ -n "$pair" ]] && env+="<key>${pair%%=*}</key><string>${pair#*=}</string>"; done
+    for pair in ${kv[@]+"${kv[@]}"}; do [[ -n "$pair" ]] && env+="<key>${pair%%=*}</key><string>${pair#*=}</string>"; done
     cat > "$AGENTS/$label.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -198,14 +320,26 @@ if [[ $SERVICES == 1 && "$OS" == macos ]]; then
   <key>StandardErrorPath</key><string>$LOGS/$log.log</string>
 </dict></plist>
 PLIST
+    launchctl print "gui/$UIDN/$label" >/dev/null 2>&1 && was=1
     launchctl bootout "gui/$UIDN/$label" 2>/dev/null || true
     for _ in $(seq 1 20); do launchctl print "gui/$UIDN/$label" >/dev/null 2>&1 || break; sleep 0.5; done
-    launchctl bootstrap "gui/$UIDN" "$AGENTS/$label.plist"
+    if [[ $demand == 1 && $was == 0 ]]; then
+      launchctl disable "gui/$UIDN/$label" 2>/dev/null || true   # l'interrupteur fait enable puis bootstrap
+    else
+      launchctl bootstrap "gui/$UIDN" "$AGENTS/$label.plist"
+    fi
   }
   plist com.nova.agent "$REPO" backend "PYTHONUNBUFFERED=1" \
     "$PY" -m uvicorn backend.main:app --host 127.0.0.1 --port "$API_PORT" --no-access-log
   plist com.nova.ui "$REPO/livekit_app" ui "NOVA_UI_HOST=127.0.0.1" \
     "$NODE_BIN" "$NEXT" start -H 127.0.0.1 -p "$UI_PORT"
+  if [[ $VOICE_READY == 1 ]]; then
+    ON_DEMAND=1 plist com.nova.livekit "$REPO" livekit "" \
+      "$LK" --dev --bind 127.0.0.1 --node-ip 127.0.0.1
+    ON_DEMAND=1 plist com.nova.voice "$REPO/voice_agent" voice "PYTHONUNBUFFERED=1" \
+      "$VOICE_PY" agent.py start
+    ok "voix : com.nova.livekit, com.nova.voice (interrupteur Voix de Réglages > Machines)"
+  fi
   ok "journaux : $LOGS"
 elif [[ $SERVICES == 1 && "$OS" == linux ]]; then
   step "Services systemd utilisateur (nova-agent, nova-ui)"
@@ -247,18 +381,71 @@ StandardError=append:$LOGS/ui.log
 [Install]
 WantedBy=default.target
 UNIT
+    if [[ $VOICE_READY == 1 ]]; then
+      # Pas de « enable » : l'interrupteur Voix de Réglages > Machines les démarre (systemctl --user start).
+      cat > "$UNITS/nova-livekit.service" <<UNIT
+[Unit]
+Description=Nova : serveur LiveKit local (voix)
+After=network-online.target
+
+[Service]
+WorkingDirectory=$REPO
+Environment=PATH=$SVC_PATH
+ExecStart=$LK --dev --bind 127.0.0.1 --node-ip 127.0.0.1
+Restart=always
+RestartSec=3
+StandardOutput=append:$LOGS/livekit.log
+StandardError=append:$LOGS/livekit.log
+
+[Install]
+WantedBy=default.target
+UNIT
+      cat > "$UNITS/nova-voice.service" <<UNIT
+[Unit]
+Description=Nova : agent vocal LiveKit
+Wants=nova-livekit.service
+After=nova-livekit.service nova-agent.service
+
+[Service]
+WorkingDirectory=$REPO/voice_agent
+Environment=PATH=$SVC_PATH
+Environment=PYTHONUNBUFFERED=1
+ExecStart=$VOICE_PY agent.py start
+Restart=always
+RestartSec=3
+StandardOutput=append:$LOGS/voice.log
+StandardError=append:$LOGS/voice.log
+
+[Install]
+WantedBy=default.target
+UNIT
+    fi
     systemctl --user daemon-reload
     systemctl --user enable nova-agent.service nova-ui.service >/dev/null
     systemctl --user restart nova-agent.service nova-ui.service
     ok "services actifs (journaux : $LOGS)"
+    if [[ $VOICE_READY == 1 ]]; then
+      # Relance seulement s'ils tournaient déjà (nouvelle version de l'agent ou de livekit-server).
+      systemctl --user try-restart nova-livekit.service nova-voice.service || true
+      ok "voix : nova-livekit, nova-voice installés, allumés par l'interrupteur Voix (Réglages > Machines)"
+    fi
     if command -v loginctl >/dev/null && [[ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != "yes" ]]; then
       warn "Pour que Nova tourne sans session ouverte : loginctl enable-linger $USER"
     fi
   else
-    warn "systemd utilisateur indisponible (WSL, conteneur ?) : lance Nova à la main :"
-    echo "    cd $REPO && $PY -m uvicorn backend.main:app --host 127.0.0.1 --port $API_PORT &"
-    echo "    cd $REPO/livekit_app && NOVA_UI_HOST=127.0.0.1 $NODE_BIN $NEXT start -H 127.0.0.1 -p $UI_PORT &"
+    warn "systemd utilisateur indisponible (WSL, conteneur ?) : lance Nova à la main (voir plus bas)"
     SERVICES=0
+  fi
+fi
+if [[ $SERVICES == 0 ]]; then
+  step "Lancement à la main"
+  echo "    cd $REPO && $PY -m uvicorn backend.main:app --host 127.0.0.1 --port $API_PORT &"
+  echo "    cd $REPO/livekit_app && NOVA_UI_HOST=127.0.0.1 $NODE_BIN $NEXT start -H 127.0.0.1 -p $UI_PORT &"
+  if [[ $VOICE_READY == 1 ]]; then
+    echo "  Voix (serveur LiveKit local, puis agent vocal) :"
+    echo "    $LK --dev --bind 127.0.0.1 --node-ip 127.0.0.1 &"
+    echo "    cd $REPO/voice_agent && $VOICE_PY agent.py start &"
+    echo "  (sans service, l'interrupteur Voix de Réglages > Machines reste grisé)"
   fi
 fi
 
@@ -311,3 +498,10 @@ $(printf '\033[1;32m')Nova est installée.$(printf '\033[0m')
   (Réglages > Appareils, ou : cd $REPO && $PY -m backend.devices code).
   Guide complet : $REPO/README.md
 MSG
+if [[ $VOICE_READY == 1 && $SERVICES == 1 ]]; then
+  echo "  Voix : allume l'interrupteur Voix (Réglages > Machines), puis parle à Nova depuis l'interface."
+elif [[ $VOICE_READY == 1 ]]; then
+  echo "  Voix : lance livekit-server puis l'agent vocal (commandes ci-dessus), puis parle à Nova depuis l'interface."
+elif [[ $WITH_VOICE == 0 && $KEEP_VOICE == 0 ]]; then
+  echo "  Voix (dictée, conversation) : relance ce script avec --voice."
+fi
