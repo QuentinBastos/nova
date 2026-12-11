@@ -233,8 +233,9 @@ dit « Nova ne répond pas » (interface arrêtée, redémarrage ou mise à jour
 Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscale, code).
 
 **Appli native (prototype)** : [Nova Studio](native_app/README.md) ouvre la même interface dans une vraie
-fenêtre d'appli sur Mac, Windows et Android (Tauri), avec son propre écran « Nova injoignable ». Sur téléphone,
-garde la PWA pour les rappels : l'appli ne reçoit pas encore les notifications.
+fenêtre d'appli sur Mac, Windows et Android (Tauri), avec son propre écran « Nova injoignable ». Elle se met
+à jour depuis la machine maison sous macOS (Réglages > Nova Studio) : reconstruite sur le Mac, APK servi au
+téléphone. Sur téléphone, garde la PWA pour les rappels : l'appli ne reçoit pas encore les notifications.
 
 ## Ce que fait Nova
 
@@ -473,7 +474,8 @@ voice_agent/   agent vocal LiveKit (facultatif : --voice / -Voice)
 macos_app/     app de la barre des menus (facultative, macOS)
 native_app/    Nova Studio, appli native Tauri (Mac, Windows, Android) qui ouvre l'interface (prototype)
 windows_node/  nœud PC à GPU : Ollama, agent de veille, Wake-on-LAN
-scripts/       installateurs (install.sh, install.ps1 ; install_mac.sh --app-only : Nova.app) et utilitaires
+scripts/       installateurs (install.sh, install.ps1 ; install_mac.sh --app-only : Nova.app), mise à jour
+               (update.sh), construction de Nova Studio (build_native.sh) et utilitaires
 docker/        image et configuration du conteneur
 ```
 

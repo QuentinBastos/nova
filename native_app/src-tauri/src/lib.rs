@@ -13,6 +13,8 @@
 
 use std::{fs, path::PathBuf, sync::Mutex, sync::OnceLock, time::Duration};
 
+mod update;
+
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
@@ -56,6 +58,16 @@ fn normalize(raw: &str) -> Result<Url, String> {
     url.set_query(None);
     url.set_fragment(None);
     Ok(url)
+}
+
+/// La version finale pour téléphone refuse le HTTP non chiffré (usesCleartextTraffic) : sans ce refus, la page de
+/// Nova s'arrêterait sur l'erreur d'Android au lieu de l'écran de l'appli. Vaut aussi pour une adresse enregistrée
+/// par la version de développement, qui le permet.
+fn usable_here(url: &Url) -> Result<(), String> {
+    if cfg!(all(mobile, not(debug_assertions))) && url.scheme() == "http" {
+        return Err("Sur le téléphone, l'adresse de Nova commence par https:// (celle de Tailscale).".into());
+    }
+    Ok(())
 }
 
 /// Machine maison : l'interface y tourne en local, Tailscale n'y est pour rien.
@@ -110,6 +122,7 @@ struct Saved {
 #[tauri::command]
 fn set_server(app: AppHandle, state: State<'_, Server>, address: String) -> Result<Saved, String> {
     let url = normalize(&address)?;
+    usable_here(&url)?;
     if let Some(file) = config_file(&app) {
         if let Some(dir) = file.parent() {
             let _ = fs::create_dir_all(dir);
@@ -251,7 +264,14 @@ fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
         return true;
     }
     let server = app.state::<Server>().0.lock().unwrap().clone();
-    if server.is_some_and(|s| s.origin() == url.origin()) {
+    if let Some(server) = server.filter(|s| s.origin() == url.origin()) {
+        // Adresse réservée de Nova vers l'appli (mise à jour, relance) : traitée ici, jamais chargée.
+        if url.path().starts_with(update::PREFIX) {
+            if let Some(action) = update::parse(url) {
+                update::run(app, &server, action);
+            }
+            return false;
+        }
         return true;
     }
     open_outside(app, url);
@@ -304,19 +324,24 @@ fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    // Installateur d'Android (InstallerPlugin.kt) pour la mise à jour de l'appli.
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(update::plugin());
+    builder
         .setup(|app| {
             let handle = app.handle().clone();
             let saved = config_file(&handle)
                 .and_then(|f| fs::read_to_string(f).ok())
-                .and_then(|s| normalize(&s).ok());
+                .and_then(|s| normalize(&s).ok())
+                .filter(|url| usable_here(url).is_ok());
             app.manage(Server(Mutex::new(saved)));
 
             let nav = handle.clone();
             let popup = handle.clone();
             let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .initialization_script(LINKS_SCRIPT)
+                .initialization_script(update::identity_script(platform()))
                 .on_navigation(move |url| allow_navigation(&nav, url))
                 // Lien « nouvel onglet » : une page de Nova s'ouvre dans la fenêtre, le reste dans le navigateur.
                 .on_new_window(move |url, _features| {

@@ -27,6 +27,34 @@ sont pas (voir [Limites](#limites)).
 Les pages de Nova n'ont aucun accès natif : seules les pages locales de l'appli (`src/`) appellent ses
 commandes (`src-tauri/capabilities/default.json`).
 
+## Mise à jour
+
+L'interface se met à jour avec Nova (elle est servie par la machine maison). L'appli elle-même se met à jour
+ainsi, sans rendre le dépôt public : la machine maison la construit et la distribue par Tailscale.
+
+- **Construction** : `scripts/build_native.sh` construit l'APK Android et, si Nova Studio est installée dans
+  Applications, l'appli Mac (mise à sa place, l'ancienne gardée en `Nova Studio.app.old`). Une mise à jour de
+  Nova qui touche `native_app/` la lance toute seule en arrière-plan, et Réglages > Nova Studio a un bouton
+  « Reconstruire Nova Studio ». Le résultat est décrit dans `~/.nova/native/manifest.json` (version, empreinte
+  des sources, taille et sha256 de l'APK), le journal dans `~/.nova/logs/native.log`.
+- **Mac** : après une reconstruction, l'appli ouverte propose « Relancer Nova Studio » (Réglages > Nova Studio,
+  et une notice au chargement). Seulement l'appli installée sur la machine maison, celle qui est reconstruite.
+- **Android** : Réglages > Nova Studio > « Installer la mise à jour ». L'appli demande un ticket à usage unique
+  (5 min, un seul fichier), télécharge l'APK elle-même, vérifie son sha256 puis ouvre l'installateur d'Android,
+  qui demande confirmation. La première fois, Android demande d'autoriser Nova Studio à installer des applis.
+- **Signature Android** : une mise à jour ne s'installe que signée par la même clé que l'appli en place. Par
+  défaut, la clé de développement de la machine maison (`~/.android/debug.keystore`, créée au besoin comme le
+  ferait Android Studio) ; pour une autre clé,
+  `NOVA_ANDROID_KEYSTORE` (avec `NOVA_ANDROID_KEYSTORE_PASSWORD`, `NOVA_ANDROID_KEY_ALIAS`,
+  `NOVA_ANDROID_KEY_PASSWORD`). Si cette clé est perdue, il faut désinstaller l'appli une fois avant d'installer
+  la suivante. Le `versionCode` vaut 100000 plus le nombre de commits du dépôt : il augmente toujours et reste
+  au-dessus de celui d'une construction faite à la main.
+- **Machine maison** : la construction se fait sous macOS. Sur une machine maison Linux ou Windows, pas encore.
+- **Windows** : pas encore de mise à jour automatique (la construction Windows se fait sur le PC).
+- **Sécurité** : la page de Nova ne parle à l'appli qu'avec une clé tirée au lancement de l'appli
+  (`window.__novaShell.key`) ; un lien écrit d'avance (dans un ticket, une réponse d'IA) ne déclenche ni
+  relance ni installation. Le `versionCode` ne redescend jamais, même après un retour à une version précédente.
+
 ## Construire
 
 Outils : [Rust](https://rustup.rs) (`brew install rustup && rustup default stable`), Node.js, et pour Android
@@ -77,9 +105,10 @@ export NDK_HOME=$ANDROID_HOME/ndk/<version>
 npx tauri android build --apk --target aarch64
 ```
 
-L'APK est dans `src-tauri/gen/android/app/build/outputs/apk/universal/release/`. Il doit être signé pour
-s'installer : voir [la doc de Tauri](https://v2.tauri.app/distribute/sign/android/). Pour essayer sans signer,
-la version de développement s'installe directement :
+L'APK est dans `src-tauri/gen/android/app/build/outputs/apk/universal/release/`, signé par la clé décrite dans
+[Mise à jour](#mise-à-jour) (`scripts/build_native.sh` fait tout cela et le publie). La version de
+développement (débogable, HTTP non chiffré permis) est signée par la même clé de développement, sauf avec
+`NOVA_ANDROID_KEYSTORE` : l'une peut mettre l'autre à jour tant que son versionCode est plus haut.
 
 ```bash
 npx tauri android build --apk --debug --target aarch64
@@ -87,7 +116,8 @@ adb install -r src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-u
 ```
 
 Le projet Android (`src-tauri/gen/android`) est versionné : il porte les permissions (micro, lien vers
-Tailscale) et le fond noir au lancement.
+Tailscale, installation de la mise à jour), la signature de la version finale, le plugin d'installation
+(`InstallerPlugin.kt`) et le fond noir au lancement.
 
 ## Limites
 

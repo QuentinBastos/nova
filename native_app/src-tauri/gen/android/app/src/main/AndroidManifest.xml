@@ -4,6 +4,8 @@
     <!-- Conversation vocale de Nova (micro demandé à la première utilisation). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Mise à jour depuis l'appli : ouvrir l'installateur d'Android sur l'APK servi par la machine maison. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Bouton « Ouvrir Tailscale » : lien tailscale:// vers l'appli Tailscale, sinon sa fiche Play Store. -->
     <queries>

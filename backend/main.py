@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from mcp_servers import macos_tools
 
-from . import ai_sessions, alerts, apps_memory, desktop_notify, devices, hardware, llm, maintenance, oskit, push, services, setup, updater, work
+from . import ai_sessions, alerts, apps_memory, desktop_notify, devices, hardware, llm, maintenance, native, oskit, push, services, setup, updater, work
 from .agent import Agent, ConfirmBroker
 from .config import settings
 from .desktop import DesktopPower
@@ -151,7 +151,7 @@ app = FastAPI(title="Nova", lifespan=lifespan)
 _GUARDED_POST = (
     "/api/services/", "/api/desktop/", "/api/memory/reindex", "/api/voice/preload", "/v1/prime",
     "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices", "/api/notify/", "/api/backup", "/api/update",
-    "/api/ai-sessions/", "/api/voice/stt",
+    "/api/ai-sessions/", "/api/voice/stt", "/api/native/",
 )
 
 
@@ -220,6 +220,7 @@ async def _require_studio_header(request: Request, call_next: Any) -> Any:
 # ---------------------------------------------------------------- appairage des appareils
 # Routes ouvertes sans jeton : de quoi savoir s'il faut s'appairer, et s'appairer.
 _OPEN_PATHS = {"/", "/api/health", "/api/pair/status", "/api/pair/claim", "/api/pair/local"}
+_NATIVE_DOWNLOAD = "/api/native/download/"
 _API_KEY_PATHS = ("/ollama/", "/v1/")
 _TAILSCALE_HEADERS = ("tailscale-user-login", "tailscale-user-name", "tailscale-headers-info")
 
@@ -342,6 +343,11 @@ async def _require_device(request: Request, call_next: Any) -> Any:
     """L'API et le flux exigent un appareil appairé (jeton), sauf les clients natifs de la machine maison.
     Une clé API (clients Ollama et OpenAI) n'ouvre que /ollama/ et /v1/."""
     if request.method == "OPTIONS" or request.url.path in _OPEN_PATHS:
+        return await call_next(request)
+    # Téléchargement de Nova Studio par l'appli elle-même (sans le cookie de l'appareil) : un ticket à usage
+    # unique, demandé par un appareil appairé (POST /api/native/ticket), ouvre ce seul fichier pendant 5 min.
+    if request.method == "GET" and request.url.path.startswith(_NATIVE_DOWNLOAD) and native.ticket_valid(
+            request.url.path[len(_NATIVE_DOWNLOAD):], request.query_params.get("ticket")):
         return await call_next(request)
     if settings.security.device_pairing:
         device = devices.verify(_token_of(request))
@@ -962,6 +968,49 @@ async def update_rollback() -> dict[str, Any]:
 @app.get("/api/update/status")
 async def update_status() -> dict[str, Any]:
     return updater.status()
+
+
+# ---------------------------------------------------------------- Nova Studio (appli native)
+class NativeTicketBody(BaseModel):
+    file: str = Field(min_length=1, max_length=80)
+
+
+class NativeBuildBody(BaseModel):
+    force: bool = False
+
+
+@app.get("/api/native")
+async def native_manifest() -> dict[str, Any]:
+    """Nova Studio construite par la machine maison (par plateforme), sources actuelles, construction en cours."""
+    return await asyncio.to_thread(native.manifest)
+
+
+@app.post("/api/native/ticket")
+async def native_ticket(body: NativeTicketBody) -> dict[str, Any]:
+    """Ticket à usage unique pour que l'appli télécharge elle-même sa mise à jour (src/update.rs)."""
+    try:
+        return native.new_ticket(body.file)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/native/download/{name}")
+async def native_download(name: str, ticket: str | None = None) -> FileResponse:
+    try:
+        path = native.use_ticket(name, ticket)
+    except LookupError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    media = "application/vnd.android.package-archive" if name.endswith(".apk") else "application/octet-stream"
+    return FileResponse(path, media_type=media, filename=name)
+
+
+@app.post("/api/native/build")
+async def native_build(body: NativeBuildBody) -> dict[str, Any]:
+    """Reconstruit Nova Studio (Android, et l'appli Mac si elle est installée), détaché : plusieurs minutes."""
+    try:
+        return native.start_build(force=body.force)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @app.get("/api/system")

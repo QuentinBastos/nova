@@ -43,6 +43,7 @@ import { DictateButton } from './DictateButton';
 import { DockerWarning } from './DockerWarning';
 import { MaintenanceSection } from './MaintenanceSection';
 import { MemoryPanel } from './MemoryPanel';
+import { NativeAppSection, novaShell, shellUpdate } from './NativeAppSection';
 import { NotifySection } from './NotifySection';
 import { SettingsSheet } from './SettingsSheet';
 import { ShortcutsDialog, useShortcuts } from './Shortcuts';
@@ -179,6 +180,39 @@ export function NovaStudio() {
   const ticketsOnRef = useRef(ticketsOn);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  // Dans Nova Studio (appli native) : une version plus récente de l'appli elle-même est signalée une fois au
+  // chargement (Réglages > Nova Studio pour l'installer ou relancer).
+  useEffect(() => {
+    const shell = novaShell();
+    if (!shell) return;
+    void (async () => {
+      try {
+        const r = await fetch('/backend/api/native', { cache: 'no-store' });
+        if (!r.ok) return;
+        const update = shellUpdate(await r.json(), shell);
+        if (!update) return;
+        toast('Mise à jour de Nova Studio disponible', {
+          description: shell.platform === 'macos' ? 'Relance l’appli pour l’utiliser.' : undefined,
+          action: {
+            label: 'Voir',
+            onClick: () => {
+              setSettingsOpen(true);
+              window.setTimeout(
+                () =>
+                  document
+                    .getElementById('settings-native')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+                400
+              );
+            },
+          },
+          duration: 15000,
+        });
+      } catch {
+        /* backend coupé */
+      }
+    })();
+  }, []);
   // Nouveautés trouvées par la vérification horaire du backend (sans git fetch ici) : pastille sur Réglages,
   // relue toutes les 10 min et à la fermeture des Réglages (après une mise à jour, elle disparaît).
   const [updateCount, setUpdateCount] = useState(0);
@@ -2320,6 +2354,7 @@ export function NovaStudio() {
         <DevicesSection open={settingsOpen} />
         <NotifySection open={settingsOpen} />
         <MaintenanceSection open={settingsOpen} />
+        <NativeAppSection open={settingsOpen} />
         <AiGuideSection open={settingsOpen} />
       </SettingsSheet>
 

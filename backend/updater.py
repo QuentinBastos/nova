@@ -21,7 +21,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from . import oskit
+from . import native, oskit
 from .config import ROOT, settings
 
 SCRIPT = ROOT / "scripts" / "update.sh"
@@ -185,6 +185,10 @@ def _launch(args: list[str], message: str, busy: int, action: str) -> dict[str, 
                            f"attends la fin ou arrête-les avant de {action}, Nova redémarre à la fin")
     if running():
         raise RuntimeError("Une mise à jour est déjà en cours")
+    # Nova Studio se construit depuis native_app/ : changer les sources en pleine construction mélangerait deux
+    # versions dans l'appli publiée.
+    if native.build_status().get("state") == "running":
+        raise RuntimeError("Nova Studio est en train de se reconstruire (quelques minutes) : attends la fin")
     env = os.environ | _GIT_ENV | {"NOVA_DATA_DIR": str(settings.data_path), "PATH": oskit.tool_path()}
     # Nouvelle session : le script survit au redémarrage du backend qu'il provoque lui-même.
     subprocess.Popen(["/bin/bash", str(SCRIPT), *args], cwd=ROOT, env=env, start_new_session=True,

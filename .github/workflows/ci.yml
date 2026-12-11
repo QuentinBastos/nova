@@ -71,7 +71,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: shellcheck scripts/install.sh scripts/install_mac.sh scripts/update.sh scripts/nova_power.sh scripts/remote_access.sh docker/entrypoint.sh
+      - run: shellcheck scripts/install.sh scripts/install_mac.sh scripts/update.sh scripts/build_native.sh scripts/nova_power.sh scripts/remote_access.sh docker/entrypoint.sh
 
   native:
     name: Appli native (Rust)

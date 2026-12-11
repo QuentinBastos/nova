@@ -108,6 +108,21 @@ app_rebuild() {  # Nova.app (barre des menus, macOS) : recompilée seulement si 
   fi
 }
 
+native_rebuild() {  # Nova Studio (native_app/) : reconstruite en arrière-plan si ses sources ont changé
+  [[ -n "${NOVA_UPDATE_NO_RESTART:-}" ]] && return 0
+  [[ "$(uname -s)" == Darwin ]] || return 0
+  # Rust de rustup (~/.cargo/bin) ou de Homebrew (rustup est « keg-only », hors du PATH des services).
+  command -v cargo >/dev/null || [[ -x "$HOME/.cargo/bin/cargo" || -x /opt/homebrew/opt/rustup/bin/cargo ]] || return 0
+  local want have
+  want="$(git rev-parse HEAD:native_app 2>/dev/null)"
+  have="$(sed -n 's/^ *"build": *"\([^"]*\)".*/\1/p' "$DATA/native/manifest.json" 2>/dev/null | head -n 1)"
+  [[ -n "$want" && "$want" != "$have" ]] || return 0
+  # Détachée : la construction prend plusieurs minutes, Nova redémarre sans l'attendre (état dans
+  # native/build-status.json, visible dans Réglages > Entretien).
+  nohup bash scripts/build_native.sh </dev/null >/dev/null 2>&1 &
+  MSG="$MSG ; Nova Studio se reconstruit en arrière-plan"
+}
+
 if [[ "$OLD" == "$NEW" ]]; then
   MSG="Déjà à jour"
   app_rebuild   # Nova.app laissée à une version précédente (ancien update.sh, git pull à la main) : rattrapée
@@ -126,6 +141,7 @@ if build; then
   fi
   # Avant restart : relancer le backend peut arrêter ce script. Un échec ici ne fait pas revenir en arrière.
   app_rebuild
+  native_rebuild
   status ok "$MSG"
   restart
   exit 0

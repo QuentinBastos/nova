@@ -25,6 +25,19 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
+    // Signature de la version finale, hors du dépôt : NOVA_ANDROID_KEYSTORE (avec NOVA_ANDROID_KEYSTORE_PASSWORD,
+    // NOVA_ANDROID_KEY_ALIAS, NOVA_ANDROID_KEY_PASSWORD), sinon la clé de développement de cette machine
+    // (~/.android/debug.keystore). Une mise à jour ne s'installe que signée par la même clé que l'appli en place.
+    val releaseKeystore = file(System.getenv("NOVA_ANDROID_KEYSTORE")
+        ?: "${System.getProperty("user.home")}/.android/debug.keystore")
+    signingConfigs {
+        create("release") {
+            storeFile = releaseKeystore
+            storePassword = System.getenv("NOVA_ANDROID_KEYSTORE_PASSWORD") ?: "android"
+            keyAlias = System.getenv("NOVA_ANDROID_KEY_ALIAS") ?: "androiddebugkey"
+            keyPassword = System.getenv("NOVA_ANDROID_KEY_PASSWORD") ?: "android"
+        }
+    }
     buildTypes {
         getByName("debug") {
             manifestPlaceholders["usesCleartextTraffic"] = "true"
@@ -39,6 +52,7 @@ android {
             }
         }
         getByName("release") {
+            if (releaseKeystore.exists()) signingConfig = signingConfigs.getByName("release")
             optimization {
                enable = true
             }
