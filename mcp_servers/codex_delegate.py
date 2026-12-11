@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import time
 from collections.abc import Awaitable, Callable
@@ -35,7 +36,9 @@ def _codex_binary() -> str:
 def _summarize(item: dict[str, Any]) -> str | None:
     kind = item.get("type")
     if kind == "command_execution" and item.get("command"):
-        return f"commande · {str(item['command'])[:100]}"
+        # « /bin/zsh -lc 'git status' » : seule la commande lancée intéresse.
+        cmd = re.sub(r"^/bin/(?:ba|z)?sh\s+-l?c\s+", "", str(item["command"])).strip("'\"")
+        return f"commande · {cmd[:100]}"
     if kind == "file_change":
         paths = [c.get("path", "") for c in item.get("changes") or [] if isinstance(c, dict)]
         return "fichiers · " + ", ".join(p.rsplit("/", 1)[-1] for p in paths[:4]) if paths else "fichiers modifiés"

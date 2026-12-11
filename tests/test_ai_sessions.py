@@ -418,3 +418,10 @@ def test_antigravity_lance_suit_et_dit_les_refus(tmp_path, monkeypatch):
 def test_limite_d_antigravity():
     assert ai_sessions.antigravity_limit("429 RESOURCE_EXHAUSTED: quota")["provider"] == "antigravity"
     assert ai_sessions.antigravity_limit("Erreur réseau") is None
+
+
+def test_commande_de_codex_sans_le_shell():
+    from mcp_servers import codex_delegate
+
+    item = {"type": "command_execution", "command": "/bin/zsh -lc 'git status --short'"}
+    assert codex_delegate._summarize(item) == "commande · git status --short"
