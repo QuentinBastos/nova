@@ -83,10 +83,35 @@
     $('address').focus();
   }
 
+  // Nova est publiée sur le port 8430 (tailscale serve --https=8430). Une adresse saisie sans port qui ne répond
+  // pas est essayée avec :8430, et gardée ainsi si Nova y répond.
+  var NOVA_PORT = '8430';
+  function withNovaPort(server) {
+    try {
+      var u = new URL(server);
+      if (u.port) return null;
+      u.port = NOVA_PORT;
+      return u.origin + '/';
+    } catch (e) {
+      return null;
+    }
+  }
+
   $('setup-form').addEventListener('submit', function (event) {
     event.preventDefault();
     invoke('set_server', { address: $('address').value })
-      .then(connect)
+      .then(function (saved) {
+        state.server = saved.server;
+        show('connecting');
+        return invoke('probe', { address: saved.server }).then(function (result) {
+          var other = result === 'unreachable' ? withNovaPort(saved.server) : null;
+          if (!other) return connect(saved);
+          return invoke('probe', { address: other }).then(function (again) {
+            if (again !== 'ok') return connect(saved);
+            return invoke('set_server', { address: other }).then(connect);
+          });
+        });
+      })
       .catch(function (message) {
         $('setup-error').textContent = String(message);
         $('setup-error').hidden = false;

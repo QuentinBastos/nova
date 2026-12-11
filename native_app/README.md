@@ -13,8 +13,9 @@ sont pas (voir [Limites](#limites)).
   sur la machine maison, l'adresse Tailscale ailleurs). Une mise à jour de Nova arrive donc partout sans
   réinstaller l'appli.
 - **Écran de démarrage** : au premier lancement sur téléphone, elle demande l'adresse de Nova (celle que tu
-  ouvres dans le navigateur, par exemple `https://ma-machine.ton-tailnet.ts.net:8430`). Sur un ordinateur, elle
-  essaie d'abord `http://127.0.0.1:8430`.
+  ouvres dans le navigateur, par exemple `https://ma-machine.ton-tailnet.ts.net:8430`). Sans port, si l'adresse
+  ne répond pas, elle essaie seule le port 8430 de Nova. Sur un ordinateur, elle essaie d'abord
+  `http://127.0.0.1:8430`.
 - **« Nova injoignable »** à la place de l'erreur du navigateur : nouvel essai toutes les 2 secondes et dès que
   l'appli revient à l'écran, bouton « Ouvrir Tailscale », bouton « Changer d'adresse ». Elle distingue Tailscale
   coupé, interface de Nova arrêtée (Tailscale répond 502) et machine maison elle-même.
