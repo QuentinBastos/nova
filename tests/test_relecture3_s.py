@@ -375,6 +375,7 @@ def test_readme_dit_la_regle():
 # ---------------------------------------------------------------- cd suivi : libre vers un dossier connu
 @pytest.mark.parametrize("cmd", ["cd {p} && sed -n 1,5p src/main.py", "cd {p}/src && grep -n TODO main.py",
                                  "cd {p} && git status --short | head"])
+@pytest.mark.skipif(os.name == "nt", reason="chemin du projet à barres obliques inverses : validé sous Windows")
 def test_cd_absolu_vers_le_projet_libre(macos, projet, cmd):
     """Claude écrit presque toujours « cd /chemin/du/projet && … » : le cd est suivi, la suite jugée depuis lui."""
     cmd = cmd.format(p=projet)
@@ -396,14 +397,14 @@ def test_cd_reste_une_raison_pour_run_shell(macos):
 
 @pytest.mark.parametrize("cmd", ["sed -n 1,5p src/main.py", "sed -n '10,$p' a b", "sed -n 5p a", "sed -n 1,+3p a",
                                  "git log | sed -n 1,5p"])
-def test_sed_qui_affiche_des_lignes_libre(cmd):
+def test_sed_qui_affiche_des_lignes_libre(macos, cmd):
     assert classify_shell(cmd, sandboxed=False) is None, cmd
 
 
 @pytest.mark.parametrize("cmd", ["sed -n 1,5w x a", "sed 1,5p a", "sed -n -i 1p a", "sed -n 1e a",
                                  "sed -n '1,5p;w x' a", "sed -n '/x/p' a", "sed -n -f script a", "sed -n -e 1p a",
                                  "sed -n '1p;1e id' a", "sed -n '1,5p;20,30p' a"])
-def test_sed_autre_reste_valide(cmd):
+def test_sed_autre_reste_valide(macos, cmd):
     assert classify_shell(cmd, sandboxed=False) is not None, cmd
 
 
