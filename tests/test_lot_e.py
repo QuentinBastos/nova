@@ -158,11 +158,28 @@ def test_gpu_node_answers_lan_ping_only() -> None:
     assert text.index("Nova Présence (LAN)") < text.index("[CmdletBinding()]")  # listée en tête du script
 
 
+_OLD_INSTALL = "# ------------------------------------------------------------------ ancienne installation"
+
+
 def test_conventions() -> None:
     for path in SCRIPTS:
         text = _text(path)
         assert "\u2014" not in text, path
+        if path == SETUP:
+            # L'ancien nom n'apparaît que dans le bloc qui retire l'installation d'avant le renommage.
+            start = text.index(_OLD_INSTALL)
+            end = text.index("# ------------------------------------------------------------------", start + 1)
+            text = text[:start] + text[end:]
         assert "jarvis" not in text.lower(), path
+
+
+def test_ancienne_installation_retiree_avant_le_nouveau_service() -> None:
+    text = _text(SETUP)
+    block = text.index(_OLD_INSTALL)
+    assert "& $Nssm remove JarvisPowerAgent confirm" in text[block:]
+    assert block < text.index("Install-NssmService 'NovaPowerAgent'")
+    # Le jeton d'avant est repris avant qu'un nouveau soit tiré : la machine maison reste reconnue.
+    assert text.index("Copy-Item -LiteralPath $OldToken") < text.index("if ($RotateToken -or -not (Test-Path $TokenFile))")
 
 
 def test_aucun_motif_de_logiciel_malveillant() -> None:
