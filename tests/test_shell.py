@@ -46,7 +46,8 @@ def test_ecriture_validee(macos, cmd):
 
 
 def test_linux_sans_bac_a_sable(linux_sans_bac):
-    assert classify_shell("sed -n 1p f") is not None
+    assert classify_shell("sed -n /x/p f") is not None
+    assert classify_shell("sed -n 1p f") is None   # numéros de ligne et p : ni e ni w possibles
     assert classify_shell("sort -o x y") is not None
     assert classify_shell("cat f | sort") is None
 

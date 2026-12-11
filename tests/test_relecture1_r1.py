@@ -64,7 +64,8 @@ def test_sort_compress_program_valide(monkeypatch, sandbox, cmd):
 
 def test_sed_gnu_valide_meme_sous_bubblewrap(monkeypatch):
     _os(monkeypatch, "linux", "bubblewrap")
-    assert classify_shell("sed -n 1p f") is not None
+    assert classify_shell("sed -n /x/p f") is not None
+    assert classify_shell("sed -n 1p f") is None   # numéros de ligne et p : ni e ni w possibles
     assert classify_shell("sort -u f") is None
     _os(monkeypatch, "macos", "sandbox-exec")
     assert classify_shell("sed -n 1p f") is None

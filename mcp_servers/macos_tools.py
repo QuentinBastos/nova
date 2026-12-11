@@ -179,6 +179,7 @@ READ_ONLY_COMMANDS = {
     "tr", "jq", "tree", "basename", "dirname", "realpath", "ping", "dig", "host", "nslookup", "id", "hostname",
     "vm_stat", "top", "lsof", "pmset", "diskutil", "networksetup", "defaults", "brew", "ollama", "tailscale", "find",
     "sed", "less", "column", "nl", "md5", "shasum", "otool", "mdls", "ifconfig", "netstat", "scutil", "launchctl",
+    "sleep", "true", "false",
     # Linux
     "free", "lsblk", "lscpu", "nproc", "nvidia-smi", "rocm-smi", "journalctl", "systemctl", "sha256sum", "md5sum",
 }
@@ -231,12 +232,26 @@ def _short_opt(arg: str, letters: str) -> bool:
     return arg.startswith("-") and not arg.startswith("--") and any(c in arg[1:] for c in letters)
 
 
+# « sed -n 10,40p fichier » : affiche des lignes par leur numéro, la forme la plus courante. Seules des adresses
+# chiffrées et la commande p : ni w, ni e, ni expression régulière où les cacher.
+_SED_LINES = re.compile(r"(?:\d+|\$)(?:,(?:\d+|\$|\+\d+))?p(?:;(?:\d+|\$)(?:,(?:\d+|\$|\+\d+))?p)*")
+
+
+def _sed_prints_lines(args: list[str]) -> bool:
+    """sed -n suivi d'un script fait seulement de numéros de ligne et de p, puis de fichiers (ou l'entrée)."""
+    options = [a for a in args if a.startswith("-")]
+    rest = [a for a in args if not a.startswith("-")]
+    return bool(rest) and set(options) <= {"-n", "-E", "-r"} and "-n" in options \
+        and _SED_LINES.fullmatch(rest[0]) is not None
+
+
 def _writes_without_sandbox(prog: str, args: list[str]) -> bool:
-    """Commandes de lecture qui peuvent écrire : sed (commandes e et w, impossibles à exclure à coup sûr),
+    """Commandes de lecture qui peuvent écrire : sed (commandes e et w, impossibles à exclure à coup sûr, sauf
+    « sed -n 10,40p »),
     sort -o (aussi groupé, « -ro ») / --output, uniq avec un fichier de sortie (second argument), tree -o (et -R, qui écrit une page
     par dossier), file -C (compile un fichier magic), less -o / -O (journal)."""
     if prog == "sed":
-        return True
+        return not _sed_prints_lines(args)
     if prog == "sort":
         return any(_short_opt(a, "o") or _long_opt(a, "--output") for a in args)
     if prog == "uniq":
@@ -442,11 +457,13 @@ def _git_listing(sub: str, rest: list[str]) -> bool:
     return all(a.split("=", 1)[0] in allowed for a in rest)
 
 
-def classify_shell(command: str, sandboxed: bool | None = None) -> str | None:
+def classify_shell(command: str, sandboxed: bool | None = None, cd_followed: bool = False) -> str | None:
     """None = lecture seule (sans confirmation) ; sinon la raison de la confirmation.
 
     `sandboxed` : la commande tournera-t-elle dans le bac à sable de Nova ? Par défaut, oui s'il y en a un sur ce
-    système (run_shell). Les commandes Bash de Claude Code tournent hors de ce bac à sable : False."""
+    système (run_shell). Les commandes Bash de Claude Code tournent hors de ce bac à sable : False.
+    `cd_followed` : l'appelant suit les cd de la commande et juge chaque chemin depuis le bon dossier (Bash de
+    Claude, voir backend.agent._bash_doubt) : un cd n'est alors pas une raison de valider."""
     from backend import oskit
 
     if oskit.IS_WIN:
@@ -511,6 +528,8 @@ def classify_shell(command: str, sandboxed: bool | None = None) -> str | None:
         if "/" in tokens[0] and os.path.dirname(tokens[0]) not in _SYSTEM_BIN:
             return f"Programme désigné par un chemin ({tokens[0]})"
         prog = os.path.basename(tokens[0])
+        if cd_followed and prog in {"cd", "pushd", "popd"}:
+            continue
         if prog in {"sudo", "su", "doas"}:
             return "Élévation de privilèges"
         if prog == "git":
@@ -531,7 +550,7 @@ def classify_shell(command: str, sandboxed: bool | None = None) -> str | None:
             # sed (commandes e et w de GNU sed), sort -o, uniq entrée sortie : écrivent ou exécutent. Sans bac à
             # sable pour les arrêter, ils sont validés comme une écriture.
             return f"« {prog} » peut écrire un fichier (pas de bac à sable sur ce système)"
-        if prog == "sed" and sandbox_tool != "sandbox-exec":
+        if prog == "sed" and sandbox_tool != "sandbox-exec" and not _sed_prints_lines(tokens[1:]):
             # GNU sed (Linux) lance un programme par sa commande e ou le drapeau e de s///. Le bac à sable n'arrête
             # que l'écriture de fichiers : le programme lancé garde le réseau. Le sed de macOS n'a pas de commande e.
             return "« sed » peut lancer un programme (commande e de GNU sed)"

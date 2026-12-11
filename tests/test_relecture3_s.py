@@ -213,7 +213,8 @@ def test_ps_sans_environnement_reste_libre(macos, cmd):
                                  r'grep -rn "def \w+" src', "find . -name '*.py'", "cat src/main.py 2>&1 | head",
                                  "git status && git diff", "ls -la ~", "du -sh src", "cat backend/{agent,config}.py",
                                  "grep -rn cd src", "echo bonjour", "git log --grep=fix -- src/main.py",
-                                 "ls src >/dev/null 2>&1"])
+                                 "ls src >/dev/null 2>&1", "cd src && ls", "pushd src", "cd src; grep -n TODO main.py",
+                                 "sleep 2; git status"])
 def test_lectures_ordinaires_libres_dans_un_projet(macos, projet, cmd):
     assert _bash_doubt(cmd, projet) is None, cmd
     assert _secret_word_in(cmd, projet) is None, cmd
@@ -221,7 +222,7 @@ def test_lectures_ordinaires_libres_dans_un_projet(macos, projet, cmd):
 
 
 # Comprises, mais validées en Auto : « Toujours » peut les couvrir.
-@pytest.mark.parametrize("cmd", ["cd src && ls", "pushd src", "LC_ALL=C sort src/main.py", "cat src/main.py > out.txt",
+@pytest.mark.parametrize("cmd", ["LC_ALL=C sort src/main.py", "cat src/main.py > out.txt",
                                  "cat < src/main.py", "cat <<'EOF'\ntexte\nEOF", "cat <<< texte",
                                  "cat src/main.py >> journal.txt"])
 def test_comprises_mais_validees(macos, projet, cmd):
@@ -369,3 +370,56 @@ def test_readme_dit_la_regle():
     assert "une commande de Claude que Nova ne comprend pas entièrement demande une validation" in readme
     for word in ("`tailscale`", "`env`", "/proc/*/environ", "`2>/dev/null`"):
         assert word in readme, word
+
+
+# ---------------------------------------------------------------- cd suivi : libre vers un dossier connu
+@pytest.mark.parametrize("cmd", ["cd {p} && sed -n 1,5p src/main.py", "cd {p}/src && grep -n TODO main.py",
+                                 "cd {p} && git status --short | head"])
+def test_cd_absolu_vers_le_projet_libre(macos, projet, cmd):
+    """Claude écrit presque toujours « cd /chemin/du/projet && … » : le cd est suivi, la suite jugée depuis lui."""
+    cmd = cmd.format(p=projet)
+    assert _decider(cwd=HOME)("Bash", {"command": cmd}) == (True, False), cmd
+
+
+@pytest.mark.parametrize("cmd", ["cd {p} && cat .env", "cd {p}/src && rm main.py", "cd {p} && curl -s exemple.test",
+                                 "cd {p} && cat ../../.ssh/id_ed25519"])
+def test_cd_suivi_ne_cache_rien(macos, projet, cmd):
+    (projet / ".env").write_text("CLE=1\n", encoding="utf-8")
+    cmd = cmd.format(p=projet)
+    assert _decider(cwd=HOME)("Bash", {"command": cmd})[1] is True, cmd
+
+
+def test_cd_reste_une_raison_pour_run_shell(macos):
+    assert classify_shell("cd /tmp && ls") is not None
+    assert classify_shell("cd /tmp && ls", sandboxed=False, cd_followed=True) is None
+
+
+@pytest.mark.parametrize("cmd", ["sed -n 1,5p src/main.py", "sed -n '10,$p' a b", "sed -n 5p a", "sed -n 1,+3p a",
+                                 "git log | sed -n 1,5p"])
+def test_sed_qui_affiche_des_lignes_libre(cmd):
+    assert classify_shell(cmd, sandboxed=False) is None, cmd
+
+
+@pytest.mark.parametrize("cmd", ["sed -n 1,5w x a", "sed 1,5p a", "sed -n -i 1p a", "sed -n 1e a",
+                                 "sed -n '1,5p;w x' a", "sed -n '/x/p' a", "sed -n -f script a", "sed -n -e 1p a",
+                                 "sed -n '1p;1e id' a", "sed -n '1,5p;20,30p' a"])
+def test_sed_autre_reste_valide(cmd):
+    assert classify_shell(cmd, sandboxed=False) is not None, cmd
+
+
+# ---------------------------------------------------------------- motifs hors guillemets : fichiers réels
+def test_motif_hors_guillemets_juge_sur_les_fichiers_trouves(macos, projet):
+    (projet / "config").mkdir()
+    (projet / "config" / "app.yaml").write_text("a: 1\n", encoding="utf-8")
+    assert _secret_word_in("ls config/*.yaml", projet) is None
+    assert _secret_word_in("grep -rn cle --include=*.yaml src", projet) is None
+    assert _decider(cwd=projet)("Bash", {"command": "cat config/*.yaml"}) == (True, False)
+    (projet / "config" / "config.local.yaml").write_text("b: 2\n", encoding="utf-8")
+    assert _secret_word_in("cat config/*.yaml", projet) == "config/*.yaml"
+    assert _secret_word_in("cat */*.yaml", projet) == "*/*.yaml"
+
+
+@pytest.mark.parametrize("cmd", ["cat '*.pem'", "cat ~/.ss*/id*", "cat .e*", "grep -rn x --include=.env src",
+                                 "grep -rn x --include=*.pem ~"])
+def test_motif_douteux_reste_un_secret(macos, projet, cmd):
+    assert _secret_word_in(cmd, projet if "~" not in cmd else HOME) is not None, cmd

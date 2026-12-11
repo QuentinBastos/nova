@@ -904,7 +904,7 @@ class Agent:
             # Le Bash de Claude Code ne passe pas par le bac à sable de Nova : sort -o, sed w, tree -o écrivent.
             # Sûr par défaut : une commande que Nova ne comprend pas entièrement (variable, `…`, « \ », cd, variable
             # posée devant, redirection autre que vers /dev/null) est validée aussi (_bash_doubt).
-            why = macos_tools.classify_shell(command, sandboxed=False)
+            why = macos_tools.classify_shell(command, sandboxed=False, cd_followed=True)
             doubt = _bash_doubt(command, base)
             risk = "write_local"
             if why and (_is_destructive_shell(why, command) or doubt is None or doubt[1]):
@@ -1691,6 +1691,43 @@ def _secret_arg(word: str, base: Path | None, deep: bool) -> bool:
     return False
 
 
+_GLOB_MATCH_LIMIT = 2000
+# Filtres de noms des recherches récursives (« grep -r X --include=*.yaml src ») : ils ne lisent rien de plus que la
+# recherche sans eux ; c'est la racine de la recherche qui est vérifiée (_holds_secret).
+_SEARCH_FILTER = re.compile(r"--(?:include|exclude|exclude-dir|glob|iglob)=")
+_FILTER_PROGS = {"grep", "egrep", "fgrep", "rg", "ugrep"}
+
+
+def _glob_matches(token: _Word, base: Path | None) -> list[str] | None:
+    """Fichiers que le shell mettra à la place d'un motif hors guillemets (« ls config/*.yaml ») : Nova les lit
+    sur le disque, comme le shell le fera. None quand il faut juger le motif lui-même : mot entre guillemets (le
+    programme reçoit le motif tel quel), accolades, dossier caché désigné par un motif (« .* » vaut aussi « .. »
+    pour bash), aucun fichier trouvé (bash passe alors le motif tel quel), trop de fichiers, ou Windows."""
+    raw = token.text
+    if token.quoted or token.dollar or token.backslash or token.tilde or oskit.IS_WIN \
+            or not _GLOB_CHARS.search(raw) or "{" in raw or "=" in raw or raw.startswith("-"):
+        return None
+    if any(part.startswith(".") and _GLOB_CHARS.search(part) for part in raw.split("/")):
+        return None
+    try:
+        if raw.startswith("~"):
+            pattern, root = str(expand(raw)), None
+        elif raw.startswith("/"):
+            pattern, root = raw, None
+        elif base is not None:
+            pattern, root = raw, str(base)
+        else:
+            return None
+        found: list[str] = []
+        for match in glob.iglob(pattern, root_dir=root, recursive=True):
+            found.append(match if root is None else str(Path(root) / match))
+            if len(found) > _GLOB_MATCH_LIMIT:
+                return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return found or None
+
+
 def _secret_word_in(command: str, base: Path | None = None) -> str | None:
     """Premier mot d'une commande Bash qui désigne un secret (« cat ~/.nova/cloud.env », « base64 < .env »).
     `base` : dossier de travail de Claude, d'où partent les chemins relatifs (« cat .ssh/config » depuis ~) ; un
@@ -1698,7 +1735,8 @@ def _secret_word_in(command: str, base: Path | None = None) -> str | None:
     nom nu (« cd ~/.config && cd gh && cat hosts.yml »), ainsi que les cibles des redirections."""
     if not command.strip():
         return None
-    parsed = _bash_parse(command) or _loose_parse(command)
+    strict = _bash_parse(command)
+    parsed = strict or _loose_parse(command)
     words = parsed.words
     patterns, roots, listing = _search_words(words)
     bases = _cd_bases(words, base)
@@ -1708,7 +1746,15 @@ def _secret_word_in(command: str, base: Path | None = None) -> str | None:
             continue
         if index in patterns and "/" not in word and word[:1] not in {"~", "$"}:
             continue   # « grep -rn power_token backend » cherche un mot, ne lit pas le fichier power_token
+        if progs[index] in _FILTER_PROGS and index not in at and _SEARCH_FILTER.match(word) \
+                and not _is_secret_path(word.split("=", 1)[1], bases[index]):
+            continue
         deep = index not in at and progs[index] not in _NAME_ONLY and index not in patterns and index not in listing
+        matches = _glob_matches(parsed.tokens[index], bases[index]) if strict is not None else None
+        if matches is not None:
+            if any(_secret_arg(glob.escape(m), bases[index], deep) for m in matches):
+                return word
+            continue
         if _secret_arg(word, bases[index], deep):
             return word
     for anchor, _op, target in parsed.redirects:
@@ -1761,7 +1807,8 @@ def _secret_cd(command: str, base: Path | None) -> str | None:
 def _bash_doubt(command: str, base: Path | None) -> tuple[str, bool] | None:
     """Ce que Nova ne comprend pas entièrement dans une commande Bash de Claude : (raison, « Toujours » peut la
     couvrir). None : chaque mot est un texte littéral, sans cd, sans variable posée devant, sans autre redirection
-    que « 2>/dev/null », « 2>&1 » ou « >/dev/null », et chaque chemin a été vérifié (_secret_word_in).
+    que « 2>/dev/null », « 2>&1 » ou « >/dev/null », et chaque chemin a été vérifié (_secret_word_in), cd vers
+    un dossier existant compris (la suite est jugée depuis lui).
     Une raison qui ne vaut pas pour « Toujours » cache peut-être un chemin ($HOME, `…`, « \\ », cd sans cible
     connue) : elle est validée chaque fois en Auto."""
     parsed = _bash_parse(command)
@@ -1815,7 +1862,8 @@ def _bash_doubt(command: str, base: Path | None) -> tuple[str, bool] | None:
             found = False
         if not found:
             return f"« {name} {target} » : dossier introuvable, Nova ne sait pas où la suite s'exécute", False
-        lasting = lasting or (f"« {name} » change de dossier", True)
+        # Dossier connu : la suite de la commande est jugée depuis lui (_cd_bases), et le Bash de Claude repart
+        # de son dossier à la commande suivante (CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR) : rien à valider.
     if any(progs[i] == "" and not _is_operator(w) for i, w in enumerate(words)):
         lasting = lasting or ("Variable d'environnement posée devant la commande", True)
     for _anchor, op, target in parsed.redirects:
