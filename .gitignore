@@ -9,7 +9,7 @@ power_token
 node_modules/
 dist/
 
-# Secrets locaux (clés LiveKit, écrits par scripts/remote_access.sh)
+# Secrets locaux (clés LiveKit)
 .env
 .env.*
 !.env.example

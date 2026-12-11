@@ -28,6 +28,9 @@ done
 step() { printf '\n\033[1;35m▸ %s\033[0m\n' "$*"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
+# /usr/bin/swiftc existe toujours : c'est un relais de xcrun, présent même sans Outils Xcode (il ouvrirait alors la
+# fenêtre d'installation de macOS). On vérifie le vrai compilateur, sans rien déclencher.
+swift_ok() { xcode-select -p >/dev/null 2>&1 && xcrun --find swiftc >/dev/null 2>&1; }
 
 reload_agent() { # $1 = label
   launchctl bootout "gui/$UID_NUM/$1" 2>/dev/null || true
@@ -82,17 +85,29 @@ esac
 mkdir -p "$AGENTS" "$LOGS" "$DATA" "$HOME/NovaMemory" "$HOME/Applications"
 chmod 700 "$DATA"
 
-if [[ $APP_ONLY == 1 ]]; then build_app; login_item; exit 0; fi
+if [[ $APP_ONLY == 1 ]]; then
+  swift_ok || { echo "Outils Xcode requis : xcode-select --install" >&2; exit 1; }
+  build_app; login_item; exit 0
+fi
 
 step "Prérequis"
 [[ "$(uname -m)" == "arm64" ]] || warn "Mac non Apple Silicon : non testé"
 command -v brew >/dev/null || { echo "Homebrew requis : https://brew.sh" >&2; exit 1; }
 command -v uv   >/dev/null || brew install uv
 command -v node >/dev/null || brew install node
-command -v swiftc >/dev/null || { echo "Outils Xcode requis : xcode-select --install" >&2; exit 1; }
+swift_ok || { echo "Outils Xcode requis : xcode-select --install" >&2; exit 1; }
 command -v claude >/dev/null || [[ -x "$HOME/.local/bin/claude" ]] || warn "CLI claude absente : le mode Claude Code sera indisponible"
 [[ -d /Applications/Tailscale.app ]] || command -v tailscale >/dev/null || warn "Tailscale absent : brew install --cask tailscale (pour le téléphone et un éventuel PC à GPU)"
 ok "brew, uv, node, swiftc"
+# Lecteurs de documents (PDF, scans) : facultatifs, Nova dit seulement qu'elle ne peut pas les lire sans eux.
+if command -v pdftotext >/dev/null && command -v pdftoppm >/dev/null && command -v tesseract >/dev/null \
+  && tesseract --list-langs 2>/dev/null | grep -x fra >/dev/null; then
+  ok "poppler et tesseract (lecture des PDF et des scans)"
+else
+  ok "lecteurs de documents : brew install poppler tesseract tesseract-lang (toutes les langues de Tesseract, plusieurs centaines de Mo)"
+  brew install poppler tesseract tesseract-lang && ok "poppler et tesseract (lecture des PDF et des scans)" \
+    || warn "poppler et tesseract non installés : les PDF et les scans resteront illisibles (brew install poppler tesseract tesseract-lang)"
+fi
 
 step "Ollama (service launchd avec flash attention + cache KV q8_0)"
 if [[ -d /Applications/Ollama.app ]]; then
@@ -207,7 +222,7 @@ PLIST
 reload_agent com.nova.agent
 ok "logs : $LOGS/backend.log"
 
-step "Interface vocale LiveKit (serveur local, agent vocal, orbe)"
+step "Interface vocale LiveKit (serveur local, agent vocal, interface)"
 command -v livekit-server >/dev/null || brew install livekit
 command -v pnpm >/dev/null || brew install pnpm
 cd "$REPO/livekit_app"
@@ -242,7 +257,7 @@ LK_ARGS=(--dev --bind 127.0.0.1 --node-ip 127.0.0.1)
 service_plist com.nova.livekit "$REPO" livekit "$(command -v livekit-server)" "${LK_ARGS[@]}"
 service_plist com.nova.voice "$REPO/voice_agent" voice "$(command -v uv)" run python agent.py start
 service_plist com.nova.ui "$REPO/livekit_app" ui "$(command -v pnpm)" exec next start -H 127.0.0.1 -p 8430
-ok "orbe : http://127.0.0.1:8430 (⌥Espace)"
+ok "interface : http://127.0.0.1:8430 (⌥Espace)"
 
 build_app
 

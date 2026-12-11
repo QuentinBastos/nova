@@ -67,7 +67,9 @@ def test_running_version_stopped_before_uv_sync() -> None:
 def test_no_service_prints_manual_commands() -> None:
     text = _text(INSTALL)
     assert "Lancement à la main" in text
-    assert "if ($Voice -and -not $NoService)" in text
+    # Récapitulatif de la voix : sans tâche planifiée, pas d'interrupteur à promettre.
+    recap = text[text.index("if ($Voice) {\n    Write-Host '  Voix : la dictée") :]
+    assert recap.index("if ($NoService)") < recap.index("interrupteur Voix du panneau Machines")
 
 
 def test_service_logs_written_in_utf8() -> None:
@@ -108,6 +110,52 @@ def test_gpu_node_recap_points_to_local_config() -> None:
     assert "  config.yaml :" not in text
     assert "config.local.yaml" in text
     assert "sur le Mac" not in text
+
+
+def test_voice_messages_match_the_studio() -> None:
+    # Le panneau Machines est à part (pas dans Réglages), et le Studio n'a pas de conversation vocale.
+    text = _text(INSTALL)
+    assert "Réglages > Machines" not in text
+    assert "parle à Nova" not in text
+    assert "Enable-ScheduledTask -TaskPath ''\\Nova\\'' -TaskName livekit" in text
+    assert "la dictée (bouton micro du chat) marche tout de suite" in text
+
+
+def test_document_tools_installed_without_blocking() -> None:
+    # Sans Poppler ni Tesseract, Nova ne lit ni les PDF ni les scans ; leur échec ne doit pas arrêter l'installation.
+    text = _text(INSTALL)
+    start = text.index("Step 'Lecture des documents")
+    section = text[start : text.index("# ------", start)]
+    assert "'oschwartz10612.Poppler'" in section and "'UB-Mannheim.TesseractOCR'" in section
+    assert "Invoke-Native 'winget'" in section
+    assert "Refresh-Path" in section
+    assert "Die " not in section and "Ensure-Tool" not in section
+    assert "Warn " in section and "--list-langs" in section
+
+
+def test_service_finds_document_tools_off_path() -> None:
+    # L'installateur de Tesseract ne touche pas au PATH : le lanceur du backend cherche aux mêmes endroits.
+    install, service = _text(INSTALL), _text(SERVICE)
+    lines = [line.strip() for line in _function_body(install, "Find-DocToolDir").splitlines()
+             if line.lstrip().startswith(("$Dirs", "ForEach-Object", "Sort-Object"))]
+    assert len(lines) == 4 and "Tesseract-OCR" in lines[0] and "oschwartz10612.Poppler_*" in lines[1]
+    # Windows PowerShell 5.1 : avec -Recurse, le joker du dernier élément devient un filtre de nom. Le joker choisit
+    # donc les dossiers sans -Recurse, puis la recherche descend dans chacun par chemin littéral.
+    assert "-Directory" in lines[1] and "-Recurse" not in lines[1]
+    assert "-LiteralPath $_.FullName -Recurse -Filter $Exe" in lines[2]
+    assert all(line in service for line in lines), lines
+    block = service[service.index("if ($Name -eq 'agent') {") :]
+    assert block.index("'tesseract.exe'") < block.index('$env:Path = "$env:Path;$Dir"')
+    assert service.index("if ($Name -eq 'agent') {") < service.index("while ($true)")
+
+
+def test_gpu_node_answers_lan_ping_only() -> None:
+    # Le relais distingue « allumé hors Tailscale » de « éteint » par le ping, limité au réseau local.
+    text = _text(SETUP)
+    rule = text.index("New-NetFirewallRule -DisplayName 'Nova Présence (LAN)'")
+    assert text.index("Get-NetFirewallRule -DisplayName 'Nova Présence (LAN)'") < rule
+    assert "-Protocol ICMPv4 -IcmpType 8 `\n    -RemoteAddress LocalSubnet -Action Allow" in text[rule:]
+    assert text.index("Nova Présence (LAN)") < text.index("[CmdletBinding()]")  # listée en tête du script
 
 
 def test_conventions() -> None:

@@ -70,7 +70,7 @@ Deux façons :
 
 - **Le PC est la machine maison** (allumé quand tu t'en sers) : dans PowerShell,
   ```powershell
-  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/QuentinBastos/nova/main/scripts/install.ps1))) -Ollama -Tailscale
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/QuentinBastos/nova/main/scripts/install.ps1).TrimStart([char]0xFEFF))) -Ollama -Tailscale
   ```
   Sous Linux avec une carte NVIDIA ou AMD : la commande `curl … | bash -s -- --ollama --tailscale` du Mac.
 - **Une petite machine reste allumée, le PC ne se réveille que pour les gros calculs** : installe Nova sur la
@@ -93,7 +93,12 @@ git clone https://github.com/QuentinBastos/nova.git nova && cd nova
 docker compose up -d --build
 docker compose exec nova python -m backend.devices code      # code d'appairage pour le téléphone
 sudo tailscale serve --bg --https=8430 http://127.0.0.1:8430  # publie l'interface sur ton tailnet
+docker compose exec -e CLAUDE_CONFIG_DIR=/data/.nova/claude nova claude   # IA cloud : puis /login (ou colle une clé API dans l'assistant)
+docker compose exec nova gh auth login                        # tickets GitHub (facultatif)
 ```
+
+Fuseau horaire du conteneur (heure, rappels, sauvegarde de nuit) : Europe/Paris par défaut, sinon
+`TZ=Region/Ville docker compose up -d` (réglé par `TZ` dans `docker-compose.yml`).
 
 Tout le reste se fait depuis le téléphone : ouvre l'adresse Tailscale, entre le code, suis l'assistant.
 
@@ -103,13 +108,16 @@ Tout le reste se fait depuis le téléphone : ouvre l'adresse Tailscale, entre l
 
 | Système | Il faut | L'installateur s'occupe de |
 |---|---|---|
-| macOS 13+ | `git` (`xcode-select --install`), Homebrew seulement pour `--ollama` | uv, Node.js 24, services launchd |
+| macOS 13+ | `git` (`xcode-select --install`), Homebrew conseillé (lecteurs de PDF et de scans, `--ollama`, `--voice`) | uv, Node.js 24, services launchd |
 | Linux (systemd) | `git`, `curl`, `tar`, `xz` | uv, Node.js 24, services systemd utilisateur |
 | Windows 10/11 | winget (déjà présent sur Windows 11) | git, uv, Node.js LTS, tâches planifiées |
 | Docker | Docker et Docker Compose | tout, dans deux conteneurs (`nova`, `ollama`) |
 
 Facultatif : [Ollama](https://ollama.com) (IA locale, voir [le guide](docs/ia-locale.md)), Claude Code (IA cloud),
-`gh` (tickets GitHub, puis `gh auth login`), Tailscale (accès depuis les autres appareils).
+`gh` (tickets GitHub, puis `gh auth login`), Tailscale (accès depuis les autres appareils), poppler et tesseract
+avec la langue `fra` (lecture des PDF et des scans : installés par les scripts sur macOS avec Homebrew et sous
+Windows, où le français de Tesseract s'ajoute à la main quand `install.ps1` le signale ; sous Linux, `install.sh`
+donne la commande ; si un outil manque, Nova le dit en lisant le document).
 
 ### 2. Installer
 
@@ -151,11 +159,12 @@ interrupteur les allume et les coupe. Sinon : menu « Voix locale » de [Nova.ap
 macOS ; à la main, `systemctl --user enable --now nova-livekit nova-voice` sous Linux et, sous Windows,
 `Enable-ScheduledTask -TaskPath \Nova\ -TaskName livekit` puis `Start-ScheduledTask` avec les mêmes options,
 idem pour `voice`.
-Journaux : `~/.nova/logs/livekit.log` et `voice.log`. Avec `--no-service`, le script affiche les commandes
-pour la lancer à la main. `voice.stt_device: auto` prend le GPU NVIDIA (cuda, avec cuBLAS et cuDNN 9), sinon le
-GPU Apple, sinon le processeur ; si le GPU échoue, Nova repasse seule sur le processeur. Sous Windows,
-livekit-server peut déclencher une alerte du pare-feu au premier lancement : il n'écoute que la machine
-elle-même.
+Journaux : `~/.nova/logs/livekit.log` et `voice.log` (avec `scripts/install_mac.sh` : `~/Library/Logs/Nova/`).
+Avec `--no-service`, le script affiche les commandes pour la lancer à la main. `voice.stt_device: auto` prend
+le GPU NVIDIA (cuda, avec cuBLAS et cuDNN 9), sinon le GPU Apple, sinon le processeur ; si le GPU échoue, Nova
+repasse seule sur le processeur. Sous Windows, livekit-server peut déclencher une alerte du pare-feu au premier
+lancement : sa signalisation (port 7880) n'écoute que la machine elle-même ; ses ports média (7881 en TCP, 7882
+en UDP) s'ouvrent sur le réseau local, mais sans la signalisation personne ne peut rejoindre une session.
 
 Sur macOS, ne mets pas le dossier dans Bureau, Documents ou Téléchargements : macOS y bloque les services.
 
@@ -193,7 +202,8 @@ Tout se rechange plus tard : Réglages > « Relancer l'assistant de configuratio
 1. Installe [Tailscale](https://tailscale.com/download) sur la machine maison et sur le téléphone, connecte les
    deux au même compte. Dans la console Tailscale, active **MagicDNS** et les **certificats HTTPS**.
 2. Sur la machine maison : `./scripts/install.sh --tailscale` (ou `tailscale serve --bg --https=8430
-   http://127.0.0.1:8430`).
+   http://127.0.0.1:8430`). Sous Linux, `tailscale serve` demande root : `sudo tailscale set --operator=$USER`
+   puis relance, ou `sudo tailscale serve --bg --https=8430 http://127.0.0.1:8430`.
 3. Sur la machine maison, dans Nova : **Réglages > Appareils > Appairer un appareil**. Un code à 6 chiffres
    s'affiche (10 minutes, usage unique) avec l'adresse à ouvrir, du genre
    `https://ma-machine.ton-tailnet.ts.net:8430/`.
@@ -231,16 +241,27 @@ Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscal
   Linux par notify-send, en affichage seul (le clic n'ouvre rien). Sur Android, la petite planète blanche
   s'affiche dans la barre d'état.
 - **Recherche** dans les conversations (titres et messages), rangées par date.
-- **Machines** : interrupteurs de l'IA locale et de la voix (si installée), réveil et mise en veille du
-  PC à GPU, RAM de la machine et applications qui la tiennent.
+- **Machines** : interrupteurs de l'IA locale et de la voix (serveur LiveKit et agent vocal, si installée),
+  réveil et mise en veille du PC à GPU, RAM de la machine et applications qui la tiennent.
 - **Modes de permission** : *Demander* (tout est validé), *Auto* (lecture et rangement libres, le reste validé),
   *Sans limite* (avec confirmation des actions critiques externes, réglable). Mots de passe, fiches de paie et
-  banque ne partent jamais dans le cloud.
+  banque ne partent jamais dans le cloud sans demande explicite (`@claude`, `@gemini`, mode Claude ou Gemini).
+- **Actions de Claude Code** lancé par Nova : validées dans le Studio selon le même mode. En *Auto*, Claude
+  demande ta validation pour ouvrir une adresse (WebFetch, navigateur Playwright), pour toute commande Bash qui
+  n'est pas une lecture seule, et pour lire un fichier sensible (`.env`, clés SSH, `*.pem`, dossier de données de
+  Nova, `~/.aws`, `~/.gnupg`…), par Read, par un motif de fichiers de Grep (`*.env`) ou par une commande Bash qui
+  le nomme. « Toujours » vaut pour cet outil jusqu'à la fin de la conversation, sauf pour une commande
+  destructive, la lecture d'un secret ou une action externe critique, validées chaque fois. Les commandes
+  destructives (suppression, `crontab -r`, `chmod -R` ou `000`, `cp` depuis `/dev/null`, `tee` sans `-a`, code en
+  ligne comme `node -p`, `deno eval` ou `bun -e`) sont validées même en *Sans limite*, avec la confirmation des
+  actions critiques.
 - **Compatible Ollama et OpenAI** : `/ollama/api/*` et `/v1/*` pour d'autres clients (Enchanted, scripts), avec
   une clé API.
 
 Connecteurs (MCP) : une seule liste, [`mcp.yaml`](mcp.yaml), sert le modèle local, Claude et Gemini (Bitwarden,
-Playwright, Thunderbird, mémoire, todo et tickets). Ce qui n'est pas installé est ignoré.
+Playwright, Thunderbird, mémoire, todo et tickets). Un serveur dont l'outil requis manque (CLI `bw` pour
+Bitwarden, extension pour Thunderbird) est ignoré ; Bitwarden et Playwright sont téléchargés par npx à la version
+fixée dans `mcp.yaml`.
 
 Les outils de travail et de mémoire de Nova servent aussi à **toutes tes sessions Claude Code** (todo, tickets,
 mémoire partagée). Depuis le dossier de Nova :
@@ -262,10 +283,14 @@ machine** dit pourquoi.
 - **Appairage** : chaque appareil a son jeton (cookie HttpOnly), obtenu par un code à 6 chiffres affiché sur un
   appareil déjà connecté (ou son QR code, qui porte le code dans le fragment de l'adresse : jamais envoyé au
   serveur ni enregistré dans un journal). L'API, le flux temps réel et le WebSocket le demandent. Réglages >
-  Appareils liste les appareils, les renomme et en retire un d'un geste.
+  Appareils liste les appareils, les renomme et en retire un d'un geste. Retirer un appareil coupe aussi ses
+  notifications (un téléphone abonné avant cette version n'y est rattaché qu'à sa prochaine ouverture de la vue
+  Todo).
 - **Exceptions** : le navigateur de la machine maison (interface qui n'écoute que sur 127.0.0.1) et les outils
   locaux (`~/.nova/app_token`). Les clients Ollama / OpenAI distants utilisent une **clé API**
-  (Réglages > Appareils), en `Authorization: Bearer <clé>`.
+  (Réglages > Appareils), en `Authorization: Bearer <clé>`. La clé donne accès à l'agent complet (outils, Claude
+  Code avec le modèle `nova-claude`) : ses demandes à valider se tranchent par son propre « oui » ou dans le
+  Studio, jamais pour une autre session (la session vocale lui est fermée).
 - **Réseau** : le backend écoute sur 127.0.0.1:8420, l'interface sur 127.0.0.1:8430. **Ne publie jamais le port
   8430 sur ton réseau local** (pas de `0.0.0.0`, pas de redirection de port sur la box) : passe par Tailscale.
   Si tu mets quand même un autre proxy devant, mets `security.trust_local_browser: false`.
@@ -283,6 +308,8 @@ machine** dit pourquoi.
 | L'IA locale ne répond pas | `ollama list` ; modèle trop gros pour la mémoire (Réglages > IA locale et cloud) ; sur Mac avec 16 Go, quitte Docker Desktop |
 | Tickets vides ou « GitHub injoignable » | `gh auth status`, sinon `gh auth login` ; le dépôt doit être lisible par ce compte |
 | Pas de notification sur le téléphone | Adresse en HTTPS (Tailscale) ; appli installée ; iPhone : iOS 16.4+ ; Todo > Notifs > Tester |
+| Notifications sur un appareil qu'on ne veut plus | `.venv/bin/python -m backend.devices push` liste les abonnements, `push-off N` coupe le N-ième (ou retire l'appareil dans Réglages > Appareils) |
+| Lancé à la main (`--no-service`, WSL) : backend arrêté après l'assistant | Normal, il redémarre pour relire la configuration : relance la commande du backend affichée par le script |
 | Pas d'interrupteur pour l'IA locale, avec « systemd absent (conteneur ?) » ou « service non installé » | Normal sans gestionnaire de services (Docker, WSL) : les services se gèrent hors de Nova |
 | Le port 8430 ou 8420 est déjà pris | Arrête l'autre programme (`lsof -i :8430` sur Mac et Linux, `netstat -ano` sous Windows) |
 | Refaire la configuration | Réglages > « Relancer l'assistant », ou supprime `config.local.yaml` puis recharge la page |
@@ -291,10 +318,15 @@ machine** dit pourquoi.
 
 | Système | État | Redémarrer | Journaux |
 |---|---|---|---|
-| macOS | `launchctl print gui/$(id -u)/com.nova.agent` | `launchctl kickstart -k gui/$(id -u)/com.nova.agent` (et `com.nova.ui`) | `~/.nova/logs/` (`~/Library/Logs/Nova/` si installé par `install_mac.sh`) |
+| macOS | `launchctl print gui/$(id -u)/com.nova.agent` | `launchctl kickstart -k gui/$(id -u)/com.nova.agent` (et `com.nova.ui`) | `~/.nova/logs/` (avec `scripts/install_mac.sh` : `~/Library/Logs/Nova/`) ; Nova.app : `~/Library/Logs/Nova/app.log` |
 | Linux | `systemctl --user status nova-agent nova-ui` | `systemctl --user restart nova-agent nova-ui` | `~/.nova/logs/` |
-| Windows | `Get-ScheduledTask -TaskPath \Nova\` | `Stop-ScheduledTask` puis `Start-ScheduledTask -TaskPath \Nova\ -TaskName agent` | `%USERPROFILE%\.nova\logs\` |
+| Windows | `Get-ScheduledTask -TaskPath \Nova\` | relance `scripts\install.ps1`, ou à la main (ci-dessous) | `%USERPROFILE%\.nova\logs\` |
 | Docker | `docker compose ps` | `docker compose restart nova` | `docker compose logs -f nova` |
+
+Sous Windows, `Stop-ScheduledTask` n'arrête que le lanceur : le backend garde son port. À la main :
+`Stop-ScheduledTask -TaskPath \Nova\ -TaskName agent`, puis
+`Stop-Process -Id (Get-NetTCPConnection -State Listen -LocalPort 8420).OwningProcess -Force`, puis
+`Start-ScheduledTask -TaskPath \Nova\ -TaskName agent` (même chose pour `ui` avec le port 8430).
 
 **Désinstaller** : arrête et supprime les services (voix comprise, même éteinte), puis le dossier de Nova.
 Tes données sont dans `~/.nova` et `~/NovaMemory`.
@@ -316,9 +348,11 @@ Tes données sont dans `~/.nova` et `~/NovaMemory`.
 
 Réglages > Entretien :
 
-- **Mise à jour en un clic** : récupère la dernière version, met à jour les dépendances, reconstruit et relance ;
-  si une étape échoue, Nova revient seule à la version d'avant (`scripts/update.sh`, journal dans
-  `~/.nova/logs/update.log`). macOS et Linux ; sous Windows, relance `install.ps1`.
+- **Mise à jour en un clic** : récupère la dernière version, met à jour les dépendances, reconstruit et relance
+  (sur Mac, recompile aussi Nova.app si `macos_app/` a changé) ; si une étape échoue, Nova revient seule à la
+  version d'avant (`scripts/update.sh`, journal dans `~/.nova/logs/update.log`). macOS et Linux ; sous Windows,
+  relance `install.ps1` ; avec Docker, dans le dossier de Nova sur l'hôte : `git pull` puis
+  `docker compose up -d --build`.
 - **État de santé** : services, erreurs récentes des journaux, quota GitHub, place sur le disque.
 - **Sauvegarde de nuit** à 3 h 30 (ou à la demande) : conversations, todo, appareils, abonnements aux
   notifications et configuration locale, dans `~/.nova/backups/` (7 jours gardés). Pour restaurer : arrête Nova,

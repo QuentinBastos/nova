@@ -283,7 +283,10 @@ def test_phrase_ordinaire_ne_change_pas_le_mode(api):
     client, agent = api
     reply = _say(client, [{"role": "user", "content": "Je passe sur Claude demain, résume-moi le ticket"}])
     assert reply == "Bien reçu." and agent.router.mode == Mode.AUTO
-    assert _say(client, [{"role": "user", "content": "Passe en mode Mac."}]) == "Mode mac."
+    # Écrit (sans x-nova-spoken), l'ordre ne change pas le mode : seulement à la voix.
+    assert _say(client, [{"role": "user", "content": "Passe en mode Mac."}]) == "Bien reçu."
+    assert agent.router.mode == Mode.AUTO
+    assert _say(client, [{"role": "user", "content": "Passe en mode Mac."}], **{"x-nova-spoken": "1"}) == "Mode mac."
     assert agent.router.mode == Mode.MAC_ONLY and agent.memory.kv_get("mode") == Mode.MAC_ONLY.value
 
 
@@ -293,3 +296,43 @@ def test_post_texte_d_une_autre_page_refuse(api):
     r = client.post("/v1/chat/completions", content=body,
                     headers={"content-type": "text/plain;charset=UTF-8", "origin": "http://127.0.0.1:3000"})
     assert r.status_code == 415 and not agent.handled
+
+
+# ---------------------------------------------------------------- passe 2
+@pytest.mark.parametrize("cmd", ["ls $(env rm -rf x)", "ls $(mv a b)", 'ls $(sh -c "rm x")', "ls `unlink f`"])
+def test_substitution_jugee_sur_la_commande_interne(macos, cmd):
+    why = classify_shell(cmd)
+    # Relue avec la commande entière, comme le font l'agent et le registre.
+    assert why and _is_destructive_shell(why, cmd)
+
+
+@pytest.mark.parametrize("cmd", ["Stop-Process -Name x", "taskkill /F /IM x", "reg delete HKCU\\Software\\x",
+                                 "Clear-Disk 1", "Remove-Partition -DiskNumber 1", "format D:", "Move-Item a b",
+                                 "iex $x", "Invoke-Expression $x"])
+def test_windows_suppressions_reconnues(monkeypatch, cmd):
+    monkeypatch.setattr(oskit, "IS_WIN", True)
+    assert "suppression" in classify_shell(cmd)
+
+
+@pytest.mark.parametrize("cmd", ["Get-Process | Format-Table", "Get-Date -Format yyyy", "reg query HKCU"])
+def test_windows_lecture_pas_classee_suppression(monkeypatch, cmd):
+    monkeypatch.setattr(oskit, "IS_WIN", True)
+    assert "suppression" not in classify_shell(cmd)
+
+
+def test_move_batch_accepte_les_dict_de_parse_args(tmp_path):
+    from mcp_servers.registry import parse_args
+
+    (tmp_path / "dl").mkdir()
+    (tmp_path / "tri").mkdir()
+    (tmp_path / "dl" / "a.txt").write_text("x", encoding="utf-8")
+    spec = REGISTRY["files_move_batch"]
+    args = parse_args(spec, {"operations": [{"src": str(tmp_path / "dl" / "a.txt"), "dst": str(tmp_path / "tri")}]})
+    out = files_tools.files_move_batch(**args)
+    assert out["ok"] is True and (tmp_path / "tri" / "a.txt").exists()
+
+
+def test_modele_auto_sans_pc_fixe():
+    from backend.ollama_api import VIRTUAL_MODELS
+
+    assert "PC fixe" not in VIRTUAL_MODELS["nova-auto"][1]

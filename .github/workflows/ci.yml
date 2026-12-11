@@ -32,6 +32,11 @@ jobs:
           $errors = $null
           [System.Management.Automation.Language.Parser]::ParseFile("$PWD\scripts\install.ps1", [ref]$null, [ref]$errors) | Out-Null
           if ($errors) { $errors | ForEach-Object { Write-Host $_ }; exit 1 }
+      - name: Commande en une ligne du README (texte avec BOM, comme irm)
+        shell: powershell
+        run: |
+          $s = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes("$PWD\scripts\install.ps1"))
+          [scriptblock]::Create($s.TrimStart([char]0xFEFF)) | Out-Null
       - name: Notification de test
         run: uv run python -c "import asyncio; from backend import oskit; print(oskit.notifications_available()); print('montree :', asyncio.run(oskit.notify('Nova', 'Test de la CI', url='/?view=today')))"
 
@@ -57,4 +62,4 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck scripts/install.sh scripts/update.sh scripts/nova_power.sh scripts/remote_access.sh docker/entrypoint.sh
+      - run: shellcheck scripts/install.sh scripts/install_mac.sh scripts/update.sh scripts/nova_power.sh scripts/remote_access.sh docker/entrypoint.sh

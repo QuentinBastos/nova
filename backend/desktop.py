@@ -152,10 +152,12 @@ class DesktopPower:
         self.waking = False
         self.wake_progress = 0
         self.wake_stage = ""
+        self.awake_offline_at: float | None = None   # dernier réveil : allumé à la maison, hors Tailscale
 
     def status_extra(self) -> dict[str, Any]:
         return {"waking": self.waking, "wake_progress": self.wake_progress, "wake_stage": self.wake_stage,
-                "wol_configured": bool(self.s.wol.mac_address), "power_configured": bool(self.s.token())}
+                "wol_configured": bool(self.s.wol.mac_address), "power_configured": bool(self.s.token()),
+                "awake_offline": self.awake_offline_at is not None and time.monotonic() - self.awake_offline_at < 600}
 
     async def _progress(self, pct: int, stage: str) -> None:
         self.wake_progress, self.wake_stage = pct, stage
@@ -164,8 +166,9 @@ class DesktopPower:
         await report_progress({"type": "tool_progress", "text": stage})
 
     async def wake(self, warmup: bool = True) -> dict[str, Any]:
+        self.awake_offline_at = None
         if not self.s.enabled:
-            return {"ok": False, "error": "PC fixe non configuré (desktop.tailscale_ip vide)"}
+            return {"ok": False, "error": f"{self.s.label} non configuré (desktop.tailscale_ip vide)"}
         if (await self.router.check("desktop", force=True)).online:
             return {"ok": True, "already_online": True}
         if not self.s.wol.mac_address:
@@ -203,9 +206,16 @@ class DesktopPower:
                                          f"Attente du PC et d'Ollama… {int(elapsed)} s")
                     await asyncio.sleep(self.s.wol.poll_interval_s)
                 else:
+                    present = False
+                    if self.s.wol.ssh_relay and shutil.which("ssh"):
+                        await self._progress(88, "Vérification sur le réseau de la maison…")
+                        present = bool(await lan_presence_via_relay(self.s.wol.ssh_relay, self.s.wol.mac_address))
                     await self._progress(0, "")
-                    if self.s.wol.ssh_relay and shutil.which("ssh") and await lan_presence_via_relay(
-                            self.s.wol.ssh_relay, self.s.wol.mac_address):
+                    if present:
+                        # Affiche tout de suite « Allumé, hors Tailscale » sans attendre le prochain sondage
+                        self.awake_offline_at = time.monotonic()
+                        self.waking = False
+                        await self.router.broadcast(await self.router.status_payload())
                         return {"ok": False, "awake_offline": True, "error":
                                 "Le PC est allumé (il répond sur le réseau de la maison) mais absent de Tailscale : "
                                 "ouvre une session Windows dessus, ou active une fois le mode sans session "
@@ -221,7 +231,7 @@ class DesktopPower:
                         result["warmup_s"] = await llm.warmup(self.router.desktop_engine())
                     except Exception as exc:  # noqa: BLE001
                         result["warmup_error"] = str(exc)
-                await self._progress(100, "PC fixe prêt")
+                await self._progress(100, f"{self.s.label} prêt")
                 await self.router.broadcast(await self.router.status_payload(force=True))
                 return result
             finally:
@@ -233,8 +243,9 @@ class DesktopPower:
             self.wake_progress, self.wake_stage = 0, ""
 
     async def sleep(self, force: bool = False) -> dict[str, Any]:
+        self.awake_offline_at = None
         if not self.s.enabled:
-            return {"ok": False, "error": "PC fixe non configuré"}
+            return {"ok": False, "error": f"{self.s.label} non configuré"}
         token = self.s.token()
         if not token:
             return {"ok": False, "error": "Jeton de veille absent (~/.nova/power_token)"}
@@ -255,7 +266,7 @@ class DesktopPower:
 
     async def warmup(self, model: str | None = None) -> dict[str, Any]:
         if not (await self.router.check("desktop", force=True)).online:
-            return {"ok": False, "error": "PC fixe hors ligne"}
+            return {"ok": False, "error": f"{self.s.label} hors ligne"}
         try:
             return {"ok": True, "seconds": await llm.warmup(self.router.desktop_engine(model))}
         except Exception as exc:  # noqa: BLE001

@@ -306,3 +306,132 @@ def test_presence_relais_linux_et_mac(monkeypatch, capsys):
     assert _run_presence(monkeypatch, capsys, mac, TimeoutError) == "off"
     assert _run_presence(monkeypatch, capsys, mac, TimeoutError, ping_ok=True) == "on"  # pare-feu Windows
     assert _run_presence(monkeypatch, capsys, {"arp": ""}, TimeoutError) == "unknown"
+
+
+# ---------------------------------------------------------------- passe 2
+@pytest.mark.skipif(not Path("/bin/zsh").exists(), reason="zsh absent")
+def test_shell_de_lecture_sans_qualificatif_de_glob(monkeypatch, tmp_path):
+    """Lecture : « ls *(e:'commande':) » n'exécute rien, même sans bac à sable."""
+    monkeypatch.setattr(oskit, "IS_WIN", False)
+    monkeypatch.setattr(oskit, "shell_sandbox", lambda: (None, ""))
+    (tmp_path / "a").touch()
+    argv = oskit.shell_argv(f"ls *(e:'touch {tmp_path}/pris':)", True)
+    assert argv[:4] == ["/bin/zsh", "-f", "-o", "nobareglobqual"]
+    subprocess.run(argv, cwd=tmp_path, capture_output=True, timeout=10)
+    assert not (tmp_path / "pris").exists()
+    assert oskit.shell_argv("ls", False) == ["/bin/zsh", "-c", "ls"]   # commandes validées : shell normal
+
+
+def test_bac_a_sable_mac_refuse_l_api_locale(monkeypatch):
+    from backend.config import settings
+
+    monkeypatch.setattr(oskit, "IS_WIN", False)
+    monkeypatch.setattr(oskit, "shell_sandbox", lambda: ("sandbox-exec", ""))
+    monkeypatch.setattr(settings.server, "port", 8499)
+    monkeypatch.setattr(settings.server, "ui_url", "http://127.0.0.1:8431/")
+    argv = oskit.shell_argv("ls", True)
+    assert argv[:2] == ["/usr/bin/sandbox-exec", "-p"] and argv[2].startswith(oskit._MAC_SANDBOX)
+    assert '(deny network-outbound (remote tcp "localhost:8499"))' in argv[2]
+    assert '(deny network-outbound (remote tcp "localhost:8431"))' in argv[2]
+
+
+def test_journal_le_plus_recent_des_deux_dossiers(monkeypatch, tmp_path):
+    from backend.config import settings
+
+    home, data = tmp_path / "home", tmp_path / "data"
+    mac_logs, logs = home / "Library" / "Logs" / "Nova", data / "logs"
+    mac_logs.mkdir(parents=True)
+    logs.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(settings, "data_dir", str(data))
+    (mac_logs / "backend.log").write_text("ancien\n")
+    (logs / "backend.log").write_text("récent\n")
+    (mac_logs / "ui.log").write_text("seul\n")
+    os.utime(mac_logs / "backend.log", (time.time() - 3 * 86400,) * 2)
+    files = maintenance._log_files()
+    assert files == {"backend": logs / "backend.log", "ui": mac_logs / "ui.log"}
+    os.utime(logs / "backend.log", (time.time() - 5 * 86400,) * 2)
+    assert maintenance._log_files()["backend"] == mac_logs / "backend.log"
+
+
+def test_sante_dit_si_des_journaux_existent(monkeypatch, data_dir):
+    async def no_quota():
+        return None
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(maintenance, "github_quota", no_quota)
+    monkeypatch.setattr(maintenance, "_log_files", lambda: {})
+    assert asyncio.run(maintenance.health())["logs_found"] is False
+
+
+def _desktop(monkeypatch, tmp_path, enabled=True):
+    from backend.config import DesktopNodeCfg
+
+    cfg = DesktopNodeCfg(label="Tour de jeu", tailscale_ip="100.64.0.9" if enabled else "",
+                         power_token_file=str(tmp_path / "absent"))
+    cfg.wol.mac_address, cfg.wol.ssh_relay, cfg.wol.boot_timeout_s = "aa:bb:cc:dd:ee:ff", "relais", 0
+    monkeypatch.delenv("NOVA_POWER_TOKEN", raising=False)
+    stages = []
+
+    class Router:
+        s = type("S", (), {"desktop": cfg})()
+
+        async def check(self, *_a, **_kw):
+            return type("H", (), {"online": False})()
+
+        async def broadcast(self, event):
+            if event.get("type") == "wake_progress":
+                stages.append((event["pct"], event["stage"]))
+            elif event.get("type") == "status":
+                stages.append(("status", event["awake_offline"]))
+
+        async def status_payload(self, force=False):
+            return {"type": "status", "awake_offline": power.status_extra()["awake_offline"]}
+
+    async def no_progress(_event):
+        return None
+
+    async def relay(*_a):
+        return True, ""
+
+    async def present(*_a):
+        return True
+    monkeypatch.setattr(desktop, "report_progress", no_progress)
+    monkeypatch.setattr(desktop, "send_local", lambda *a: [])
+    monkeypatch.setattr(desktop, "send_via_ssh_relay", relay)
+    monkeypatch.setattr(desktop, "lan_presence_via_relay", present)
+    monkeypatch.setattr(desktop.shutil, "which", lambda name, **kw: "/usr/bin/ssh")
+    power = desktop.DesktopPower(Router())
+    return power, stages
+
+
+def test_reveil_allume_hors_tailscale_reste_affiche(monkeypatch, tmp_path):
+    power, stages = _desktop(monkeypatch, tmp_path)
+
+    async def go():
+        result = await power.wake()
+        return result, power.status_extra()
+    result, extra = asyncio.run(go())
+    assert result.get("awake_offline") and extra["awake_offline"] is True
+    assert (88, "Vérification sur le réseau de la maison…") in stages
+    assert stages[-2] == (0, "")                  # la barre de réveil se libère
+    assert stages[-1] == ("status", True)         # « Allumé, hors Tailscale » diffusé tout de suite
+    power.s.tailscale_ip = ""
+    assert "Tour de jeu non configuré" in asyncio.run(power.wake())["error"]
+    assert power.status_extra()["awake_offline"] is False   # un nouveau réveil efface l'état
+
+
+def test_reveil_sans_reponse_libere_la_barre(monkeypatch, tmp_path):
+    power, stages = _desktop(monkeypatch, tmp_path)
+
+    async def absent(*_a):
+        return False
+    monkeypatch.setattr(desktop, "lan_presence_via_relay", absent)
+    result = asyncio.run(power.wake())
+    assert "n'a pas répondu" in result["error"] and not result.get("awake_offline")
+    assert stages[-1] == (0, "") and power.status_extra()["awake_offline"] is False
+
+
+def test_messages_du_pc_portent_son_nom(monkeypatch, tmp_path):
+    power, _ = _desktop(monkeypatch, tmp_path, enabled=False)
+    assert asyncio.run(power.sleep())["error"] == "Tour de jeu non configuré"
+    assert asyncio.run(power.warmup())["error"] == "Tour de jeu hors ligne"

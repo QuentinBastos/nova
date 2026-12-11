@@ -163,9 +163,96 @@ def test_docker_claude_et_fuseau():
 
 def test_consignes_manuelles_dans_le_bon_ordre():
     src = INSTALL.read_text()
-    # Le terminal de l'installation n'a pas encore ~/.local/bin dans son PATH : nouveau terminal d'abord, npm ensuite.
-    hint = re.search(r'^\s+CLAUDE_HINT="ouvre un nouveau terminal, puis : (npm install[^"]*)"', src, re.M)
+    # ~/.local/bin n'entre dans le PATH (~/.profile) qu'à la prochaine connexion : se reconnecter d'abord, npm ensuite.
+    hint = re.search(r'^\s+CLAUDE_HINT="reconnecte-toi \(ou lance \. ~/\.profile dans le terminal\), puis : (npm install[^"]*)"',
+                     src, re.M)
     assert hint and "--prefix ~/.local" in hint.group(1)
     # « ollama serve & » peut être la première ligne : la consigne nomme la commande du backend.
     assert "première commande" not in src
     assert "Relance alors la commande du backend (uvicorn)" in src
+
+
+# ---------------------------------------------------------------- lecteurs de documents, bubblewrap, messages
+def _docs_block() -> str:
+    m = re.search(r"^# Lecteurs de documents.*?^fi$", INSTALL.read_text(), re.S | re.M)
+    assert m
+    return m.group(0)
+
+
+def _bin_with(tmp_path, tools: dict[str, str]) -> Path:
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name, body in tools.items():
+        f = bindir / name
+        f.write_text(f"#!/bin/sh\n{body}\n")
+        f.chmod(0o755)
+    for name in ("grep",):  # seuls outils système utiles au bloc
+        os.symlink(shutil.which(name), bindir / name)
+    return bindir
+
+
+@pytest.mark.parametrize("pkg, expected", [
+    ("sudo apt-get install -y", "poppler-utils tesseract-ocr tesseract-ocr-fra"),
+    ("sudo pacman -S --needed", "tesseract-data-eng tesseract-data-fra"),
+])
+def test_lecteurs_absents_linux_sans_sudo(tmp_path, pkg, expected):
+    bindir = _bin_with(tmp_path, {"sudo": f'touch "{tmp_path}/sudo-appele"'})
+    script = f'set -euo pipefail\nwarn() {{ echo "! $*"; }}\nok() {{ echo "ok $*"; }}\nOS=linux; PKG="{pkg}"\n' \
+             + _docs_block() + "\necho fini\n"
+    r = run([shutil.which("bash"), "-c", script], env={"PATH": str(bindir)})
+    assert r.returncode == 0, r.stderr
+    assert expected in r.stdout and "fini" in r.stdout
+    assert not (tmp_path / "sudo-appele").exists()  # la commande est donnée, pas lancée
+
+
+def test_lecteurs_macos_brew_en_echec_non_bloquant(tmp_path):
+    bindir = _bin_with(tmp_path, {"brew": f'echo "$*" > "{tmp_path}/brew"; exit 1'})
+    script = 'set -euo pipefail\nwarn() { echo "! $*"; }\nok() { echo "ok $*"; }\nOS=macos\n' \
+             + _docs_block() + "\necho fini\n"
+    r = run([shutil.which("bash"), "-c", script], env={"PATH": str(bindir)})
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "brew").read_text().split() == ["install", "poppler", "tesseract", "tesseract-lang"]
+    assert "! lecteurs de documents absents" in r.stdout and "fini" in r.stdout
+    # Le gros téléchargement (toutes les langues de Tesseract) est annoncé avant d'être lancé.
+    assert r.stdout.index("plusieurs centaines de Mo") < r.stdout.index("! lecteurs de documents absents")
+    assert "plusieurs centaines de Mo" in INSTALL_MAC.read_text()
+
+
+def test_bubblewrap_essai_reel():
+    src = INSTALL.read_text()
+    # Mêmes options que l'essai du backend : un conteneur peut accepter --ro-bind et refuser /proc.
+    assert "bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --die-with-parent true" in src
+    assert '"--proc", "/proc"' in (ROOT / "backend" / "oskit.py").read_text()
+    assert "bubblewrap refusé par le noyau" in src
+
+
+def test_messages_voix_sans_promesse_d_interface():
+    src = INSTALL.read_text()
+    # Machines est un panneau de la barre latérale, pas une page de Réglages ; le Studio n'a pas d'écran vocal.
+    assert "Réglages > Machines" not in src
+    assert "parle à Nova depuis l'interface" not in src
+    assert "reste grisé" not in src
+    assert "install_mac.sh --app-only" in src
+    assert "orbe" not in INSTALL_MAC.read_text()
+    # Une réinstallation relance la voix si elle tournait : ne pas l'annoncer « éteinte ».
+    assert "éteints" not in src
+
+
+def test_app_only_sans_outils_xcode(tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name in ("dirname", "mkdir", "chmod", "id"):
+        os.symlink(shutil.which(name), bindir / name)
+    # Comme sur un vrai Mac sans Outils Xcode : /usr/bin/swiftc existe (relais de xcrun), mais pas d'outils actifs.
+    for name, body in {"swiftc": f'touch "{tmp_path}/swiftc-appele"', "xcode-select": "exit 2",
+                       "xcrun": f'touch "{tmp_path}/xcrun-appele"; exit 1'}.items():
+        (bindir / name).write_text(f"#!/bin/sh\n{body}\n")
+        (bindir / name).chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir()
+    r = run([shutil.which("bash"), str(INSTALL_MAC), "--app-only"], env={"PATH": str(bindir), "HOME": str(home)})
+    assert r.returncode == 1
+    assert "xcode-select --install" in r.stderr
+    assert not (home / "Applications" / "Nova.app").exists()
+    assert not (tmp_path / "swiftc-appele").exists()  # le relais ouvrirait la fenêtre d'installation
+    assert not (tmp_path / "xcrun-appele").exists()

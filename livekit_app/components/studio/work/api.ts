@@ -128,7 +128,8 @@ export const LABEL_STYLE: Record<string, string> = {
 };
 export const LABEL_NAME: Record<string, string> = { enhancement: 'fonction' };
 
-export async function call<T>(path: string, init?: RequestInit): Promise<T> {
+/** Requête vers le backend, erreurs rendues lisibles ; la réponse (OK) garde ses en-têtes. */
+async function request(path: string, init?: RequestInit): Promise<Response> {
   const isJson = typeof init?.body === 'string';
   let r: Response;
   try {
@@ -149,7 +150,11 @@ export async function call<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new Error(detail);
   }
-  return r.json();
+  return r;
+}
+
+export async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await request(path, init)).json();
 }
 
 export const todayIso = () => {
@@ -242,9 +247,9 @@ function readCache<T>(key: string): { at: number; rows: T } | null {
     return null;
   }
 }
-function writeCache(key: string, rows: unknown) {
+function writeCache(key: string, rows: unknown, at = Date.now()) {
   try {
-    localStorage.setItem(key, JSON.stringify({ at: Date.now(), rows }));
+    localStorage.setItem(key, JSON.stringify({ at, rows }));
   } catch {
     /* stockage plein ou navigation privée : on s'en passe */
   }
@@ -284,12 +289,22 @@ export function useWorkData(refreshKey: number) {
       return;
     }
     try {
-      const rows = await call<TicketCard[]>('/tickets/board');
+      const r = await request('/tickets/board');
+      const rows = (await r.json()) as TicketCard[];
       if (mine !== seq.current || writing.current > 0) return;
+      // GitHub refuse (quota, panne, gh déconnecté) : le backend sert son dernier tableau et le signale,
+      // avec l'heure de sa dernière lecture réussie. Le bandeau « GitHub indisponible » s'affiche alors.
+      const staleErr = r.headers.get('X-Nova-Stale-Error');
+      const staleAt = Number(r.headers.get('X-Nova-Stale-At') || 0);
       setBoard(rows);
-      setError(null);
-      setBoardAt(Date.now());
-      writeCache(CACHE_BOARD, rows);
+      if (staleErr) {
+        setError(decodeURIComponent(staleErr));
+        if (staleAt) setBoardAt(staleAt);
+      } else {
+        setError(null);
+        setBoardAt(Date.now());
+      }
+      writeCache(CACHE_BOARD, rows, staleErr && staleAt ? staleAt : Date.now());
     } catch (e) {
       if (mine === seq.current) setError((e as Error).message);
     }

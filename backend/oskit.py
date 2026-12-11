@@ -479,6 +479,21 @@ _MAC_SANDBOX = (
 )
 
 
+def _mac_sandbox_profile() -> str:
+    """_MAC_SANDBOX, plus un refus de connexion vers le backend et le Studio de cette machine : une commande de
+    lecture ne peut pas appeler l'API locale (changer le mode de permission, valider une action)."""
+    from urllib.parse import urlsplit
+
+    from .config import settings
+
+    ports = {settings.server.port}
+    try:
+        ports.add(urlsplit(settings.server.ui_url).port or 8430)
+    except ValueError:
+        ports.add(8430)
+    return _MAC_SANDBOX + "".join(f'(deny network-outbound (remote tcp "localhost:{int(p)}"))' for p in sorted(ports))
+
+
 def shell_argv(command: str, read_only: bool) -> list[str]:
     """Commande à lancer : le shell du système, enfermé en lecture seule quand c'est possible."""
     if IS_WIN:
@@ -487,9 +502,12 @@ def shell_argv(command: str, read_only: bool) -> list[str]:
     argv = [sh, "-c", command]
     if not read_only:
         return argv
+    if sh == "/bin/zsh":
+        # Lecture : sans fichiers de démarrage ni qualificatifs de glob nus, « ls *(e:'commande':) » n'exécute rien.
+        argv = [sh, "-f", "-o", "nobareglobqual", "-c", command]
     tool, _ = shell_sandbox()
     if tool == "sandbox-exec":
-        return ["/usr/bin/sandbox-exec", "-p", _MAC_SANDBOX, *argv]
+        return ["/usr/bin/sandbox-exec", "-p", _mac_sandbox_profile(), *argv]
     if tool == "bubblewrap":
         # Tout le système en lecture seule, /tmp jetable, réseau gardé (ollama list, tailscale status).
         return ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",

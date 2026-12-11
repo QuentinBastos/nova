@@ -41,7 +41,7 @@ desktop:                          # PC à GPU facultatif, réveillé à la deman
     mac_address: ""                # adresse MAC du PC (donnée par setup_windows.ps1). Vide = pas de réveil
     broadcast_addresses: [255.255.255.255]   # ajoute l'adresse de diffusion de ta box, ex. 192.168.1.255
     port: 9
-    ssh_relay: ""                  # user@machine allumée sur le réseau du PC : réveil quand la machine maison est ailleurs
+    ssh_relay: ""                  # user@machine allumée sur le réseau du PC (Linux, macOS ou Raspberry Pi avec python3) : réveil et détection du PC allumé quand la machine maison est ailleurs
     boot_timeout_s: 120
     poll_interval_s: 2
 
@@ -56,7 +56,7 @@ router:
   heavy_task_min_s: 20            # une réponse du PC plus longue que ça = tâche lourde
   auto_sleep_idle_s: 300          # attente sans nouvelle requête avant la veille automatique
   auto_task_routing: true         # code -> Claude, veille et marketing -> Gemini, le reste en local
-  privacy_keep_local: true        # mots de passe, fiches de paie, banque : jamais routés vers le cloud
+  privacy_keep_local: true        # mots de passe, fiches de paie, banque, dossier médical : jamais routés vers le cloud sans demande explicite (@claude, @gemini ou mode Claude / Gemini)
 
 claude:
   binary: claude

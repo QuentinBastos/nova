@@ -128,13 +128,17 @@ async def backup_forever(memory: Any) -> None:
 
 # ---------------------------------------------------------------- état de santé
 def _log_files() -> dict[str, Path]:
-    """Journaux des services, selon l'installateur (macOS complet, ou install.sh / install.ps1)."""
+    """Journaux des services, selon l'installateur (macOS complet, ou install.sh / install.ps1). Après un changement
+    d'installateur, les deux dossiers existent : le journal le plus récent l'emporte."""
     out: dict[str, Path] = {}
+    folders = (Path.home() / "Library" / "Logs" / "Nova", settings.data_path / "logs")
     for name in ("backend", "ui", "voice", "livekit", "ollama"):
-        for folder in (Path.home() / "Library" / "Logs" / "Nova", settings.data_path / "logs"):
-            if (folder / f"{name}.log").is_file():
-                out[name] = folder / f"{name}.log"
-                break
+        found = [f / f"{name}.log" for f in folders if (f / f"{name}.log").is_file()]
+        try:
+            if found:
+                out[name] = max(found, key=lambda p: p.stat().st_mtime)
+        except OSError:  # supprimé entre les deux lectures
+            continue
     return out
 
 
@@ -232,6 +236,7 @@ async def health() -> dict[str, Any]:
         "version": _git_version(),
         "services": {k: v for k, v in group.items() if k != "docker"},
         "errors": recent_errors(),
+        "logs_found": bool(_log_files()),  # faux en Docker : journaux sur la sortie standard, pas « aucune erreur »
         "github": await github_quota(),
         "disk": {"free_gb": round(disk.free / 1e9, 1), "total_gb": round(disk.total / 1e9, 1)},
         "databases_mb": sizes,

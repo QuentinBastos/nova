@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
@@ -94,7 +94,8 @@ router.status_enricher = _enrich_status
 
 async def _auto_sleep() -> None:
     result = await desktop.sleep(force=False)
-    text = "PC fixe mis en veille automatiquement." if result.get("ok") else f"Veille automatique impossible : {result.get('error')}"
+    text = (f"{settings.desktop.label} mis en veille automatiquement." if result.get("ok")
+            else f"Veille automatique impossible : {result.get('error')}")
     await _broadcast_all({"type": "notice", "level": "info" if result.get("ok") else "warn", "text": text})
 
 
@@ -127,6 +128,10 @@ async def lifespan(_: FastAPI):
     broker.deny_all()
     await mcp_hub.stop()
     await llm.close()
+    try:
+        memory.close()   # WAL reporté dans la base : une sauvegarde recopiée n'est pas écrasée au relancement
+    except Exception:  # noqa: BLE001
+        log.exception("fermeture de la base")
 
 
 app = FastAPI(title="Nova", lifespan=lifespan)
@@ -134,9 +139,13 @@ app = FastAPI(title="Nova", lifespan=lifespan)
 # Garde contre les requêtes forgées par une page tierce ouverte sur le Mac ou le téléphone : un
 # formulaire ou un fetch « no-cors » peut faire un POST sans corps, multipart ou texte vers le
 # backend (les routes JSON sont déjà refusées sans le bon type). Ces routes-ci exigent donc un en-tête
-# que seul le Studio pose (X-Nova). Les API Ollama et OpenAI (clients tiers) ne sont pas concernées.
+# que seul le Studio pose (X-Nova). Les API Ollama et OpenAI (clients tiers) n'en ont pas besoin : leurs routes
+# JSON refusent une requête de navigateur qui n'est pas en application/json (read_json, ollama_api.py). Sauf
+# /v1/prime, qui accepte un appel sans corps : elle est gardée ici (l'agent vocal l'appelle en JSON). Seule
+# /v1/audio/transcriptions (multipart) reste ouverte : un formulaire forgé y lance une transcription sans en lire
+# le résultat.
 _GUARDED_POST = (
-    "/api/services/", "/api/desktop/", "/api/memory/reindex", "/api/voice/preload",
+    "/api/services/", "/api/desktop/", "/api/memory/reindex", "/api/voice/preload", "/v1/prime",
     "/api/push/test", "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices", "/api/notify/", "/api/backup", "/api/update",
 )
 
@@ -301,6 +310,19 @@ def _device_of(conn: Any, allow_query: bool = False) -> str | None:
     return device["id"] if device else None
 
 
+def _paired(conn: Any, allow_query: bool = False) -> bool:
+    """Appareil appairé (Studio, Nova.app, outils locaux avec ~/.nova/app_token), pas seulement client natif
+    sans jeton : une commande lancée sur la machine (run_shell du modèle, page piégée) ne change pas la
+    politique de validation et ne répond pas à une demande de validation."""
+    if not settings.security.device_pairing:
+        return True
+    device = devices.verify(_token_of(conn, allow_query))
+    return device is not None and device.get("kind") != "api"
+
+
+_PAIRED_ONLY = "Jeton d'appareil requis : seul un appareil appairé valide une action ou change la politique"
+
+
 def _still_authorized(conn: Any, dev_id: str | None, allow_query: bool = False) -> bool:
     """Revérifie, sur une connexion longue, que son appareil n'a pas été retiré depuis l'ouverture. Sans
     appareil (client natif local, appairage coupé), l'accès est revérifié en entier : un jeton retiré entre la
@@ -400,6 +422,8 @@ async def websocket(ws: WebSocket) -> None:
                 running["chat"] = task
             elif kind == "cancel" and (task := running.get("chat")) and not task.done():
                 task.cancel()
+            elif kind in {"confirm", "set_permission"} and settings.security.device_pairing and not dev_id:
+                await send({"type": "error", "text": _PAIRED_ONLY})
             elif kind == "confirm":
                 broker.resolve(
                     str(data.get("id")),
@@ -869,7 +893,9 @@ async def stop_chat(cid: str) -> dict[str, bool]:
 
 
 @app.post("/api/confirm/{cid}")
-async def confirm_action(cid: str, body: ConfirmBody) -> dict[str, Any]:
+async def confirm_action(cid: str, body: ConfirmBody, request: Request) -> dict[str, Any]:
+    if not _paired(request):
+        raise HTTPException(403, _PAIRED_ONLY)
     ok = broker.resolve(cid, body.approved, body.always_session, body.values)
     return {"ok": ok}
 
@@ -907,8 +933,10 @@ async def update_check() -> dict[str, Any]:
 @app.post("/api/update")
 async def update_start() -> dict[str, Any]:
     """Lance la mise à jour (détachée) : Nova redémarre à la fin, ou revient en arrière si ça casse."""
+    # Le redémarrage de la fin couperait les tours en cours, sessions « Confier à Claude » comprises.
+    busy = len(agent.activity) or sum(1 for t in _runs.values() if not t.done())
     try:
-        return updater.start()
+        return updater.start(busy=busy)
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -959,7 +987,9 @@ async def set_mode(body: ModeBody) -> dict[str, Any]:
 
 
 @app.post("/api/permission")
-async def set_permission(body: PermissionBody) -> dict[str, Any]:
+async def set_permission(body: PermissionBody, request: Request) -> dict[str, Any]:
+    if not _paired(request):
+        raise HTTPException(403, _PAIRED_ONLY)
     await _set_permission(body.permission_mode, body.confirm_critical_external)
     return {
         "permission_mode": agent.permission_mode,
@@ -1020,13 +1050,16 @@ async def wake_desktop() -> dict[str, Any]:
 async def _wake_and_report() -> None:
     result = await desktop.wake(warmup=True)
     if result.get("ok"):
-        text = "PC fixe déjà en ligne." if result.get("already_online") else f"PC fixe réveillé en {result.get('boot_s')} s."
+        label = settings.desktop.label
+        text = (f"{label} déjà en ligne." if result.get("already_online")
+                else f"{label} : réveil terminé en {result.get('boot_s')} s.")
         await _broadcast_all({"type": "notice", "level": "info", "text": text})
     elif "déjà en cours" in str(result.get("error", "")).lower():
         # Double appui : le premier réveil continue, la barre ne retombe pas à zéro.
         return
     else:
-        await _broadcast_all({"type": "notice", "level": "warn", "text": f"Réveil impossible : {result.get('error')}"})
+        await _broadcast_all({"type": "notice", "level": "warn",
+                              "text": f"Réveil de {settings.desktop.label} impossible : {result.get('error')}"})
         await _broadcast_all({"type": "wake_progress", "pct": 0, "stage": ""})
 
 
@@ -1183,17 +1216,17 @@ class TicketPatch(BaseModel):
 
 
 async def reminders_forever() -> None:
-    """Toutes les 30 s : les rappels de la todo arrivés à échéance partent en notification Mac et dans le Studio."""
-    from mcp_servers.macos_tools import notify_macos
-
+    """Toutes les 30 s : les rappels de la todo arrivés à échéance partent en notification sur la machine maison
+    (un clic ouvre le ticket ou la todo), dans le Studio et sur les téléphones."""
     while True:
         try:
             for t in work.todo_due_reminders():
-                # Chaque rappel et chaque canal à part : une notification macOS qui échoue ne doit
+                # Chaque rappel et chaque canal à part : une notification de la machine qui échoue ne doit
                 # priver ni le téléphone de ce rappel, ni les rappels suivants de la même minute.
                 where = f"Ticket #{t['ticket']} · " if t.get("ticket") else ""
                 for label, send in (
-                    ("macOS", notify_macos("Rappel Nova", f"{where}{t['title']}")),
+                    ("machine", oskit.notify("Rappel Nova", f"{where}{t['title']}",
+                                             url=f"/?ticket={t['ticket']}" if t.get("ticket") else "/?view=work")),
                     ("Studio", _broadcast_all({"type": "work", "kind": "reminder", "todo": t})),
                     ("push", push.send_all(
                         "Rappel", f"{where}{t['title']}",
@@ -1287,7 +1320,7 @@ async def list_tickets(state: str = "open", label: str = "", search: str = "") -
 
 
 @app.get("/api/tickets/board")
-async def ticket_board() -> list[dict[str, Any]]:
+async def ticket_board(response: Response) -> list[dict[str, Any]]:
     if not settings.work.enabled:
         return []
     try:
@@ -1296,6 +1329,11 @@ async def ticket_board() -> list[dict[str, Any]]:
         raise HTTPException(502, f"GitHub : {exc}") from exc
     for row in rows:
         row["session"] = _last_session(row["number"])
+    if work.board_stale:
+        # GitHub refuse (panne, quota, gh déconnecté) : c'est le dernier tableau connu, l'interface le dit.
+        at, err = work.board_stale
+        response.headers["X-Nova-Stale-Error"] = quote(f"GitHub : {err}"[:300])
+        response.headers["X-Nova-Stale-At"] = str(int(at * 1000)) if at else ""
     return rows
 
 

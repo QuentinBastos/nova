@@ -1199,6 +1199,8 @@ export function TicketSheet({
                               type="button"
                               role="checkbox"
                               aria-checked={s.done}
+                              // Une étape à la fois : deux PATCH en même temps se répondraient dans le désordre.
+                              disabled={busy}
                               onClick={() =>
                                 void patch({ step: s.index, step_done: !s.done }, (x) => ({
                                   ...x,

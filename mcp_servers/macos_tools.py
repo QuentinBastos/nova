@@ -351,7 +351,10 @@ def _paren_reason(command: str) -> str | None:
     return None
 _WIN_DESTRUCTIVE = re.compile(
     r"\b(remove-item|rm|rmdir|rd|del|erase|ri|clear-content|clear-item|clear-recyclebin|format-volume|"
-    r"remove-itemproperty|stop-computer|restart-computer|set-content|out-file)\b", re.I)
+    r"remove-itemproperty|stop-computer|restart-computer|set-content|out-file|stop-process|taskkill|"
+    r"reg\s+delete|clear-disk|remove-partition|(?<!-)format(?!-)|move-item)\b", re.I)
+# Code lancé sans être lu (Invoke-Expression, iex) : jugé comme une suppression possible.
+_WIN_OPAQUE = re.compile(r"\b(invoke-expression|iex)\b", re.I)
 
 
 def _sed_in_place(token: str) -> bool:
@@ -361,10 +364,10 @@ def _sed_in_place(token: str) -> bool:
     return token.startswith("-") and "i" in token[1:].split(".", 1)[0]
 
 
-def _destructive(reason: str) -> bool:
+def _destructive(reason: str, command: str = "") -> bool:
     from .registry import _is_destructive_shell  # import tardif : registry importe ce module
 
-    return _is_destructive_shell(reason)
+    return _is_destructive_shell(reason, command)
 
 
 def _git_destructive(args: list[str]) -> str | None:
@@ -428,6 +431,8 @@ def classify_shell(command: str) -> str | None:
         # Sans limite avec la confirmation des actions critiques.
         if _WIN_DESTRUCTIVE.search(command):
             return "Commande Windows de suppression ou d'effacement : validation obligatoire"
+        if _WIN_OPAQUE.search(command):
+            return "Commande Windows qui lance du code non lu (risque de suppression) : validation obligatoire"
         return "Pas de bac à sable sous Windows : chaque commande est validée"
     sandboxed = oskit.shell_sandbox()[0] is not None
     if "`" in command or "$(" in command or re.search(r"[<>=]\(", command):
@@ -436,8 +441,11 @@ def classify_shell(command: str) -> str | None:
             if match.group(1) is not None:
                 continue   # $(( calcul )) : rien n'y est lancé
             inner = next((g for g in match.groups() if g is not None), "")
-            if (why := classify_shell(inner)) and _destructive(why):
-                return why
+            if (why := classify_shell(inner)) and _destructive(why, inner):
+                # Relue en entier, la commande ne montre pas ce que lance la substitution : la raison le dit.
+                if "dangereuse" in why or "suppression" in why:
+                    return why
+                return f"{why} (substitution) : commande dangereuse"
         # Et autour : « rm -rf x $(pwd) » ou « ls $(pwd) *(e:'rm -rf x':) » restent destructives.
         rest = SUBSTITUTION.sub("", command)
         why = classify_shell(rest) if rest != command else _paren_reason(rest)

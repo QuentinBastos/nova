@@ -38,6 +38,25 @@ function deviceLabel(): string {
   return navigator.platform || 'Appareil';
 }
 
+// Abonnement déjà rattaché à cet appareil (son endpoint) : le renvoi de refresh() n'a lieu qu'une fois.
+const ATTACHED_KEY = 'nova.push-rattache';
+
+function readFlag(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeFlag(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* stockage plein ou interdit : le renvoi aura lieu à la prochaine ouverture */
+  }
+}
+
 export function usePushNotifications() {
   const [state, setState] = useState<PushState>('busy');
 
@@ -46,6 +65,19 @@ export function usePushNotifications() {
     if (Notification.permission === 'denied') return setState('denied');
     const reg = await registerNovaWorker();
     const sub = await reg?.pushManager.getSubscription();
+    // Renvoi sans rien demander, une seule fois par abonnement : rattache à cet appareil les abonnements
+    // d'avant le rattachement, que le retrait de l'appareil coupe alors aussi. Pas à chaque ouverture :
+    // un « push-off » tapé sur la machine maison serait annulé dès la réouverture du Studio.
+    if (sub && readFlag(ATTACHED_KEY) !== sub.endpoint)
+      void fetch(`${API}/push/subscribe`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subscription: sub.toJSON(), label: deviceLabel() }),
+      })
+        .then((r) => {
+          if (r.ok) writeFlag(ATTACHED_KEY, sub.endpoint);
+        })
+        .catch(() => undefined);
     setState(sub ? 'on' : 'off');
   }, []);
 
@@ -75,6 +107,7 @@ export function usePushNotifications() {
         body: JSON.stringify({ subscription: sub.toJSON(), label: deviceLabel() }),
       });
       if (!r.ok) throw new Error(`${r.status}`);
+      writeFlag(ATTACHED_KEY, sub.endpoint);
       setState('on');
       return true;
     } catch (e) {

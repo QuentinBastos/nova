@@ -231,7 +231,8 @@ def local_headers() -> dict[str, str]:
 
 
 def _main(argv: list[str]) -> int:
-    """`python -m backend.devices code` : affiche un code d'appairage (le backend doit tourner)."""
+    """`python -m backend.devices code` : affiche un code d'appairage (le backend doit tourner). `list` : les
+    appareils appairés. `push` : les appareils abonnés aux notifications ; `push-off N` : coupe le N-ième."""
     import httpx
 
     cmd = argv[1] if len(argv) > 1 else "code"
@@ -250,7 +251,30 @@ def _main(argv: list[str]) -> int:
         for d in listing():
             print(f"{d['id']}  {d['kind']:7}  {d['label']}")
         return 0
-    print("Usage : python -m backend.devices [code|list]", file=sys.stderr)
+    if cmd in {"push", "push-off"}:
+        # Abonnements aux notifications, y compris ceux d'avant le rattachement aux appareils (filet de secours).
+        from . import push
+
+        subs = push.devices()
+        if cmd == "push":
+            if not subs:
+                print("Aucun appareil abonné aux notifications.")
+            for i, sub in enumerate(subs, 1):
+                at = time.strftime("%Y-%m-%d %H:%M", time.localtime(sub["added_at"])) if sub.get("added_at") else "?"
+                print(f"{i}  {at}  {sub['label'] or 'Appareil sans nom'}")
+            return 0
+        try:
+            sub = subs[int(argv[2]) - 1] if len(argv) > 2 and int(argv[2]) > 0 else None
+        except (ValueError, IndexError):
+            sub = None
+        if sub is None:
+            print("Usage : python -m backend.devices push-off N (N : numéro donné par « push »)", file=sys.stderr)
+            return 2
+        left = push.unsubscribe(sub["endpoint"])["devices"]
+        name = sub["label"] or "Appareil sans nom"
+        print(f"Plus de notifications pour « {name} » ({left} abonnement(s) restant(s)).")
+        return 0
+    print("Usage : python -m backend.devices [code|list|push|push-off N]", file=sys.stderr)
     return 2
 
 

@@ -28,7 +28,9 @@ GROUP = "claude"
 OnEvent = Callable[[dict[str, Any]], Awaitable[None]]
 # Groupes de processus des sessions en cours (POSIX) : Claude est lancé dans son propre groupe pour arrêter aussi
 # ce qu'il a lancé (shells, serveur de dev, navigateur), et ces groupes sont arrêtés à la sortie du backend.
+# Gemini (gemini_delegate) partage ce suivi et ce fichier.
 _RUNNING: set[int] = set()
+_CHIEFS = ("claude", "gemini")   # chefs de groupe qu'on accepte d'arrêter au démarrage
 
 
 def _pgid_file() -> Path:
@@ -65,17 +67,19 @@ def _command_of(pid: int) -> str:
 
 
 def _is_claude_group(pgid: int) -> bool:
-    """Le chef du groupe tourne encore et c'est bien Claude (un numéro peut resservir à un autre programme)."""
+    """Le chef du groupe tourne encore et c'est bien Claude ou Gemini (un numéro peut resservir à un autre
+    programme)."""
     try:
         if os.getpgid(pgid) != pgid:
             return False
     except OSError:
         return False
-    return "claude" in _command_of(pgid).lower()
+    command = _command_of(pgid).lower()
+    return any(chief in command for chief in _CHIEFS)
 
 
 def stop_orphans() -> None:
-    """Arrête les sessions Claude laissées par un backend mort sans ranger (sinon un « Reprendre avec Claude »
+    """Arrête les sessions Claude (et Gemini) laissées par un backend mort sans ranger (sinon un « Reprendre avec Claude »
     en ferait tourner deux sur la même session et les mêmes fichiers)."""
     path = _pgid_file()
     if os.name != "posix" or not path.is_file():
@@ -126,7 +130,7 @@ with contextlib.suppress(Exception):  # au chargement du backend (ou d'un serveu
 
 
 async def _stop_tree(proc: asyncio.subprocess.Process, grace_s: float = 3.0) -> None:
-    """Arrête Claude et tout ce qu'il a lancé : SIGTERM au groupe (Claude peut ranger), puis SIGKILL."""
+    """Arrête Claude (ou Gemini) et tout ce qu'il a lancé : SIGTERM au groupe (Claude peut ranger), puis SIGKILL."""
     if os.name != "posix":
         if proc.returncode is None:
             proc.kill()
@@ -205,8 +209,13 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
             "--permission-mode", perm, *claude_mcp_args(), "--append-system-prompt", nova_hint()]
     if streaming:
         argv.append("--verbose")
-    if settings.claude.allowed_tools:
-        argv += ["--allowedTools", ",".join(settings.claude.allowed_tools)]
+    allowed = list(settings.claude.allowed_tools)
+    if studio_mode == "ask":
+        # Mode Demander : seules les commandes en lecture seule passent sans validation ; npm run, npm test et make
+        # lancent des scripts du projet.
+        allowed = [t for t in allowed if t.startswith(("Bash(git status", "Bash(git diff", "Bash(git log", "Bash(ls"))]
+    if allowed:
+        argv += ["--allowedTools", ",".join(allowed)]
     if settings.claude.model:
         argv += ["--model", settings.claude.model]
     if session_id:

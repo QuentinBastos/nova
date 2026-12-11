@@ -130,8 +130,6 @@ def test_deplacement_et_apercu(dossiers):
     assert (dst / "a.txt").read_text(encoding="utf-8") == "nouveau"
 
 
-@pytest.mark.xfail(strict=False, reason="files_tools.py (lot A2) : parse_args rend des dict, files_move_batch "
-                   "lit op.src ; à retirer une fois corrigé")
 def test_deplacement_par_l_agent(dossiers):
     src, dst = dossiers / "dl" / "a.txt", dossiers / "tri"
     _, _, fait = _deplacer([{"src": str(src), "dst": str(dst)}])
@@ -139,8 +137,6 @@ def test_deplacement_par_l_agent(dossiers):
     assert not src.exists() and (dst / "a.txt").read_text(encoding="utf-8") == "nouveau"
 
 
-@pytest.mark.xfail(strict=False, reason="files_tools.py (lot A2) : _confirm_overwrite_moves ne regarde pas "
-                   "dst/src.name ; à retirer une fois corrigé")
 def test_ecraser_dans_un_dossier_demande_confirmation(dossiers):
     """Trier ~/Downloads vers un dossier qui contient déjà un fichier du même nom : il faut demander."""
     (dossiers / "tri" / "a.txt").write_text("ANCIEN", encoding="utf-8")

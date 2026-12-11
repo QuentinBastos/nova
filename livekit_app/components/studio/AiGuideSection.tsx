@@ -10,6 +10,7 @@ import {
   HardwareSummary,
   ModelChoices,
   type SetupState,
+  claudeInstallCommand,
   claudeLoginCommand,
 } from './Setup';
 import { SectionHeader } from './ui';
@@ -124,9 +125,7 @@ export function AiGuideSection({ open }: { open: boolean }) {
             <p className="text-label text-subhead">Cloud</p>
             <p className="text-label-2 text-footnote">
               Claude Code :{' '}
-              {setup?.tools.claude
-                ? 'installé'
-                : 'absent (npm install -g @anthropic-ai/claude-code)'}
+              {setup?.tools.claude ? 'installé' : `absent (${claudeInstallCommand(hw.os)})`}
               {keys.ANTHROPIC_API_KEY
                 ? ' · clé API enregistrée'
                 : ` · connexion par compte (${claudeLoginCommand(setup)}, puis /login)`}

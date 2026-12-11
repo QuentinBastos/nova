@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from .agent import Agent
 
 VIRTUAL_MODELS: dict[str, tuple[Mode, str]] = {
-    "nova-auto": (Mode.AUTO, "Auto : règles, Claude, Gemini, PC fixe ou Mac"),
+    "nova-auto": (Mode.AUTO, "Auto : règles, Claude, Gemini, PC à GPU ou Mac"),
     "nova-mac": (Mode.MAC_ONLY, "Modèle local du Mac"),
     "nova-pc": (Mode.PC_FIXE, "PC à GPU"),
     "nova-claude": (Mode.CLAUDE, "Claude Code"),

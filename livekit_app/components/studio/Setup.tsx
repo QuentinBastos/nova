@@ -40,6 +40,14 @@ export function claudeLoginCommand(setup?: SetupState | null): string {
   return setup?.claude_login || 'CLAUDE_CONFIG_DIR=~/.nova/claude claude';
 }
 
+/** Installer Claude Code : sous Linux, dans ~/.local (sans sudo), depuis un shell qui voit le Node de Nova :
+ * ~/.profile n'ajoute ~/.local/bin au PATH qu'à la connexion (et s'il existait déjà), un nouveau terminal ne suffit pas. */
+export function claudeInstallCommand(os?: string): string {
+  return os === 'linux'
+    ? 'reconnecte-toi (ou lance . ~/.profile dans le terminal), puis : npm install -g --prefix ~/.local @anthropic-ai/claude-code'
+    : 'npm install -g @anthropic-ai/claude-code';
+}
+
 export interface HardwareInfo {
   os: string;
   os_label: string;
@@ -131,7 +139,10 @@ export function SetupWizard({
         .replace(/^https:\/\/github\.com\//, '')
         .replace(/\/$/, '')
     );
-  const deskOk = !desktopOn || deskIp.trim().length > 0;
+  // Même règle que le backend (setup._HOST) : une IP ou un nom, sans http:// ni port.
+  const deskOk =
+    !desktopOn ||
+    /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})(?:\.[A-Za-z0-9-]{1,63})*$/.test(deskIp.trim());
   const canNext = step === 1 ? deskOk : step === 2 ? repoOk : true;
 
   const save = async () => {
@@ -196,7 +207,7 @@ export function SetupWizard({
       if (!stop) {
         setSaving('idle');
         setError(
-          'Configuration enregistrée, mais le backend ne répond pas. Relance le service Nova (voir le README, section Dépannage).'
+          'Configuration enregistrée, mais le backend ne répond pas. Relance le service Nova, ou la commande du backend si tu l’as lancé à la main (voir le README, section Dépannage).'
         );
       }
     };
@@ -352,9 +363,8 @@ export function SetupWizard({
               )}
               {ai !== 'local' && !initial.tools.claude && (
                 <p className="bg-sys-orange/15 text-sys-orange text-footnote rounded-[12px] px-3.5 py-2.5">
-                  Claude Code n’est pas installé sur cette machine : npm install -g
-                  @anthropic-ai/claude-code, puis {claudeLoginCommand(initial)} et /login (voir
-                  docs/ia-locale.md).
+                  Claude Code n’est pas installé sur cette machine : {claudeInstallCommand(hw?.os)},
+                  puis {claudeLoginCommand(initial)} et /login (voir docs/ia-locale.md).
                 </p>
               )}
 
@@ -385,12 +395,13 @@ export function SetupWizard({
                     </Field>
                     <Field
                       label="Adresse du PC"
-                      hint="IP Tailscale donnée par windows_node/setup_windows.ps1."
+                      hint="IP Tailscale donnée par windows_node/setup_windows.ps1, sans http:// ni port."
                     >
                       <input
                         className={field}
                         value={deskIp}
                         onChange={(e) => setDeskIp(e.target.value)}
+                        maxLength={64}
                         placeholder="100.101.102.103"
                         inputMode="decimal"
                         spellCheck={false}

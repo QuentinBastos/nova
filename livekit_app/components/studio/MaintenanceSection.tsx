@@ -9,8 +9,9 @@ import { SectionHeader, cx } from './ui';
 
 type Health = {
   version: string | null;
-  services: Record<string, { running: boolean; manageable?: boolean }>;
+  services: Record<string, { running: boolean | null; manageable?: boolean; detail?: string }>;
   errors: { service: string; line: string; at: string | null }[];
+  logs_found?: boolean;
   github: { remaining: number; limit: number; reset_in_min: number } | null;
   disk: { free_gb: number; total_gb: number };
   databases_mb: Record<string, number>;
@@ -296,18 +297,22 @@ export function MaintenanceSection({ open }: { open: boolean }) {
                     aria-hidden
                     className={cx(
                       'h-2 w-2 rounded-full',
-                      v.running ? 'bg-sys-green' : 'bg-label-4'
+                      v.running ? 'bg-sys-green' : v.running === null ? 'bg-label-3' : 'bg-label-4'
                     )}
                   />
                   <span className="text-label">{SERVICE_NAMES[k] ?? k}</span>
                   <span className="text-label-2 text-footnote">
-                    {v.running ? 'allumé' : 'éteint'}
+                    {v.running ? 'allumé' : v.running === null ? 'géré hors de Nova' : 'éteint'}
                   </span>
                 </span>
               ))}
             </li>
             <li className="px-4 py-3">
-              {health.errors.length === 0 ? (
+              {health.logs_found === false ? (
+                <p className="text-label-2 text-footnote">
+                  Journaux hors de Nova (Docker : docker compose logs nova)
+                </p>
+              ) : health.errors.length === 0 ? (
                 <p className="text-sys-green text-footnote flex items-center gap-1.5">
                   <CheckCircle2 className="h-3.5 w-3.5" /> Aucune erreur dans les journaux depuis 24
                   h

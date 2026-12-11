@@ -14,6 +14,7 @@ from pydantic import Field
 
 from backend.config import expand, settings
 from backend.events import report_progress
+from mcp_servers.claude_delegate import _RUNNING, _save_running, _stop_tree
 from mcp_servers.registry import build_fastmcp, tool
 
 GROUP = "gemini"
@@ -90,7 +91,11 @@ async def run_gemini(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         limit=16 * 1024 * 1024,
+        start_new_session=os.name == "posix",  # son propre groupe : on arrête aussi ce qu'il lance
     )
+    if os.name == "posix":
+        _RUNNING.add(proc.pid)
+        _save_running()
 
     found_session: str | None = session_id
     used_model: str = chosen_model or "gemini"
@@ -140,11 +145,14 @@ async def run_gemini(
         await asyncio.wait_for(consume(), settings.gemini.timeout_s)
         await proc.wait()
     except TimeoutError:
-        proc.kill()
+        await _stop_tree(proc)
         return {"ok": False, "error": f"Gemini CLI a dépassé {settings.gemini.timeout_s} s", "working_dir": str(cwd)}
     except asyncio.CancelledError:
-        proc.kill()
+        await asyncio.shield(_stop_tree(proc))
         raise
+    finally:
+        _RUNNING.discard(proc.pid)  # un pid fini peut resservir : jamais de signal à un groupe qui n'est plus le nôtre
+        _save_running()
 
     stderr = (await proc.stderr.read()).decode("utf-8", errors="replace") if proc.stderr else ""
     text = "".join(chunks).strip()

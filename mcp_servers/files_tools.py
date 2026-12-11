@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import plistlib
 import re
@@ -16,6 +17,8 @@ from pydantic import BaseModel, Field
 
 from backend.config import expand
 from mcp_servers.registry import build_fastmcp, tool
+
+log = logging.getLogger("nova.files")
 
 GROUP = "files"
 
@@ -135,6 +138,20 @@ async def files_search(
     return {"query": query, "directory": str(root), "count": len(results), "results": results}
 
 
+async def _tesseract(image: Path) -> str:
+    """Texte d'une image par Tesseract, en français et anglais ; sans le pack français (installation minimale,
+    Windows), repli sur l'anglais au lieu d'un échec muet."""
+    for langs in ("fra+eng", "eng"):
+        res = await asyncio.to_thread(
+            subprocess.run, ["tesseract", str(image), "stdout", "-l", langs],
+            capture_output=True, text=True, timeout=30,
+        )
+        if res.returncode == 0:
+            return res.stdout
+        log.warning("Tesseract (%s) : %s", langs, (res.stderr or "").strip()[-200:])
+    return ""
+
+
 def _install_hint(*tools: str) -> str:
     """Commande d'installation des lecteurs de documents (poppler pour les PDF, tesseract pour l'OCR)."""
     from backend import oskit
@@ -198,11 +215,7 @@ async def files_read_document(
                 pages = sorted(tmp.glob("page-*.png"))[:8]
                 parts = []
                 for img in pages:
-                    res = await asyncio.to_thread(
-                        subprocess.run, ["tesseract", str(img), "stdout", "-l", "fra+eng"],
-                        capture_output=True, text=True, timeout=30,
-                    )
-                    parts.append(res.stdout)
+                    parts.append(await _tesseract(img))
                 text = "\n\n".join(parts).strip()
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
@@ -216,11 +229,7 @@ async def files_read_document(
     elif ext in {".png", ".jpg", ".jpeg", ".webp", ".tiff", ".tif", ".bmp", ".heic"}:
         method = "ocr"
         if ocr and shutil.which("tesseract"):
-            res = await asyncio.to_thread(
-                subprocess.run, ["tesseract", str(p), "stdout", "-l", "fra+eng"],
-                capture_output=True, text=True, timeout=30,
-            )
-            text = res.stdout.strip()
+            text = (await _tesseract(p)).strip()
         elif not ocr:
             return {"error": "Image : le texte ne se lit que par l'OCR (ocr=true)"}
         else:
@@ -287,6 +296,8 @@ def files_move_batch(
     dry_run: Annotated[bool, Field(description="Prévisualiser sans déplacer")] = False,
 ) -> dict[str, Any]:
     """Déplace ou renomme un ou plusieurs fichiers/dossiers (ex. trier ~/Downloads)."""
+    # L'agent passe par parse_args, dont le model_dump rend des dict : on les relit comme des MoveOp.
+    operations = [op if isinstance(op, MoveOp) else MoveOp.model_validate(op) for op in operations]
     done: list[dict[str, str]] = []
     errors: list[dict[str, str]] = []
     # Fichiers déjà présents aux cibles avant le lot : leur écrasement a été annoncé à la confirmation. Un

@@ -27,7 +27,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from .ollama_api import VIRTUAL_MODELS, _mode_for, caller_of, read_json, remember_shown, resolve_conversation
 from .voice import suffix_for
-from .spoken import MODE_NAMES, MODE_SWITCH, NO, YES, plain
+from .spoken import MODE_NAMES, MODE_SWITCH, NO, approves, plain
 
 if TYPE_CHECKING:
     from .agent import Agent, ConfirmBroker
@@ -123,7 +123,7 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
             said = plain(text)
             pending = _suspended.pop(key, None)
             if pending is not None:
-                approved = bool(YES.match(said))
+                approved = approves(said)
                 if pending.confirm_id:
                     broker.resolve(pending.confirm_id, approved)
                 if approved or NO.match(said):
@@ -135,9 +135,9 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
                     pass
 
             # Changement de mode à la voix : l'ordre seul (« passe en mode mac »), jamais une phrase ordinaire
-            # qui le contient, et seulement du client natif local (une clé API choisit son modèle, elle ne
-            # change pas le mode du Studio). Retenu comme le choix fait dans le Studio.
-            if not caller and (m := MODE_SWITCH.match(said)):
+            # qui le contient, seulement dit à voix haute (x-nova-spoken) et du client natif local (une clé API
+            # choisit son modèle, elle ne change pas le mode du Studio). Retenu comme le choix fait dans le Studio.
+            if spoken and not caller and (m := MODE_SWITCH.match(said)):
                 router.mode = MODE_NAMES.get(m.group(1), router.mode)
                 agent.memory.kv_set("mode", router.mode.value)
                 await router.broadcast(await router.status_payload())

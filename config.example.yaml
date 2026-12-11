@@ -20,7 +20,7 @@ desktop:                         # PC à GPU facultatif, réveillé à la demand
   wol:
     mac_address: "aa:bb:cc:dd:ee:ff"           # adresse MAC du PC, pour le Wake-on-LAN
     broadcast_addresses: [192.168.1.255, 255.255.255.255]   # diffusion du réseau local du PC
-    ssh_relay: ""                # user@machine allumée sur le réseau du PC (réveil à distance), facultatif
+    ssh_relay: ""                # user@machine allumée sur le réseau du PC (Linux, macOS ou Raspberry Pi avec python3 ; sert au réveil et à vérifier si le PC est allumé), facultatif
   # Le jeton de veille du PC se colle dans ~/.nova/power_token (chmod 600), jamais ici.
 
 memory_dir: ~/NovaMemory       # mémoire de l'assistante (dossier synchronisé si tu veux)
@@ -37,7 +37,7 @@ work:
 
 router:
   default_mode: auto             # auto | mac_only (machine maison) | pc_fixe (PC à GPU) | claude | gemini
-  privacy_keep_local: true       # mots de passe, fiches de paie, banque : jamais vers le cloud
+  privacy_keep_local: true       # mots de passe, fiches de paie, banque, dossier médical : jamais vers le cloud sans demande explicite (@claude, @gemini ou mode Claude / Gemini)
 
 security:
   permission_mode: auto          # ask | auto | unrestricted (Demander / Auto / Sans limite)

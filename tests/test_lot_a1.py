@@ -407,3 +407,118 @@ def test_mcp_yaml_versions_fixees():
         assert pkg.rsplit("@", 1)[-1][:1].isdigit(), pkg
     assert servers["bitwarden"]["requires_cmd"] == "bw"
     json.dumps(servers)
+
+
+# ---------------------------------------------------------------- passe 2 : Bitwarden sans bw, mode Demander, Gemini
+def test_mcp_ignore_sans_la_commande(tmp_path, monkeypatch):
+    from backend import mcp_hub
+
+    conf = tmp_path / "mcp.yaml"
+    conf.write_text("servers:\n"
+                    "  coffre:\n    command: npx\n    requires_cmd: outil-absent-nova\n"
+                    "  present:\n    command: npx\n    requires_cmd: outil-present-nova\n", encoding="utf-8")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    tool = bindir / ("outil-present-nova.exe" if os.name == "nt" else "outil-present-nova")
+    tool.write_text("#!/bin/sh\n", encoding="utf-8")
+    tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(mcp_hub, "CONFIG_FILE", conf)
+    monkeypatch.setattr(oskit, "tool_path", lambda current=None: str(bindir))
+    assert list(mcp_hub.load_servers()) == ["present"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="faux binaire en script")
+@pytest.mark.parametrize("mode", ["ask", "auto"])
+def test_demander_n_autorise_que_la_lecture(tmp_path, monkeypatch, mode):
+    from backend.config import settings
+    from mcp_servers import claude_delegate
+
+    argv_file = tmp_path / "argv.json"
+    fake = tmp_path / "claude"
+    fake.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        f"open({str(argv_file)!r}, 'w').write(json.dumps(sys.argv))\n"
+        "print(json.dumps({'type': 'result', 'result': 'ok', 'session_id': 's'}))\n",
+        encoding="utf-8",
+    )
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(claude_delegate, "_claude_binary", lambda: str(fake))
+    monkeypatch.setattr(settings.claude, "config_dir", "")
+    monkeypatch.setattr(settings.claude, "allowed_tools",
+                        ["Bash(git status:*)", "Bash(ls:*)", "Bash(npm run:*)", "Bash(make:*)"])
+    asyncio.run(claude_delegate.run_claude(str(tmp_path), "tâche", studio_mode=mode))
+    argv = json.loads(argv_file.read_text(encoding="utf-8"))
+    allowed = argv[argv.index("--allowedTools") + 1].split(",")
+    if mode == "ask":
+        assert allowed == ["Bash(git status:*)", "Bash(ls:*)"]
+    else:
+        assert "Bash(npm run:*)" in allowed and "Bash(make:*)" in allowed
+
+
+@pytest.mark.skipif(os.name != "posix", reason="groupes de processus POSIX")
+def test_gemini_enfants_arretes(tmp_path, monkeypatch):
+    from backend.config import settings
+    from mcp_servers import claude_delegate, gemini_delegate
+
+    pidfile = tmp_path / "enfant.pid"
+    fake = tmp_path / "gemini"
+    fake.write_text(
+        f"#!{sys.executable}\n"
+        "import json, subprocess, time\n"
+        "child = subprocess.Popen(['sleep', '300'])\n"
+        f"open({str(pidfile)!r}, 'w').write(str(child.pid))\n"
+        "print(json.dumps({'type': 'init', 'session_id': 'g-1'}), flush=True)\n"
+        "time.sleep(300)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(gemini_delegate, "_gemini_binary", lambda: str(fake))
+    monkeypatch.setattr(settings.gemini, "timeout_s", 30)
+    seen_running: list[bool] = []
+
+    async def on_event(ev):
+        pass
+
+    async def go():
+        task = asyncio.create_task(gemini_delegate.run_gemini(str(tmp_path), "tâche", on_event=on_event))
+        for _ in range(100):
+            if pidfile.exists() and pidfile.read_text():
+                break
+            await asyncio.sleep(0.1)
+        seen_running.append(bool(claude_delegate._RUNNING))
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    assert seen_running == [True]
+    child = int(pidfile.read_text())
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        if os.popen(f"ps -o stat= -p {child}").read().strip().startswith("Z"):
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("l'enfant de Gemini tourne encore")
+    assert not claude_delegate._RUNNING
+
+
+@pytest.mark.skipif(os.name != "posix", reason="groupes de processus POSIX")
+def test_gemini_orphelin_reconnu(monkeypatch):
+    import subprocess
+
+    from mcp_servers import claude_delegate
+
+    leader = subprocess.Popen(["sleep", "300"], start_new_session=True)
+    try:
+        monkeypatch.setattr(claude_delegate, "_command_of", lambda pid: "node /opt/homebrew/bin/gemini -p tâche")
+        assert claude_delegate._is_claude_group(leader.pid)
+        monkeypatch.setattr(claude_delegate, "_command_of", lambda pid: "sleep 300")
+        assert not claude_delegate._is_claude_group(leader.pid)
+    finally:
+        leader.kill()
+        leader.wait()

@@ -9,9 +9,10 @@
 #   --dir DOSSIER    où cloner Nova (défaut : ~/nova) quand le script est lancé hors d'un dépôt
 #   --ollama         installe aussi Ollama (IA locale) et télécharge le modèle conseillé pour la machine
 #   --model NOM      modèle Ollama à télécharger (sinon celui conseillé selon la RAM / VRAM)
-#   --voice          installe aussi la voix locale : Whisper (transcription), Kokoro (synthèse), serveur LiveKit
-#                    et agent vocal (services nova-livekit et nova-voice, allumés par l'interrupteur Voix de
-#                    Réglages > Machines). Quelques centaines de Mo de modèles.
+#   --voice          installe aussi la voix locale : Whisper (dictée du bouton micro), Kokoro (synthèse), serveur
+#                    LiveKit et agent vocal (services nova-livekit et nova-voice, installés sans démarrage
+#                    automatique, pour un client LiveKit : le Studio n'a pas de conversation vocale). Quelques
+#                    centaines de Mo de modèles.
 #   --tailscale      publie l'interface sur le tailnet (tailscale serve, HTTPS) pour le téléphone
 #   --no-open        n'ouvre pas le navigateur à la fin
 #   --no-service     n'enregistre pas les services (lancement à la main)
@@ -19,7 +20,8 @@
 # Ce que fait le script, sans sudo (sauf l'installateur officiel d'Ollama sous Linux) :
 #   uv (Python), Node.js 24 (dans ~/.local/share/nova/node si absent ou trop ancien), dépendances Python,
 #   construction de l'interface, services (launchd sur macOS, systemd utilisateur sous Linux), puis ouverture de
-#   l'assistant de premier lancement sur http://127.0.0.1:8430.
+#   l'assistant de premier lancement sur http://127.0.0.1:8430. Sur macOS avec Homebrew : poppler et tesseract
+#   (lecture des PDF et des scans, toutes les langues de Tesseract : plusieurs centaines de Mo, annoncé avant) ; sous Linux, le script donne seulement la commande pour les installer.
 #   Avec --voice : modèles Kokoro (dossier de voice.tts_model_path), Whisper en cache, livekit-server
 #   (Linux : dernière version publiée sur GitHub, somme de contrôle vérifiée, dans ~/.local/bin ; macOS : Homebrew),
 #   agent vocal (voice_agent/.venv). Ses services sont installés mais ne démarrent pas seuls.
@@ -146,7 +148,7 @@ fi
 command -v gh >/dev/null && ok "gh (tickets GitHub)" || warn "gh absent : facultatif, seulement pour les tickets GitHub (https://cli.github.com)"
 if [[ "$OS" == linux ]]; then
   # --prefix ~/.local : sans sudo, et la commande claude arrive dans ~/.local/bin (que Nova regarde aussi).
-  CLAUDE_HINT="ouvre un nouveau terminal, puis : npm install -g --prefix ~/.local @anthropic-ai/claude-code ; voir docs/ia-locale.md"
+  CLAUDE_HINT="reconnecte-toi (ou lance . ~/.profile dans le terminal), puis : npm install -g --prefix ~/.local @anthropic-ai/claude-code ; voir docs/ia-locale.md"
 else
   CLAUDE_HINT="voir docs/ia-locale.md"
 fi
@@ -160,10 +162,45 @@ if [[ "$OS" == linux ]]; then
   elif command -v pacman >/dev/null; then PKG="sudo pacman -S --needed"; BW=bubblewrap; NS=libnotify
   elif command -v zypper >/dev/null; then PKG="sudo zypper install -y"; BW=bubblewrap; NS=libnotify-tools
   fi
-  command -v bwrap >/dev/null && ok "bubblewrap (bac à sable du shell)" \
-    || warn "bubblewrap absent : les commandes de lecture tourneront sans bac à sable${PKG:+ (installe-le : $PKG $BW)}"
+  # Essai réel : bwrap peut être installé mais refusé par le noyau (espaces de noms non privilégiés coupés,
+  # conteneur). Le backend repasse alors de lui-même sans bac à sable. Mêmes options que lui (backend/oskit.py,
+  # _bwrap_status) : un conteneur peut accepter --ro-bind et refuser le montage de /proc.
+  if bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --die-with-parent true >/dev/null 2>&1; then ok "bubblewrap (bac à sable du shell)"
+  elif command -v bwrap >/dev/null; then
+    warn "bubblewrap refusé par le noyau (espaces de noms non privilégiés) : les commandes de lecture tourneront sans bac à sable"
+  else
+    warn "bubblewrap absent : les commandes de lecture tourneront sans bac à sable${PKG:+ (installe-le : $PKG $BW)}"
+  fi
   command -v notify-send >/dev/null && ok "notify-send (notifications)" \
     || warn "notify-send absent : pas de notification sur cette machine${PKG:+ ($PKG $NS)}"
+fi
+# Lecteurs de documents (PDF, fiches de paie scannées) : poppler (pdftotext) et tesseract (OCR, français et
+# anglais). Facultatifs : sans eux, Nova dit seulement qu'elle ne peut pas lire le PDF ou l'image.
+DOCS_MISSING=0
+command -v pdftotext >/dev/null && command -v pdftoppm >/dev/null || DOCS_MISSING=1
+command -v tesseract >/dev/null || DOCS_MISSING=1
+tesseract --list-langs 2>/dev/null | grep -x fra >/dev/null || DOCS_MISSING=1
+if [[ $DOCS_MISSING == 0 ]]; then
+  ok "poppler et tesseract (lecture des PDF et des scans)"
+elif [[ "$OS" == macos ]]; then
+  # Annoncé avant : tesseract-lang apporte toutes les langues de Tesseract (seules fra et eng servent), un gros téléchargement.
+  if command -v brew >/dev/null \
+    && ok "lecteurs de documents : brew install poppler tesseract tesseract-lang (toutes les langues de Tesseract, plusieurs centaines de Mo)" \
+    && brew install poppler tesseract tesseract-lang; then
+    ok "poppler et tesseract (lecture des PDF et des scans)"
+  else
+    warn "lecteurs de documents absents : facultatifs, pour lire les PDF et les scans (brew install poppler tesseract tesseract-lang)"
+  fi
+else
+  # Sans sudo ici, comme bubblewrap : la commande est donnée, à lancer soi-même.
+  case "$PKG" in
+    *apt-get*) DOCS="poppler-utils tesseract-ocr tesseract-ocr-fra" ;;
+    *dnf*) DOCS="poppler-utils tesseract tesseract-langpack-fra" ;;
+    *pacman*) DOCS="poppler tesseract tesseract-data-eng tesseract-data-fra" ;;
+    *zypper*) DOCS="poppler-tools tesseract-ocr tesseract-ocr-traineddata-english tesseract-ocr-traineddata-french" ;;
+    *) DOCS="" ;;
+  esac
+  warn "lecteurs de documents absents : facultatifs, pour lire les PDF et les scans${PKG:+ ($PKG $DOCS)}"
 fi
 
 # ---------------------------------------------------------------- Python
@@ -317,7 +354,7 @@ fi
 NEXT="$REPO/livekit_app/node_modules/next/dist/bin/next"
 SVC_PATH="$HOME/.local/bin:$(dirname "$NODE_BIN"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 # macOS, Ollama hors Ollama.app (Homebrew) : service com.nova.ollama, comme scripts/install_mac.sh, piloté par
-# l'interrupteur IA Mac de Réglages > Machines. Ollama.app se lance seule ; sous Linux, l'installateur officiel
+# l'interrupteur IA locale du panneau Machines. Ollama.app se lance seule ; sous Linux, l'installateur officiel
 # crée déjà le service système ollama.
 OLLAMA_SVC=0
 if [[ $WITH_OLLAMA == 1 && "$OS" == macos && ! -d /Applications/Ollama.app ]] && command -v ollama >/dev/null; then
@@ -331,7 +368,7 @@ LK_ARGS=(--dev --bind 127.0.0.1 --node-ip 127.0.0.1)
 if [[ $SERVICES == 1 && "$OS" == macos ]]; then
   step "Services launchd (com.nova.agent, com.nova.ui)"
   AGENTS="$HOME/Library/LaunchAgents"; mkdir -p "$AGENTS"; UIDN="$(id -u)"
-  # ON_DEMAND=1 plist … : service lancé seulement par son interrupteur (Réglages > Machines), pas au démarrage.
+  # ON_DEMAND=1 plist … : service lancé seulement par son interrupteur (panneau Machines), pas au démarrage.
   plist() {  # label, dossier, journal, variables (k=v;…), programme et arguments…
     local label=$1 dir=$2 log=$3 envs=$4; shift 4
     local args="" env="" was=0 demand="${ON_DEMAND:-0}"
@@ -368,7 +405,7 @@ PLIST
   plist com.nova.ui "$REPO/livekit_app" ui "NOVA_UI_HOST=127.0.0.1" \
     "$NODE_BIN" "$NEXT" start -H 127.0.0.1 -p "$UI_PORT"
   if [[ $OLLAMA_SVC == 1 ]]; then
-    # Allumé à la première installation (le modèle se télécharge plus bas), ensuite l'interrupteur IA Mac décide.
+    # Allumé à la première installation (le modèle se télécharge plus bas), ensuite l'interrupteur IA locale décide.
     first=1; [[ -f "$AGENTS/com.nova.ollama.plist" ]] && first=0
     if command -v brew >/dev/null && brew services list 2>/dev/null | grep -E '^ollama[[:space:]]+started' >/dev/null; then
       brew services stop ollama >/dev/null 2>&1 || true
@@ -377,14 +414,14 @@ PLIST
     ON_DEMAND=$((1 - first)) plist com.nova.ollama "$HOME" ollama \
       "OLLAMA_HOST=127.0.0.1:11434;OLLAMA_FLASH_ATTENTION=1;OLLAMA_KV_CACHE_TYPE=q8_0;OLLAMA_KEEP_ALIVE=10m" \
       "$(command -v ollama)" serve
-    ok "Ollama : com.nova.ollama (interrupteur IA Mac de Réglages > Machines)"
+    ok "Ollama : com.nova.ollama (interrupteur IA locale du panneau Machines)"
   fi
   if [[ $VOICE_READY == 1 ]]; then
     ON_DEMAND=1 plist com.nova.livekit "$REPO" livekit "" \
       "$LK" "${LK_ARGS[@]}"
     ON_DEMAND=1 plist com.nova.voice "$REPO/voice_agent" voice "PYTHONUNBUFFERED=1" \
       "$VOICE_PY" agent.py start
-    ok "voix : com.nova.livekit, com.nova.voice (interrupteur Voix de Réglages > Machines)"
+    ok "voix : com.nova.livekit, com.nova.voice, ne démarrent pas seuls (interrupteur Voix du panneau Machines)"
   fi
   ok "journaux : $LOGS"
 elif [[ $SERVICES == 1 && "$OS" == linux ]]; then
@@ -429,7 +466,7 @@ StandardError=append:$LOGS/ui.log
 WantedBy=default.target
 UNIT
     if [[ $VOICE_READY == 1 ]]; then
-      # Pas de « enable » : l'interrupteur Voix de Réglages > Machines les démarre (systemctl --user start).
+      # Pas de « enable » : l'interrupteur Voix du panneau Machines les démarre (systemctl --user start).
       cat > "$UNITS/nova-livekit.service" <<UNIT
 [Unit]
 Description=Nova : serveur LiveKit local (voix)
@@ -474,7 +511,7 @@ UNIT
     if [[ $VOICE_READY == 1 ]]; then
       # Relance seulement s'ils tournaient déjà (nouvelle version de l'agent ou de livekit-server).
       systemctl --user try-restart nova-livekit.service nova-voice.service || true
-      ok "voix : nova-livekit, nova-voice installés, allumés par l'interrupteur Voix (Réglages > Machines)"
+      ok "voix : nova-livekit, nova-voice installés, ne démarrent pas seuls (interrupteur Voix du panneau Machines)"
     fi
     if command -v loginctl >/dev/null && [[ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != "yes" ]]; then
       warn "Pour que Nova tourne sans session ouverte : loginctl enable-linger $USER"
@@ -495,7 +532,7 @@ if [[ $SERVICES == 0 ]]; then
     echo "  Voix (serveur LiveKit local, puis agent vocal) :"
     echo "    \"$LK\" ${LK_ARGS[*]} &"
     echo "    cd \"$REPO/voice_agent\" && \"$VOICE_PY\" agent.py start &"
-    echo "  (sans service, l'interrupteur Voix de Réglages > Machines reste grisé)"
+    echo "  (sans service, le panneau Machines ne peut pas les allumer)"
   fi
 fi
 
@@ -555,9 +592,15 @@ $(printf '\033[1;32m')Nova est installée.$(printf '\033[0m')
   Guide complet : $REPO/README.md
 MSG
 if [[ $VOICE_READY == 1 && $SERVICES == 1 ]]; then
-  echo "  Voix : allume l'interrupteur Voix (Réglages > Machines), puis parle à Nova depuis l'interface."
+  echo "  Voix : la dictée (bouton micro) marche déjà. LiveKit et l'agent vocal ne démarrent pas seuls : l'interrupteur"
+  echo "  Voix du panneau Machines les allume ou les éteint, pour un client LiveKit que tu relies toi-même (le Studio"
+  echo "  n'a pas de conversation vocale)."
 elif [[ $VOICE_READY == 1 ]]; then
-  echo "  Voix : lance livekit-server puis l'agent vocal (commandes ci-dessus), puis parle à Nova depuis l'interface."
+  echo "  Voix : la dictée (bouton micro) marche déjà. LiveKit et l'agent vocal (commandes ci-dessus) ne servent"
+  echo "  qu'à un client LiveKit que tu relies toi-même (le Studio n'a pas de conversation vocale)."
 elif [[ $WITH_VOICE == 0 && $KEEP_VOICE == 0 ]]; then
-  echo "  Voix (dictée, conversation) : relance ce script avec --voice."
+  echo "  Voix (dictée du bouton micro) : relance ce script avec --voice."
+fi
+if [[ "$OS" == macos && ! -d "$HOME/Applications/Nova.app" ]]; then
+  echo "  Notifications avec la planète (facultatif) : xcode-select --install, puis $REPO/scripts/install_mac.sh --app-only"
 fi

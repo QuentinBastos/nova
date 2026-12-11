@@ -420,3 +420,115 @@ def test_services_sans_gestionnaire_etat_inconnu(monkeypatch):
     monkeypatch.setattr(oskit, "service_manager", lambda: (None, "systemd absent (conteneur ?)"))
     state = asyncio.run(services.group_status())
     assert state["studio"]["running"] is None and state["studio"]["manageable"] is False
+
+
+# ---------------------------------------------------------------- passe 2 : demandes des autres lots
+def test_commande_de_connexion_claude(monkeypatch):
+    monkeypatch.setattr(settings.claude, "config_dir", "~/a b")
+    cmd = setup._claude_login_command()
+    assert "~" not in cmd and cmd.endswith(" claude") and "/login" not in cmd
+    assert cmd.startswith("CLAUDE_CONFIG_DIR='") and "a b'" in cmd
+    monkeypatch.setattr(settings.claude, "config_dir", "  ")
+    assert setup._claude_login_command() == "claude"
+    monkeypatch.setattr(settings.claude, "config_dir", "C:/Nova/l'ami $HOME")
+    monkeypatch.setattr(setup.os, "name", "nt")
+    cmd = setup._claude_login_command()
+    assert cmd.startswith("$env:CLAUDE_CONFIG_DIR='") and "l''ami" in cmd and cmd.endswith("'; claude")
+    monkeypatch.undo()
+    assert setup.state()["claude_login"] == setup._claude_login_command()
+
+
+def test_commande_locale_sans_jeton_ne_change_pas_la_politique(native):
+    from backend.main import agent
+
+    before = agent.permission_mode
+    r = native.post("/api/permission", json={"permission_mode": "unrestricted"})
+    assert r.status_code == 403 and agent.permission_mode == before
+    assert native.post("/api/confirm/inconnu", json={"approved": True}).status_code == 403
+    token = devices.ensure_app_token()
+    ok = native.post("/api/permission", json={"permission_mode": before}, headers={"Authorization": f"Bearer {token}"})
+    assert ok.status_code == 200 and agent.permission_mode == before
+
+
+def test_websocket_local_sans_jeton_ne_change_pas_la_politique(native, monkeypatch):
+    from backend import main
+    from backend.main import agent
+
+    # Le client de test du WebSocket ne vient pas de 127.0.0.1 : il est déclaré client natif ici.
+    monkeypatch.setattr(main, "_native_local", lambda conn: True)
+    before = agent.permission_mode
+    with native.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "set_permission", "permission_mode": "unrestricted"})
+        ws.send_json({"type": "ping"})
+        seen = []
+        while (event := ws.receive_json()).get("type") != "pong":
+            seen.append(event)
+    assert agent.permission_mode == before
+    assert any(e.get("type") == "error" and "appairé" in e.get("text", "") for e in seen)
+
+
+def test_mise_a_jour_refusee_pendant_un_tour(native, monkeypatch):
+    from backend import main, updater
+
+    monkeypatch.setattr(updater, "supported", lambda: (True, ""))
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda *a, **k: pytest.fail("mise à jour lancée"))
+    monkeypatch.setitem(main.agent.activity, "conv-test", {"label": "Claude : je travaille"})
+    r = native.post("/api/update", headers={"X-Nova": "1"})
+    assert r.status_code == 409 and "en cours" in r.json()["detail"]
+
+
+def test_tableau_perime_signale(native, monkeypatch):
+    from urllib.parse import unquote
+
+    from backend import main
+
+    monkeypatch.setattr(settings.work, "github_repo", "moi/depot")
+    monkeypatch.setattr(main.work, "ticket_board", lambda: asyncio.sleep(0, result=[]))
+    monkeypatch.setattr(main.work, "board_stale", (1_700_000_000.5, "quota épuisé"))
+    r = native.get("/api/tickets/board")
+    assert r.status_code == 200
+    assert unquote(r.headers["x-nova-stale-error"]) == "GitHub : quota épuisé"
+    assert r.headers["x-nova-stale-at"] == "1700000000500"
+    monkeypatch.setattr(main.work, "board_stale", None)
+    assert "x-nova-stale-error" not in native.get("/api/tickets/board").headers
+
+
+def test_fermeture_de_la_base_vide_le_wal(tmp_path):
+    db = tmp_path / "nova.sqlite3"
+    store = MemoryStore(db, tmp_path / "mem", "http://127.0.0.1:9", "x")
+    store.kv_set("cle", "valeur")
+    store.close()
+    assert not (tmp_path / "nova.sqlite3-wal").exists() or (tmp_path / "nova.sqlite3-wal").stat().st_size == 0
+    assert MemoryStore(db, tmp_path / "mem", "http://127.0.0.1:9", "x").kv_get("cle") == "valeur"
+
+
+def test_commandes_push_en_ligne_de_commande(subs, capsys):
+    push.subscribe(_sub("https://push.example/a"), label="Téléphone perdu")
+    push.subscribe(_sub("https://push.example/b"), label="Tablette")
+    assert devices._main(["devices", "push"]) == 0
+    assert "Téléphone perdu" in capsys.readouterr().out
+    assert devices._main(["devices", "push-off", "9"]) == 2
+    assert devices._main(["devices", "push-off", "1"]) == 0
+    assert [s["label"] for s in push.devices()] == ["Tablette"]
+
+
+def test_prechauffage_exige_json_ou_x_nova(native, monkeypatch):
+    """Un formulaire forgé sans corps ne lance pas le préchargement de Whisper et Kokoro."""
+    from backend import main
+
+    calls = []
+
+    async def _preload():
+        calls.append("voix")
+
+    async def _prime(*a, **k):
+        calls.append(k.get("greeting"))
+
+    monkeypatch.setattr(main.voice, "preload", _preload)
+    monkeypatch.setattr(main.agent, "prime", _prime)
+    assert native.post("/v1/prime").status_code == 403
+    assert native.post("/v1/prime", content=b"a=1",
+                       headers={"content-type": "application/x-www-form-urlencoded"}).status_code == 403
+    assert calls == []
+    assert native.post("/v1/prime", json={"greeting": "Salut"}).status_code == 200
+    assert calls == ["voix", "Salut"]

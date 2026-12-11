@@ -82,6 +82,13 @@ class MemoryStore:
         with self._lock:
             return self._db.execute(sql, params).fetchall()
 
+    def close(self) -> None:
+        """Arrêt du backend : le journal WAL est reporté dans la base, puis vidé. Sans ça, nova.sqlite3-wal reste
+        sur le disque et serait rejoué sur une sauvegarde recopiée à la place de la base."""
+        with self._lock:
+            self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self._db.close()
+
     # ---------- conversations ----------
     def create_conversation(self, title: str = "Nouvelle conversation", cid: str | None = None) -> str:
         cid = cid or uuid.uuid4().hex[:12]

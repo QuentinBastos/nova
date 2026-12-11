@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -71,6 +72,12 @@ def load_servers() -> dict[str, ServerDef]:
         if cfg.get("requires") and not expand(str(cfg["requires"])).exists():
             log.info("MCP %s ignoré : %s absent", name, cfg["requires"])
             continue
+        if cfg.get("requires_cmd"):
+            from .oskit import tool_path
+
+            if not shutil.which(str(cfg["requires_cmd"]), path=tool_path()):
+                log.info("MCP %s ignoré : commande %s absente", name, cfg["requires_cmd"])
+                continue
         out[name] = ServerDef(
             name=name,
             command=_subst(str(cfg["command"])),

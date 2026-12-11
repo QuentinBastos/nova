@@ -9,7 +9,8 @@ Nova sait répondre de trois façons, que l'on peut combiner :
 | **Cloud** | Claude Code (et Gemini, facultatif) | code, navigateur, longues tâches, petites machines | un compte Claude, ou une clé API |
 
 En mode **Auto**, Nova choisit : le local pour le courant et tout ce qui est sensible (mots de passe, fiches de
-paie, banque ne partent jamais dans le cloud), Claude pour le code et les tâches longues.
+paie, banque ne partent jamais dans le cloud, sauf demande explicite : `@claude`, `@gemini`, mode Claude ou
+Gemini), Claude pour le code et les tâches longues.
 
 ## 1. Ce que ta machine peut faire tourner
 
@@ -80,16 +81,26 @@ Si la machine maison est modeste mais qu'un PC de jeu dort à côté, Nova peut 
 2. Dans l'assistant de Nova : « PC à GPU », avec l'IP et l'adresse MAC.
 3. Sur la machine maison : coller le jeton dans `~/.nova/power_token` (`chmod 600`).
 
-Le Wake-on-LAN doit être activé dans le BIOS du PC, câble Ethernet branché.
+Le Wake-on-LAN doit être activé dans le BIOS du PC, câble Ethernet branché. Si la machine maison n'est pas sur le
+même réseau que le PC, un relais allumé sur ce réseau (`desktop.wol.ssh_relay`, joint en SSH par clé) envoie le
+signal : il lui faut `python3` et la commande `ip` (Linux) ou `arp` (macOS). Il sert aussi à dire si le PC est
+allumé mais absent de Tailscale.
+
+Les services du PC tournent sur une copie d'Ollama placée dans `Program Files\NovaNode` : après une mise à jour
+d'Ollama sur le PC, relance `windows_node\setup_windows.ps1` (console administrateur).
 
 ## 4. Le cloud
 
 ### Claude Code (recommandé)
 
 ```bash
-npm install -g @anthropic-ai/claude-code
+npm install -g @anthropic-ai/claude-code                     # macOS, Windows
+npm install -g --prefix ~/.local @anthropic-ai/claude-code   # Linux, sans sudo (claude dans ~/.local/bin)
 CLAUDE_CONFIG_DIR=~/.nova/claude claude     # puis /login avec ton compte Claude
 ```
+
+Ouvre un nouveau terminal si `npm` ou `claude` restent introuvables. Avec Docker, Claude Code est déjà dans
+l'image : `docker compose exec -e CLAUDE_CONFIG_DIR=/data/.nova/claude nova claude`, puis `/login`.
 
 Nova utilise un profil Claude à lui (`~/.nova/claude`), séparé de ton Claude Code habituel. Sans compte, une
 **clé API** Anthropic (https://console.anthropic.com) se colle dans l'assistant (étape « Intelligence », choix

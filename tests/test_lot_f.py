@@ -168,3 +168,56 @@ def test_viewport_exporte_par_next() -> None:
 
 def test_police_sous_licence_retiree() -> None:
     assert not (APP / "public" / "everett-light.woff").exists()
+
+
+def test_adresse_du_pc_meme_regle_que_le_backend() -> None:
+    """L'assistant n'accepte que ce que setup._HOST acceptera (IP ou nom, sans http:// ni port)."""
+    from backend import setup
+
+    src = (APP / "components" / "studio" / "Setup.tsx").read_text(encoding="utf-8")
+    m = re.search(r"const deskOk =\s*!desktopOn \|\|\s*/(.+?)/\.test\(deskIp\.trim\(\)\)", src)
+    assert m, "règle de l'adresse du PC introuvable dans Setup.tsx"
+    ui = re.compile(m.group(1))
+    assert ui.pattern == setup._HOST.pattern
+    for value, ok in [("100.101.102.103", True), ("pc-gpu.tail1234.ts.net", True),
+                      ("http://100.1.2.3", False), ("100.1.2.3:11434", False), ("", False)]:
+        assert bool(ui.match(value)) is ok
+
+
+def test_tableau_perime_signale_par_le_backend() -> None:
+    """loadBoard lit les en-têtes X-Nova-Stale-* : le bandeau « GitHub indisponible » peut s'afficher."""
+    src = (APP / "components" / "studio" / "work" / "api.ts").read_text(encoding="utf-8")
+    back = (APP.parent / "backend" / "main.py").read_text(encoding="utf-8")
+    lus = set(re.findall(r"r\.headers\.get\('(X-Nova-Stale-[A-Za-z-]+)'\)", src))
+    envoyes = set(re.findall(r'response\.headers\["(X-Nova-Stale-[A-Za-z-]+)"\]', back))
+    assert lus == envoyes == {"X-Nova-Stale-Error", "X-Nova-Stale-At"}
+
+
+def test_plus_de_renvoi_au_point_d_acces_de_jetons() -> None:
+    assert not (APP / "app" / "api" / "token" / "route.ts").exists()
+    for name in ("README.md", ".env.example", "NOVA_NOTICE.md"):
+        text = (APP / name).read_text(encoding="utf-8")
+        assert "api/token" not in text and "nova-orb" not in text, name
+
+
+def test_consigne_claude_linux_recharge_le_path() -> None:
+    """Un nouveau terminal ne voit pas ~/.local/bin créé pendant l'installation : il faut ~/.profile."""
+    src = (APP / "components" / "studio" / "Setup.tsx").read_text(encoding="utf-8")
+    assert "reconnecte-toi (ou lance . ~/.profile dans le terminal), puis : npm install -g --prefix ~/.local" in src
+    assert "ouvre un nouveau terminal, puis" not in src
+    assert "docker-compose.yml" not in src  # sous Docker, claude est dans l'image : le conseil ne s'y affiche pas
+
+
+def test_push_rattache_une_seule_fois() -> None:
+    """refresh() ne renvoie l'abonnement qu'une fois par endpoint : un « push-off » n'est pas annulé à la
+    réouverture du Studio, et l'ordre de « devices push » ne change pas à chaque ouverture."""
+    src = (APP / "components" / "studio" / "work" / "push.ts").read_text(encoding="utf-8")
+    assert "readFlag(ATTACHED_KEY) !== sub.endpoint" in src
+    assert src.count("writeFlag(ATTACHED_KEY, sub.endpoint)") == 2  # après le renvoi réussi et après « Notifs »
+
+
+def test_env_example_en_francais() -> None:
+    text = (APP / ".env.example").read_text(encoding="utf-8")
+    comments = [line for line in text.splitlines() if line.startswith("#") and "http" not in line]
+    for mot in ("Otherwise", "Leave ", "Provide ", "from your"):
+        assert not any(mot in line for line in comments), mot

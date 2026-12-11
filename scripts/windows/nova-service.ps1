@@ -14,6 +14,21 @@ $env:PYTHONUNBUFFERED = '1'
 $env:NOVA_UI_HOST = '127.0.0.1'
 $env:Path = "$env:Path;$env:USERPROFILE\.local\bin"
 
+# Lecture des documents par le backend (pdftotext, pdftoppm, tesseract) : l'installateur de Tesseract (UB Mannheim)
+# ne touche pas au PATH, et Poppler peut rester dans le dossier des paquets winget. Même recherche que
+# Find-DocToolDir de scripts\install.ps1 : le dossier trouvé est ajouté au PATH du backend.
+if ($Name -eq 'agent') {
+    foreach ($Exe in 'pdftotext.exe', 'pdftoppm.exe', 'tesseract.exe') {
+        if (Get-Command $Exe -ErrorAction SilentlyContinue) { continue }
+        $Dirs = @("$env:ProgramFiles\Tesseract-OCR", "$env:LOCALAPPDATA\Programs\Tesseract-OCR")
+        $Dirs += @(Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\oschwartz10612.Poppler_*", "$env:ProgramFiles\WinGet\Packages\oschwartz10612.Poppler_*" -Directory -ErrorAction SilentlyContinue |
+                ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Recurse -Filter $Exe -ErrorAction SilentlyContinue } |
+                Sort-Object FullName -Descending | ForEach-Object { $_.DirectoryName })
+        $Dir = $Dirs | Where-Object { Test-Path -LiteralPath (Join-Path $_ $Exe) } | Select-Object -First 1
+        if ($Dir) { $env:Path = "$env:Path;$Dir" }
+    }
+}
+
 # Sortie d'un programme ajoutée au journal en texte (stderr compris, sans les enveloppes d'erreur de PowerShell).
 function Write-ToLog([scriptblock]$Command) {
     & $Command 2>&1 | ForEach-Object { "$_" } | Add-Content -LiteralPath $Log -Encoding UTF8

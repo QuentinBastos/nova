@@ -8,7 +8,8 @@
   - installe NSSM et enregistre deux services démarrés au boot (avant ouverture de session) :
       OllamaService     : ollama serve sur <IP Tailscale>:11434 (flash attention, KV q8_0, RX 7900 XT seule)
       NovaPowerAgent  : windows_node\power_agent.py sur <IP Tailscale>:8421, jeton Bearer
-  - pare-feu : 11434 et 8421 ouverts au seul sous-réseau Tailscale 100.64.0.0/10 ;
+  - pare-feu : 11434 et 8421 ouverts au seul sous-réseau Tailscale 100.64.0.0/10, ping (ICMPv4 echo) autorisé
+    depuis le seul réseau local (règle « Nova Présence (LAN) », présence du PC vue du relais) ;
   - télécharge les modèles et affiche les valeurs à reporter sur la machine maison (assistant de Nova, étape
     « PC à GPU », ou config.local.yaml ; jamais config.yaml, suivi par git).
   - les services tournent en SYSTEM : leurs fichiers sont dans des dossiers modifiables par les seuls
@@ -288,13 +289,20 @@ foreach ($i in 1..20) {
 if ($agentUp) { Ok "Agent d'alimentation sur http://${TailscaleIp}:$PowerPort" } else { Warn "Agent muet : voir $DataDir\NovaPowerAgent.log" }
 
 # ------------------------------------------------------------------ pare-feu
-Step 'Pare-feu : Tailscale uniquement'
+Step 'Pare-feu : Tailscale, plus le ping du réseau local'
 foreach ($rule in @(@{Name = 'Nova Ollama (Tailscale)'; Port = $OllamaPort }, @{Name = 'Nova Power Agent (Tailscale)'; Port = $PowerPort })) {
     Get-NetFirewallRule -DisplayName $rule.Name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     New-NetFirewallRule -DisplayName $rule.Name -Direction Inbound -Protocol TCP -LocalPort $rule.Port `
         -RemoteAddress $TailscaleCidr -Action Allow -Profile Any | Out-Null
     Ok "$($rule.Name) : TCP $($rule.Port) depuis $TailscaleCidr"
 }
+# Ping depuis le réseau local seulement : le relais de réveil (machine allumée sur ce LAN) distingue ainsi
+# « allumé mais absent de Tailscale » (session fermée après une mise à jour) de « éteint », même quand le pare-feu
+# jette le reste sans répondre (profil Public).
+Get-NetFirewallRule -DisplayName 'Nova Présence (LAN)' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+New-NetFirewallRule -DisplayName 'Nova Présence (LAN)' -Direction Inbound -Protocol ICMPv4 -IcmpType 8 `
+    -RemoteAddress LocalSubnet -Action Allow -Profile Any | Out-Null
+Ok 'Ping autorisé depuis le réseau local (présence vue du relais)'
 
 # ------------------------------------------------------------------ modèles
 if (-not $SkipModels -and $up) {

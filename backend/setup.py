@@ -11,6 +11,7 @@ import asyncio
 import logging
 import os
 import re
+import shlex
 import shutil
 import signal
 import threading
@@ -19,7 +20,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
-from .config import LOCAL_CONFIG_PATH, _read_yaml, deep_merge, settings
+from .config import LOCAL_CONFIG_PATH, _read_yaml, deep_merge, expand, settings
 
 log = logging.getLogger("nova.setup")
 
@@ -97,6 +98,18 @@ def needed() -> bool:
     return not LOCAL_CONFIG_PATH.is_file()
 
 
+def _claude_login_command() -> str:
+    """Commande qui lance Claude Code dans le profil de Nova (même chemin que claude_delegate), avant /login."""
+    d = settings.claude.config_dir.strip()
+    if not d:
+        return "claude"
+    chemin = str(expand(d))
+    if os.name == "nt":
+        # Guillemets simples PowerShell (' doublé) : pas de développement de $ dans le chemin.
+        return "$env:CLAUDE_CONFIG_DIR='" + chemin.replace("'", "''") + "'; claude"
+    return f"CLAUDE_CONFIG_DIR={shlex.quote(chemin)} claude"
+
+
 def state() -> dict[str, Any]:
     """Ce que l'assistant affiche : faut-il configurer, et ce que la machine sait déjà faire."""
     return {
@@ -122,6 +135,7 @@ def state() -> dict[str, Any]:
             "claude": bool(shutil.which(settings.claude.binary) or os.path.exists(os.path.expanduser("~/.local/bin/claude"))),
             "ollama": bool(shutil.which("ollama")),
         },
+        "claude_login": _claude_login_command(),   # l'interface ajoute « , puis /login »
     }
 
 

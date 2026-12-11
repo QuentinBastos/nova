@@ -11,14 +11,17 @@
 # Options : -Dir DOSSIER (défaut %USERPROFILE%\nova), -Ollama, -Model NOM, -Tailscale, -Voice, -NoOpen, -NoService
 #
 # Ce que fait le script, sans droits administrateur : git, uv et Node.js LTS par winget s'ils manquent,
+# Poppler et Tesseract (lecture des PDF et OCR, facultatifs : l'installateur de Tesseract demande l'élévation),
 # dépendances Python, construction de l'interface, deux tâches planifiées à l'ouverture de session
 # (\Nova\agent et \Nova\ui, relancées si elles s'arrêtent), identité « Nova » des notifications Windows, puis
 # ouverture de l'assistant de premier lancement sur http://127.0.0.1:8430. Relançable sans risque.
 #
 # -Voice ajoute la voix : faster-whisper et kokoro-onnx, modèles Kokoro (%USERPROFILE%\.nova\models\kokoro),
-# Whisper small préchargé, serveur livekit-server (%LOCALAPPDATA%\Nova\bin, somme SHA-256 vérifiée), agent vocal
-# (voice_agent) et deux tâches \Nova\livekit et \Nova\voice, désactivées : l'interrupteur « Voix » de
-# Réglages > Machines les allume.
+# Whisper small préchargé (la dictée du bouton micro), serveur livekit-server (%LOCALAPPDATA%\Nova\bin, somme
+# SHA-256 vérifiée), agent vocal (voice_agent) et deux tâches \Nova\livekit et \Nova\voice, désactivées. La dictée
+# n'en a pas besoin : elles servent à un client LiveKit que tu relies toi-même. L'interrupteur Voix du panneau
+# Machines du Studio les allume, ou : Enable-ScheduledTask -TaskPath '\Nova\' -TaskName livekit, puis
+# Start-ScheduledTask avec les mêmes options (idem pour voice).
 [CmdletBinding()]
 param(
     [string]$Dir = $(if ($env:NOVA_DIR) { $env:NOVA_DIR } else { Join-Path $env:USERPROFILE 'nova' }),
@@ -62,6 +65,25 @@ function Ensure-Tool([string]$Command, [string]$WingetId, [string]$Label) {
     Refresh-Path
     if (-not (Get-Command $Command -ErrorAction SilentlyContinue)) { Die "$Label introuvable après installation (ouvre une nouvelle console et relance)." }
     Ok "$Label installé"
+}
+
+# Dossier d'un outil de lecture des documents absent du PATH : l'installateur de Tesseract (UB Mannheim) ne touche
+# pas au PATH, et Poppler peut rester dans le dossier des paquets winget. Même recherche dans
+# scripts\windows\nova-service.ps1, qui ajoute ce dossier au PATH du backend. Rien s'il est introuvable.
+function Find-DocToolDir([string]$Exe) {
+    $Dirs = @("$env:ProgramFiles\Tesseract-OCR", "$env:LOCALAPPDATA\Programs\Tesseract-OCR")
+    $Dirs += @(Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\oschwartz10612.Poppler_*", "$env:ProgramFiles\WinGet\Packages\oschwartz10612.Poppler_*" -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Recurse -Filter $Exe -ErrorAction SilentlyContinue } |
+            Sort-Object FullName -Descending | ForEach-Object { $_.DirectoryName })
+    foreach ($D in $Dirs) { if (Test-Path -LiteralPath (Join-Path $D $Exe)) { return $D } }
+}
+
+# Chemin d'un outil de lecture des documents (PATH, sinon Find-DocToolDir) ; rien s'il manque.
+function Get-DocTool([string]$Exe) {
+    $Cmd = Get-Command $Exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($Cmd) { return $Cmd.Source }
+    $D = Find-DocToolDir $Exe
+    if ($D) { return (Join-Path $D $Exe) }
 }
 
 # Commande native sans arrêt du script sur sa sortie d'erreur (Windows PowerShell 5.1 transforme stderr en
@@ -118,7 +140,7 @@ function Register-NovaTask([string]$Name, [switch]$Disabled) {
         -Settings $Settings -Principal $Principal -Force | Out-Null
     if ($Disabled -and -not $keepOn) {
         Disable-ScheduledTask -TaskPath '\Nova\' -TaskName $Name | Out-Null
-        Ok "\Nova\$Name (éteinte : interrupteur « Voix » de Réglages > Machines)"
+        Ok "\Nova\$Name (éteinte : interrupteur Voix du panneau Machines)"
     } else {
         Start-ScheduledTask -TaskPath '\Nova\' -TaskName $Name
         Ok "\Nova\$Name"
@@ -181,6 +203,28 @@ $NodeMajor = ([version]((node --version).Trim().TrimStart('v'))).Major
 if ($NodeMajor -lt 20) { Die "Node.js 20 ou plus requis (trouvé : $NodeMajor). winget upgrade OpenJS.NodeJS.LTS" }
 if (Get-Command gh -ErrorAction SilentlyContinue) { Ok 'gh (tickets GitHub)' } else { Warn 'gh absent : facultatif, pour les tickets GitHub (winget install GitHub.cli)' }
 if (Get-Command claude -ErrorAction SilentlyContinue) { Ok 'claude (Claude Code)' } else { Warn "claude absent : facultatif, pour l'IA cloud (voir docs/ia-locale.md)" }
+
+# Sans eux, Nova ne lit ni les PDF ni les scans (fiches de paie, factures) : facultatifs, un échec ne bloque pas.
+Step 'Lecture des documents : Poppler (PDF), Tesseract (OCR)'
+foreach ($Tool in @(
+        @{ Exe = 'pdftotext.exe'; Id = 'oschwartz10612.Poppler'; Label = 'Poppler (lecture des PDF)' },
+        @{ Exe = 'tesseract.exe'; Id = 'UB-Mannheim.TesseractOCR'; Label = 'Tesseract (OCR des scans)' })) {
+    if (-not (Get-DocTool $Tool.Exe) -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+        $null = Invoke-Native 'winget' @('install', '--id', $Tool.Id, '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements')
+        Refresh-Path
+    }
+    $Found = Get-DocTool $Tool.Exe
+    if ($Found) {
+        Ok "$($Tool.Label) : $Found"
+    } else {
+        Warn "$($Tool.Label) absent, Nova ne pourra pas lire ces documents : winget install -e --id $($Tool.Id), puis relance ce script"
+    }
+}
+# Nova lance l'OCR en français et en anglais : sans fra.traineddata, Tesseract refuse la page.
+$Tesseract = Get-DocTool 'tesseract.exe'
+if ($Tesseract -and -not ((Invoke-NativeOutput $Tesseract @('--list-langs')) | Where-Object { $_.Trim() -eq 'fra' })) {
+    Warn "Tesseract sans le français : ajoute fra.traineddata (dépôt tesseract-ocr/tessdata_fast) dans $(Join-Path (Split-Path -Parent $Tesseract) 'tessdata')"
+}
 
 # ---------------------------------------------------------------- Python
 Step 'Environnement Python (uv, Python 3.12)'
@@ -349,7 +393,7 @@ if (-not $NoService) {
         Write-Host '  Voix (serveur LiveKit local, puis agent vocal) :'
         Write-Host "    & '$LiveKitExe' --dev --bind 127.0.0.1 --node-ip 127.0.0.1"
         Write-Host "    cd '$Repo\voice_agent' ; uv run python agent.py start"
-        Write-Host '  (sans tâche planifiée, l''interrupteur Voix de Réglages > Machines reste grisé)'
+        Write-Host '  (sans tâche planifiée, le panneau Machines n''a pas d''interrupteur Voix ; la dictée marche sans eux)'
     }
 }
 
@@ -389,4 +433,13 @@ if ($NoService) {
 Write-Host '  Téléphone et autres appareils : Tailscale des deux côtés, relance avec -Tailscale, puis ouvre'
 Write-Host "  https://<nom-de-la-machine>.<tailnet>.ts.net:8430/ et entre le code d'appairage"
 Write-Host "  (Réglages > Appareils, ou : cd $Repo ; .venv\Scripts\python.exe -m backend.devices code)."
-if ($Voice -and -not $NoService) { Write-Host '  Voix : allume l''interrupteur « Voix » dans Réglages > Machines (tâches \Nova\livekit et \Nova\voice).' }
+if ($Voice) {
+    Write-Host '  Voix : la dictée (bouton micro du chat) marche tout de suite. LiveKit et l''agent vocal servent à un'
+    Write-Host '  client LiveKit que tu relies toi-même (aucun n''est fourni) :'
+    if ($NoService) {
+        Write-Host '  lance-les à la main (commandes ci-dessus).'
+    } else {
+        Write-Host '  interrupteur Voix du panneau Machines, ou Enable-ScheduledTask -TaskPath ''\Nova\'' -TaskName livekit,'
+        Write-Host '  puis Start-ScheduledTask avec les mêmes options (idem pour voice).'
+    }
+}

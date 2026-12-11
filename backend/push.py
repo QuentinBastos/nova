@@ -72,9 +72,12 @@ def subscribe(subscription: dict[str, Any], label: str = "", device_id: str | No
     l'appareil retire aussi ses abonnements."""
     if not subscription.get("endpoint") or not subscription.get("keys"):
         raise ValueError("Abonnement incomplet")
-    subs = [s for s in _load() if s["endpoint"] != subscription["endpoint"]]
-    subs.append({"endpoint": subscription["endpoint"], "keys": subscription["keys"],
-                 "label": label[:60], "added_at": time.time(), "device_id": device_id})
+    current = _load()
+    previous = next((s for s in current if s["endpoint"] == subscription["endpoint"]), None)
+    subs = [s for s in current if s["endpoint"] != subscription["endpoint"]]
+    # Un renvoi du même abonnement (Notifs réactivé, migration) garde sa date d'origine.
+    subs.append({"endpoint": subscription["endpoint"], "keys": subscription["keys"], "label": label[:60],
+                 "added_at": (previous or {}).get("added_at") or time.time(), "device_id": device_id})
     _save(subs)
     return {"ok": True, "devices": len(subs)}
 
