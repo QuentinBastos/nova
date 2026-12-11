@@ -38,6 +38,7 @@ log = logging.getLogger("nova")
 
 MODE_NAMES["gemini"] = Mode.GEMINI
 MODE_NAMES["codex"] = Mode.CODEX
+MODE_NAMES["antigravity"] = Mode.ANTIGRAVITY
 
 memory = get_store()
 router = Router(settings, hub.broadcast)
@@ -1098,8 +1099,9 @@ _RESUME_TEXT = ("La limite d'utilisation est levée : reprends là où tu t'éta
                 "Dis d'abord en une phrase où tu en es.")
 _AI_NAMES = ai_sessions.NAMES
 # Clés de la conversation de Nova qui portent la session de chaque IA, et son dossier.
-_SESSION_KEY = {"claude": "claude_session", "codex": "codex_session", "gemini": "gemini_session"}
-_DIR_KEY = {"claude": "claude_project", "codex": "codex_dir", "gemini": "gemini_dir"}
+_SESSION_KEY = {"claude": "claude_session", "codex": "codex_session", "antigravity": "antigravity_session",
+                "gemini": "gemini_session"}
+_DIR_KEY = {"claude": "claude_project", "codex": "codex_dir", "antigravity": "antigravity_dir", "gemini": "gemini_dir"}
 
 
 def _conversation_ai(meta: dict[str, Any]) -> str:
@@ -1111,7 +1113,7 @@ def _conversation_ai(meta: dict[str, Any]) -> str:
 
 
 class AiSessionRef(BaseModel):
-    provider: Literal["claude", "codex", "gemini"]
+    provider: Literal["claude", "codex", "antigravity", "gemini"]
     id: str = Field(min_length=8, max_length=80)
     profile: str | None = Field(default=None, max_length=20)
 
@@ -1119,7 +1121,7 @@ class AiSessionRef(BaseModel):
 class AiConversationRef(BaseModel):
     conversation_id: str = Field(min_length=1, max_length=80)
     cancel: bool = False
-    to: Literal["claude", "codex", "gemini"] | None = None   # relais : IA qui reprend (défaut : la première libre)
+    to: Literal["claude", "codex", "antigravity", "gemini"] | None = None   # relais : IA qui reprend (défaut : la première libre)
 
 
 def _resume_queue() -> list[dict[str, Any]]:

@@ -141,6 +141,15 @@ class CodexCfg(BaseModel):
     model: str = ""
 
 
+class AntigravityCfg(BaseModel):
+    # Antigravity CLI de Google (commande « agy », compte Google) : proposé dès que la CLI est installée.
+    enabled: bool = True
+    binary: str = "agy"
+    default_project: str = "~/NovaMemory"
+    timeout_s: int = 1800
+    model: str = ""
+
+
 class VoiceCfg(BaseModel):
     stt_model: str = "small"
     stt_compute_type: str = "int8"
@@ -214,6 +223,7 @@ class Settings(BaseModel):
     claude: ClaudeCfg = Field(default_factory=ClaudeCfg)
     gemini: GeminiCfg = Field(default_factory=GeminiCfg)
     codex: CodexCfg = Field(default_factory=CodexCfg)
+    antigravity: AntigravityCfg = Field(default_factory=AntigravityCfg)
     voice: VoiceCfg = Field(default_factory=VoiceCfg)
     agent: AgentCfg = Field(default_factory=AgentCfg)
     security: SecurityCfg = Field(default_factory=SecurityCfg)

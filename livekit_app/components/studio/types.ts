@@ -1,4 +1,4 @@
-export type Mode = 'auto' | 'mac_only' | 'pc_fixe' | 'claude' | 'gemini' | 'codex';
+export type Mode = 'auto' | 'mac_only' | 'pc_fixe' | 'claude' | 'gemini' | 'codex' | 'antigravity';
 export type PermissionMode = 'ask' | 'auto' | 'unrestricted';
 
 export interface ServiceState {
@@ -58,6 +58,11 @@ export interface StatusPayload {
       model: string;
     };
     codex?: {
+      label: string;
+      online: boolean;
+      model: string;
+    };
+    antigravity?: {
       label: string;
       online: boolean;
       model: string;

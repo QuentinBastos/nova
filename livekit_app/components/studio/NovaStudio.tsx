@@ -81,6 +81,7 @@ const MODE_OPTIONS: { id: Mode; label: string; hint: string; icon: typeof Cpu }[
   { id: 'pc_fixe', label: 'PC GPU', hint: 'IA du PC à GPU, privée, pour le lourd', icon: Monitor },
   { id: 'claude', label: 'Claude', hint: 'Code, navigateur, veille, mails en masse', icon: Globe },
   { id: 'codex', label: 'Codex', hint: 'Code avec le compte OpenAI', icon: Globe },
+  { id: 'antigravity', label: 'Antigravity', hint: 'Code avec le compte Google', icon: Globe },
   { id: 'gemini', label: 'Gemini', hint: 'Veille, marketing et gros documents', icon: Globe },
 ];
 
@@ -1005,6 +1006,7 @@ export function NovaStudio() {
   const geminiOn = Boolean(status?.nodes.gemini?.online);
   const claudeOn = Boolean(status?.nodes.claude?.online);
   const codexOn = Boolean(status?.nodes.codex?.online);
+  const antigravityOn = Boolean(status?.nodes.antigravity?.online);
   const realOn = {
     ollama: ollamaOn,
     voice: Boolean(status?.services?.voice?.running),
@@ -1024,8 +1026,8 @@ export function NovaStudio() {
     return () => window.clearTimeout(t);
   }, [wantedKey]);
   const aiAvailable = useMemo(
-    () => ({ claude: claudeOn, codex: codexOn, gemini: geminiOn }),
-    [claudeOn, codexOn, geminiOn]
+    () => ({ claude: claudeOn, codex: codexOn, antigravity: antigravityOn, gemini: geminiOn }),
+    [claudeOn, codexOn, antigravityOn, geminiOn]
   );
 
   // Sessions des IA de code : ouvrir la conversation avec l'IA de la session, ou passer la main à l'autre IA.
@@ -1707,7 +1709,9 @@ export function NovaStudio() {
         {view === 'todo' && <TodoView data={work} onOpen={setOpenTicket} />}
         {view === 'sessions' && (
           <AiSessionsView
-            initial={mode === 'gemini' || mode === 'codex' ? mode : 'claude'}
+            initial={
+              mode === 'gemini' || mode === 'codex' || mode === 'antigravity' ? mode : 'claude'
+            }
             available={aiAvailable}
             onOpen={openAiConversation}
             onHandoff={handoffTo}
@@ -1814,7 +1818,8 @@ export function NovaStudio() {
                             <span className="bg-fill-3 text-label-2 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium">
                               {msg.engine === 'Claude Code' ||
                               msg.engine === 'Gemini CLI' ||
-                              msg.engine === 'Codex' ? (
+                              msg.engine === 'Codex' ||
+                              msg.engine === 'Antigravity' ? (
                                 <Globe className="text-sys-purple h-3 w-3" />
                               ) : msg.engine.includes('PC') ? (
                                 <Monitor className="text-sys-indigo h-3 w-3" />
@@ -2096,6 +2101,7 @@ export function NovaStudio() {
                           (o) =>
                             (o.id !== 'gemini' || geminiOn) &&
                             (o.id !== 'codex' || codexOn) &&
+                            (o.id !== 'antigravity' || antigravityOn) &&
                             (o.id !== 'pc_fixe' || profile.desktop_enabled || !profile.known)
                         ).map((o) => (
                           <MenuItem

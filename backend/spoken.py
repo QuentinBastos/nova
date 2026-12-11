@@ -19,10 +19,10 @@ NO = re.compile(r"^(?:(?:oui|ouais|ok|okay|d'accord|c'est bon|bon|euh|ah|attends
 # Changement de mode : seulement l'ordre seul (« passe en mode PC fixe »), jamais au milieu d'une phrase
 # ordinaire (« le courant passe sur pc portable ? », « passe sur Claude et dis-moi l'heure »).
 MODE_SWITCH = re.compile(r"^(?:nova,?\s+)?(?:passe|bascule|mets?[- ]toi)\s+(?:en|sur)\s+(?:(?:le\s+)?mode\s+)?"
-                         r"(auto(?:matique)?|mac|pc(?: fixe)?|claude(?: code)?|gemini|codex)(?:,?\s+(?:s'il te plait|stp))?$")
+                         r"(auto(?:matique)?|mac|pc(?: fixe)?|claude(?: code)?|gemini|codex|antigravity)(?:,?\s+(?:s'il te plait|stp))?$")
 MODE_NAMES = {"auto": Mode.AUTO, "automatique": Mode.AUTO, "mac": Mode.MAC_ONLY, "pc": Mode.PC_FIXE,
               "pc fixe": Mode.PC_FIXE, "claude": Mode.CLAUDE, "claude code": Mode.CLAUDE, "gemini": Mode.GEMINI,
-              "codex": Mode.CODEX}
+              "codex": Mode.CODEX, "antigravity": Mode.ANTIGRAVITY}
 
 
 def plain(text: str) -> str:

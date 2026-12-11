@@ -1,6 +1,6 @@
 'use client';
 
-// Sessions des IA de code (Claude Code, Codex, Gemini CLI), celles lancées par Nova comme celles ouvertes à la main
+// Sessions des IA de code (Claude Code, Codex, Antigravity, Gemini CLI), celles lancées par Nova comme celles ouvertes à la main
 // sur la machine maison : reprendre dans Nova, relancer quand la limite d'utilisation est levée, ou passer la main
 // à une autre IA avec un résumé de l'état. La carte « limite atteinte » du chat partage les mêmes actions.
 // Chaque bouton montre tout de suite qu'il travaille (roue), sans attendre la réponse de Nova.
@@ -19,8 +19,8 @@ import { toast } from 'sonner';
 import { cx } from '../ui';
 import { PageHeader } from './Workspace';
 
-export type AiProvider = 'claude' | 'codex' | 'gemini';
-export const AI_PROVIDERS: AiProvider[] = ['claude', 'codex', 'gemini'];
+export type AiProvider = 'claude' | 'codex' | 'antigravity' | 'gemini';
+export const AI_PROVIDERS: AiProvider[] = ['claude', 'codex', 'antigravity', 'gemini'];
 
 export type AiLimit = {
   provider: AiProvider;
@@ -48,6 +48,7 @@ export type AiSession = {
 export const AI_NAMES: Record<AiProvider, string> = {
   claude: 'Claude',
   codex: 'Codex',
+  antigravity: 'Antigravity',
   gemini: 'Gemini',
 };
 

@@ -84,6 +84,13 @@ codex:
   timeout_s: 1800
   model: ""                       # vide = modèle par défaut du compte
 
+antigravity:
+  enabled: true                   # Antigravity CLI de Google (commande « agy »), proposé dès qu'elle est installée
+  binary: agy
+  default_project: ~/NovaMemory
+  timeout_s: 1800
+  model: ""                       # vide = modèle par défaut du compte Google
+
 # Bitwarden, navigateur, mémoire partagée : voir mcp.yaml (serveurs MCP communs à Nova, Claude et Gemini).
 
 work:

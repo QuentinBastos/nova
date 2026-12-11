@@ -25,8 +25,8 @@ from .config import expand, settings
 
 HEAD_BYTES = 256 * 1024
 TAIL_BYTES = 512 * 1024
-PROVIDERS = ("claude", "codex", "gemini")
-NAMES = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini"}
+PROVIDERS = ("claude", "codex", "antigravity", "gemini")
+NAMES = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity", "gemini": "Gemini"}
 
 # Messages techniques que Claude Code range parmi ceux de l'utilisateur.
 _NOT_USER_TEXT = ("<command-", "<local-command", "Caveat:", "<system-reminder>", "<bash-", "<task-notification>",
@@ -82,6 +82,13 @@ def codex_limit(text: str, resets_at: float | None = None) -> dict[str, Any] | N
         d, h, mi = (int(x or 0) for x in m.groups())
         resets_at = time.time() + d * 86400 + h * 3600 + mi * 60
     return {"provider": "codex", "message": text.strip()[:300], "resets_at": resets_at or parse_resets(text)}
+
+
+def antigravity_limit(text: str) -> dict[str, Any] | None:
+    """Quota d'Antigravity épuisé (l'heure de retour se lit ensuite par `agy usage`)."""
+    if not text or not (_GEMINI_LIMIT.search(text) or _CODEX_LIMIT.search(text)):
+        return None
+    return {"provider": "antigravity", "message": text.strip()[:300], "resets_at": parse_resets(text)}
 
 
 def gemini_limit(text: str) -> dict[str, Any] | None:
@@ -260,6 +267,8 @@ def describe(provider: str, session_id: str, profile: str | None = None) -> dict
     if provider == "codex":
         found_c = find_codex(session_id)
         return _codex_session(found_c) if found_c else None
+    if provider == "antigravity":
+        return next(iter(list_antigravity(1, session_id)), None)
     return next((s for s in list_gemini(200) if s["id"] == session_id), None)
 
 
@@ -435,7 +444,59 @@ def _codex_digest(path: Path) -> tuple[list[str], list[tuple[str, str]]]:
     return files[-40:], talk[-8:]
 
 
+def antigravity_root() -> Path:
+    return Path.home() / ".gemini" / "antigravity-cli"
+
+
+def list_antigravity(limit: int = 40, session_id: str | None = None) -> list[dict[str, Any]]:
+    """Conversations d'Antigravity (son index conversation_summaries.db, lu sans le modifier). Seules les
+    conversations principales : pas celles de ses sous-agents."""
+    import sqlite3
+    from urllib.parse import unquote, urlparse
+
+    db = antigravity_root() / "conversation_summaries.db"
+    if not db.is_file():
+        return []
+    where, params = ("AND conversation_id = ?", (session_id,)) if session_id else ("", ())
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro&immutable=1", uri=True)
+        con.row_factory = sqlite3.Row
+        rows = con.execute(
+            "SELECT conversation_id, title, preview, last_modified_time, workspace_uris, status "
+            "FROM conversation_summaries WHERE parent_conversation_id = '' AND nesting_depth = 0 "
+            f"{where} ORDER BY last_modified_time DESC LIMIT ?", (*params, limit * 2)).fetchall()
+        con.close()
+    except sqlite3.Error:
+        return []
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        try:
+            uris = json.loads(r["workspace_uris"] or "[]")
+        except json.JSONDecodeError:
+            uris = []
+        folders = [unquote(urlparse(u).path) for u in uris if isinstance(u, str) and u.startswith("file:")]
+        project = folders[0] if folders else str(Path.home())
+        first = (r["preview"] or "").strip()
+        if not first or not Path(project).is_dir():
+            continue
+        try:
+            updated = datetime.fromisoformat(str(r["last_modified_time"]).replace(" ", "T")).timestamp()
+        except ValueError:
+            updated = 0.0
+        out.append({
+            "provider": "antigravity", "id": r["conversation_id"], "profile": "antigravity",
+            "profile_label": "Antigravity", "project": project, "project_exists": True,
+            "title": _short(r["title"] or first, 80), "first": _short(first), "last": "", "last_role": "",
+            "updated_at": updated, "limit": None, "size": 0,
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
 def list_sessions(provider: str, limit: int = 40) -> list[dict[str, Any]]:
+    if provider == "antigravity":
+        return list_antigravity(limit)
     if provider == "gemini":
         return list_gemini(limit)
     if provider == "codex":
@@ -542,6 +603,11 @@ def handoff_prompt(provider: str, session_id: str, profile: str | None = None,
         path, project, first = found_c, session_c["project"], session_c["first"]
         files, talk = _codex_digest(path)
         who = "Codex"
+    elif provider == "antigravity":
+        info = next(iter(list_antigravity(1, session_id)), None)
+        if info is None:
+            return None
+        project, first, files, talk, who = info["project"], info["first"], [], [], "Antigravity"
     else:
         found_g = find_gemini(session_id)
         if found_g is None:

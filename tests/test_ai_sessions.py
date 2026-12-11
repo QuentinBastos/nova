@@ -335,3 +335,86 @@ def test_codex_lance_suit_et_repere_la_limite(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE", "limite")
     r = asyncio.run(codex_delegate.run_codex(str(tmp_path), "x"))
     assert not r["ok"] and r["limit"]["provider"] == "codex" and r["limit"]["resets_at"]
+
+
+# ---------------------------------------------------------------- Antigravity
+AGY_SID = "ff18f8a7-9955-46b8-a6d5-ca95f8b77224"
+
+
+def test_sessions_d_antigravity(profiles, monkeypatch):
+    import sqlite3
+
+    root = profiles.root / "agy"
+    root.mkdir()
+    monkeypatch.setattr(ai_sessions, "antigravity_root", lambda: root)
+    con = sqlite3.connect(root / "conversation_summaries.db")
+    con.execute("CREATE TABLE conversation_summaries (conversation_id text, title text, preview text, "
+                "last_modified_time datetime, workspace_uris text, status text, parent_conversation_id text, "
+                "nesting_depth integer)")
+    uri = "file://" + str(profiles.project).replace(" ", "%20")
+    con.executemany("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?)", [
+        (AGY_SID, "", "Ajoute un export CSV", "2026-12-11 09:57:43.244367+00:00", json.dumps([uri]), "IDLE", "", 0),
+        ("sous-agent", "", "étape interne", "2026-12-11 09:58:00+00:00", json.dumps([uri]), "IDLE", AGY_SID, 1),
+    ])
+    con.commit()
+    con.close()
+    [s] = ai_sessions.list_antigravity()
+    assert (s["id"], s["title"], s["project"]) == (AGY_SID, "Ajoute un export CSV", str(profiles.project))
+    assert ai_sessions.describe("antigravity", AGY_SID)["first"] == "Ajoute un export CSV"
+    prompt, project = ai_sessions.handoff_prompt("antigravity", AGY_SID, limited=True)
+    assert "commencé avec Antigravity" in prompt and project == str(profiles.project)
+
+
+def test_commande_d_antigravity(monkeypatch):
+    from mcp_servers import antigravity_delegate as agy
+
+    monkeypatch.setattr(agy, "_agy_binary", lambda: "agy")
+    ask = agy.build_argv("fais x", None, "ask")
+    assert ask[:3] == ["agy", "--output-format", "stream-json"] and ask[-1] == "-p=fais x"
+    assert ask[ask.index("--mode") + 1] == "plan"
+    auto = agy.build_argv("fais x", AGY_SID, "auto")
+    allow = json.loads(auto[auto.index("--settings") + 1])["permissions"]["allow"]
+    assert "command(git diff)" in allow and not any("cat" in a for a in allow)
+    assert auto[auto.index("--conversation") + 1] == AGY_SID and auto[auto.index("--mode") + 1] == "accept-edits"
+    assert "--dangerously-skip-permissions" in agy.build_argv("x", None, "unrestricted")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="faux agy écrit en shell")
+def test_antigravity_lance_suit_et_dit_les_refus(tmp_path, monkeypatch):
+    from mcp_servers import antigravity_delegate as agy
+
+    fake = tmp_path / "agy"
+    init = '{"event":"init","conversation_id":"' + AGY_SID + '"}'
+    tool = ('{"event":"step_update","step_update":{"step_type":"tool","state":"ACTIVE","tool_name":"run_command",'
+            '"tool_info":{"parameters":{"CommandLine":"ls"}}}}')
+    text = '{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"Fini."}}'
+    ok = '{"event":"result","result":{"status":"SUCCESS","response":"Fini.","conversation_id":"' + AGY_SID + '"}}'
+    denied = ('{"event":"result","result":{"status":"SUCCESS","response":"",'
+              '"denied_actions":[{"action":"command","display_name":"Bash"}]}}')
+    fake.write_text(
+        "#!/bin/sh\n"
+        f"echo '{init}'\necho '{tool}'\necho '{text}'\n"
+        f"if [ \"$FAKE\" = refus ]; then echo '{denied}'; else echo '{ok}'; fi\n"
+        "sleep 30\n",   # la CLI peut rester ouverte après le résultat : Nova ne l'attend pas
+        encoding="utf-8")
+    fake.chmod(0o755)
+    monkeypatch.setattr(agy, "_agy_binary", lambda: str(fake))
+    monkeypatch.setattr(agy, "EXIT_GRACE_S", 0.5)
+    events = []
+
+    async def on_event(e):
+        events.append(e)
+
+    started = time.time()
+    r = asyncio.run(agy.run_antigravity(str(tmp_path), "x", on_event=on_event))
+    assert time.time() - started < 15
+    assert r["ok"] and r["result"] == "Fini." and r["session_id"] == AGY_SID
+    assert {"kind": "tool", "text": "run_command · ls"} in events
+    monkeypatch.setenv("FAKE", "refus")
+    r = asyncio.run(agy.run_antigravity(str(tmp_path), "x"))
+    assert r["ok"] and "il voulait lancer une commande" in r["result"] and "Sans limite" in r["result"]
+
+
+def test_limite_d_antigravity():
+    assert ai_sessions.antigravity_limit("429 RESOURCE_EXHAUSTED: quota")["provider"] == "antigravity"
+    assert ai_sessions.antigravity_limit("Erreur réseau") is None

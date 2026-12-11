@@ -26,6 +26,7 @@ class Mode(StrEnum):
     CLAUDE = "claude"
     GEMINI = "gemini"
     CODEX = "codex"
+    ANTIGRAVITY = "antigravity"
 
 
 @dataclass
@@ -145,6 +146,11 @@ class Router:
                     "label": "Codex",
                     "online": self.s.codex.enabled and self._cli_available(self.s.codex.binary),
                     "model": (self.s.codex.model or "compte OpenAI") if self.s.codex.enabled else "coupé",
+                },
+                "antigravity": {
+                    "label": "Antigravity",
+                    "online": self.s.antigravity.enabled and self._cli_available(self.s.antigravity.binary),
+                    "model": (self.s.antigravity.model or "compte Google") if self.s.antigravity.enabled else "coupé",
                 },
             },
         }
