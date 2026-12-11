@@ -453,6 +453,7 @@ def list_antigravity(limit: int = 40, session_id: str | None = None) -> list[dic
     conversations principales : pas celles de ses sous-agents."""
     import sqlite3
     from urllib.parse import unquote, urlparse
+    from urllib.request import url2pathname
 
     db = antigravity_root() / "conversation_summaries.db"
     if not db.is_file():
@@ -474,7 +475,8 @@ def list_antigravity(limit: int = 40, session_id: str | None = None) -> list[dic
             uris = json.loads(r["workspace_uris"] or "[]")
         except json.JSONDecodeError:
             uris = []
-        folders = [unquote(urlparse(u).path) for u in uris if isinstance(u, str) and u.startswith("file:")]
+        # « file:///C:/Users/… » sous Windows : url2pathname rend « C:\\Users\\… ».
+        folders = [url2pathname(unquote(urlparse(u).path)) for u in uris if isinstance(u, str) and u.startswith("file:")]
         project = folders[0] if folders else str(Path.home())
         first = (r["preview"] or "").strip()
         if not first or not Path(project).is_dir():

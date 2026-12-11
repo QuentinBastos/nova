@@ -351,7 +351,7 @@ def test_sessions_d_antigravity(profiles, monkeypatch):
     con.execute("CREATE TABLE conversation_summaries (conversation_id text, title text, preview text, "
                 "last_modified_time datetime, workspace_uris text, status text, parent_conversation_id text, "
                 "nesting_depth integer)")
-    uri = "file://" + str(profiles.project).replace(" ", "%20")
+    uri = profiles.project.as_uri()
     con.executemany("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?)", [
         (AGY_SID, "", "Ajoute un export CSV", "2026-12-11 09:57:43.244367+00:00", json.dumps([uri]), "IDLE", "", 0),
         ("sous-agent", "", "étape interne", "2026-12-11 09:58:00+00:00", json.dumps([uri]), "IDLE", AGY_SID, 1),
