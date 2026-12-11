@@ -269,6 +269,7 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
     # chaque demande de validation.
     if (conv := current_conversation.get()):
         env["NOVA_CONVERSATION_ID"] = conv
+    env["NOVA_CLAUDE_CWD"] = str(cwd)   # et d'où partent ses chemins relatifs (« cat .ssh/config » depuis ~)
     from backend.setup import cloud_env
 
     env.update(cloud_env())  # clés ANTHROPIC_API_KEY / GEMINI_API_KEY de l'assistant, si données

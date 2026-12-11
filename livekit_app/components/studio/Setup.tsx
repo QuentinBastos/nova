@@ -26,7 +26,8 @@ export interface SetupState {
     tickets_repo: string;
     tickets_label: string;
   };
-  tools: { gh: boolean; claude: boolean; ollama: boolean };
+  /** node_from_nova : le Node utilisé est celui qu'install.sh a posé dans ~/.local/share/nova/node. */
+  tools: { gh: boolean; claude: boolean; ollama: boolean; node_from_nova?: boolean };
   /** Clés cloud déjà enregistrées sur la machine maison (jamais leur valeur). */
   cloud_keys?: { ANTHROPIC_API_KEY?: boolean; GEMINI_API_KEY?: boolean };
   /** Ajouté par le guide « IA locale » : machine détectée et modèle conseillé. */
@@ -41,13 +42,17 @@ export function claudeLoginCommand(setup?: SetupState | null): string {
 }
 
 /** Installer Claude Code : sous Linux, dans ~/.local (sans sudo), depuis un shell qui voit le Node de Nova :
- * ~/.profile n'ajoute ~/.local/bin au PATH qu'à la connexion (et s'il existait déjà), un nouveau terminal ne suffit pas. */
-export function claudeInstallCommand(os?: string): string {
+ * ~/.profile n'ajoute ~/.local/bin au PATH qu'à la connexion (et s'il existait déjà), un nouveau terminal ne suffit pas.
+ * Sur macOS avec le Node installé par Nova, npm installerait sans --prefix dans ~/.local/share/nova/node/bin,
+ * qu'aucun terminal ne regarde : claude va donc dans ~/.local/bin, à ajouter au PATH par ~/.zprofile. */
+export function claudeInstallCommand(os?: string, nodeFromNova?: boolean): string {
   return os === 'linux'
     ? 'reconnecte-toi (ou lance . ~/.profile dans le terminal), puis : npm install -g --prefix ~/.local @anthropic-ai/claude-code'
-    : os === 'macos'
-      ? 'npm install -g @anthropic-ai/claude-code (si npm est introuvable : docs/ia-locale.md, section Claude Code)'
-      : 'npm install -g @anthropic-ai/claude-code';
+    : os === 'macos' && nodeFromNova
+      ? 'npm install -g --prefix ~/.local @anthropic-ai/claude-code (Node installé par Nova : ~/.local/bin doit être dans le PATH, à ajouter une fois dans ~/.zprofile, voir docs/ia-locale.md, section Claude Code)'
+      : os === 'macos'
+        ? 'npm install -g @anthropic-ai/claude-code (si npm est introuvable : docs/ia-locale.md, section Claude Code)'
+        : 'npm install -g @anthropic-ai/claude-code';
 }
 
 export interface HardwareInfo {
@@ -365,8 +370,9 @@ export function SetupWizard({
               )}
               {ai !== 'local' && !initial.tools.claude && (
                 <p className="bg-sys-orange/15 text-sys-orange text-footnote rounded-[12px] px-3.5 py-2.5">
-                  Claude Code n’est pas installé sur cette machine : {claudeInstallCommand(hw?.os)},
-                  puis {claudeLoginCommand(initial)} et /login (voir docs/ia-locale.md).
+                  Claude Code n’est pas installé sur cette machine :{' '}
+                  {claudeInstallCommand(hw?.os, initial.tools.node_from_nova)}, puis{' '}
+                  {claudeLoginCommand(initial)} et /login (voir docs/ia-locale.md).
                 </p>
               )}
 

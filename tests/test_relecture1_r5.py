@@ -165,5 +165,5 @@ def test_readme_page_hors_ligne_et_recompilation_de_nova_app():
 def test_doc_sans_tiret_cadratin_ni_ancien_nom():
     for path in (README, DOC):
         text = path.read_text(encoding="utf-8")
-        assert "—" not in text, path.name
+        assert "\u2014" not in text, path.name
         assert "jarvis" not in text.lower(), path.name

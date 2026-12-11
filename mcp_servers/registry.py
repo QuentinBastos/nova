@@ -19,7 +19,7 @@ from pydantic import BaseModel, ValidationError, create_model
 
 RiskLevel = Literal["read", "write_local", "secret", "external_critical"]
 # Outils dont la raison « Écraser … » annonce une perte définitive (rien ne va à la Corbeille).
-_OVERWRITE_TOOLS = {"files_move_batch"}
+_OVERWRITE_TOOLS = {"files_move_batch", "memory_write"}
 ConfirmRule = bool | Callable[[dict[str, Any], dict[str, Any]], str | None]
 
 

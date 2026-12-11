@@ -145,13 +145,19 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
     throw new NovaOfflineError('Nova injoignable, vérifie la connexion à la machine maison');
   }
   if (!r.ok) {
-    let detail = r.status >= 500 ? `erreur du serveur (${r.status})` : `${r.status}`;
+    let detail: unknown;
     try {
-      detail = (await r.json()).detail ?? detail;
+      detail = (await r.json()).detail;
     } catch {
       /* corps vide ou pas en JSON */
     }
-    throw new Error(detail);
+    // 5xx sans detail JSON : c'est le relais qui répond à la place du backend (Next en 500 quand le
+    // backend ne répond pas, tailscale serve en 502/504 quand l'interface est arrêtée). Nova est donc
+    // injoignable ; une vraie panne de GitHub arrive du backend avec un detail (« GitHub : ... »).
+    if (r.status >= 500 && typeof detail !== 'string') {
+      throw new NovaOfflineError(`Nova ne répond pas (erreur du serveur ${r.status})`);
+    }
+    throw new Error(typeof detail === 'string' ? detail : `${r.status}`);
   }
   return r;
 }

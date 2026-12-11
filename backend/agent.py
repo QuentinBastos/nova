@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import fnmatch
+import glob
 import re
 import shlex
 import time
@@ -23,10 +24,10 @@ from mcp_servers import (  # noqa: F401 - enregistre les outils maison dans REGI
     macos_tools,
     work_tools,
 )
-from mcp_servers.registry import REGISTRY, _is_destructive_shell, parse_args
+from mcp_servers.registry import _OVERWRITE_TOOLS, REGISTRY, _is_destructive_shell, parse_args
 from mcp_servers.registry import call as call_tool
 
-from . import llm
+from . import llm, oskit
 from .config import Settings, expand, settings
 from .events import Sender, current_conversation, progress_sink
 from .llm import EngineError
@@ -868,14 +869,18 @@ class Agent:
 
     # ------------------------------------------------------------------ actions de Claude Code
     async def decide_external(self, tool_name: str, args: dict[str, Any], origin: str = "Claude",
-                              conversation_id: str | None = None) -> tuple[bool, str]:
-        """Politique du Studio appliquée aux outils de Claude Code (via nova-permission)."""
+                              conversation_id: str | None = None, cwd: str | None = None) -> tuple[bool, str]:
+        """Politique du Studio appliquée aux outils de Claude Code (via nova-permission). `cwd` : dossier de
+        travail de Claude (~ par défaut) ; un chemin relatif ou une recherche sans dossier (« cat .ssh/config »,
+        « rg KEY ») part de là."""
         short = tool_name.split("__")[-1]
         reason: str | None = None
+        overwrite: str | None = None
         command = str(args.get("command", "")) if tool_name == "Bash" else ""
         url = args.get("url")
-        if (tool_name in _CLAUDE_READ and (secret := _secret_path_in(args, tool_name))) or (
-                tool_name == "Bash" and (secret := _secret_word_in(command))):
+        base = _claude_dir(cwd)
+        if (tool_name in _CLAUDE_READ and (secret := _secret_path_in(args, tool_name, base))) or (
+                tool_name == "Bash" and (secret := _secret_word_in(command, base))):
             # Une clé lue sans validation pourrait partir ensuite dans une adresse web (« cat ~/.ssh/id_ed25519 »).
             risk, reason = "secret", f"{origin} veut lire un fichier sensible : {secret}"
         elif tool_name == "WebFetch" or (tool_name.startswith("mcp__") and isinstance(url, str) and url.strip()
@@ -887,15 +892,24 @@ class Agent:
             risk = "read"
         elif tool_name.startswith("mcp__") and _CRITICAL.search(short):
             risk = "external_critical"
+        elif (overwrite := _nova_overwrite(tool_name, short, args)):
+            # Note de la mémoire écrasée par Claude (mcp__nova-memory__memory_write en mode overwrite) : perte
+            # définitive, comme pour l'assistant de Nova.
+            risk, reason = "write_local", f"{origin} : {overwrite}"
+        elif tool_name.startswith("mcp__playwright__") and not _playwright_read(short, args):
+            # Code lancé dans la page, clic, saisie, nouvel onglet : peut changer de page et emporter des données
+            # sans argument url (« location.href = … » dans browser_evaluate).
+            risk, reason = "write_local", f"{origin} veut agir dans le navigateur : {short}"
         elif tool_name == "Bash":
             # Le Bash de Claude Code ne passe pas par le bac à sable de Nova : sort -o, sed w, tree -o écrivent.
             risk, reason = "write_local", macos_tools.classify_shell(command, sandboxed=False)
         else:
             risk = "write_local"
 
-        # Seule une commande Bash se relit comme destructive : une adresse (« …/permissions ») ou un chemin dans la
-        # raison ne dit rien de ce qui est effacé.
-        destructive = tool_name == "Bash" and bool(reason) and _is_destructive_shell(str(reason), command)
+        # Seules une commande Bash et l'écrasement d'une note se relisent comme destructifs : une adresse
+        # (« …/permissions ») ou un chemin dans la raison ne dit rien de ce qui est effacé.
+        destructive = (tool_name == "Bash" and bool(reason) and _is_destructive_shell(str(reason), command)) \
+            or bool(overwrite)
         # « Toujours » vaut pour cet outil de Claude jusqu'à la fin de la conversation, comme pour run_shell : ni
         # pour un secret, ni pour une action externe critique, ni pour une commande destructive.
         key = f"{origin}·{tool_name}"
@@ -922,6 +936,53 @@ class Agent:
 
 
 _CLAUDE_READ = {"Read", "Glob", "Grep", "LS", "WebSearch", "TodoWrite", "Task", "NotebookRead"}
+# Outils du navigateur Playwright qui ne font que lire la page ouverte : libres en Auto.
+_PLAYWRIGHT_READ = {"browser_snapshot", "browser_take_screenshot", "browser_console_messages",
+                    "browser_network_requests", "browser_wait_for", "browser_resize", "browser_close"}
+
+
+def _nova_overwrite(tool_name: str, short: str, args: dict[str, Any]) -> str | None:
+    """Raison « Écraser … » d'un outil de Nova servi à Claude par MCP (nova-memory) qui écrase un fichier."""
+    spec = REGISTRY.get(short)
+    if not tool_name.startswith("mcp__nova-") or short not in _OVERWRITE_TOOLS or spec is None \
+            or not callable(spec.confirm):
+        return None
+    try:
+        why = spec.confirm(args, {})
+    except Exception:  # noqa: BLE001 - arguments mal formés : refusés à l'exécution
+        return None
+    return why if why and str(why).startswith("Écraser") else None
+
+
+def _playwright_read(short: str, args: dict[str, Any]) -> bool:
+    return short in _PLAYWRIGHT_READ or (short == "browser_tabs" and args.get("action") == "list")
+
+
+# Git Bash (le Bash de Claude Code sous Windows) et Cygwin écrivent « /c/Users/_test » pour « C:/Users/_test ».
+_POSIX_DRIVE = re.compile(r"^/(?:cygdrive/)?([A-Za-z])(?=[\\/]|$)")
+
+
+def _native(raw: str) -> str:
+    """Sous Windows, « /c/Users/_test » ou « /cygdrive/c/Users/_test » devient « C:/Users/_test »."""
+    if oskit.IS_WIN and (m := _POSIX_DRIVE.match(raw)):
+        return f"{m.group(1).upper()}:/" + raw[m.end():].lstrip("\\/")
+    return raw
+
+
+def _claude_dir(cwd: str | None) -> Path | None:
+    """Dossier de travail de Claude donné par nova-permission (None s'il est inconnu)."""
+    if not cwd or not cwd.strip():
+        return None
+    base = expand(_native(cwd.strip()))
+    return base if base.is_absolute() else None
+
+
+def _path(raw: str, base: Path | None) -> Path:
+    """Chemin désigné par un mot de Claude : un chemin relatif part de `base`, son dossier de travail."""
+    path = expand(_native(raw.strip()))
+    return path if path.is_absolute() or base is None else base / path
+
+
 # Fichiers de secrets : leur lecture par Claude passe par une validation, même en mode Auto.
 _SECRET_NAME = re.compile(
     r"(?:^|[\\/])(?:\.env(?!\.(?:example|sample|template|dist)$)(?:\.[\w.-]+)?|[\w.-]+\.env|"
@@ -943,14 +1004,14 @@ _SECRET_SAMPLES = (".env", ".env.local", "cloud.env", "id_rsa", "id_ed25519", "c
                    "power_token", "app_token")
 
 
-def _is_secret_path(raw: str) -> bool:
+def _is_secret_path(raw: str, base: Path | None = None) -> bool:
     raw = raw.strip()
     if not raw:
         return False
     if _SECRET_NAME.search(raw.rstrip("/\\")):
         return True
     try:
-        path = expand(raw).resolve()
+        path = _path(raw, base).resolve()
     except (OSError, RuntimeError, ValueError):
         return False
     for folder in _secret_dirs():
@@ -1008,30 +1069,35 @@ def _secret_glob(raw: str) -> bool:
     return any(fnmatch.fnmatchcase(name, o) for o in options for name in _SECRET_SAMPLES)
 
 
-def _secret_path_in(args: dict[str, Any], tool_name: str = "") -> str | None:
+def _secret_path_in(args: dict[str, Any], tool_name: str = "", base: Path | None = None) -> str | None:
     """Premier chemin des arguments d'un outil de lecture de Claude qui vise un secret, sinon None. Le « pattern »
-    de Grep est une expression cherchée dans le contenu, pas un chemin : seul celui de Glob est lu comme tel."""
+    de Grep est une expression cherchée dans le contenu, pas un chemin : seul celui de Glob est lu comme tel.
+    `base` : dossier de travail de Claude, d'où partent les chemins relatifs et Grep sans « path »."""
     keys = ("file_path", "path", "notebook_path", "glob") + (("pattern",) if tool_name != "Grep" else ())
     for key in keys:
         raw = args.get(key)
         if not isinstance(raw, str) or not raw.strip():
             continue
-        if _is_secret_path(raw) or (key in {"glob", "pattern"} and _secret_glob_path(raw)):
+        if _is_secret_path(raw, base) or (key in {"glob", "pattern"} and _secret_glob_path(raw, base=base)):
             return raw
-        if tool_name == "Grep" and key == "path" and _holds_secret(raw):
+        if tool_name == "Grep" and key == "path" and _holds_secret(raw, base):
             # Grep sur ~ ou / : la recherche descend dans ~/.ssh ou le dossier de données.
             return raw
+    path = args.get("path")
+    if tool_name == "Grep" and base is not None and not (isinstance(path, str) and path.strip()) \
+            and _holds_secret(str(base)):
+        return str(base)   # Grep sans dossier parcourt le dossier de travail de Claude (~ par défaut)
     return None
 
 
 _GLOB_CHARS = re.compile(r"[*?\[]")
 
 
-def _holds_secret(raw: str) -> bool:
-    """Chemin absolu (ou depuis ~) d'un dossier qui contient un dossier de secrets, ou ce dossier lui-même : une
-    recherche récursive qui part de là les lit. Un chemin relatif dépend du dossier de Claude, inconnu ici."""
+def _holds_secret(raw: str, base: Path | None = None) -> bool:
+    """Chemin d'un dossier qui contient un dossier de secrets, ou ce dossier lui-même : une recherche récursive
+    qui part de là les lit. Un chemin relatif part de `base` (dossier de Claude) ; sans `base`, il est ignoré."""
     try:
-        path = expand(raw.strip())
+        path = _path(raw, base)
         if not path.is_absolute():
             return False
         path = path.resolve()
@@ -1047,20 +1113,20 @@ def _holds_secret(raw: str) -> bool:
     return False
 
 
-def _secret_glob_path(raw: str, recursive: bool = False) -> bool:
+def _secret_glob_path(raw: str, recursive: bool = False, base: Path | None = None) -> bool:
     """Motif de chemin qui peut désigner un secret : nom de secret (« *.pem », « id_* »), dossier caché désigné par
     un motif (« ~/.s?h/… », « .*/… »), ou motif absolu dont les dossiers peuvent mener dans un dossier de secrets
     (« ~/Library/*/login.keychain-db »). `recursive` : le motif est la racine d'une recherche récursive, un
     dossier parent d'un dossier de secrets suffit (« grep -r x ~/* »). Les accolades du shell sont développées
-    d'abord : « ~/.{ssh,aws}/* » vaut « ~/.ssh/* » et « ~/.aws/* »."""
-    raw = raw.strip()
+    d'abord : « ~/.{ssh,aws}/* » vaut « ~/.ssh/* » et « ~/.aws/* ». Un motif relatif part de `base`."""
+    raw = _native(raw.strip())
     if "{" in raw:
         variants = _brace_variants(raw)
         if variants is None:   # trop de variantes pour les lire : un chemin compte comme un secret possible
             return bool(re.search(r"[\\/~]", raw))
         if variants != [raw]:
-            return any(_is_secret_path(v) or (recursive and _holds_secret(v)) or _secret_glob_path(v, recursive)
-                       for v in variants)
+            return any(_is_secret_path(v, base) or (recursive and _holds_secret(v, base))
+                       or _secret_glob_path(v, recursive, base) for v in variants)
     if not _GLOB_CHARS.search(raw):
         return False
     if not recursive and _secret_glob(raw):
@@ -1070,6 +1136,8 @@ def _secret_glob_path(raw: str, recursive: bool = False) -> bool:
         return True
     try:
         pattern = expand(raw)
+        if not pattern.is_absolute() and base is not None:
+            pattern = Path(glob.escape(str(base))) / pattern   # le nom du dossier de Claude n'est pas un motif
     except (OSError, RuntimeError, ValueError):
         return False
     if not pattern.is_absolute():
@@ -1100,7 +1168,10 @@ _GREP_VALUE_LONG = {"--regexp", "--file", "--after-context", "--before-context",
 _SEARCH_VALUE_LONG = {"grep": _GREP_VALUE_LONG,
                       "rg": _GREP_VALUE_LONG | {"--context", "--glob", "--iglob", "--type", "--type-not",
                                                 "--max-depth", "--ignore-file", "--replace", "--threads",
-                                                "--max-columns", "--sort", "--sortr"}}
+                                                "--max-columns", "--sort", "--sortr", "--engine", "--max-filesize",
+                                                "--type-add", "--type-clear", "--colors", "--dfa-size-limit",
+                                                "--regex-size-limit", "--path-separator", "--context-separator",
+                                                "--field-match-separator", "--field-context-separator"}}
 _SEARCH_FLAG_LONG = {"--recursive", "--dereference-recursive", "--line-number", "--ignore-case", "--word-regexp",
                      "--line-regexp", "--count", "--files-with-matches", "--files-without-match", "--only-matching",
                      "--no-filename", "--with-filename", "--invert-match", "--fixed-strings", "--extended-regexp",
@@ -1110,16 +1181,19 @@ _SEARCH_FLAG_LONG = {"--recursive", "--dereference-recursive", "--line-number", 
                      "--unrestricted", "--color", "--colour"}
 
 
-def _search_words(words: list[str]) -> tuple[set[int], list[str]]:
-    """(index des motifs de grep / rg, à ne pas lire comme des chemins ; dossiers parcourus récursivement)."""
+def _search_words(words: list[str]) -> tuple[set[int], list[tuple[int, str]]]:
+    """(index des motifs de grep / rg, à ne pas lire comme des chemins ; dossiers parcourus récursivement, avec
+    l'index du mot qui les donne, ou du programme pour le dossier courant « . »)."""
     patterns: set[int] = set()
-    roots: list[str] = []
+    roots: list[tuple[int, str]] = []
     start = True
+    piped = False
     i = 0
     while i < len(words):
         word = words[i]
         if _is_operator(word):
             start = True
+            piped = word in {"|", "|&"}
             i += 1
             continue
         if start and re.match(r"^\w+=", word):
@@ -1131,6 +1205,7 @@ def _search_words(words: list[str]) -> tuple[set[int], list[str]]:
             i += 1
             continue
         kind = "rg" if prog == "rg" else "grep"
+        at = i
         recursive = kind == "rg"
         given, certain = False, True
         positionals: list[int] = []
@@ -1173,7 +1248,12 @@ def _search_words(words: list[str]) -> tuple[set[int], list[str]]:
             patterns.add(positionals[0])
             positionals = positionals[1:]
         if recursive:
-            roots += [words[k] for k in positionals]
+            roots += [(k, words[k]) for k in positionals]
+            # Sans dossier, grep -r parcourt le dossier courant ; rg aussi, sauf derrière un « | » (il lit alors
+            # l'entrée). Une option inconnue peut avoir pris un mot pour sa valeur (« rg --engine auto KEY ») : les
+            # mots restants ne sont peut-être pas des dossiers, le dossier courant compte aussi.
+            if (not positionals or not certain) and not (kind == "rg" and piped):
+                roots.append((at, "."))
         start = True
     return patterns, roots
 
@@ -1183,8 +1263,44 @@ def _is_operator(word: str) -> bool:
     return bool(word) and set(word) <= set("|&;()<>\n")
 
 
-def _secret_word_in(command: str) -> str | None:
-    """Premier mot d'une commande Bash qui désigne un secret (« cat ~/.nova/cloud.env », « base64 < .env »)."""
+def _cd_bases(words: list[str], base: Path | None) -> list[Path | None]:
+    """Dossier courant en vigueur à chaque mot : un « cd » ou « pushd » de la même commande le change pour la
+    suite (« cd ~ && rg KEY » parcourt ~). Une cible inconnue (« cd - », « cd $(…) ») garde le dossier d'avant."""
+    bases: list[Path | None] = []
+    current, start, i = base, True, 0
+    while i < len(words):
+        word = words[i]
+        bases.append(current)
+        i += 1
+        if _is_operator(word):
+            start = True
+            continue
+        if start and re.match(r"^\w+=", word):
+            continue
+        prog, start = (word.rsplit("/", 1)[-1] if start else ""), False
+        if prog not in {"cd", "pushd"}:
+            continue
+        args: list[str] = []
+        while i < len(words) and not _is_operator(words[i]):
+            bases.append(current)
+            args.append(words[i])
+            i += 1
+        targets = [a for a in args if a == "-" or not a.startswith("-")]
+        target = targets[0] if targets else "~"
+        if target == "-" or "$(" in target or "`" in target:
+            continue
+        try:
+            path = _path(target, current)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        current = path if path.is_absolute() else current
+    return bases
+
+
+def _secret_word_in(command: str, base: Path | None = None) -> str | None:
+    """Premier mot d'une commande Bash qui désigne un secret (« cat ~/.nova/cloud.env », « base64 < .env »).
+    `base` : dossier de travail de Claude, d'où partent les chemins relatifs (« cat .ssh/config » depuis ~) ; un
+    « cd » placé plus tôt dans la même commande le change (« cd ~ && rg KEY »)."""
     if not command.strip():
         return None
     try:
@@ -1194,17 +1310,20 @@ def _secret_word_in(command: str) -> str | None:
     except ValueError:
         words = command.split()
     patterns, roots = _search_words(words)
+    bases = _cd_bases(words, base)
     for index, word in enumerate(words):
         if index in patterns and "/" not in word and word[:1] not in {"~", "$"}:
             continue   # « grep -rn power_token backend » cherche un mot, ne lit pas le fichier power_token
         # « --key-file=~/.ssh/id_rsa » : la valeur après le signe égal compte aussi.
         for part in {word, word.split("=", 1)[-1]}:
             if part[:1] in {"/", "~", "$", "."} or "/" in part or _SECRET_NAME.search(part):
-                if _is_secret_path(part):
+                if _is_secret_path(part, bases[index]):
                     return word
-            if _secret_glob_path(part):
+            if _secret_glob_path(part, base=bases[index]):
                 return word   # « cat ~/.s?h/id_ed2551* »
-    for root in roots:
-        if _holds_secret(root) or _secret_glob_path(root, recursive=True):
-            return root   # « grep -r 'PRIVATE KEY' ~/ » parcourt ~/.ssh
+    for index, root in roots:
+        where = bases[index]
+        if _holds_secret(root, where) or _secret_glob_path(root, recursive=True, base=where):
+            # « grep -r 'PRIVATE KEY' ~/ » parcourt ~/.ssh, « rg KEY » aussi quand Claude travaille dans ~.
+            return str(where) if root == "." and where is not None else root
     return None

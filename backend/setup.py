@@ -20,6 +20,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
+from . import oskit
 from .config import LOCAL_CONFIG_PATH, _read_yaml, deep_merge, expand, settings
 
 log = logging.getLogger("nova.setup")
@@ -110,6 +111,16 @@ def _claude_login_command() -> str:
     return f"CLAUDE_CONFIG_DIR={shlex.quote(chemin)} claude"
 
 
+def _node_from_nova() -> bool:
+    """Le Node trouvé est celui qu'install.sh a posé dans ~/.local/share/nova/node (pas de Node 20 sur la
+    machine) : `npm install -g` sans --prefix y mettrait claude, dans un dossier qu'aucun terminal ne regarde."""
+    node = shutil.which("node", path=oskit.tool_path())
+    if not node:
+        return False
+    home = os.path.realpath(os.path.expanduser("~/.local/share/nova/node"))
+    return os.path.realpath(node).startswith(home + os.sep)
+
+
 def state() -> dict[str, Any]:
     """Ce que l'assistant affiche : faut-il configurer, et ce que la machine sait déjà faire."""
     return {
@@ -134,6 +145,7 @@ def state() -> dict[str, Any]:
             "gh": bool(shutil.which("gh")),
             "claude": bool(shutil.which(settings.claude.binary) or os.path.exists(os.path.expanduser("~/.local/bin/claude"))),
             "ollama": bool(shutil.which("ollama")),
+            "node_from_nova": _node_from_nova(),   # commande d'installation de Claude Code avec --prefix ~/.local
         },
         "claude_login": _claude_login_command(),   # l'interface ajoute « , puis /login »
     }

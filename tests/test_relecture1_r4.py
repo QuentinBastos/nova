@@ -156,7 +156,8 @@ def test_install_mac_et_app_meme_marqueur():
     body = _function(mac, "build_app")
     # Le marqueur est posé après swiftc (un échec de compilation ne le laisse pas) et avant la fermeture de l'app ;
     # l'empreinte est écrite avant la signature (le sceau des ressources la couvre).
-    assert body.index("swiftc") < body.index("app-relaunch") < body.index("pkill -x Nova")
+    assert body.index("swiftc") < body.index("app-relaunch") < body.index('pkill -f "^$APP_DIR/Contents/MacOS/Nova"')
+    assert "\n  pkill -x Nova" not in body   # jamais par le seul nom (l'éditeur Nova de Panic s'appelle pareil)
     assert body.index("source-tree") < body.index("codesign")
     swift = read(SWIFT)
     assert '".nova/app-relaunch"' in swift

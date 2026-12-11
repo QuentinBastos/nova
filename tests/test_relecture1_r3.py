@@ -107,7 +107,7 @@ def test_ordinateur_distant_sans_telephone(tmp_path):
 def test_android_bouton_et_fiche_play_store(tmp_path):
     r = _run(tmp_path, "network", ANDROID)
     assert "Ouvrir Tailscale" in r["body"] and "VPN permanent" in r["body"] and "Play Store" in r["body"]
-    assert "—" not in r["body"]
+    assert "\u2014" not in r["body"]
 
 
 @node_only

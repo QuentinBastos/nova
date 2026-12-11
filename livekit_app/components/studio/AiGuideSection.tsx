@@ -125,7 +125,9 @@ export function AiGuideSection({ open }: { open: boolean }) {
             <p className="text-label text-subhead">Cloud</p>
             <p className="text-label-2 text-footnote">
               Claude Code :{' '}
-              {setup?.tools.claude ? 'installé' : `absent (${claudeInstallCommand(hw.os)})`}
+              {setup?.tools.claude
+                ? 'installé'
+                : `absent (${claudeInstallCommand(hw.os, setup?.tools.node_from_nova)})`}
               {keys.ANTHROPIC_API_KEY
                 ? ' · clé API enregistrée'
                 : ` · connexion par compte (${claudeLoginCommand(setup)}, puis /login)`}

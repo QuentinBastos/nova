@@ -260,8 +260,11 @@ Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscal
   *Sans limite* (avec confirmation des actions critiques externes, réglable). Mots de passe, fiches de paie et
   banque ne partent jamais dans le cloud sans demande explicite (`@claude`, `@gemini`, mode Claude ou Gemini).
 - **Actions de Claude Code** lancé par Nova : validées dans le Studio selon le même mode. En *Auto*, Claude
-  demande ta validation pour ouvrir une adresse (WebFetch, navigateur Playwright), pour toute commande Bash qui
-  n'est pas une lecture seule, et pour lire un fichier sensible (`.env`, clés SSH, `*.pem`, dossier de données de
+  demande ta validation pour ouvrir une adresse (WebFetch, navigateur Playwright), pour toute autre action du
+  navigateur Playwright que lire la page (capture, console, liste des onglets : un code lancé dans la page ou un
+  clic peut changer de page), pour toute commande Bash qui n'est pas une lecture seule (et pour `ping`, `dig`,
+  `host`, `nslookup`, `git remote show` vers une adresse et `printenv`, qui peuvent emporter des données dans
+  l'adresse demandée ou montrer les clés passées à Claude), et pour lire un fichier sensible (`.env`, clés SSH, `*.pem`, dossier de données de
   Nova, `~/.aws`, `~/.gnupg`…). Exception : `npm test`, `npm run` et `make`, autorisés d'avance par
   `claude.allowed_tools`, passent sans validation en *Auto* et en *Sans limite* ; ils lancent les scripts du
   projet (pour les retirer, recopie `claude.allowed_tools` sans eux dans `config.local.yaml` : la liste y
@@ -270,15 +273,20 @@ Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscal
   `git log` et `git show` passent par Nova dans tous les modes. Un secret est repéré par son chemin ou un motif
   de fichiers donné à Read, Glob ou Grep (pour Grep, seuls le dossier et le filtre de fichiers comptent, pas le
   texte cherché), par une commande Bash qui le nomme ou le désigne par un motif de chemin (`~/.s?h/*`, `*.pem`),
-  et par une recherche récursive (`grep -r`, `rg`) qui part de `~` ou de `/`. Claude Code reçoit aussi des
-  règles « ask » pour ces fichiers (`claude-secrets.json` dans le dossier de données de Nova) : il demande avant
-  de les lire, même dans son dossier de travail. « Toujours » vaut pour cet outil jusqu'à la fin de la
-  conversation, sauf pour une commande destructive, la lecture d'un secret ou une action externe critique,
-  validées chaque fois. Les commandes destructives (suppression, `crontab -r`, `chmod -R` ou `000`, `cp` depuis
+  et par une recherche récursive (`grep -r`, `rg`, Grep sans dossier) qui part de `~` ou de `/`. Un chemin
+  relatif, ou une recherche sans dossier, part du dossier de travail de Claude (`~` par défaut) :
+  `cat .ssh/config` ou `rg KEY` y sont validés. Un `cd` placé plus tôt dans la même commande est suivi
+  (`cd ~ && rg KEY`), pas celui d'une commande précédente. Sous
+  Windows, un chemin écrit à la manière de Git Bash (`/c/Users/…`) est lu comme `C:/Users/…`. Claude Code
+  reçoit aussi des règles « ask » pour ces fichiers (`claude-secrets.json` dans le dossier de données de Nova) :
+  il demande avant de les lire, même dans son dossier de travail. « Toujours » vaut pour cet outil jusqu'à la
+  fin de la conversation, sauf pour une commande destructive, la lecture d'un secret ou une action externe
+  critique, validées chaque fois. Les commandes destructives (suppression, `crontab -r`, `chmod -R` ou `000`, `cp` depuis
   `/dev/null`, `tee` sans `-a`, code en ligne comme `node -p`, `deno eval` ou `bun -e`,
   `sort --compress-program` ; sous Windows, `robocopy` avec `/MIR`, `/PURGE`, `/MOV` ou `/MOVE`, appel
-  `& $variable`, `[IO.File]::Write…`) et l'écrasement de fichiers par un rangement en lot de Nova
-  (`files_move_batch`) sont validés même en *Sans limite*, avec la confirmation des actions critiques.
+  `& $variable`, `[IO.File]::Write…`), l'écrasement de fichiers par un rangement en lot de Nova
+  (`files_move_batch`) et celui d'une note de la mémoire (`memory_write` en mode `overwrite`, par Nova comme par
+  Claude) sont validés même en *Sans limite*, avec la confirmation des actions critiques.
 - **Compatible Ollama et OpenAI** : `/ollama/api/*` et `/v1/*` pour d'autres clients (Enchanted, scripts), avec
   une clé API.
 

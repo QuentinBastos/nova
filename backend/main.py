@@ -535,6 +535,7 @@ class AgentPermissionBody(BaseModel):
     tool_name: str
     input: dict[str, Any] = {}
     conversation_id: str | None = None   # conversation qui a lancé cette session Claude
+    cwd: str | None = None               # dossier de travail de Claude (chemins relatifs, recherche sans dossier)
 
 
 class AutoSleepBody(BaseModel):
@@ -976,7 +977,8 @@ async def quit_app(body: QuitAppBody) -> dict[str, Any]:
 @app.post("/api/agent-permission")
 async def agent_permission(body: AgentPermissionBody) -> dict[str, Any]:
     """Appelé par nova-permission : Claude Code demande s'il peut lancer un outil."""
-    allow, message = await agent.decide_external(body.tool_name, body.input, conversation_id=body.conversation_id)
+    allow, message = await agent.decide_external(body.tool_name, body.input, conversation_id=body.conversation_id,
+                                                 cwd=body.cwd or settings.claude.default_project)
     return {"allow": allow, "message": message}
 
 

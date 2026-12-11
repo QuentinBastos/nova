@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var hotKeyRef: EventHotKeyRef?
     private var studioProcess: Process?
+    private var adoptedStudioPid: pid_t?   // Chrome du Studio resté ouvert après une recompilation de Nova.app
     private var desktopOnline = false
     var notifyTask: URLSessionDataTask?   // flux des notifications du backend
     var notifyBuffer = Data()
@@ -77,6 +78,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? pkill.run()
             pkill.waitUntilExit()
             Thread.sleep(forTimeInterval: 0.3)
+        } else {
+            // La fenêtre gardée est reprise : ⌥Espace la masque ou la montre (au lieu d'en ouvrir une autre) et
+            // l'interrupteur du Studio la ferme.
+            adoptedStudioPid = profileChromePID()
         }
         refreshIcon()
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
@@ -111,6 +116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         studioProcess?.terminate()
+        closeAdoptedStudio()
     }
 
     // MARK: Fenêtre Nova Studio (Chrome mode application, profil dédié pour WebRTC/micro)
@@ -122,8 +128,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first {
             return running
         }
-        guard let pid = studioProcess?.processIdentifier, studioProcess?.isRunning == true else { return nil }
-        return NSRunningApplication(processIdentifier: pid)
+        if let pid = studioProcess?.processIdentifier, studioProcess?.isRunning == true {
+            return NSRunningApplication(processIdentifier: pid)
+        }
+        return adoptedStudio
+    }
+
+    /// Processus principal de Chrome pour le profil de Nova (le plus ancien : pas un processus Helper), s'il tourne.
+    private func profileChromePID() -> pid_t? {
+        let pgrep = Process()
+        pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        pgrep.arguments = ["-o", "-f", "user-data-dir=\(studioProfile)"]
+        let pipe = Pipe()
+        pgrep.standardOutput = pipe
+        guard (try? pgrep.run()) != nil else { return nil }
+        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        pgrep.waitUntilExit()
+        return pid_t(out.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Chrome repris après une recompilation, tant qu'il tourne (le PID est oublié dès qu'il s'est arrêté).
+    private var adoptedStudio: NSRunningApplication? {
+        guard let pid = adoptedStudioPid else { return nil }
+        guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+              app.bundleIdentifier == "com.google.Chrome" else {
+            adoptedStudioPid = nil
+            return nil
+        }
+        return app
+    }
+
+    private func closeAdoptedStudio() {
+        if let app = adoptedStudio { kill(app.processIdentifier, SIGTERM) }
+        adoptedStudioPid = nil
     }
 
     // Le Studio installé comme appli par Chrome, depuis le profil de Nova : il a son propre logo dans le
@@ -289,6 +326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !next {
             studioProcess?.terminate()
             studioProcess = nil
+            closeAdoptedStudio()
         }
         setGroup(studioLabels, on: next)
     }
@@ -353,6 +391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuAllOff() {
         studioProcess?.terminate()
         studioProcess = nil
+        closeAdoptedStudio()
         setGroup(allServiceLabels, on: false)
     }
 

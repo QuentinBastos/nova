@@ -51,7 +51,9 @@ build_app() {
   # Nova.app relancée juste après (login_item) : elle ne ferme pas la fenêtre du Studio ouverte, celle qui suit
   # peut-être une mise à jour (update.sh). Au démarrage de session, sans ce marqueur, elle ferme les orphelines.
   touch "$DATA/app-relaunch"
-  pkill -x Nova 2>/dev/null || true
+  # Fermée par le chemin de son exécutable, pas par son nom : pkill -x Nova fermerait aussi, sans lui laisser
+  # enregistrer, toute autre app nommée Nova (l'éditeur de Panic, par exemple).
+  pkill -f "^$APP_DIR/Contents/MacOS/Nova" 2>/dev/null || true
   rm -rf "$APP_DIR"
   mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
   cp "$build/Nova" "$APP_DIR/Contents/MacOS/Nova"

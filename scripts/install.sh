@@ -150,6 +150,9 @@ command -v gh >/dev/null && ok "gh (tickets GitHub)" || warn "gh absent : facult
 if [[ "$OS" == linux ]]; then
   # --prefix ~/.local : sans sudo, et la commande claude arrive dans ~/.local/bin (que Nova regarde aussi).
   CLAUDE_HINT="reconnecte-toi (ou lance . ~/.profile dans le terminal), puis : npm install -g --prefix ~/.local @anthropic-ai/claude-code ; voir docs/ia-locale.md"
+elif [[ "$NODE_BIN" == "$HOME/.local/share/nova/node/"* ]]; then
+  # macOS avec le Node de Nova : zsh ne lit pas ~/.profile, ~/.local/bin est à ajouter à ~/.zprofile.
+  CLAUDE_HINT="ajoute ~/.local/bin au PATH (echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.zprofile), ouvre un nouveau terminal, puis : npm install -g --prefix ~/.local @anthropic-ai/claude-code ; voir docs/ia-locale.md"
 else
   CLAUDE_HINT="voir docs/ia-locale.md"
 fi
