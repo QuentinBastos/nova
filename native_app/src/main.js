@@ -58,8 +58,11 @@
     if (!timer) timer = setInterval(check, 2000);
   }
 
-  function check() {
-    if (busy || !state.server || document.visibilityState !== 'visible') return Promise.resolve();
+  // Les nouveaux essais attendent que l'appli soit à l'écran ; le premier (`first`) part tout de suite, même
+  // lancée en arrière-plan (lien d'une notification, ouverture à la connexion) : sinon elle restait sur
+  // « Connexion à Nova… » sans jamais réessayer.
+  function check(first) {
+    if (busy || !state.server || (!first && document.visibilityState !== 'visible')) return Promise.resolve();
     busy = true;
     return invoke('probe', { address: state.server })
       .then(function (result) {
@@ -119,13 +122,13 @@
   });
   $('setup-cancel').addEventListener('click', function () {
     show('connecting');
-    check();
+    check(true);
   });
   $('retry').addEventListener('click', function () {
     var button = $('retry');
     button.disabled = true;
     button.textContent = 'Essai…';
-    check().finally(function () {
+    check(true).finally(function () {
       button.disabled = false;
       button.textContent = 'Réessayer';
     });
@@ -144,7 +147,7 @@
     state.server = saved.server;
     state.home = saved.home;
     show('connecting');
-    return check();
+    return check(true);
   }
 
   invoke('start').then(function (s) {
