@@ -413,26 +413,11 @@ function TodoViewInner({ data, onOpen }: { data: WorkData; onOpen: (n: number) =
 
 /** Active les notifications des rappels sur cet appareil (le téléphone, le navigateur de la machine maison). */
 function PushToggle() {
-  const { state, enable, disable, test } = usePushNotifications();
+  const { state, enable, disable } = usePushNotifications();
   if (state === 'unsupported') return null;
   const on = state === 'on';
   return (
     <span className="flex items-center gap-1.5">
-      {on && (
-        <button
-          onClick={async () => {
-            const n = await test().catch(() => 0);
-            toast(
-              n
-                ? `Notification de test envoyée (${n} appareil${n > 1 ? 's' : ''})`
-                : 'Aucun appareil joignable'
-            );
-          }}
-          className="text-sys-blue h-9 rounded-full px-2 text-[14px] font-medium lg:text-[13px]"
-        >
-          Tester
-        </button>
-      )}
       <button
         disabled={state === 'busy'}
         onClick={async () => {

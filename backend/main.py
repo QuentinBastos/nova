@@ -146,7 +146,7 @@ app = FastAPI(title="Nova", lifespan=lifespan)
 # le résultat.
 _GUARDED_POST = (
     "/api/services/", "/api/desktop/", "/api/memory/reindex", "/api/voice/preload", "/v1/prime",
-    "/api/push/test", "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices", "/api/notify/", "/api/backup", "/api/update",
+    "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices", "/api/notify/", "/api/backup", "/api/update",
 )
 
 
@@ -1507,12 +1507,6 @@ async def push_subscribe(body: PushSubscribe, request: Request) -> dict[str, Any
 @app.post("/api/push/unsubscribe")
 async def push_unsubscribe(body: dict[str, Any]) -> dict[str, Any]:
     return push.unsubscribe(str(body.get("endpoint", "")))
-
-
-@app.post("/api/push/test")
-async def push_test() -> dict[str, Any]:
-    sent = await push.send_all("Nova", "Les rappels arriveront ici.", url="/?view=work", tag="test")
-    return {"sent": sent}
 
 
 @app.get("/", include_in_schema=False)

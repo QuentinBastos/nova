@@ -217,8 +217,8 @@ Tout se rechange plus tard : Réglages > « Relancer l'assistant de configuratio
    - **Android (Chrome)** : menu `⋮` > *Installer l'appli* (ou *Ajouter à l'écran d'accueil*) ;
    - **iPhone (Safari)** : bouton Partager > *Sur l'écran d'accueil*. Sur iPhone, l'appli installée a son propre
      stockage : ouvre-la depuis l'écran d'accueil et entre un **nouveau** code dedans.
-5. Pour les rappels sur le téléphone : vue Todo > « Notifs » > autoriser, puis « Tester » (iPhone : iOS 16.4 ou
-   plus, appli installée sur l'écran d'accueil).
+5. Pour les rappels sur le téléphone : vue Todo > « Notifs » > autoriser (iPhone : iOS 16.4 ou plus,
+   appli installée sur l'écran d'accueil).
 
 Pour ne jamais ouvrir Tailscale à la main sur le téléphone : **Android** : Paramètres > Réseau et Internet > VPN >
 roue dentée de Tailscale > **VPN permanent** (laisse « Bloquer les connexions sans VPN » coupé) ; **iPhone** :
@@ -349,7 +349,7 @@ car la commande `e` de GNU sed lance un programme.
 | « Hors connexion » dans le Studio | Le backend est arrêté : voir « Services » ci-dessous et le journal `backend.log` |
 | L'IA locale ne répond pas | `ollama list` ; modèle trop gros pour la mémoire (Réglages > IA locale et cloud) ; sur Mac avec 16 Go, quitte Docker Desktop |
 | Tickets vides ou « GitHub injoignable » | `gh auth status`, sinon `gh auth login` ; le dépôt doit être lisible par ce compte |
-| Pas de notification sur le téléphone | Adresse en HTTPS (Tailscale) ; appli installée ; iPhone : iOS 16.4+ ; Todo > Notifs > Tester |
+| Pas de notification sur le téléphone | Adresse en HTTPS (Tailscale) ; appli installée ; iPhone : iOS 16.4+ ; Todo > Notifs activé |
 | Notifications sur un appareil qu'on ne veut plus | `.venv/bin/python -m backend.devices push` liste les abonnements, `push-off N` coupe le N-ième (ou retire l'appareil dans Réglages > Appareils) |
 | Lancé à la main (`--no-service`, WSL) : backend arrêté après l'assistant | Normal, il redémarre pour relire la configuration : relance la commande du backend affichée par le script |
 | Pas d'interrupteur pour l'IA locale, avec « systemd absent (conteneur ?) » ou « service non installé » | Normal sans gestionnaire de services (Docker, WSL) : les services se gèrent hors de Nova |

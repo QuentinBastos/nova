@@ -144,10 +144,5 @@ export function usePushNotifications() {
     setState('off');
   }, []);
 
-  const test = useCallback(async () => {
-    const r = await fetch(`${API}/push/test`, { method: 'POST' });
-    return (await r.json()).sent as number;
-  }, []);
-
-  return { state, enable, disable, test };
+  return { state, enable, disable };
 }
