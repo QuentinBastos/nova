@@ -663,9 +663,30 @@ class Agent:
         self.memory.set_meta(cid, claude_ok=bool(result.get("ok")))
         if result.get("session_id"):
             self.memory.set_meta(cid, claude_session=result["session_id"], claude_project=project)
+        if (limit := result.get("limit")):
+            body = self._limit_reached(cid, limit, task, project)
+            await send({"type": "token", "message_id": msg_id, "text": body})
+            await finish(body, "Claude Code", project, None, project=project, limit=self.memory.get_meta(cid)["limit"])
+            return
+        self.memory.set_meta(cid, limit=None)
         body = result.get("result") or "Terminé." if result.get("ok") else f"Claude Code a échoué : {result.get('error') or result.get('result')}"
         await send({"type": "token", "message_id": msg_id, "text": body})
         await finish(body, "Claude Code", project, None, cost_usd=result.get("cost_usd"), project=project)
+
+    def _limit_reached(self, cid: str, limit: dict[str, Any], task: str, project: str) -> str:
+        """Limite d'utilisation de Claude ou de Gemini : gardée dans la conversation (le Studio propose de reprendre
+        à l'heure dite ou de passer la main à l'autre IA) et dite en clair."""
+        info = {**limit, "task": task[:4000], "project": project, "at": time.time()}
+        self.memory.set_meta(cid, limit=info)
+        name = "Claude" if limit.get("provider") == "claude" else "Gemini"
+        other = "Gemini" if name == "Claude" else "Claude"
+        when = ""
+        if isinstance(limit.get("resets_at"), (int, float)):
+            at = datetime.fromtimestamp(limit["resets_at"])
+            day = "" if at.date() == datetime.now().date() else f"le {at.day} {MOIS[at.month - 1]} "
+            when = f" Retour prévu {day}vers {at:%H} h {at:%M}."
+        return (f"{name} a atteint sa limite d'utilisation.{when} Tu peux reprendre la session à ce moment-là "
+                f"(Nova la relance toute seule) ou continuer tout de suite avec {other}.")
 
     # ------------------------------------------------------------------ Gemini CLI
     async def _run_gemini(self, text: str, cid: str, msg_id: str, explicit: bool, send: Sender, finish: Any) -> None:
@@ -700,6 +721,13 @@ class Agent:
         )
         if result.get("session_id"):
             self.memory.set_meta(cid, gemini_session=result["session_id"], gemini_dir=workdir)
+        if (limit := result.get("limit")):
+            body = self._limit_reached(cid, limit, task, workdir)
+            await send({"type": "token", "message_id": msg_id, "text": body if not streamed else f"\n\n{body}"})
+            await finish(body, "Gemini CLI", result.get("model", "gemini"), None, working_dir=workdir,
+                         limit=self.memory.get_meta(cid)["limit"])
+            return
+        self.memory.set_meta(cid, limit=None)
         body = result.get("result") or "Terminé." if result.get("ok") else f"Gemini a échoué : {result.get('error')}"
         if not streamed or not result.get("ok"):
             await send({"type": "token", "message_id": msg_id, "text": body if not streamed else f"\n\n{body}"})

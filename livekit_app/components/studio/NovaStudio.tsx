@@ -11,6 +11,7 @@ import {
   FolderSearch,
   Globe,
   HardDrive,
+  History,
   KanbanSquare,
   KeyRound,
   LayoutGrid,
@@ -58,6 +59,7 @@ import type {
   ToolInvocation,
 } from './types';
 import { CountBadge, GlassMenu, IconButton, MenuItem, MenuLabel, Switch, cx } from './ui';
+import { type AiLimit, type AiProvider, AiSessionsView, LimitCard } from './work/AiSessions';
 import { TicketSheet } from './work/TicketSheet';
 import { TodayView } from './work/TodayView';
 import { TicketsView, TodoView, WorkStrip, requestNewTicket } from './work/Workspace';
@@ -69,8 +71,8 @@ import { registerNovaWorker } from './work/push';
 
 installNovaHeader();
 
-type View = 'today' | 'chat' | 'tickets' | 'todo';
-const VIEWS: View[] = ['today', 'chat', 'tickets', 'todo'];
+type View = 'today' | 'chat' | 'tickets' | 'todo' | 'sessions';
+const VIEWS: View[] = ['today', 'chat', 'tickets', 'todo', 'sessions'];
 const isView = (v: unknown): v is View => VIEWS.includes(v as View);
 
 const MODE_OPTIONS: { id: Mode; label: string; hint: string; icon: typeof Cpu }[] = [
@@ -209,6 +211,12 @@ export function NovaStudio() {
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [activity, setActivity] = useState<Record<string, Activity>>({});
+  // Limite d'utilisation atteinte par l'IA de la conversation affichée (carte sous la dernière réponse).
+  const [limitState, setLimitState] = useState<{
+    cid: string;
+    limit: AiLimit;
+    resumeAt: number | null;
+  } | null>(null);
   // Demandes de validation en attente, par ordre d'arrivée : deux sessions (ticket et chat) peuvent
   // en ouvrir chacune une. La plus ancienne est affichée, les suivantes attendent leur tour.
   const [pendingConfirms, setPendingConfirms] = useState<ConfirmRequest[]>([]);
@@ -431,6 +439,11 @@ export function NovaStudio() {
             model: m.model ? String(m.model) : undefined,
             tokens_per_s: typeof m.tokens_per_s === 'number' ? m.tokens_per_s : null,
           }))
+        );
+        setLimitState(
+          data.meta?.limit
+            ? { cid, limit: data.meta.limit, resumeAt: data.resume_at ?? null }
+            : null
         );
         if (window.history.state?.drawer) closeDrawer();
         else setSidebarOpen(false);
@@ -769,6 +782,7 @@ export function NovaStudio() {
     };
     setMessages((prev) => [...prev, userMsg, assistantMsg]);
     setStreaming(true);
+    setLimitState(null);
     stoppingRef.current = false;
     scrollToBottom();
     let gotDone = false;
@@ -901,6 +915,8 @@ export function NovaStudio() {
             addConfirm(ev);
           } else if (ev.type === 'done') {
             gotDone = true;
+            if (ev.limit && ev.conversation_id)
+              setLimitState({ cid: ev.conversation_id, limit: ev.limit, resumeAt: null });
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
@@ -963,6 +979,31 @@ export function NovaStudio() {
   // Gemini CLI n'accepte plus les comptes Google perso : sans lui, ni badge ni mode Gemini.
   const geminiOn = Boolean(status?.nodes.gemini?.online);
   const claudeOn = Boolean(status?.nodes.claude?.online);
+  const aiAvailable = useMemo(() => ({ claude: claudeOn, gemini: geminiOn }), [claudeOn, geminiOn]);
+
+  // Sessions des IA de code : ouvrir la conversation avec l'IA de la session, ou passer la main à l'autre IA.
+  const openAiConversation = async (cid: string, provider: AiProvider) => {
+    if (mode !== provider) await changeMode(provider);
+    await openConversation(cid);
+  };
+  const handoffTo = async (cid: string, prompt: string, to: AiProvider) => {
+    if (activeCid !== cid) await openConversation(cid);
+    if (mode !== to) await changeMode(to);
+    await sendMessage(prompt, { conversationId: cid, mode: to });
+  };
+
+  // Un tour lancé sans ce client (relance d'une session après sa limite) vient de finir dans la conversation
+  // affichée : elle est relue pour montrer la réponse. Les tours de ce client se suivent par leur flux.
+  const activeRunning = Boolean(activeCid && activity[activeCid]);
+  const runWatch = useRef({ running: false, foreign: false });
+  useEffect(() => {
+    const w = runWatch.current;
+    if (activeRunning && !w.running) w.foreign = !streaming;
+    if (!activeRunning && w.running && w.foreign && activeCid && view === 'chat')
+      void openConversation(activeCid);
+    w.running = activeRunning;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeRunning, activeCid]);
   const desk = status?.nodes.desktop;
   const runningTickets = (work.board ?? []).filter((t) => t.status === 'en cours').length;
   const blockedTickets = (work.board ?? []).filter((t) => t.status === 'bloqué').length;
@@ -1375,6 +1416,26 @@ export function NovaStudio() {
         <div className="border-separator border-t px-2.5 pt-2 pb-2.5">
           <button
             type="button"
+            onClick={() => {
+              setView('sessions');
+              if (window.history.state?.drawer) closeDrawer();
+              else setSidebarOpen(false);
+            }}
+            aria-current={ready && view === 'sessions' ? 'page' : undefined}
+            className={cx(
+              'flex h-10 w-full items-center gap-3 rounded-[13px] px-3 text-[14px] font-medium transition-colors lg:h-9 lg:text-[13px]',
+              ready && view === 'sessions'
+                ? 'glass-selected text-label'
+                : 'text-label-2 hover:text-label hover:bg-white/[0.06]'
+            )}
+          >
+            <History
+              className={cx('h-[18px] w-[18px]', ready && view === 'sessions' && 'text-sys-blue')}
+            />
+            <span className="flex-1 text-left">Sessions des IA</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setSettingsOpen(true)}
             className="text-label-2 hover:text-label flex h-10 w-full items-center gap-3 rounded-[13px] px-3 text-[14px] font-medium transition-colors hover:bg-white/[0.06] lg:h-9 lg:text-[13px]"
           >
@@ -1597,6 +1658,15 @@ export function NovaStudio() {
           />
         )}
         {view === 'todo' && <TodoView data={work} onOpen={setOpenTicket} />}
+        {view === 'sessions' && (
+          <AiSessionsView
+            initial={mode === 'gemini' ? 'gemini' : 'claude'}
+            available={aiAvailable}
+            onOpen={openAiConversation}
+            onHandoff={handoffTo}
+            onMenu={openDrawer}
+          />
+        )}
 
         {/* Le chat reste monté quand on change de vue : une réponse en cours continue de s'écrire. */}
         <div className={cx('flex min-h-0 flex-1 flex-col', view !== 'chat' && 'hidden')}>
@@ -1918,6 +1988,16 @@ export function NovaStudio() {
             )}
           >
             <div className="mx-auto max-w-3xl">
+              {limitState && limitState.cid === activeCid && !streaming && !activeRunning && (
+                <LimitCard
+                  cid={limitState.cid}
+                  limit={limitState.limit}
+                  resumeAt={limitState.resumeAt}
+                  onResumeAt={(at) => setLimitState((st) => (st ? { ...st, resumeAt: at } : st))}
+                  onHandoff={handoffTo}
+                  available={aiAvailable}
+                />
+              )}
               <ActivityBar
                 activity={activeCid ? activity[activeCid] : undefined}
                 waitingConfirm={Boolean(pendingConfirm)}

@@ -58,6 +58,11 @@ async def _notify(title: str, body: str, url: str, tag: str) -> None:
             log.exception("alerte %s", tag)
 
 
+async def notify_now(title: str, body: str, url: str, tag: str) -> None:
+    """Alerte demandée par l'utilisateur lui-même (relance d'une session) : envoyée quel que soit le réglage."""
+    await _notify(title, body, url, tag)
+
+
 async def turn_finished(cid: str, title: str, ticket: int | None, state: str, duration_s: float) -> None:
     """Fin d'un tour : alerte pour une session de ticket, ou pour une tâche longue."""
     if not get_settings()["agents"] or state == "cancelled":

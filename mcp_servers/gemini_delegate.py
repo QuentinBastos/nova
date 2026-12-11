@@ -12,6 +12,7 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
+from backend import ai_sessions
 from backend.config import expand, settings
 from backend.events import report_progress
 from mcp_servers.claude_delegate import _RUNNING, _save_running, _stop_tree
@@ -37,6 +38,15 @@ def _summarize_tool(name: str, params: dict[str, Any]) -> str:
         if isinstance(val, str) and val:
             return f"{name} · {val[:90]}"
     return name
+
+
+def _failed(error: str, session_id: str | None, model: str | None) -> dict[str, Any]:
+    """Échec de Gemini CLI ; un quota épuisé (429, RESOURCE_EXHAUSTED) est signalé comme limite d'utilisation :
+    Nova propose alors de passer la main à Claude."""
+    out: dict[str, Any] = {"ok": False, "error": error, "session_id": session_id, "model": model}
+    if (limit := ai_sessions.gemini_limit(error)):
+        out["limit"] = limit
+    return out
 
 
 async def run_gemini(
@@ -160,17 +170,12 @@ async def run_gemini(
         text = str(final_result.get("response") or "")
     if final_result and final_result.get("status") == "error":
         err = (final_result.get("error") or {}).get("message") or "; ".join(errors) or stderr
-        return {"ok": False, "error": err[-2000:], "session_id": found_session, "model": used_model}
+        return _failed(err[-2000:], found_session, used_model)
 
     ok = proc.returncode == 0 and bool(text or not errors)
     if not ok:
         err = "; ".join(errors) or stderr or "\n".join(raw_lines)
-        return {
-            "ok": False,
-            "error": err[-2000:] or f"code de sortie {proc.returncode}",
-            "session_id": found_session,
-            "model": used_model,
-        }
+        return _failed(err[-2000:] or f"code de sortie {proc.returncode}", found_session, used_model)
 
     return {
         "ok": True,

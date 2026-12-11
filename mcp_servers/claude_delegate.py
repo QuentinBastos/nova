@@ -20,6 +20,7 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
+from backend import ai_sessions
 from backend.config import expand, settings
 from backend.events import report_progress
 from mcp_servers.registry import build_fastmcp, tool
@@ -293,9 +294,10 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
         _save_running()
     final: dict[str, Any] | None = None
     raw_lines: list[str] = []
+    resets_at: float | None = None   # heure de retour d'une limite d'utilisation, donnée par l'API
 
     async def consume() -> None:
-        nonlocal final
+        nonlocal final, resets_at
         assert proc.stdout is not None
         async for raw in proc.stdout:
             line = raw.decode("utf-8", errors="replace").strip()
@@ -306,6 +308,8 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
                 data = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if "resetsAt" in line:
+                resets_at = ai_sessions.find_resets_at(data) or resets_at
             if data.get("type") == "result" or not streaming:
                 final = data
             elif data.get("type") == "system" and data.get("subtype") == "init" and data.get("session_id") and on_event:
@@ -341,9 +345,13 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
         error = (stderr or "\n".join(raw_lines))[-2000:] or f"code de sortie {proc.returncode}"
         if _needs_login(error + str((final or {}).get("result", ""))):
             error = LOGIN_HINT.format(dir=settings.claude.config_dir)
-        return {"ok": False, "error": error, "project_path": str(cwd)}
-    return {
-        "ok": not final.get("is_error", False) and proc.returncode == 0,
+        out: dict[str, Any] = {"ok": False, "error": error, "project_path": str(cwd)}
+        if (limit := ai_sessions.usage_limit(error, resets_at)):
+            out["limit"] = limit
+        return out
+    ok = not final.get("is_error", False) and proc.returncode == 0
+    result = {
+        "ok": ok,
         "result": final.get("result", ""),
         "session_id": final.get("session_id"),
         "duration_ms": final.get("duration_ms") or int((time.perf_counter() - started) * 1000),
@@ -351,6 +359,11 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
         "num_turns": final.get("num_turns"),
         "project_path": str(cwd),
     }
+    # Limite d'utilisation atteinte (« You've hit your 5-hour limit · resets 7:40pm ») : Nova propose de reprendre
+    # la session à l'heure dite ou de passer la main à l'autre IA.
+    if not ok and (limit := ai_sessions.usage_limit(str(final.get("result", "")), resets_at)):
+        result["limit"] = limit
+    return result
 
 
 def _confirm_delegation(args: dict[str, Any], ctx: dict[str, Any]) -> str | None:

@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from mcp_servers import macos_tools
 
-from . import alerts, apps_memory, desktop_notify, devices, hardware, llm, maintenance, oskit, push, services, setup, updater, work
+from . import ai_sessions, alerts, apps_memory, desktop_notify, devices, hardware, llm, maintenance, oskit, push, services, setup, updater, work
 from .agent import Agent, ConfirmBroker
 from .config import settings
 from .desktop import DesktopPower
@@ -118,6 +118,7 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(memory.reindex_forever(300), name="reindex"),
         asyncio.create_task(reminders_forever(), name="reminders"),
         asyncio.create_task(alerts.morning_forever(), name="morning"),
+        asyncio.create_task(ai_resume_forever(), name="ai-resume"),
         asyncio.create_task(maintenance.backup_forever(memory), name="backup"),
         asyncio.create_task(mcp_hub.start(), name="mcp"),
     ]
@@ -147,6 +148,7 @@ app = FastAPI(title="Nova", lifespan=lifespan)
 _GUARDED_POST = (
     "/api/services/", "/api/desktop/", "/api/memory/reindex", "/api/voice/preload", "/v1/prime",
     "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices", "/api/notify/", "/api/backup", "/api/update",
+    "/api/ai-sessions/",
 )
 
 
@@ -1084,7 +1086,195 @@ async def conversations(q: str = "", limit: int = 50) -> list[dict[str, Any]]:
 
 @app.get("/api/conversations/{cid}")
 async def conversation(cid: str) -> dict[str, Any]:
-    return {"id": cid, "messages": memory.messages(cid), "meta": memory.get_meta(cid)}
+    return {"id": cid, "messages": memory.messages(cid), "meta": memory.get_meta(cid), "resume_at": _resume_at(cid)}
+
+
+# ---------------------------------------------------------------- sessions des IA de code
+# Sessions de Claude Code et de Gemini CLI (lancées par Nova ou à la main sur la machine maison) : liste, reprise
+# dans une conversation de Nova, relance à l'heure où la limite d'utilisation est levée, relais vers l'autre IA.
+_RESUME_KEY = "ai_resume_queue"
+_RESUME_TEXT = ("La limite d'utilisation est levée : reprends là où tu t'étais arrêté et termine la tâche en cours. "
+                "Dis d'abord en une phrase où tu en es.")
+_AI_NAMES = {"claude": "Claude", "gemini": "Gemini"}
+
+
+class AiSessionRef(BaseModel):
+    provider: Literal["claude", "gemini"]
+    id: str = Field(min_length=8, max_length=80)
+    profile: str | None = Field(default=None, max_length=20)
+
+
+class AiConversationRef(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=80)
+    cancel: bool = False
+
+
+def _resume_queue() -> list[dict[str, Any]]:
+    queue = memory.kv_get(_RESUME_KEY, [])
+    return [e for e in queue if isinstance(e, dict) and isinstance(e.get("cid"), str)] if isinstance(queue, list) else []
+
+
+def _resume_at(cid: str) -> float | None:
+    return next((e["at"] for e in _resume_queue() if e["cid"] == cid), None)
+
+
+def _running(cid: str | None) -> bool:
+    task = _runs.get(cid or "")
+    return task is not None and not task.done()
+
+
+@app.get("/api/ai-sessions")
+async def ai_sessions_list(provider: str = "claude", limit: int = 40) -> list[dict[str, Any]]:
+    if provider not in ai_sessions.PROVIDERS:
+        raise HTTPException(400, f"IA inconnue : {provider}")
+    items = await asyncio.to_thread(ai_sessions.list_sessions, provider, max(1, min(limit, 100)))
+    linked = memory.sessions_in_conversations()
+    for item in items:
+        cid = linked.get(item["id"])
+        item["conversation_id"] = cid
+        item["running"] = _running(cid)
+        item["resume_at"] = _resume_at(cid) if cid else None
+        if cid and (lim := memory.get_meta(cid).get("limit")) and lim.get("provider") == provider:
+            item["limit"] = lim   # la limite vue par Nova (heure de retour donnée par l'API)
+    return items
+
+
+@app.post("/api/ai-sessions/open")
+async def ai_session_open(body: AiSessionRef) -> dict[str, Any]:
+    """Conversation de Nova qui reprend une session : celle qui la porte déjà, sinon une nouvelle (une session de
+    Claude Code lancée à la main est copiée dans le profil de Nova, l'original reste tel quel)."""
+    if (cid := memory.sessions_in_conversations().get(body.id)):
+        return {"conversation_id": cid, "mode": body.provider}
+    info = await asyncio.to_thread(ai_sessions.describe, body.provider, body.id, body.profile)
+    if info is None or not info.get("project_exists"):
+        raise HTTPException(404, "Session introuvable, ou son dossier n'existe plus")
+    if body.provider == "claude":
+        adopted = await asyncio.to_thread(ai_sessions.adopt_claude, body.id, info["profile"])
+        if adopted is None:
+            raise HTTPException(409, "Session impossible à reprendre (profil de Nova absent)")
+    cid = memory.create_conversation(info["title"] or "Session reprise")
+    limit = info.get("limit")
+    if limit:
+        limit = {**limit, "task": "", "project": info["project"], "at": time.time()}
+    if body.provider == "claude":
+        memory.set_meta(cid, claude_session=body.id, claude_project=info["project"], limit=limit,
+                        imported_from=info["profile"])
+    else:
+        memory.set_meta(cid, gemini_session=body.id, gemini_dir=info["project"], limit=limit, imported_from="gemini")
+    lines = [f"Session de {info['profile_label']} reprise dans Nova, projet `{info['project']}`."]
+    if body.provider == "claude" and info["profile"] != "nova":
+        lines[0] += " Elle continue avec le compte Claude de Nova (l'original reste intact)."
+    lines.append(f"**Demande de départ** : {info['first']}")
+    if info.get("last"):
+        lines.append(f"**Dernier message** ({'toi' if info['last_role'] == 'user' else _AI_NAMES[body.provider]}) : "
+                     f"{info['last']}")
+    if limit:
+        lines.append(f"{_AI_NAMES[body.provider]} avait atteint sa limite d'utilisation.")
+    memory.add_message(cid, "assistant", "\n\n".join(lines), "Nova")
+    return {"conversation_id": cid, "mode": body.provider}
+
+
+@app.post("/api/ai-sessions/handoff")
+async def ai_session_handoff(body: AiConversationRef) -> dict[str, Any]:
+    """Consigne pour que l'autre IA reprenne le travail de la session de cette conversation."""
+    meta = memory.get_meta(body.conversation_id)
+    lim = meta.get("limit") or {}
+    provider = lim.get("provider") or ("claude" if meta.get("claude_session") else "gemini")
+    sid = meta.get("claude_session") if provider == "claude" else meta.get("gemini_session")
+    to = "gemini" if provider == "claude" else "claude"
+    history = memory.messages(body.conversation_id)
+    built = (await asyncio.to_thread(ai_sessions.handoff_prompt, provider, sid, None, history, bool(lim))
+             if sid else None)
+    if built is None:
+        task = lim.get("task") or next((m["content"] for m in history if m.get("role") == "user"), "")
+        project = lim.get("project") or meta.get("claude_project") or meta.get("gemini_dir") or ""
+        if not task:
+            raise HTTPException(404, "Rien à reprendre dans cette conversation")
+        built = (f"Tu reprends un travail arrêté avant la fin (limite d'utilisation atteinte).\n"
+                 f"Dossier du projet : {project}\n\nDemande de départ :\n{task}\n\nRegarde l'état actuel du "
+                 "projet, puis termine ce qui reste à faire. Dis d'abord en deux phrases où tu en es.", project)
+    prompt, project = built
+    if to == "gemini":
+        memory.set_meta(body.conversation_id, gemini_dir=project)
+    else:
+        memory.set_meta(body.conversation_id, claude_project=project)
+    return {"prompt": prompt, "project": project, "to": to}
+
+
+@app.post("/api/ai-sessions/resume-later")
+async def ai_session_resume_later(body: AiConversationRef) -> dict[str, Any]:
+    """Relance la session de cette conversation quand la limite d'utilisation est levée (ou annule la relance)."""
+    cid = body.conversation_id
+    queue = [e for e in _resume_queue() if e["cid"] != cid]
+    at: float | None = None
+    if not body.cancel:
+        meta = memory.get_meta(cid)
+        lim = meta.get("limit") or {}
+        provider = lim.get("provider") or ("claude" if meta.get("claude_session") else "gemini")
+        resets = lim.get("resets_at") if isinstance(lim.get("resets_at"), (int, float)) else None
+        # Une minute et demie de marge : la limite tombe à l'heure dite, pas toujours à la seconde.
+        at = max(time.time() + 5, (resets or time.time()) + 90)
+        queue.append({"cid": cid, "at": at, "provider": provider})
+    memory.kv_set(_RESUME_KEY, queue)
+    return {"resume_at": at}
+
+
+async def ai_resume_forever() -> None:
+    while True:
+        await asyncio.sleep(20)
+        try:
+            await _resume_due()
+        except Exception:  # noqa: BLE001 - la boucle continue
+            log.exception("relance des sessions")
+
+
+async def _resume_due(now: float | None = None) -> None:
+    now = time.time() if now is None else now
+    queue = _resume_queue()
+    due = [e for e in queue if e.get("at", 0) <= now]
+    if not due:
+        return
+    memory.kv_set(_RESUME_KEY, [e for e in queue if e.get("at", 0) > now])
+    for entry in due:
+        cid, provider = entry["cid"], entry.get("provider", "claude")
+        if provider not in ai_sessions.PROVIDERS or _running(cid):
+            continue
+        meta = memory.get_meta(cid)
+        if not meta:
+            continue   # conversation supprimée
+        has_session = bool(meta.get("claude_session") if provider == "claude" else meta.get("gemini_session"))
+        text = _RESUME_TEXT if has_session else ((meta.get("limit") or {}).get("task") or _RESUME_TEXT)
+        _launch_turn(text, cid, Mode(provider), f"{_AI_NAMES[provider]} reprend la session")
+
+
+def _launch_turn(text: str, cid: str, mode: Mode, label: str) -> None:
+    """Tour lancé par Nova sans client branché (relance après une limite) : suivi par l'activité de la conversation
+    dans le Studio, et par une notification au départ et à la fin."""
+    title = next((c["title"] for c in memory.list_conversations(200) if c["id"] == cid), "Conversation")
+
+    async def send(_ev: dict[str, Any]) -> None:
+        return None
+
+    async def run() -> None:
+        await alerts.notify_now(label, title, f"/?c={cid}", f"conv-{cid}")
+        state = "a fini"
+        started = time.time()
+        try:
+            await agent.handle(text, cid, mode, send)
+            if ((memory.get_meta(cid).get("limit") or {}).get("at") or 0) >= started:
+                state = "a de nouveau atteint sa limite sur"
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("relance de session")
+            state = "a échoué sur"
+        await alerts.notify_now(f"{_AI_NAMES.get(mode.value, 'Nova')} {state} la session", title, f"/?c={cid}",
+                                f"conv-{cid}")
+
+    task = asyncio.create_task(run())
+    _runs[cid] = task
+    _tasks.add(task)
+    task.add_done_callback(_forget_run)
 
 
 @app.delete("/api/conversations/{cid}")

@@ -255,6 +255,13 @@ Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscal
   Linux par notify-send, en affichage seul (le clic n'ouvre rien). Sur Android, la petite planète blanche
   s'affiche dans la barre d'état.
 - **Recherche** dans les conversations (titres et messages), rangées par date.
+- **Sessions des IA** (barre latérale) : les sessions de Claude Code et de Gemini CLI, celles lancées par Nova
+  comme celles ouvertes à la main sur la machine maison, avec leur projet et leur dernier message. Un tap la
+  reprend dans une conversation de Nova (une session de Claude Code ouverte à la main est copiée dans le profil
+  de Nova : l'original reste intact, la suite utilise le compte Claude de Nova). Quand une IA atteint sa limite
+  d'utilisation, Nova propose de **reprendre à l'heure de retour** (il relance la session tout seul et te
+  prévient au départ et à la fin) ou de **continuer avec l'autre IA**, à qui il passe la demande de départ, les
+  fichiers déjà modifiés et les derniers échanges.
 - **Machines** : interrupteurs de l'IA locale et de la voix (serveur LiveKit et agent vocal, si installée),
   réveil et mise en veille du PC à GPU, RAM de la machine et applications qui la tiennent.
 - **Modes de permission** : *Demander* (tout est validé), *Auto* (lecture et rangement libres, le reste validé),
@@ -319,7 +326,7 @@ Selon le système, certaines fonctions manquent (bac à sable du shell hors macO
 Linux sans `notify-send`, interrupteurs sans gestionnaire de services) : Nova les désactive et **Réglages > Cette
 machine** dit pourquoi. Le bac à sable (`sandbox-exec` sur macOS, bubblewrap sous Linux) empêche une commande de
 lecture d'écrire des fichiers, pas d'utiliser le réseau : sous Linux, `sed` y est donc validé comme une écriture,
-car la commande `e` de GNU sed lance un programme.
+car la commande `e` de GNU sed lance un programme (sauf l'affichage de lignes par numéro, `sed -n 10,40p`).
 
 ## Sécurité
 

@@ -1,0 +1,252 @@
+"""Sessions des IA de code : liste (Claude Code, Gemini CLI), reprise dans Nova, limite d'utilisation, relais vers
+l'autre IA, relance à l'heure dite. Tout se passe dans des dossiers de test, jamais dans les vrais profils."""
+
+import asyncio
+import json
+import time
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
+from starlette.testclient import TestClient
+
+from backend import ai_sessions
+
+SID = "3e54c244-916b-4b5d-941a-21b6d1ecf41b"
+OTHER = "aaaaaaaa-1111-2222-3333-444444444444"
+
+
+def _write(path: Path, records: list[dict]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def profiles(tmp_path, monkeypatch):
+    """Profil de Nova et profil de la machine, vides ; un projet qui existe."""
+    nova, mac = tmp_path / "nova-claude", tmp_path / "home-claude"
+    project = tmp_path / "projet"
+    project.mkdir()
+    monkeypatch.setattr(ai_sessions, "claude_profiles",
+                        lambda: [("nova", "Nova", nova), ("mac", "Claude Code de la machine", mac)])
+    monkeypatch.setattr(ai_sessions, "gemini_root", lambda: tmp_path / "gemini-tmp")
+    ai_sessions._cache.clear()
+    return SimpleNamespace(nova=nova, mac=mac, project=project, root=tmp_path)
+
+
+def _claude_session(root: Path, project: Path, sid: str = SID, limited: bool = False) -> Path:
+    folder = str(project).replace("/", "-").replace(".", "-")
+    recs = [
+        {"type": "user", "cwd": str(project), "sessionId": sid,
+         "message": {"role": "user", "content": "<command-name>/clear</command-name>"}},
+        {"type": "user", "cwd": str(project), "sessionId": sid,
+         "message": {"role": "user", "content": "Ajoute un bouton Exporter"}},
+        {"type": "ai-title", "aiTitle": "Bouton Exporter", "sessionId": sid},
+        {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Edit", "input": {"file_path": f"{project}/app.py"}},
+            {"type": "text", "text": "J'ai ajouté le bouton, il reste les tests."}]}},
+    ]
+    if limited:
+        recs.append({"type": "assistant", "apiError": "usage_limit_reached", "isApiErrorMessage": True,
+                     "quotaLimits": {"status": "rejected", "resetsAt": 1796950200},
+                     "message": {"content": [{"type": "text",
+                                              "text": "You've hit your 5-hour limit · resets 7:40pm (Europe/Paris)"}]}})
+    return _write(root / "projects" / folder / f"{sid}.jsonl", recs)
+
+
+# ---------------------------------------------------------------- limites
+def test_heure_de_retour_lue_dans_le_message():
+    now = datetime(2026, 12, 11, 15, 0, tzinfo=ZoneInfo("Europe/Paris")).timestamp()
+    at = ai_sessions.parse_resets("You've hit your 5-hour limit · resets 7:40pm (Europe/Paris)", now)
+    assert datetime.fromtimestamp(at, ZoneInfo("Europe/Paris")).strftime("%d %H:%M") == "11 19:40"
+    # Heure déjà passée aujourd'hui : c'est demain.
+    at = ai_sessions.parse_resets("resets 1:50am (Europe/Paris)", now)
+    assert datetime.fromtimestamp(at, ZoneInfo("Europe/Paris")).strftime("%d %H:%M") == "12 01:50"
+    assert ai_sessions.parse_resets("rien à voir") is None
+
+
+def test_limite_reconnue():
+    lim = ai_sessions.usage_limit("You've hit your session limit · resets 12:20pm (Europe/Paris)", 123.0)
+    assert lim == {"provider": "claude", "message": "You've hit your session limit · resets 12:20pm (Europe/Paris)",
+                   "resets_at": 123.0}
+    assert ai_sessions.usage_limit("Erreur de syntaxe") is None
+    assert ai_sessions.gemini_limit("429 RESOURCE_EXHAUSTED: Quota exceeded")["provider"] == "gemini"
+    assert ai_sessions.find_resets_at({"x": [{"quotaLimits": {"status": "rejected", "resetsAt": 5}}]}) == 5.0
+    assert ai_sessions.find_resets_at({"rate": {"status": "allowed", "resetsAt": 5}}) is None
+
+
+# ---------------------------------------------------------------- liste
+def test_liste_des_sessions_de_claude(profiles):
+    _claude_session(profiles.mac, profiles.project, limited=True)
+    _claude_session(profiles.nova, profiles.project, sid=OTHER)
+    _write(profiles.nova / "projects" / "-ailleurs" / f"{OTHER[:-1]}5.jsonl",
+           [{"type": "user", "cwd": "/dossier/disparu", "message": {"content": "x"}}])
+    items = ai_sessions.list_claude()
+    assert {s["id"] for s in items} == {SID, OTHER}   # le dossier disparu n'est pas proposé
+    s = next(s for s in items if s["id"] == SID)
+    assert s["profile"] == "mac" and s["title"] == "Bouton Exporter"
+    assert s["first"] == "Ajoute un bouton Exporter"   # pas la commande /clear
+    assert s["last"] == "J'ai ajouté le bouton, il reste les tests." and s["last_role"] == "assistant"
+    assert s["limit"]["resets_at"] == 1796950200
+    assert next(s for s in items if s["id"] == OTHER)["limit"] is None
+
+
+def test_gros_fichier_lu_par_le_debut_et_la_fin(profiles, monkeypatch):
+    monkeypatch.setattr(ai_sessions, "HEAD_BYTES", 2048)
+    monkeypatch.setattr(ai_sessions, "TAIL_BYTES", 2048)
+    path = _claude_session(profiles.nova, profiles.project)
+    filler = [{"type": "assistant", "message": {"content": [{"type": "text", "text": "x" * 200}]}}] * 200
+    end = {"type": "assistant", "message": {"content": [{"type": "text", "text": "Fin du travail."}]}}
+    with path.open("a", encoding="utf-8") as f:
+        f.write("\n".join(json.dumps(r) for r in [*filler, end]) + "\n")
+    s = ai_sessions.list_claude()[0]
+    assert s["first"] == "Ajoute un bouton Exporter" and s["last"] == "Fin du travail."
+
+
+def test_sessions_de_gemini(profiles):
+    chats = profiles.root / "gemini-tmp" / "projet"
+    chats.mkdir(parents=True)
+    (chats / ".project_root").write_text(str(profiles.project), encoding="utf-8")
+    sid = "dd9e3629-28bd-4611-ad4b-d41ed93956fc"
+    _write(chats / "chats" / f"session-2026-12-07T23-51-{sid[:8]}.jsonl", [
+        {"sessionId": sid, "startTime": "2026-12-07T23:51:24Z", "kind": "main"},
+        {"$set": {"messages": [{"type": "user", "content": [{"text": "<session_context>\nCLI"}]}]}},
+        {"id": "1", "type": "user", "content": [{"text": "Résume le README"}]},
+        {"id": "2", "type": "gemini", "content": "Le README décrit Nova."},
+        {"id": "3", "type": "error", "content": "429 RESOURCE_EXHAUSTED: quota"},
+    ])
+    [s] = ai_sessions.list_gemini()
+    assert s["id"] == sid and s["project"] == str(profiles.project) and s["first"] == "Résume le README"
+    assert s["limit"]["provider"] == "gemini"
+    assert ai_sessions.find_gemini(sid) == (chats / "chats" / f"session-2026-12-07T23-51-{sid[:8]}.jsonl",
+                                            str(profiles.project))
+
+
+# ---------------------------------------------------------------- reprise et relais
+def test_session_de_la_machine_copiee_dans_le_profil_de_nova(profiles):
+    original = _claude_session(profiles.mac, profiles.project)
+    assert ai_sessions.adopt_claude(SID, "mac") == (SID, str(profiles.project))
+    copy = profiles.nova / "projects" / original.parent.name / original.name
+    assert copy.read_bytes() == original.read_bytes()
+    assert ai_sessions.adopt_claude("../../etc", "mac") is None
+
+
+def test_consigne_de_relais(profiles):
+    _claude_session(profiles.nova, profiles.project, limited=True)
+    prompt, project = ai_sessions.handoff_prompt("claude", SID)
+    assert project == str(profiles.project)
+    assert "limite d'utilisation atteinte" in prompt and "Ajoute un bouton Exporter" in prompt
+    assert f"- {profiles.project}/app.py" in prompt and "[Claude] J'ai ajouté le bouton" in prompt
+    assert "limite" not in ai_sessions.handoff_prompt("claude", SID, limited=False)[0]
+
+
+# ---------------------------------------------------------------- dans Nova
+def test_limite_gardee_et_dite_en_clair(tmp_path):
+    from backend.agent import Agent
+    from backend.memory import MemoryStore
+
+    store = MemoryStore(tmp_path / "m.sqlite3", tmp_path, "http://127.0.0.1:1", "x")
+    cid = store.create_conversation("x")
+    fake = SimpleNamespace(memory=store)
+    resets = datetime.now().replace(hour=19, minute=40, second=0, microsecond=0).timestamp()
+    text = Agent._limit_reached(fake, cid, {"provider": "claude", "message": "m", "resets_at": resets}, "tâche", "/p")
+    assert "Claude a atteint sa limite d'utilisation." in text and "vers 19 h 40" in text and "Gemini" in text
+    assert store.get_meta(cid)["limit"]["task"] == "tâche"
+
+
+@pytest.fixture
+def client(profiles, monkeypatch):
+    from backend import main
+
+    sent = []
+
+    async def notify_now(*a):
+        sent.append(a)
+
+    monkeypatch.setattr(main.alerts, "notify_now", notify_now)
+    c = TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420")
+    c.sent = sent
+    return c
+
+
+def test_ouvrir_relayer_relancer(client, profiles, monkeypatch):
+    from backend import main
+
+    _claude_session(profiles.mac, profiles.project, limited=True)
+    listed = client.get("/api/ai-sessions?provider=claude").json()
+    assert listed[0]["conversation_id"] is None and listed[0]["limit"]
+    r = client.post("/api/ai-sessions/open", json={"provider": "claude", "id": SID, "profile": "mac"}).json()
+    cid = r["conversation_id"]
+    assert r["mode"] == "claude"
+    conv = client.get(f"/api/conversations/{cid}").json()
+    assert conv["meta"]["claude_session"] == SID and conv["meta"]["limit"]["resets_at"] == 1796950200
+    assert "compte Claude de Nova" in conv["messages"][0]["content"]
+    # Une seconde ouverture retrouve la même conversation.
+    assert client.post("/api/ai-sessions/open", json={"provider": "claude", "id": SID}).json()["conversation_id"] == cid
+    assert client.get("/api/ai-sessions?provider=claude").json()[0]["conversation_id"] == cid
+
+    h = client.post("/api/ai-sessions/handoff", json={"conversation_id": cid}).json()
+    assert h["to"] == "gemini" and "Ajoute un bouton Exporter" in h["prompt"]
+    assert main.memory.get_meta(cid)["gemini_dir"] == str(profiles.project)
+
+    at = client.post("/api/ai-sessions/resume-later", json={"conversation_id": cid}).json()["resume_at"]
+    assert at >= time.time()   # limite déjà levée : relance tout de suite (quelques secondes)
+    assert client.get(f"/api/conversations/{cid}").json()["resume_at"] == at
+
+    turns = []
+
+    async def handle(text, conv_id, mode, send):
+        turns.append((text, conv_id, mode))
+
+    monkeypatch.setattr(main.agent, "handle", handle)
+
+    async def due():
+        await main._resume_due(now=at + 1)
+        await asyncio.gather(*list(main._tasks))
+
+    asyncio.run(due())
+    assert turns == [(main._RESUME_TEXT, cid, main.Mode.CLAUDE)]
+    assert client.get(f"/api/conversations/{cid}").json()["resume_at"] is None
+    assert [s[0] for s in client.sent] == ["Claude reprend la session", "Claude a fini la session"]
+
+    client.post("/api/ai-sessions/resume-later", json={"conversation_id": cid})
+    assert client.post("/api/ai-sessions/resume-later",
+                       json={"conversation_id": cid, "cancel": True}).json() == {"resume_at": None}
+    assert main._resume_at(cid) is None
+    main.memory.delete_conversation(cid)
+
+
+def test_session_introuvable(client):
+    r = client.post("/api/ai-sessions/open", json={"provider": "claude", "id": "ffffffff-0000"})
+    assert r.status_code == 404
+    assert client.get("/api/ai-sessions?provider=codex").status_code == 400
+
+
+def test_relance_de_nouveau_limitee(client, monkeypatch):
+    from backend import main
+
+    cid = main.memory.create_conversation("x")
+    main.memory.set_meta(cid, claude_session=SID, limit={"provider": "claude", "resets_at": None, "at": 1.0})
+
+    async def handle(text, conv_id, mode, send):
+        main.memory.set_meta(conv_id, limit={"provider": "claude", "resets_at": None, "at": time.time()})
+
+    monkeypatch.setattr(main.agent, "handle", handle)
+    client.post("/api/ai-sessions/resume-later", json={"conversation_id": cid})
+
+    async def due():
+        await main._resume_due(now=time.time() + 200)
+        await asyncio.gather(*list(main._tasks))
+
+    asyncio.run(due())
+    assert client.sent[-1][0] == "Claude a de nouveau atteint sa limite sur la session"
+    main.memory.delete_conversation(cid)
+
+
+def test_session_reprise_listee_une_seule_fois(profiles):
+    _claude_session(profiles.mac, profiles.project)
+    ai_sessions.adopt_claude(SID, "mac")
+    assert [(s["id"], s["profile"]) for s in ai_sessions.list_claude()] == [(SID, "nova")]
