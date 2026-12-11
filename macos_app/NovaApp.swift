@@ -128,6 +128,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let running = NSRunningApplication.runningApplications(withBundleIdentifier: nativeStudioId).first {
             return running
         }
+        // Installée mais fermée : on l'ouvre, même si une ancienne fenêtre Chrome du Studio tourne encore.
+        if installedNativeStudio() != nil { return nil }
         // Appli installée (logo Nova dans le Dock) : on la retrouve par son identifiant.
         if let shim = installedStudioApp(),
            let bundleId = Bundle(url: shim)?.bundleIdentifier,
