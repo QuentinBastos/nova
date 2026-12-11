@@ -25,6 +25,7 @@ class Mode(StrEnum):
     PC_FIXE = "pc_fixe"
     CLAUDE = "claude"
     GEMINI = "gemini"
+    CODEX = "codex"
 
 
 @dataclass
@@ -139,6 +140,11 @@ class Router:
                     "online": self.s.gemini.enabled and self._cli_available(self.s.gemini.binary),
                     "model": (self.s.gemini.model or "compte Google OAuth") if self.s.gemini.enabled
                     else "coupé (tâches envoyées à Claude)",
+                },
+                "codex": {
+                    "label": "Codex",
+                    "online": self.s.codex.enabled and self._cli_available(self.s.codex.binary),
+                    "model": (self.s.codex.model or "compte OpenAI") if self.s.codex.enabled else "coupé",
                 },
             },
         }

@@ -94,6 +94,7 @@ const SERVICE_NAMES: Record<string, string> = {
 
 export function MaintenanceSection({ open }: { open: boolean }) {
   const [health, setHealth] = useState<Health | null>(null);
+  const [rereading, setRereading] = useState(false);
   const [upd, setUpd] = useState<UpdateInfo | null>(null);
   const [checking, setChecking] = useState(false);
   const running = useSyncExternalStore(
@@ -200,11 +201,15 @@ export function MaintenanceSection({ open }: { open: boolean }) {
         aside={
           <button
             type="button"
-            onClick={() => void loadHealth()}
+            onClick={async () => {
+              setRereading(true);
+              await loadHealth();
+              setRereading(false);
+            }}
             aria-label="Relire l’état de santé"
             className="text-label-2 hit-44 relative flex h-7 w-7 items-center justify-center rounded-full"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw className={rereading ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
           </button>
         }
       >

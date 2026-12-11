@@ -451,7 +451,13 @@ function PushToggle() {
           on ? 'text-sys-orange' : 'text-label-2'
         )}
       >
-        {on ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
+        {state === 'busy' ? (
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+        ) : on ? (
+          <Bell className="h-4 w-4" />
+        ) : (
+          <BellOff className="h-4 w-4" />
+        )}
         {state === 'denied' ? 'Notifs bloquées' : on ? 'Notifs activées' : 'Notifs'}
       </button>
     </span>

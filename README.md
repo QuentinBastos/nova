@@ -255,13 +255,17 @@ Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscal
   Linux par notify-send, en affichage seul (le clic n'ouvre rien). Sur Android, la petite planète blanche
   s'affiche dans la barre d'état.
 - **Recherche** dans les conversations (titres et messages), rangées par date.
-- **Sessions des IA** (barre latérale) : les sessions de Claude Code et de Gemini CLI, celles lancées par Nova
+- **Codex** (OpenAI) : si la commande `codex` est installée et connectée, Nova lui confie des tâches comme à
+  Claude (mode « Codex » du sélecteur). Codex n'a pas de validation dans le Studio : son bac à sable suit le mode
+  de Nova (*Demander* : lecture seule ; *Auto* : écriture dans le dossier du projet, sans réseau ; *Sans limite* :
+  accès complet). `codex.enabled: false` dans `config.local.yaml` le retire.
+- **Sessions des IA** (barre latérale) : les sessions de Claude Code, de Codex et de Gemini CLI, celles lancées par Nova
   comme celles ouvertes à la main sur la machine maison, avec leur projet et leur dernier message. Un tap la
   reprend dans une conversation de Nova (une session de Claude Code ouverte à la main est copiée dans le profil
   de Nova : l'original reste intact, la suite utilise le compte Claude de Nova). Quand une IA atteint sa limite
   d'utilisation, Nova propose de **reprendre à l'heure de retour** (il relance la session tout seul et te
-  prévient au départ et à la fin) ou de **continuer avec l'autre IA**, à qui il passe la demande de départ, les
-  fichiers déjà modifiés et les derniers échanges.
+  prévient au départ et à la fin) ou de **continuer avec une autre IA** (Claude, Codex), à qui il passe la demande
+  de départ, les fichiers déjà modifiés et les derniers échanges.
 - **Machines** : interrupteurs de l'IA locale et de la voix (serveur LiveKit et agent vocal, si installée),
   réveil et mise en veille du PC à GPU, RAM de la machine et applications qui la tiennent.
 - **Modes de permission** : *Demander* (tout est validé), *Auto* (lecture et rangement libres, le reste validé),

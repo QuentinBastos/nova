@@ -27,14 +27,20 @@ export function NotifySection({ open }: { open: boolean }) {
     if (open) void load();
   }, [open, load]);
 
+  // L'interrupteur bascule tout de suite ; il revient en arrière si l'enregistrement échoue.
   const save = async (patch: Partial<Settings>) => {
+    const before = s;
+    setS((cur) => (cur ? { ...cur, ...patch } : cur));
     const r = await fetch('/backend/api/notify/settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
-    });
-    if (r.ok) setS((await r.json()) as Settings);
-    else toast.error('Réglage non enregistré');
+    }).catch(() => null);
+    if (r?.ok) setS((await r.json()) as Settings);
+    else {
+      setS(before);
+      toast.error(r ? 'Réglage non enregistré' : 'Réglage non enregistré : Nova est injoignable');
+    }
   };
 
   const tryMorning = async () => {

@@ -77,6 +77,13 @@ gemini:
   model: ""                       # vide = modèle par défaut du compte Google
   include_directories: []
 
+codex:
+  enabled: true                   # Codex CLI d'OpenAI, proposé dès que la commande « codex » est installée
+  binary: codex
+  default_project: ~/NovaMemory
+  timeout_s: 1800
+  model: ""                       # vide = modèle par défaut du compte
+
 # Bitwarden, navigateur, mémoire partagée : voir mcp.yaml (serveurs MCP communs à Nova, Claude et Gemini).
 
 work:

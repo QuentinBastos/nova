@@ -37,6 +37,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("nova")
 
 MODE_NAMES["gemini"] = Mode.GEMINI
+MODE_NAMES["codex"] = Mode.CODEX
 
 memory = get_store()
 router = Router(settings, hub.broadcast)
@@ -1095,11 +1096,22 @@ async def conversation(cid: str) -> dict[str, Any]:
 _RESUME_KEY = "ai_resume_queue"
 _RESUME_TEXT = ("La limite d'utilisation est levée : reprends là où tu t'étais arrêté et termine la tâche en cours. "
                 "Dis d'abord en une phrase où tu en es.")
-_AI_NAMES = {"claude": "Claude", "gemini": "Gemini"}
+_AI_NAMES = ai_sessions.NAMES
+# Clés de la conversation de Nova qui portent la session de chaque IA, et son dossier.
+_SESSION_KEY = {"claude": "claude_session", "codex": "codex_session", "gemini": "gemini_session"}
+_DIR_KEY = {"claude": "claude_project", "codex": "codex_dir", "gemini": "gemini_dir"}
+
+
+def _conversation_ai(meta: dict[str, Any]) -> str:
+    """IA de la conversation : celle de la limite atteinte, sinon la première qui y a une session."""
+    lim = meta.get("limit") or {}
+    if lim.get("provider") in _SESSION_KEY:
+        return str(lim["provider"])
+    return next((p for p, k in _SESSION_KEY.items() if meta.get(k)), "claude")
 
 
 class AiSessionRef(BaseModel):
-    provider: Literal["claude", "gemini"]
+    provider: Literal["claude", "codex", "gemini"]
     id: str = Field(min_length=8, max_length=80)
     profile: str | None = Field(default=None, max_length=20)
 
@@ -1107,6 +1119,7 @@ class AiSessionRef(BaseModel):
 class AiConversationRef(BaseModel):
     conversation_id: str = Field(min_length=1, max_length=80)
     cancel: bool = False
+    to: Literal["claude", "codex", "gemini"] | None = None   # relais : IA qui reprend (défaut : la première libre)
 
 
 def _resume_queue() -> list[dict[str, Any]]:
@@ -1156,11 +1169,8 @@ async def ai_session_open(body: AiSessionRef) -> dict[str, Any]:
     limit = info.get("limit")
     if limit:
         limit = {**limit, "task": "", "project": info["project"], "at": time.time()}
-    if body.provider == "claude":
-        memory.set_meta(cid, claude_session=body.id, claude_project=info["project"], limit=limit,
-                        imported_from=info["profile"])
-    else:
-        memory.set_meta(cid, gemini_session=body.id, gemini_dir=info["project"], limit=limit, imported_from="gemini")
+    memory.set_meta(cid, **{_SESSION_KEY[body.provider]: body.id, _DIR_KEY[body.provider]: info["project"]},
+                    limit=limit, imported_from=info["profile"])
     lines = [f"Session de {info['profile_label']} reprise dans Nova, projet `{info['project']}`."]
     if body.provider == "claude" and info["profile"] != "nova":
         lines[0] += " Elle continue avec le compte Claude de Nova (l'original reste intact)."
@@ -1179,25 +1189,24 @@ async def ai_session_handoff(body: AiConversationRef) -> dict[str, Any]:
     """Consigne pour que l'autre IA reprenne le travail de la session de cette conversation."""
     meta = memory.get_meta(body.conversation_id)
     lim = meta.get("limit") or {}
-    provider = lim.get("provider") or ("claude" if meta.get("claude_session") else "gemini")
-    sid = meta.get("claude_session") if provider == "claude" else meta.get("gemini_session")
-    to = "gemini" if provider == "claude" else "claude"
+    provider = _conversation_ai(meta)
+    sid = meta.get(_SESSION_KEY[provider])
+    to = body.to or next((p for p in agent._available_ais() if p != provider), None)
+    if to is None or to == provider:
+        raise HTTPException(409, "Aucune autre IA disponible pour reprendre ce travail")
     history = memory.messages(body.conversation_id)
     built = (await asyncio.to_thread(ai_sessions.handoff_prompt, provider, sid, None, history, bool(lim))
              if sid else None)
     if built is None:
         task = lim.get("task") or next((m["content"] for m in history if m.get("role") == "user"), "")
-        project = lim.get("project") or meta.get("claude_project") or meta.get("gemini_dir") or ""
+        project = lim.get("project") or meta.get(_DIR_KEY[provider]) or ""
         if not task:
             raise HTTPException(404, "Rien à reprendre dans cette conversation")
         built = (f"Tu reprends un travail arrêté avant la fin (limite d'utilisation atteinte).\n"
                  f"Dossier du projet : {project}\n\nDemande de départ :\n{task}\n\nRegarde l'état actuel du "
                  "projet, puis termine ce qui reste à faire. Dis d'abord en deux phrases où tu en es.", project)
     prompt, project = built
-    if to == "gemini":
-        memory.set_meta(body.conversation_id, gemini_dir=project)
-    else:
-        memory.set_meta(body.conversation_id, claude_project=project)
+    memory.set_meta(body.conversation_id, **{_DIR_KEY[to]: project})
     return {"prompt": prompt, "project": project, "to": to}
 
 
@@ -1210,7 +1219,7 @@ async def ai_session_resume_later(body: AiConversationRef) -> dict[str, Any]:
     if not body.cancel:
         meta = memory.get_meta(cid)
         lim = meta.get("limit") or {}
-        provider = lim.get("provider") or ("claude" if meta.get("claude_session") else "gemini")
+        provider = _conversation_ai(meta)
         resets = lim.get("resets_at") if isinstance(lim.get("resets_at"), (int, float)) else None
         # Une minute et demie de marge : la limite tombe à l'heure dite, pas toujours à la seconde.
         at = max(time.time() + 5, (resets or time.time()) + 90)
@@ -1242,7 +1251,7 @@ async def _resume_due(now: float | None = None) -> None:
         meta = memory.get_meta(cid)
         if not meta:
             continue   # conversation supprimée
-        has_session = bool(meta.get("claude_session") if provider == "claude" else meta.get("gemini_session"))
+        has_session = bool(meta.get(_SESSION_KEY[provider]))
         text = _RESUME_TEXT if has_session else ((meta.get("limit") or {}).get("task") or _RESUME_TEXT)
         _launch_turn(text, cid, Mode(provider), f"{_AI_NAMES[provider]} reprend la session")
 

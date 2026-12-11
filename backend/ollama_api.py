@@ -33,6 +33,7 @@ VIRTUAL_MODELS: dict[str, tuple[Mode, str]] = {
     "nova-pc": (Mode.PC_FIXE, "PC à GPU"),
     "nova-claude": (Mode.CLAUDE, "Claude Code"),
     "nova-gemini": (Mode.GEMINI, "Gemini CLI (compte Google)"),
+    "nova-codex": (Mode.CODEX, "Codex (compte OpenAI)"),
 }
 TOOL_LABELS = {
     "memory_search": "mémoire", "memory_read": "mémoire", "memory_write": "écriture mémoire", "memory_list": "mémoire",

@@ -1,15 +1,26 @@
 'use client';
 
-// Sessions des IA de code (Claude Code, Gemini CLI), celles lancées par Nova comme celles ouvertes à la main sur
-// la machine maison : reprendre dans Nova, relancer quand la limite d'utilisation est levée, ou passer la main à
-// l'autre IA avec un résumé de l'état. La carte « limite atteinte » du chat partage les mêmes actions.
+// Sessions des IA de code (Claude Code, Codex, Gemini CLI), celles lancées par Nova comme celles ouvertes à la main
+// sur la machine maison : reprendre dans Nova, relancer quand la limite d'utilisation est levée, ou passer la main
+// à une autre IA avec un résumé de l'état. La carte « limite atteinte » du chat partage les mêmes actions.
+// Chaque bouton montre tout de suite qu'il travaille (roue), sans attendre la réponse de Nova.
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowRightLeft, ChevronRight, Clock, History, Menu, RefreshCw } from 'lucide-react';
+import {
+  ArrowRightLeft,
+  ChevronRight,
+  Clock,
+  History,
+  Loader2,
+  Menu,
+  RefreshCw,
+  X,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { cx } from '../ui';
 import { PageHeader } from './Workspace';
 
-export type AiProvider = 'claude' | 'gemini';
+export type AiProvider = 'claude' | 'codex' | 'gemini';
+export const AI_PROVIDERS: AiProvider[] = ['claude', 'codex', 'gemini'];
 
 export type AiLimit = {
   provider: AiProvider;
@@ -34,8 +45,11 @@ export type AiSession = {
   resume_at: number | null;
 };
 
-export const AI_NAMES: Record<AiProvider, string> = { claude: 'Claude', gemini: 'Gemini' };
-export const otherAi = (p: AiProvider): AiProvider => (p === 'claude' ? 'gemini' : 'claude');
+export const AI_NAMES: Record<AiProvider, string> = {
+  claude: 'Claude',
+  codex: 'Codex',
+  gemini: 'Gemini',
+};
 
 const post = async <T,>(path: string, body: unknown): Promise<T> => {
   const r = await fetch(`/backend/api/ai-sessions/${path}`, {
@@ -76,8 +90,11 @@ export const openAiSession = (s: Pick<AiSession, 'provider' | 'id' | 'profile'>)
     profile: s.profile,
   });
 
-export const handoffAiSession = (cid: string) =>
-  post<{ prompt: string; project: string; to: AiProvider }>('handoff', { conversation_id: cid });
+export const handoffAiSession = (cid: string, to: AiProvider) =>
+  post<{ prompt: string; project: string; to: AiProvider }>('handoff', {
+    conversation_id: cid,
+    to,
+  });
 
 export const resumeAiSessionLater = (cid: string, cancel = false) =>
   post<{ resume_at: number | null }>('resume-later', { conversation_id: cid, cancel });
@@ -86,10 +103,136 @@ export const resumeAiSessionLater = (cid: string, cancel = false) =>
 export type SessionActions = {
   /** Ouvre la conversation de Nova (et passe le sélecteur sur l'IA de la session). */
   onOpen: (cid: string, provider: AiProvider) => Promise<void> | void;
-  /** Envoie la consigne de relais dans la conversation, avec l'autre IA. */
+  /** Envoie la consigne de relais dans la conversation, avec l'IA choisie. */
   onHandoff: (cid: string, prompt: string, to: AiProvider) => Promise<void> | void;
   available: Record<AiProvider, boolean>;
 };
+
+/** Action en cours d'un groupe de boutons : une seule à la fois, et celle-là tourne. */
+function useBusy() {
+  const [busy, setBusy] = useState<string | null>(null);
+  const run = useCallback(async (kind: string, fn: () => Promise<void>) => {
+    setBusy(kind);
+    try {
+      await fn();
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }, []);
+  return { busy, run };
+}
+
+const Spin = ({ small }: { small?: boolean }) => (
+  <Loader2 className={cx(small ? 'h-3.5 w-3.5' : 'h-4 w-4', 'animate-spin')} aria-hidden />
+);
+
+function resumeToast(at: number | null) {
+  toast.success(
+    at && at * 1000 - Date.now() > 120000
+      ? `Relance prévue vers ${hourLabel(at)}`
+      : 'Relance dans quelques secondes'
+  );
+}
+
+/** Boutons d'une session limitée : relancer à l'heure de retour, ou passer la main à une autre IA. */
+function LimitActions({
+  provider,
+  limit,
+  resumeAt,
+  available,
+  small,
+  getCid,
+  onResumeAt,
+  onHandoff,
+}: {
+  provider: AiProvider;
+  limit: AiLimit;
+  resumeAt: number | null;
+  available: Record<AiProvider, boolean>;
+  small?: boolean;
+  /** Conversation de Nova de la session (ouverte au besoin). */
+  getCid: () => Promise<string>;
+  onResumeAt: (at: number | null) => void;
+  onHandoff: SessionActions['onHandoff'];
+}) {
+  const { busy, run } = useBusy();
+  const future = limit.resets_at && limit.resets_at * 1000 > Date.now() ? limit.resets_at : null;
+  const others = AI_PROVIDERS.filter((p) => p !== provider && available[p]);
+  const size = small ? 'h-8 px-3 text-[13px]' : 'h-9 px-3.5 text-[14px] lg:h-8 lg:text-[13px]';
+  return (
+    <div className="flex flex-wrap gap-2">
+      {resumeAt ? (
+        <button
+          type="button"
+          disabled={busy !== null}
+          onClick={() =>
+            run('cancel', async () => {
+              await resumeAiSessionLater(await getCid(), true);
+              onResumeAt(null);
+            })
+          }
+          className={cx(
+            'bg-fill-2 text-label flex items-center gap-1.5 rounded-full font-medium',
+            size
+          )}
+        >
+          {busy === 'cancel' ? <Spin small={small} /> : <X className="h-3.5 w-3.5" aria-hidden />}
+          Annuler la relance
+        </button>
+      ) : (
+        <button
+          type="button"
+          disabled={busy !== null}
+          onClick={() =>
+            run('later', async () => {
+              const r = await resumeAiSessionLater(await getCid());
+              onResumeAt(r.resume_at);
+              resumeToast(r.resume_at);
+            })
+          }
+          className={cx(
+            'bg-sys-blue flex items-center gap-1.5 rounded-full font-semibold text-white',
+            size
+          )}
+        >
+          {busy === 'later' ? (
+            <Spin small={small} />
+          ) : (
+            <Clock className="h-3.5 w-3.5" aria-hidden />
+          )}
+          {future ? `Reprendre à ${hourLabel(future)}` : 'Reprendre maintenant'}
+        </button>
+      )}
+      {others.map((to) => (
+        <button
+          key={to}
+          type="button"
+          disabled={busy !== null}
+          onClick={() =>
+            run(`to-${to}`, async () => {
+              const cid = await getCid();
+              const h = await handoffAiSession(cid, to);
+              await onHandoff(cid, h.prompt, h.to);
+            })
+          }
+          className={cx(
+            'bg-fill-2 text-sys-blue flex items-center gap-1.5 rounded-full font-semibold',
+            size
+          )}
+        >
+          {busy === `to-${to}` ? (
+            <Spin small={small} />
+          ) : (
+            <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden />
+          )}
+          Continuer avec {AI_NAMES[to]}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /** Sous la dernière réponse : la session a atteint sa limite. */
 export function LimitCard({
@@ -105,85 +248,28 @@ export function LimitCard({
   resumeAt: number | null;
   onResumeAt: (at: number | null) => void;
 } & Pick<SessionActions, 'onHandoff' | 'available'>) {
-  const [busy, setBusy] = useState(false);
-  const name = AI_NAMES[limit.provider];
-  const to = otherAi(limit.provider);
   const future = limit.resets_at && limit.resets_at * 1000 > Date.now() ? limit.resets_at : null;
-  const run = async (fn: () => Promise<void>) => {
-    setBusy(true);
-    try {
-      await fn();
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
   return (
     <div className="glass-thin rounded-card mb-2 px-4 py-3" role="status">
       <p className="text-subhead lg:text-footnote text-label font-semibold">
-        {name} a atteint sa limite d&apos;utilisation
+        {AI_NAMES[limit.provider] ?? 'L’IA'} a atteint sa limite d&apos;utilisation
       </p>
-      <p className="text-footnote text-label-2 mt-0.5">
+      <p className="text-footnote text-label-2 mt-0.5 mb-2.5">
         {resumeAt
           ? `Nova relancera la session vers ${hourLabel(resumeAt)}, et te préviendra.`
           : future
             ? `Retour prévu vers ${hourLabel(future)}.`
             : 'La limite est peut-être déjà levée.'}
       </p>
-      <div className="mt-2.5 flex flex-wrap gap-2">
-        {resumeAt ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              run(async () => {
-                await resumeAiSessionLater(cid, true);
-                onResumeAt(null);
-              })
-            }
-            className="bg-fill-2 text-label h-9 rounded-full px-3.5 text-[14px] font-medium lg:h-8 lg:text-[13px]"
-          >
-            Annuler la relance
-          </button>
-        ) : (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              run(async () => {
-                const r = await resumeAiSessionLater(cid);
-                onResumeAt(r.resume_at);
-                toast.success(
-                  r.resume_at && r.resume_at * 1000 - Date.now() > 120000
-                    ? `Relance prévue vers ${hourLabel(r.resume_at)}`
-                    : 'Relance dans quelques secondes'
-                );
-              })
-            }
-            className="bg-sys-blue flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[14px] font-semibold text-white lg:h-8 lg:text-[13px]"
-          >
-            <Clock className="h-4 w-4" aria-hidden />
-            {future ? `Reprendre à ${hourLabel(future)}` : 'Reprendre maintenant'}
-          </button>
-        )}
-        {available[to] && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              run(async () => {
-                const h = await handoffAiSession(cid);
-                await onHandoff(cid, h.prompt, h.to);
-              })
-            }
-            className="bg-fill-2 text-sys-blue flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[14px] font-semibold lg:h-8 lg:text-[13px]"
-          >
-            <ArrowRightLeft className="h-4 w-4" aria-hidden />
-            Continuer avec {AI_NAMES[to]}
-          </button>
-        )}
-      </div>
+      <LimitActions
+        provider={limit.provider}
+        limit={limit}
+        resumeAt={resumeAt}
+        available={available}
+        getCid={async () => cid}
+        onResumeAt={onResumeAt}
+        onHandoff={onHandoff}
+      />
     </div>
   );
 }
@@ -197,27 +283,17 @@ function SessionRow({
   actions: SessionActions;
   reload: () => void;
 }) {
-  const [busy, setBusy] = useState(false);
-  const to = otherAi(s.provider);
+  const { busy, run } = useBusy();
   const future =
     s.limit?.resets_at && s.limit.resets_at * 1000 > Date.now() ? s.limit.resets_at : null;
-  const run = async (fn: () => Promise<void>) => {
-    setBusy(true);
-    try {
-      await fn();
-    } catch (e) {
-      toast.error((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+  // Ouverte une seule fois même si deux actions la demandent : la première crée la conversation.
+  const [cid, setCid] = useState(s.conversation_id);
+  const getCid = async () => {
+    if (cid) return cid;
+    const r = await openAiSession(s);
+    setCid(r.conversation_id);
+    return r.conversation_id;
   };
-  const open = () =>
-    run(async () => {
-      const r = s.conversation_id
-        ? { conversation_id: s.conversation_id, mode: s.provider }
-        : await openAiSession(s);
-      await actions.onOpen(r.conversation_id, r.mode);
-    });
   const status = s.running
     ? { text: 'En cours dans Nova', tone: 'text-sys-blue' }
     : s.resume_at
@@ -236,9 +312,16 @@ function SessionRow({
     <li className="relative">
       <button
         type="button"
-        disabled={busy}
-        onClick={open}
-        className="hover:bg-cell-hover active:bg-cell-2 flex min-h-11 w-full min-w-0 items-start gap-3 px-4 py-3 text-left transition-colors"
+        disabled={busy !== null}
+        onClick={() =>
+          run('open', async () => {
+            await actions.onOpen(await getCid(), s.provider);
+          })
+        }
+        className={cx(
+          'hover:bg-cell-hover active:bg-cell-2 flex min-h-11 w-full min-w-0 items-start gap-3 px-4 py-3 text-left transition-colors',
+          busy === 'open' && 'bg-cell-2'
+        )}
       >
         <span className="min-w-0 flex-1">
           <span className="text-body lg:text-subhead text-label block truncate font-medium">
@@ -259,49 +342,27 @@ function SessionRow({
             </span>
           )}
         </span>
-        <ChevronRight className="text-label-3 mt-1 h-4 w-4 shrink-0" aria-hidden />
+        {busy === 'open' ? (
+          <Loader2
+            className="text-label-2 mt-1 h-4 w-4 shrink-0 animate-spin"
+            aria-label="Ouverture"
+          />
+        ) : (
+          <ChevronRight className="text-label-3 mt-1 h-4 w-4 shrink-0" aria-hidden />
+        )}
       </button>
       {s.limit && !s.running && (
-        <div className="flex flex-wrap gap-2 px-4 pb-3">
-          {!s.resume_at && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                run(async () => {
-                  const cid = s.conversation_id ?? (await openAiSession(s)).conversation_id;
-                  const r = await resumeAiSessionLater(cid);
-                  toast.success(
-                    r.resume_at && r.resume_at * 1000 - Date.now() > 120000
-                      ? `Relance prévue vers ${hourLabel(r.resume_at)}`
-                      : 'Relance dans quelques secondes'
-                  );
-                  reload();
-                })
-              }
-              className="bg-sys-blue flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-white"
-            >
-              <Clock className="h-3.5 w-3.5" aria-hidden />
-              {future ? `Reprendre à ${hourLabel(future)}` : 'Reprendre maintenant'}
-            </button>
-          )}
-          {actions.available[to] && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                run(async () => {
-                  const cid = s.conversation_id ?? (await openAiSession(s)).conversation_id;
-                  const h = await handoffAiSession(cid);
-                  await actions.onHandoff(cid, h.prompt, h.to);
-                })
-              }
-              className="bg-fill-2 text-sys-blue flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold"
-            >
-              <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden />
-              Continuer avec {AI_NAMES[to]}
-            </button>
-          )}
+        <div className="px-4 pb-3">
+          <LimitActions
+            provider={s.provider}
+            limit={s.limit}
+            resumeAt={s.resume_at}
+            available={actions.available}
+            small
+            getCid={getCid}
+            onResumeAt={() => reload()}
+            onHandoff={actions.onHandoff}
+          />
         </div>
       )}
     </li>
@@ -314,7 +375,7 @@ export function AiSessionsView({
   onMenu,
   ...actions
 }: SessionActions & {
-  /** IA affichée d'abord (celle du sélecteur, si c'est Claude ou Gemini). */
+  /** IA affichée d'abord (celle du sélecteur, si c'est une IA de code). */
   initial: AiProvider;
   /** Ouvre le tiroir (téléphone : la vue n'a pas d'onglet en bas). */
   onMenu?: () => void;
@@ -322,18 +383,23 @@ export function AiSessionsView({
   const [provider, setProvider] = useState<AiProvider>(initial);
   const [items, setItems] = useState<AiSession[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [tick, setTick] = useState(0);
   const reload = useCallback(() => setTick((n) => n + 1), []);
+  // Onglets : Claude toujours, les autres IA si elles sont actives sur la machine maison.
+  const tabs = AI_PROVIDERS.filter((p) => p === 'claude' || actions.available[p] || p === initial);
 
   useEffect(() => setProvider(initial), [initial]);
 
   useEffect(() => {
     let gone = false;
     setFailed(false);
+    setLoading(true);
     fetch(`/backend/api/ai-sessions?provider=${provider}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
       .then((list: AiSession[]) => !gone && setItems(list))
-      .catch(() => !gone && setFailed(true));
+      .catch(() => !gone && setFailed(true))
+      .finally(() => !gone && setLoading(false));
     return () => {
       gone = true;
     };
@@ -345,7 +411,7 @@ export function AiSessionsView({
       <div className="mx-auto flex w-full max-w-3xl flex-col pb-[calc(env(safe-area-inset-bottom)+6rem)] lg:pb-8">
         <PageHeader
           title="Sessions"
-          subtitle="Claude Code et Gemini, lancés par Nova ou à la main sur la machine maison"
+          subtitle="Les IA de code, lancées par Nova ou à la main sur la machine maison"
           actions={
             <>
               {onMenu && (
@@ -364,42 +430,47 @@ export function AiSessionsView({
                 aria-label="Relire les sessions"
                 className="bg-fill-2 text-label-2 flex h-9 w-9 items-center justify-center rounded-full"
               >
-                <RefreshCw className="h-4 w-4" />
+                <RefreshCw className={cx('h-4 w-4', loading && 'animate-spin')} />
               </button>
             </>
           }
         />
-        <div
-          role="tablist"
-          aria-label="IA"
-          className="bg-fill-2 mb-4 flex w-fit gap-1 rounded-full p-1"
-        >
-          {(['claude', 'gemini'] as AiProvider[]).map((p) => (
-            <button
-              key={p}
-              type="button"
-              role="tab"
-              aria-selected={provider === p}
-              onClick={() => {
-                setItems(null);
-                setProvider(p);
-              }}
-              className={cx(
-                'h-8 rounded-full px-4 text-[14px] font-semibold transition-colors lg:text-[13px]',
-                provider === p ? 'glass-selected text-label' : 'text-label-2'
-              )}
-            >
-              {AI_NAMES[p]}
-            </button>
-          ))}
-        </div>
+        {tabs.length > 1 && (
+          <div
+            role="tablist"
+            aria-label="IA"
+            className="bg-fill-2 mb-4 flex w-fit gap-1 rounded-full p-1"
+          >
+            {tabs.map((p) => (
+              <button
+                key={p}
+                type="button"
+                role="tab"
+                aria-selected={provider === p}
+                onClick={() => {
+                  if (p === provider) return;
+                  setItems(null);
+                  setProvider(p);
+                }}
+                className={cx(
+                  'h-8 rounded-full px-4 text-[14px] font-semibold transition-colors lg:text-[13px]',
+                  provider === p ? 'glass-selected text-label' : 'text-label-2'
+                )}
+              >
+                {AI_NAMES[p]}
+              </button>
+            ))}
+          </div>
+        )}
         {failed && (
           <p className="text-label-2 text-footnote px-1">
             Liste indisponible : Nova ne répond pas.
           </p>
         )}
         {!failed && shown === null && (
-          <p className="text-label-2 text-footnote px-1">Chargement…</p>
+          <p className="text-label-2 text-footnote flex items-center gap-2 px-1">
+            <Spin small /> Chargement…
+          </p>
         )}
         {shown && shown.length === 0 && (
           <div className="cell rounded-card flex flex-col items-center gap-2 px-6 py-8 text-center">

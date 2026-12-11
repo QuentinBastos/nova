@@ -4,7 +4,17 @@
 // appairés (renommer, retirer),
 // clés API pour les clients Ollama et OpenAI.
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, KeyRound, Laptop, Pencil, Plus, Smartphone, Trash2 } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  KeyRound,
+  Laptop,
+  Loader2,
+  Pencil,
+  Plus,
+  Smartphone,
+  Trash2,
+} from 'lucide-react';
 import QRCode from 'qrcode';
 import { toast } from 'sonner';
 import { SectionHeader, cx } from './ui';
@@ -42,6 +52,8 @@ export function DevicesSection({ open }: { open: boolean }) {
   const [armed, setArmed] = useState<string | null>(null);
   const [qr, setQr] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ id: string; label: string } | null>(null);
+  // Action en cours (code, clé) : le bouton le dit tout de suite au lieu de rester muet jusqu'à la réponse.
+  const [pending, setPending] = useState<'code' | 'key' | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -70,6 +82,8 @@ export function DevicesSection({ open }: { open: boolean }) {
   }, [code, left]);
 
   const newCode = async () => {
+    if (pending) return;
+    setPending('code');
     try {
       const r = await fetch('/backend/api/pair/code', { method: 'POST' });
       if (!r.ok) throw new Error(`Erreur ${r.status}`);
@@ -84,6 +98,8 @@ export function DevicesSection({ open }: { open: boolean }) {
       toast.error(
         `Code non créé : ${e instanceof TypeError ? 'Nova est injoignable' : (e as Error).message}`
       );
+    } finally {
+      setPending(null);
     }
   };
 
@@ -94,6 +110,8 @@ export function DevicesSection({ open }: { open: boolean }) {
       return;
     }
     setArmed(null);
+    // Retiré de la liste tout de suite ; il revient si le retrait échoue (relecture ci-dessous).
+    setList((cur) => cur?.filter((x) => x.id !== d.id) ?? cur);
     const r = await fetch(`/backend/api/devices/${encodeURIComponent(d.id)}`, {
       method: 'DELETE',
     }).catch(() => null);
@@ -104,13 +122,17 @@ export function DevicesSection({ open }: { open: boolean }) {
   };
 
   const createKey = async () => {
+    if (pending) return;
+    setPending('key');
     const r = await fetch('/backend/api/devices/api-key', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ label: 'Clé API' }),
-    });
-    if (!r.ok) {
-      toast.error('Clé non créée');
+    })
+      .catch(() => null)
+      .finally(() => setPending(null));
+    if (!r?.ok) {
+      toast.error(r ? 'Clé non créée' : 'Clé non créée : Nova est injoignable');
       return;
     }
     setApiKey(((await r.json()) as { key: string }).key);
@@ -145,14 +167,17 @@ export function DevicesSection({ open }: { open: boolean }) {
   const saveName = async () => {
     if (!editing) return;
     const label = editing.label.trim();
+    const id = editing.id;
     setEditing(null);
     if (!label) return;
-    const r = await fetch(`/backend/api/devices/${encodeURIComponent(editing.id)}`, {
+    // Nouveau nom affiché tout de suite ; la relecture remet l'ancien si l'enregistrement échoue.
+    setList((cur) => cur?.map((x) => (x.id === id ? { ...x, label } : x)) ?? cur);
+    const r = await fetch(`/backend/api/devices/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ label }),
-    });
-    if (!r.ok) toast.error('Nom non enregistré');
+    }).catch(() => null);
+    if (!r?.ok) toast.error('Nom non enregistré');
     void load();
   };
 
@@ -207,7 +232,12 @@ export function DevicesSection({ open }: { open: boolean }) {
             onClick={() => void newCode()}
             className="text-sys-blue text-body lg:text-subhead flex min-h-11 w-full items-center gap-3 text-left font-semibold"
           >
-            <Plus className="h-4 w-4" /> Appairer un appareil
+            {pending === 'code' ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+            ) : (
+              <Plus className="h-4 w-4" />
+            )}{' '}
+            {pending === 'code' ? 'Création du code…' : 'Appairer un appareil'}
           </button>
         )}
       </div>
@@ -321,7 +351,12 @@ export function DevicesSection({ open }: { open: boolean }) {
             onClick={() => void createKey()}
             className="text-label text-body lg:text-subhead flex min-h-11 w-full items-center gap-3 text-left"
           >
-            <KeyRound className="text-label-2 h-4 w-4" /> Créer une clé API (Ollama, OpenAI)
+            {pending === 'key' ? (
+              <Loader2 className="text-label-2 h-4 w-4 animate-spin" aria-hidden />
+            ) : (
+              <KeyRound className="text-label-2 h-4 w-4" />
+            )}{' '}
+            {pending === 'key' ? 'Création de la clé…' : 'Créer une clé API (Ollama, OpenAI)'}
           </button>
         )}
       </div>

@@ -3,6 +3,7 @@ l'autre IA, relance à l'heure dite. Tout se passe dans des dossiers de test, ja
 
 import asyncio
 import json
+import os
 import re
 import time
 from datetime import datetime
@@ -151,10 +152,11 @@ def test_limite_gardee_et_dite_en_clair(tmp_path):
 
     store = MemoryStore(tmp_path / "m.sqlite3", tmp_path, "http://127.0.0.1:1", "x")
     cid = store.create_conversation("x")
-    fake = SimpleNamespace(memory=store)
+    fake = SimpleNamespace(memory=store, _available_ais=lambda: ["claude", "codex"])
     resets = datetime.now().replace(hour=19, minute=40, second=0, microsecond=0).timestamp()
     text = Agent._limit_reached(fake, cid, {"provider": "claude", "message": "m", "resets_at": resets}, "tâche", "/p")
-    assert "Claude a atteint sa limite d'utilisation." in text and "vers 19 h 40" in text and "Gemini" in text
+    assert "Claude a atteint sa limite d'utilisation." in text and "vers 19 h 40" in text
+    assert "continuer tout de suite avec Codex" in text
     assert store.get_meta(cid)["limit"]["task"] == "tâche"
 
 
@@ -189,9 +191,11 @@ def test_ouvrir_relayer_relancer(client, profiles, monkeypatch):
     assert client.post("/api/ai-sessions/open", json={"provider": "claude", "id": SID}).json()["conversation_id"] == cid
     assert client.get("/api/ai-sessions?provider=claude").json()[0]["conversation_id"] == cid
 
-    h = client.post("/api/ai-sessions/handoff", json={"conversation_id": cid}).json()
-    assert h["to"] == "gemini" and "Ajoute un bouton Exporter" in h["prompt"]
-    assert main.memory.get_meta(cid)["gemini_dir"] == str(profiles.project)
+    h = client.post("/api/ai-sessions/handoff", json={"conversation_id": cid, "to": "codex"}).json()
+    assert h["to"] == "codex" and "Ajoute un bouton Exporter" in h["prompt"]
+    assert main.memory.get_meta(cid)["codex_dir"] == str(profiles.project)
+    monkeypatch.setattr(main.agent, "_available_ais", lambda: ["claude"])
+    assert client.post("/api/ai-sessions/handoff", json={"conversation_id": cid}).status_code == 409
 
     at = client.post("/api/ai-sessions/resume-later", json={"conversation_id": cid}).json()["resume_at"]
     assert at >= time.time()   # limite déjà levée : relance tout de suite (quelques secondes)
@@ -223,7 +227,7 @@ def test_ouvrir_relayer_relancer(client, profiles, monkeypatch):
 def test_session_introuvable(client):
     r = client.post("/api/ai-sessions/open", json={"provider": "claude", "id": "ffffffff-0000"})
     assert r.status_code == 404
-    assert client.get("/api/ai-sessions?provider=codex").status_code == 400
+    assert client.get("/api/ai-sessions?provider=inconnue").status_code == 400
 
 
 def test_relance_de_nouveau_limitee(client, monkeypatch):
@@ -251,3 +255,83 @@ def test_session_reprise_listee_une_seule_fois(profiles):
     _claude_session(profiles.mac, profiles.project)
     ai_sessions.adopt_claude(SID, "mac")
     assert [(s["id"], s["profile"]) for s in ai_sessions.list_claude()] == [(SID, "nova")]
+
+
+# ---------------------------------------------------------------- Codex
+CODEX_SID = "01a2647a-cd4d-7632-8f23-f4702f54e609"
+
+
+def test_sessions_de_codex(profiles, monkeypatch):
+    root = profiles.root / "codex-sessions"
+    monkeypatch.setattr(ai_sessions, "codex_root", lambda: root)
+
+    def msg(role, text):
+        kind = "output_text" if role == "assistant" else "input_text"
+        return {"type": "response_item", "payload": {"type": "message", "role": role,
+                                                     "content": [{"type": kind, "text": text}]}}
+
+    _write(root / "2026" / "12" / "11" / f"rollout-2026-12-11T10-41-41-{CODEX_SID}.jsonl", [
+        {"type": "session_meta", "payload": {"id": CODEX_SID, "cwd": str(profiles.project)}},
+        msg("developer", "You are Codex"),
+        msg("user", "<environment_context>\n<cwd>x</cwd>"),
+        msg("user", "Corrige le test qui échoue"),
+        {"type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch",
+                                              "input": "*** Begin Patch\n*** Update File: src/a.py\n@@"}},
+        msg("assistant", "Le test passe."),
+        {"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {
+            "primary": {"used_percent": 100.0, "resets_at": 1796888933}}}},
+    ])
+    [s] = ai_sessions.list_codex()
+    assert (s["id"], s["first"], s["last"], s["project"]) == (CODEX_SID, "Corrige le test qui échoue",
+                                                             "Le test passe.", str(profiles.project))
+    assert s["limit"]["resets_at"] == 1796888933
+    prompt, project = ai_sessions.handoff_prompt("codex", CODEX_SID)
+    assert "commencé avec Codex" in prompt and "- src/a.py" in prompt and "[Codex] Le test passe." in prompt
+
+
+def test_limite_de_codex():
+    lim = ai_sessions.codex_limit("You've hit your usage limit. Try again in 2 hours 30 min.")
+    assert lim["provider"] == "codex" and 2.4 * 3600 < lim["resets_at"] - time.time() < 2.6 * 3600
+    assert ai_sessions.codex_limit("syntax error") is None
+
+
+def test_commande_de_codex(monkeypatch):
+    from mcp_servers import codex_delegate
+
+    monkeypatch.setattr(codex_delegate, "_codex_binary", lambda: "codex")
+    assert codex_delegate.build_argv("fais x", None, "ask") == [
+        "codex", "exec", "--json", "--skip-git-repo-check", "-c", 'sandbox_mode="read-only"', "fais x"]
+    assert codex_delegate.build_argv("-x", CODEX_SID, "auto") == [
+        "codex", "exec", "resume", "--json", "--skip-git-repo-check", "-c", 'sandbox_mode="workspace-write"',
+        CODEX_SID, " -x"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="faux codex écrit en shell")
+def test_codex_lance_suit_et_repere_la_limite(tmp_path, monkeypatch):
+    from mcp_servers import codex_delegate
+
+    fake = tmp_path / "codex"
+    fake.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$FAKE\" = limite ]; then\n"
+        "  echo '{\"type\":\"thread.started\",\"thread_id\":\"" + CODEX_SID + "\"}'\n"
+        "  echo '{\"type\":\"turn.failed\",\"error\":{\"message\":\"You have hit your usage limit. Try again in 3 hours.\"}}'\n"
+        "  exit 1\nfi\n"
+        "echo '{\"type\":\"thread.started\",\"thread_id\":\"" + CODEX_SID + "\"}'\n"
+        "echo '{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\",\"command\":\"ls\"}}'\n"
+        "echo '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"Fini.\"}}'\n"
+        "echo '{\"type\":\"turn.completed\",\"usage\":{\"output_tokens\":3}}'\n",
+        encoding="utf-8")
+    fake.chmod(0o755)
+    monkeypatch.setattr(codex_delegate, "_codex_binary", lambda: str(fake))
+    events = []
+
+    async def on_event(e):
+        events.append(e)
+
+    r = asyncio.run(codex_delegate.run_codex(str(tmp_path), "x", on_event=on_event))
+    assert r["ok"] and r["result"] == "Fini." and r["session_id"] == CODEX_SID
+    assert {"kind": "tool", "text": "commande · ls"} in events
+    monkeypatch.setenv("FAKE", "limite")
+    r = asyncio.run(codex_delegate.run_codex(str(tmp_path), "x"))
+    assert not r["ok"] and r["limit"]["provider"] == "codex" and r["limit"]["resets_at"]

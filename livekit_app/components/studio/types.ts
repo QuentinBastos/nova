@@ -1,4 +1,4 @@
-export type Mode = 'auto' | 'mac_only' | 'pc_fixe' | 'claude' | 'gemini';
+export type Mode = 'auto' | 'mac_only' | 'pc_fixe' | 'claude' | 'gemini' | 'codex';
 export type PermissionMode = 'ask' | 'auto' | 'unrestricted';
 
 export interface ServiceState {
@@ -53,6 +53,11 @@ export interface StatusPayload {
       model: string;
     };
     gemini?: {
+      label: string;
+      online: boolean;
+      model: string;
+    };
+    codex?: {
       label: string;
       online: boolean;
       model: string;

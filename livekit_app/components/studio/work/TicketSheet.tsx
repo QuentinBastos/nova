@@ -632,9 +632,17 @@ export function TicketSheet({
 
   // ───────────── Données
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Modifications en attente d'enregistrement (cases cochées à la suite) : une relecture du ticket pendant ce
+  // temps montrerait l'état d'avant, puis la case reviendrait.
+  // Par ticket : la fiche peut passer à un autre ticket pendant qu'un enregistrement attend encore.
+  const pendingRef = useRef(new Map<number, number>());
+  const queueRef = useRef<Promise<void>>(Promise.resolve());
+  const failedRef = useRef(false);
   const load = useCallback(async () => {
     try {
-      setT(await call<TicketFull>(`/tickets/${number}`));
+      const fresh = await call<TicketFull>(`/tickets/${number}`);
+      if ((pendingRef.current.get(number) ?? 0) > 0) return;
+      setT(fresh);
       setLoadError(null);
     } catch (e) {
       // Pas de toast : l'erreur s'affiche dans la fiche, avec « Réessayer ».
@@ -671,26 +679,40 @@ export function TicketSheet({
     void load();
   }, [load, refreshKey]);
 
-  const patch = async (
-    body: Record<string, unknown>,
-    optimistic?: (x: TicketFull) => TicketFull
-  ) => {
-    if (t && optimistic) setT(optimistic(t));
+  /** Modification du ticket : visible tout de suite (optimistic), enregistrée dans l'ordre des clics. Deux
+   * PATCH en même temps se répondraient dans le désordre : ils passent l'un après l'autre, et seule la réponse
+   * du dernier remplace l'état affiché. */
+  const patch = (body: Record<string, unknown>, optimistic?: (x: TicketFull) => TicketFull) => {
+    const forNumber = number;
+    const pending = pendingRef.current;
+    if (optimistic) setT((cur) => (cur && cur.number === forNumber ? optimistic(cur) : cur));
+    pending.set(forNumber, (pending.get(forNumber) ?? 0) + 1);
     setBusy(true);
-    try {
-      setT(
-        await call<TicketFull>(`/tickets/${number}`, {
+    const run = queueRef.current.then(async () => {
+      try {
+        const saved = await call<TicketFull>(`/tickets/${number}`, {
           method: 'PATCH',
           body: JSON.stringify(body),
-        })
-      );
-      onChanged();
-    } catch (e) {
-      toast.error((e as Error).message);
-      void load();
-    } finally {
-      setBusy(false);
-    }
+        });
+        if (pending.get(forNumber) === 1 && numberRef.current === forNumber) setT(saved);
+      } catch (e) {
+        toast.error((e as Error).message);
+        failedRef.current = true; // l'état affiché est faux : relu quand la file est vide
+      } finally {
+        const left = (pending.get(forNumber) ?? 1) - 1;
+        pending.set(forNumber, left);
+        if (left === 0) {
+          setBusy(false);
+          if (failedRef.current) {
+            failedRef.current = false;
+            if (numberRef.current === forNumber) void loadRef.current();
+          }
+          onChanged();
+        }
+      }
+    });
+    queueRef.current = run.catch(() => undefined);
+    return run;
   };
 
   const createPart = async () => {
@@ -1199,8 +1221,7 @@ export function TicketSheet({
                               type="button"
                               role="checkbox"
                               aria-checked={s.done}
-                              // Une étape à la fois : deux PATCH en même temps se répondraient dans le désordre.
-                              disabled={busy}
+                              // Cochée tout de suite ; les enregistrements passent dans l'ordre (patch).
                               onClick={() =>
                                 void patch({ step: s.index, step_done: !s.done }, (x) => ({
                                   ...x,

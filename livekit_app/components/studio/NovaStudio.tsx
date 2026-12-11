@@ -80,6 +80,7 @@ const MODE_OPTIONS: { id: Mode; label: string; hint: string; icon: typeof Cpu }[
   { id: 'mac_only', label: 'Locale', hint: 'IA locale de la machine maison, privée', icon: Cpu },
   { id: 'pc_fixe', label: 'PC GPU', hint: 'IA du PC à GPU, privée, pour le lourd', icon: Monitor },
   { id: 'claude', label: 'Claude', hint: 'Code, navigateur, veille, mails en masse', icon: Globe },
+  { id: 'codex', label: 'Codex', hint: 'Code avec le compte OpenAI', icon: Globe },
   { id: 'gemini', label: 'Gemini', hint: 'Veille, marketing et gros documents', icon: Globe },
 ];
 
@@ -374,6 +375,19 @@ export function NovaStudio() {
     return () => navigator.serviceWorker.removeEventListener('message', onMsg);
   }, [openFromUrl]);
   const [busyService, setBusyService] = useState<string | null>(null);
+  // Interrupteur basculé : il montre tout de suite l'état demandé, jusqu'à ce que l'état réel (relu par le
+  // backend, parfois plusieurs secondes plus tard) le rejoigne, ou qu'une erreur l'annule.
+  const [wanted, setWanted] = useState<Partial<Record<'ollama' | 'voice' | 'desktop', boolean>>>(
+    {}
+  );
+  const want = useCallback((group: 'ollama' | 'voice' | 'desktop', value: boolean | null) => {
+    setWanted((w) => {
+      const next = { ...w };
+      if (value === null) delete next[group];
+      else next[group] = value;
+      return next;
+    });
+  }, []);
 
   const abortRef = useRef<AbortController | null>(null);
   const streamOwnerRef = useRef(0);
@@ -630,10 +644,16 @@ export function NovaStudio() {
       return;
     }
     setBusyService(group);
+    const current =
+      group === 'ollama'
+        ? Boolean(status?.services?.ollama?.running)
+        : Boolean(status?.services?.voice?.running);
+    want(group, !current);
     try {
       const r = await fetch(`/backend/api/services/${group}/toggle`, { method: 'POST' });
       const data = await r.json();
       if (!r.ok) {
+        want(group, null);
         toast.error(data.detail || `Erreur switch ${group}`);
       } else {
         toast.success(
@@ -641,6 +661,7 @@ export function NovaStudio() {
         );
       }
     } catch {
+      want(group, null);
       toast.error('Backend injoignable');
     } finally {
       setBusyService(null);
@@ -651,6 +672,7 @@ export function NovaStudio() {
     const online = Boolean(status?.nodes.desktop.online);
     const endpoint = online ? '/backend/api/desktop/sleep' : '/backend/api/desktop/wake';
     setBusyService('desktop');
+    want('desktop', !online);
     try {
       const r = await fetch(endpoint, {
         method: 'POST',
@@ -658,14 +680,17 @@ export function NovaStudio() {
         body: online ? JSON.stringify({ force: false }) : undefined,
       });
       const data = await r.json();
-      if (data.ok === false && data.error) toast.error(data.error);
-      else
+      if (data.ok === false && data.error) {
+        want('desktop', null);
+        toast.error(data.error);
+      } else
         toast.info(
           online
             ? `Mise en veille de ${profile.desktop_label} envoyée`
             : `Paquet Wake-on-LAN envoyé à ${profile.desktop_label}`
         );
     } catch {
+      want('desktop', null);
       toast.error('Impossible de joindre le backend');
     } finally {
       setBusyService(null);
@@ -979,7 +1004,29 @@ export function NovaStudio() {
   // Gemini CLI n'accepte plus les comptes Google perso : sans lui, ni badge ni mode Gemini.
   const geminiOn = Boolean(status?.nodes.gemini?.online);
   const claudeOn = Boolean(status?.nodes.claude?.online);
-  const aiAvailable = useMemo(() => ({ claude: claudeOn, gemini: geminiOn }), [claudeOn, geminiOn]);
+  const codexOn = Boolean(status?.nodes.codex?.online);
+  const realOn = {
+    ollama: ollamaOn,
+    voice: Boolean(status?.services?.voice?.running),
+    desktop: Boolean(status?.nodes.desktop?.online || status?.nodes.desktop?.waking),
+  };
+  useEffect(() => {
+    for (const g of ['ollama', 'voice', 'desktop'] as const) {
+      if (wanted[g] !== undefined && wanted[g] === realOn[g]) want(g, null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wanted, realOn.ollama, realOn.voice, realOn.desktop]);
+  const wantedKey = Object.keys(wanted).sort().join(',');
+  useEffect(() => {
+    if (!wantedKey) return;
+    // L'état réel n'a pas suivi (réveil du PC raté, service qui ne démarre pas) : l'interrupteur dit la vérité.
+    const t = window.setTimeout(() => setWanted({}), 90_000);
+    return () => window.clearTimeout(t);
+  }, [wantedKey]);
+  const aiAvailable = useMemo(
+    () => ({ claude: claudeOn, codex: codexOn, gemini: geminiOn }),
+    [claudeOn, codexOn, geminiOn]
+  );
 
   // Sessions des IA de code : ouvrir la conversation avec l'IA de la session, ou passer la main à l'autre IA.
   const openAiConversation = async (cid: string, provider: AiProvider) => {
@@ -1498,7 +1545,7 @@ export function NovaStudio() {
                   </div>
                   {ollamaManaged && (
                     <Switch
-                      on={ollamaOn}
+                      on={wanted.ollama ?? ollamaOn}
                       disabled={busyService === 'ollama'}
                       onChange={() => void toggleMacService('ollama')}
                       label="IA locale"
@@ -1534,7 +1581,7 @@ export function NovaStudio() {
                     </div>
                     {desk?.configured && (
                       <Switch
-                        on={Boolean(desk.online || desk.waking)}
+                        on={wanted.desktop ?? Boolean(desk.online || desk.waking)}
                         disabled={busyService === 'desktop' || desk.waking}
                         onChange={() => void toggleDesktop()}
                         label={profile.desktop_label}
@@ -1597,7 +1644,7 @@ export function NovaStudio() {
                       </p>
                     </div>
                     <Switch
-                      on={status.services.voice.running}
+                      on={wanted.voice ?? status.services.voice.running}
                       disabled={
                         busyService === 'voice' || status.services.voice.manageable === false
                       }
@@ -1660,7 +1707,7 @@ export function NovaStudio() {
         {view === 'todo' && <TodoView data={work} onOpen={setOpenTicket} />}
         {view === 'sessions' && (
           <AiSessionsView
-            initial={mode === 'gemini' ? 'gemini' : 'claude'}
+            initial={mode === 'gemini' || mode === 'codex' ? mode : 'claude'}
             available={aiAvailable}
             onOpen={openAiConversation}
             onHandoff={handoffTo}
@@ -1765,7 +1812,9 @@ export function NovaStudio() {
                         {msg.engine && (
                           <div className="text-label-2 flex flex-wrap items-center gap-2 text-[12px]">
                             <span className="bg-fill-3 text-label-2 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium">
-                              {msg.engine === 'Claude Code' || msg.engine === 'Gemini CLI' ? (
+                              {msg.engine === 'Claude Code' ||
+                              msg.engine === 'Gemini CLI' ||
+                              msg.engine === 'Codex' ? (
                                 <Globe className="text-sys-purple h-3 w-3" />
                               ) : msg.engine.includes('PC') ? (
                                 <Monitor className="text-sys-indigo h-3 w-3" />
@@ -2046,6 +2095,7 @@ export function NovaStudio() {
                         {MODE_OPTIONS.filter(
                           (o) =>
                             (o.id !== 'gemini' || geminiOn) &&
+                            (o.id !== 'codex' || codexOn) &&
                             (o.id !== 'pc_fixe' || profile.desktop_enabled || !profile.known)
                         ).map((o) => (
                           <MenuItem

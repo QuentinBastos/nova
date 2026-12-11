@@ -161,14 +161,14 @@ class MemoryStore:
         self._q("UPDATE conversations SET meta=? WHERE id=?", (json.dumps(meta), cid))
 
     def sessions_in_conversations(self) -> dict[str, str]:
-        """Sessions de Claude Code et de Gemini CLI rattachées à une conversation : {id de session: conversation}."""
+        """Sessions de Claude Code, Codex et Gemini CLI rattachées à une conversation : {id de session: conversation}."""
         rows = self._q(
-            "SELECT id, json_extract(meta, '$.claude_session') AS c, json_extract(meta, '$.gemini_session') AS g "
-            "FROM conversations WHERE meta IS NOT NULL ORDER BY updated_at"
+            "SELECT id, json_extract(meta, '$.claude_session') AS c, json_extract(meta, '$.gemini_session') AS g, "
+            "json_extract(meta, '$.codex_session') AS x FROM conversations WHERE meta IS NOT NULL ORDER BY updated_at"
         )
         out: dict[str, str] = {}
         for r in rows:
-            for sid in (r["c"], r["g"]):
+            for sid in (r["c"], r["g"], r["x"]):
                 if isinstance(sid, str) and sid:
                     out[sid] = r["id"]
         return out

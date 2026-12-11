@@ -132,6 +132,15 @@ class GeminiCfg(BaseModel):
 
 
 
+class CodexCfg(BaseModel):
+    # Codex CLI d'OpenAI (connexion ChatGPT ou clé API) : proposé dès que la CLI est installée.
+    enabled: bool = True
+    binary: str = "codex"
+    default_project: str = "~/NovaMemory"
+    timeout_s: int = 1800
+    model: str = ""
+
+
 class VoiceCfg(BaseModel):
     stt_model: str = "small"
     stt_compute_type: str = "int8"
@@ -204,6 +213,7 @@ class Settings(BaseModel):
     router: RouterCfg = Field(default_factory=RouterCfg)
     claude: ClaudeCfg = Field(default_factory=ClaudeCfg)
     gemini: GeminiCfg = Field(default_factory=GeminiCfg)
+    codex: CodexCfg = Field(default_factory=CodexCfg)
     voice: VoiceCfg = Field(default_factory=VoiceCfg)
     agent: AgentCfg = Field(default_factory=AgentCfg)
     security: SecurityCfg = Field(default_factory=SecurityCfg)

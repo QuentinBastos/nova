@@ -8,6 +8,7 @@ import logging
 import fnmatch
 import glob
 import re
+import shutil
 import time
 import uuid
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from mcp_servers import codex_delegate
 from mcp_servers import (  # noqa: F401 - enregistre les outils maison dans REGISTRY
     apps_tools,
     claude_delegate,
@@ -26,7 +28,7 @@ from mcp_servers import (  # noqa: F401 - enregistre les outils maison dans REGI
 from mcp_servers.registry import _OVERWRITE_TOOLS, REGISTRY, _is_destructive_shell, parse_args
 from mcp_servers.registry import call as call_tool
 
-from . import llm, oskit
+from . import ai_sessions, llm, oskit
 from .config import Settings, expand, settings
 from .events import Sender, current_conversation, progress_sink
 from .llm import EngineError
@@ -230,6 +232,7 @@ def _fmt_duration(secs: int) -> str:
 # ====================================================================== détection d'intention (Claude / Gemini / Privé)
 _EXPLICIT_CLAUDE = re.compile(r"(^|\s)(@claude|/claude)\b|\bclaude[\s-]?code\b|\bdemande\s+à\s+claude\b|\bdélègue\s+à\s+claude\b", re.I)
 _EXPLICIT_GEMINI = re.compile(r"(^|\s)(@gemini|/gemini)\b|\bdemande\s+à\s+gemini\b|\bdélègue\s+à\s+gemini\b", re.I)
+_EXPLICIT_CODEX = re.compile(r"(^|\s)(@codex|/codex)\b|\bdemande\s+à\s+codex\b|\bdélègue\s+à\s+codex\b", re.I)
 
 _DEV_STRONG = re.compile(
     r"\b(refactor\w*|implémente\w*|corrige\w*\s+(?:le|ce|les)\s+bugs?|débogue\w*|écris\s+(?:les\s+)?tests|"
@@ -289,7 +292,9 @@ def project_path_in(text: str) -> str | None:
 
 
 def classify_cloud_intent(text: str, auto_task_routing: bool, privacy_keep_local: bool) -> tuple[str | None, bool]:
-    """Renvoie ('claude'|'gemini'|None, explicit)."""
+    """Renvoie ('claude'|'gemini'|'codex'|None, explicit)."""
+    if _EXPLICIT_CODEX.search(text):
+        return "codex", True
     if _EXPLICIT_CLAUDE.search(text):
         return "claude", True
     if _EXPLICIT_GEMINI.search(text):
@@ -562,7 +567,7 @@ class Agent:
             })
 
         # Étape A : règles locales rapides.
-        if mode not in {Mode.CLAUDE, Mode.GEMINI}:
+        if mode not in {Mode.CLAUDE, Mode.GEMINI, Mode.CODEX}:
             # Mode Demander : la mise en veille passe par l'outil du modèle, qui demande la validation.
             hit = await prefilter(text, allow_sleep=self.permission_mode != "ask")
             if hit:
@@ -581,12 +586,21 @@ class Agent:
         if mode == Mode.GEMINI:
             await self._run_gemini(text, cid, msg_id, explicit=True, send=send, finish=finish)
             return cid
+        if mode == Mode.CODEX and self.s.codex.enabled:
+            await self._run_codex(text, cid, msg_id, explicit=True, send=send, finish=finish)
+            return cid
+        if mode == Mode.CODEX:
+            await self._run_claude(text, cid, msg_id, explicit=True, send=send, finish=finish)
+            return cid
         if mode == Mode.AUTO:
             target, explicit = classify_cloud_intent(
                 text, self.s.router.auto_task_routing, self.s.router.privacy_keep_local
             )
-            if target == "gemini" and not self.s.gemini.enabled:
+            if (target == "gemini" and not self.s.gemini.enabled) or (target == "codex" and not self.s.codex.enabled):
                 target = "claude"
+            if target == "codex":
+                await self._run_codex(text, cid, msg_id, explicit=explicit, send=send, finish=finish)
+                return cid
             if target == "claude":
                 await self._run_claude(text, cid, msg_id, explicit=explicit, send=send, finish=finish)
                 return cid
@@ -673,13 +687,23 @@ class Agent:
         await send({"type": "token", "message_id": msg_id, "text": body})
         await finish(body, "Claude Code", project, None, cost_usd=result.get("cost_usd"), project=project)
 
+    def _available_ais(self) -> list[str]:
+        """IA de code qui peuvent prendre le relais : Claude, puis Codex et Gemini s'ils sont actifs."""
+        out = ["claude"]
+        if self.s.codex.enabled and shutil.which(self.s.codex.binary, path=oskit.tool_path()):
+            out.append("codex")
+        if self.s.gemini.enabled and shutil.which(self.s.gemini.binary, path=oskit.tool_path()):
+            out.append("gemini")
+        return out
+
     def _limit_reached(self, cid: str, limit: dict[str, Any], task: str, project: str) -> str:
         """Limite d'utilisation de Claude ou de Gemini : gardée dans la conversation (le Studio propose de reprendre
         à l'heure dite ou de passer la main à l'autre IA) et dite en clair."""
         info = {**limit, "task": task[:4000], "project": project, "at": time.time()}
         self.memory.set_meta(cid, limit=info)
-        name = "Claude" if limit.get("provider") == "claude" else "Gemini"
-        other = "Gemini" if name == "Claude" else "Claude"
+        name = ai_sessions.NAMES.get(str(limit.get("provider")), "L'IA")
+        others = [ai_sessions.NAMES[p] for p in self._available_ais() if p != limit.get("provider")]
+        other = " ou ".join(others) if others else "une autre IA"
         when = ""
         if isinstance(limit.get("resets_at"), (int, float)):
             at = datetime.fromtimestamp(limit["resets_at"])
@@ -733,6 +757,46 @@ class Agent:
             await send({"type": "token", "message_id": msg_id, "text": body if not streamed else f"\n\n{body}"})
         await finish(body, "Gemini CLI", result.get("model", "gemini"), None, working_dir=workdir)
 
+    # ------------------------------------------------------------------ Codex CLI
+    async def _run_codex(self, text: str, cid: str, msg_id: str, explicit: bool, send: Sender, finish: Any) -> None:
+        meta = self.memory.get_meta(cid)
+        workdir = project_path_in(text) or meta.get("codex_dir") or self.s.codex.default_project
+        await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Codex",
+                    "model": self.s.codex.model or "codex"})
+        if not explicit and self.permission_mode == "ask":
+            dec = await self.broker.ask("delegate_to_codex", {"working_dir": workdir, "task": text},
+                                        f"Déléguer à Codex ({workdir})", risk="write_local")
+            if not dec.approved:
+                reply = "Délégation à Codex annulée."
+                await send({"type": "token", "message_id": msg_id, "text": reply})
+                await finish(reply, "Codex")
+                return
+
+        async def on_event(event: dict[str, Any]) -> None:
+            if event.get("kind") == "session":
+                # Gardée dès le départ : une session coupée reprend avec « codex exec resume ».
+                self.memory.set_meta(cid, codex_session=event["session_id"], codex_dir=workdir)
+                return
+            await send({"type": "tool", "message_id": msg_id, "name": "codex", "state": "progress", "text": event["text"]})
+
+        task = re.sub(_EXPLICIT_CODEX, " ", text).strip() or text
+        same_dir = meta.get("codex_dir") == workdir
+        result = await codex_delegate.run_codex(
+            workdir, task, session_id=meta.get("codex_session") if same_dir else None,
+            studio_mode=self.permission_mode, on_event=on_event,
+        )
+        if result.get("session_id"):
+            self.memory.set_meta(cid, codex_session=result["session_id"], codex_dir=workdir)
+        if (limit := result.get("limit")):
+            body = self._limit_reached(cid, limit, task, workdir)
+            await send({"type": "token", "message_id": msg_id, "text": body})
+            await finish(body, "Codex", workdir, None, working_dir=workdir, limit=self.memory.get_meta(cid)["limit"])
+            return
+        self.memory.set_meta(cid, limit=None)
+        body = result.get("result") or "Terminé." if result.get("ok") else f"Codex a échoué : {result.get('error')}"
+        await send({"type": "token", "message_id": msg_id, "text": body})
+        await finish(body, "Codex", workdir, None, working_dir=workdir)
+
     # ------------------------------------------------------------------ boucle LLM + outils
     async def _context(
         self,
@@ -764,7 +828,7 @@ class Agent:
         return [{"role": "system", "content": system}, *kept]
 
     async def prime(self, mode: Mode, spoken: bool = True, greeting: str | None = None) -> float | None:
-        if mode in {Mode.CLAUDE, Mode.GEMINI}:
+        if mode in {Mode.CLAUDE, Mode.GEMINI, Mode.CODEX}:
             return None
         route = await self.router.route(mode)
         if not route.engines:

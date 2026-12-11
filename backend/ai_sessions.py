@@ -25,7 +25,8 @@ from .config import expand, settings
 
 HEAD_BYTES = 256 * 1024
 TAIL_BYTES = 512 * 1024
-PROVIDERS = ("claude", "gemini")
+PROVIDERS = ("claude", "codex", "gemini")
+NAMES = {"claude": "Claude", "codex": "Codex", "gemini": "Gemini"}
 
 # Messages techniques que Claude Code range parmi ceux de l'utilisateur.
 _NOT_USER_TEXT = ("<command-", "<local-command", "Caveat:", "<system-reminder>", "<bash-", "<task-notification>",
@@ -33,6 +34,8 @@ _NOT_USER_TEXT = ("<command-", "<local-command", "Caveat:", "<system-reminder>",
 _LIMIT_TEXT = re.compile(r"(hit your (?:[\w-]+ )?limit|usage limit reached|limit reached)", re.I)
 _RESETS = re.compile(r"resets\s+(?:(?P<day>[A-Z][a-z]{2} \d{1,2}),?\s+)?(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>am|pm)"
                      r"(?:\s*\((?P<tz>[\w/+-]+)\))?", re.I)
+_CODEX_LIMIT = re.compile(r"usage limit|hit your (?:usage )?limit|rate limit reached", re.I)
+_TRY_AGAIN_IN = re.compile(r"try again in\s+(?:(\d+)\s*days?)?[\s,]*(?:(\d+)\s*hours?)?[\s,]*(?:(\d+)\s*min)?", re.I)
 _GEMINI_LIMIT = re.compile(r"quota|RESOURCE_EXHAUSTED|rate limit|\b429\b|exhausted your", re.I)
 
 
@@ -69,6 +72,16 @@ def usage_limit(text: str, resets_at: float | None = None) -> dict[str, Any] | N
     if not text or not _LIMIT_TEXT.search(text):
         return None
     return {"provider": "claude", "message": text.strip()[:300], "resets_at": resets_at or parse_resets(text)}
+
+
+def codex_limit(text: str, resets_at: float | None = None) -> dict[str, Any] | None:
+    """Limite d'utilisation de Codex (« You've hit your usage limit … try again in 2 days 3 hours »)."""
+    if not text or not _CODEX_LIMIT.search(text):
+        return None
+    if resets_at is None and (m := _TRY_AGAIN_IN.search(text)) and any(m.groups()):
+        d, h, mi = (int(x or 0) for x in m.groups())
+        resets_at = time.time() + d * 86400 + h * 3600 + mi * 60
+    return {"provider": "codex", "message": text.strip()[:300], "resets_at": resets_at or parse_resets(text)}
 
 
 def gemini_limit(text: str) -> dict[str, Any] | None:
@@ -244,6 +257,9 @@ def describe(provider: str, session_id: str, profile: str | None = None) -> dict
         path, key = found
         label = next((lbl for k, lbl, _r in claude_profiles() if k == key), key)
         return _claude_session(path, key, label)
+    if provider == "codex":
+        found_c = find_codex(session_id)
+        return _codex_session(found_c) if found_c else None
     return next((s for s in list_gemini(200) if s["id"] == session_id), None)
 
 
@@ -313,9 +329,117 @@ def list_gemini(limit: int = 40) -> list[dict[str, Any]]:
     return out
 
 
+def codex_root() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+
+
+# Messages que Codex range parmi ceux de l'utilisateur sans qu'il les ait écrits.
+_CODEX_NOT_USER = ("<environment_context>", "<user_instructions>", "# AGENTS.md", "<turn_aborted>")
+
+
+def _codex_text(payload: dict[str, Any]) -> str:
+    return "\n".join(c.get("text", "") for c in payload.get("content") or [] if isinstance(c, dict)).strip()
+
+
+def _codex_session(path: Path) -> dict[str, Any] | None:
+    st = path.stat()
+    key = str(path)
+    hit = _cache.get(key)
+    if hit and hit[0] == st.st_mtime and hit[1] == st.st_size:
+        return hit[2]
+    head, tail = _head_tail(path)
+    meta: dict[str, Any] = {}
+    first = ""
+    for r in _records(head):
+        p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
+        if r.get("type") == "session_meta":
+            meta = p
+        elif not first and r.get("type") == "response_item" and p.get("type") == "message" and p.get("role") == "user":
+            t = _codex_text(p)
+            if t and not t.startswith(_CODEX_NOT_USER):
+                first = t
+    last_text, last_role, limit = "", "", None
+    for r in _records(tail):
+        p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
+        if r.get("type") == "response_item" and p.get("type") == "message" and p.get("role") in {"user", "assistant"}:
+            t = _codex_text(p)
+            if t and not t.startswith(_CODEX_NOT_USER):
+                last_text, last_role, limit = t, p["role"], None
+        elif r.get("type") == "event_msg" and p.get("type") == "error" and (lim := codex_limit(str(p.get("message")))):
+            limit = lim
+        elif r.get("type") == "event_msg" and p.get("type") == "token_count":
+            rl = p.get("rate_limits") or {}
+            full = [w for w in (rl.get("primary"), rl.get("secondary"))
+                    if isinstance(w, dict) and (w.get("used_percent") or 0) >= 100]
+            if full:
+                limit = {"provider": "codex", "message": "Limite d'utilisation de Codex atteinte",
+                         "resets_at": max(float(w.get("resets_at") or 0) for w in full) or None}
+    cwd = meta.get("cwd")
+    session = None
+    if first and isinstance(cwd, str) and meta.get("id"):
+        session = {
+            "provider": "codex", "id": meta["id"], "profile": "codex", "profile_label": "Codex",
+            "project": cwd, "project_exists": Path(cwd).is_dir(), "title": _short(first, 80), "first": _short(first),
+            "last": _short(last_text), "last_role": last_role, "updated_at": st.st_mtime, "limit": limit,
+            "size": st.st_size,
+        }
+    _cache[key] = (st.st_mtime, st.st_size, session)
+    return session
+
+
+def list_codex(limit: int = 40) -> list[dict[str, Any]]:
+    root = codex_root()
+    if not root.is_dir():
+        return []
+    files = sorted(root.glob("**/rollout-*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+    out: list[dict[str, Any]] = []
+    for f in files:
+        if len(out) >= limit:
+            break
+        try:
+            s = _codex_session(f)
+        except OSError:
+            continue
+        if s and s["project_exists"]:
+            out.append(s)
+    return out
+
+
+def find_codex(session_id: str) -> Path | None:
+    if not re.fullmatch(r"[0-9a-fA-F-]{8,64}", session_id or ""):
+        return None
+    return next(codex_root().glob(f"**/rollout-*-{session_id}.jsonl"), None)
+
+
+_PATCH_FILE = re.compile(r"\*\*\* (?:Update|Add|Delete) File: (.+)")
+
+
+def _codex_digest(path: Path) -> tuple[list[str], list[tuple[str, str]]]:
+    _head, tail = _head_tail(path)
+    files: list[str] = []
+    talk: list[tuple[str, str]] = []
+    for r in _records(tail):
+        p = r.get("payload") if isinstance(r.get("payload"), dict) else {}
+        if r.get("type") != "response_item":
+            continue
+        if p.get("type") == "message" and p.get("role") in {"user", "assistant"}:
+            t = _codex_text(p)
+            if t and not t.startswith(_CODEX_NOT_USER):
+                talk.append(("Utilisateur" if p["role"] == "user" else "Codex", t))
+        elif p.get("type") in {"custom_tool_call", "function_call"}:
+            body = str(p.get("input") or p.get("arguments") or "")
+            for f in _PATCH_FILE.findall(body):
+                f = f.strip().strip('"\\')
+                if f not in files:
+                    files.append(f)
+    return files[-40:], talk[-8:]
+
+
 def list_sessions(provider: str, limit: int = 40) -> list[dict[str, Any]]:
     if provider == "gemini":
         return list_gemini(limit)
+    if provider == "codex":
+        return list_codex(limit)
     return list_claude(limit)
 
 
@@ -410,6 +534,14 @@ def handoff_prompt(provider: str, session_id: str, profile: str | None = None,
         project, first = session["project"], session["first"]
         files, talk = _claude_digest(path)
         who = "Claude Code"
+    elif provider == "codex":
+        found_c = find_codex(session_id)
+        session_c = _codex_session(found_c) if found_c else None
+        if found_c is None or session_c is None:
+            return None
+        path, project, first = found_c, session_c["project"], session_c["first"]
+        files, talk = _codex_digest(path)
+        who = "Codex"
     else:
         found_g = find_gemini(session_id)
         if found_g is None:
