@@ -45,7 +45,9 @@ export function claudeLoginCommand(setup?: SetupState | null): string {
 export function claudeInstallCommand(os?: string): string {
   return os === 'linux'
     ? 'reconnecte-toi (ou lance . ~/.profile dans le terminal), puis : npm install -g --prefix ~/.local @anthropic-ai/claude-code'
-    : 'npm install -g @anthropic-ai/claude-code';
+    : os === 'macos'
+      ? 'npm install -g @anthropic-ai/claude-code (si npm est introuvable : docs/ia-locale.md, section Claude Code)'
+      : 'npm install -g @anthropic-ai/claude-code';
 }
 
 export interface HardwareInfo {

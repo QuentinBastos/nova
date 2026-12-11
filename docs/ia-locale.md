@@ -94,13 +94,26 @@ d'Ollama sur le PC, relance `windows_node\setup_windows.ps1` (console administra
 ### Claude Code (recommandé)
 
 ```bash
-npm install -g @anthropic-ai/claude-code                     # macOS, Windows
-npm install -g --prefix ~/.local @anthropic-ai/claude-code   # Linux, sans sudo (claude dans ~/.local/bin)
-CLAUDE_CONFIG_DIR=~/.nova/claude claude     # puis /login avec ton compte Claude
+npm install -g @anthropic-ai/claude-code                     # Windows, macOS avec le Node de Homebrew
+npm install -g --prefix ~/.local @anthropic-ai/claude-code   # Linux, ou Node installé par Nova (claude dans ~/.local/bin)
+CLAUDE_CONFIG_DIR=~/.nova/claude claude     # macOS, Linux : puis /login avec ton compte Claude
 ```
 
-Ouvre un nouveau terminal si `npm` ou `claude` restent introuvables. Avec Docker, Claude Code est déjà dans
-l'image : `docker compose exec -e CLAUDE_CONFIG_DIR=/data/.nova/claude nova claude`, puis `/login`.
+Sous Windows, la connexion se lance dans PowerShell :
+
+```powershell
+$env:CLAUDE_CONFIG_DIR="$env:USERPROFILE\.nova\claude"; claude   # puis /login avec ton compte Claude
+```
+
+Si `npm` ou `claude` restent introuvables : sous Windows, ouvre un nouveau terminal ; sous Linux, reconnecte-toi
+(ou lance `. ~/.profile` dans le terminal), un nouveau terminal ne suffit pas toujours. Sur macOS, quand Node a
+été installé par Nova (pas de Node 20 ou plus sur le Mac à l'installation ; il est alors dans
+`~/.local/share/nova/node`), ses commandes sont dans `~/.local/bin`, qu'aucun terminal ne regarde par défaut :
+ajoute-le une fois avec `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile`, puis ouvre un nouveau
+terminal.
+
+Avec Docker, Claude Code est déjà dans l'image :
+`docker compose exec -e CLAUDE_CONFIG_DIR=/data/.nova/claude nova claude`, puis `/login`.
 
 Nova utilise un profil Claude à lui (`~/.nova/claude`), séparé de ton Claude Code habituel. Sans compte, une
 **clé API** Anthropic (https://console.anthropic.com) se colle dans l'assistant (étape « Intelligence », choix

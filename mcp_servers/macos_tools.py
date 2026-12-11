@@ -301,8 +301,9 @@ def _quoting(command: str) -> tuple[bool, bool]:
     """Parenthèses de la commande : (hors de tout guillemet, entre guillemets doubles). Entre guillemets
     simples ou échappée, zsh n'en fait rien ; ailleurs, une parenthèse peut porter un qualificatif de glob
     (« ls *(e:'commande':) » lance la commande) ou un drapeau d'expansion (« "${(e)var}" »).
-    Un commentaire (« # … ») fait ignorer ses guillemets par zsh : avec un « # », toute parenthèse compte
-    comme hors guillemets, sans chercher où commence le commentaire."""
+    Un commentaire (« # » hors guillemets en début de mot, jusqu'à la fin de la ligne) fait ignorer ses
+    guillemets par zsh : une parenthèse qui s'y trouve compte comme hors guillemets, et la ligne suivante repart
+    sans guillemet ouvert. Un « # » entre guillemets ou dans un mot (« "Fix #12 (x)" ») n'est pas un commentaire."""
     bare = other = dollar = False
     quote = ""
     i = 0
@@ -334,9 +335,14 @@ def _quoting(command: str) -> tuple[bool, bool]:
             dollar = True
         elif c in "()":
             bare = True
+        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;|&<>"):
+            end = command.find("\n", i)
+            end = len(command) if end < 0 else end
+            if "(" in command[i:end] or ")" in command[i:end]:
+                bare = True
+            i = end
+            continue
         i += 1
-    if "#" in command and ("(" in command or ")" in command):
-        bare = True
     return bare, other
 
 
@@ -421,8 +427,11 @@ def _git_listing(sub: str, rest: list[str]) -> bool:
     return all(a.split("=", 1)[0] in allowed for a in rest)
 
 
-def classify_shell(command: str) -> str | None:
-    """None = lecture seule (sans confirmation) ; sinon la raison de la confirmation."""
+def classify_shell(command: str, sandboxed: bool | None = None) -> str | None:
+    """None = lecture seule (sans confirmation) ; sinon la raison de la confirmation.
+
+    `sandboxed` : la commande tournera-t-elle dans le bac à sable de Nova ? Par défaut, oui s'il y en a un sur ce
+    système (run_shell). Les commandes Bash de Claude Code tournent hors de ce bac à sable : False."""
     from backend import oskit
 
     if oskit.IS_WIN:
@@ -434,7 +443,8 @@ def classify_shell(command: str) -> str | None:
         if _WIN_OPAQUE.search(command):
             return "Commande Windows qui lance du code non lu (risque de suppression) : validation obligatoire"
         return "Pas de bac à sable sous Windows : chaque commande est validée"
-    sandboxed = oskit.shell_sandbox()[0] is not None
+    sandbox_tool = oskit.shell_sandbox()[0] if sandboxed is not False else None
+    sandboxed = sandbox_tool is not None
     if "`" in command or "$(" in command or re.search(r"[<>=]\(", command):
         # Ce qui est lancé dedans est jugé aussi : « ls $(rm -rf ~/x) » est une suppression.
         for match in SUBSTITUTION.finditer(command):
@@ -504,6 +514,14 @@ def classify_shell(command: str) -> str | None:
             # sed (commandes e et w de GNU sed), sort -o, uniq entrée sortie : écrivent ou exécutent. Sans bac à
             # sable pour les arrêter, ils sont validés comme une écriture.
             return f"« {prog} » peut écrire un fichier (pas de bac à sable sur ce système)"
+        if prog == "sed" and sandbox_tool != "sandbox-exec":
+            # GNU sed (Linux) lance un programme par sa commande e ou le drapeau e de s///. Le bac à sable n'arrête
+            # que l'écriture de fichiers : le programme lancé garde le réseau. Le sed de macOS n'a pas de commande e.
+            return "« sed » peut lancer un programme (commande e de GNU sed)"
+        if prog == "sort" and any(_long_opt(t, "--compress-program") for t in tokens[1:]):
+            # sort passe ses fichiers temporaires au programme nommé (« --compress-program=sh » exécute les lignes),
+            # bac à sable ou non : il garde le réseau.
+            return "Option dangereuse pour sort (--compress-program lance un programme)"
         if _changes_setting(prog, tokens[1:]):
             return f"« {prog} {tokens[1] if len(tokens) > 1 else ''} » peut modifier le système"
         if prog == "systemctl":

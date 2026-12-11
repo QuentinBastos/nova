@@ -128,6 +128,9 @@ export const LABEL_STYLE: Record<string, string> = {
 };
 export const LABEL_NAME: Record<string, string> = { enhancement: 'fonction' };
 
+/** Le backend n'a pas répondu du tout (réseau coupé, Tailscale, machine en veille) : pas une erreur de GitHub. */
+export class NovaOfflineError extends Error {}
+
 /** Requête vers le backend, erreurs rendues lisibles ; la réponse (OK) garde ses en-têtes. */
 async function request(path: string, init?: RequestInit): Promise<Response> {
   const isJson = typeof init?.body === 'string';
@@ -139,7 +142,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
     });
   } catch {
     // « Failed to fetch » : réseau coupé ou machine maison en veille.
-    throw new Error('Nova injoignable, vérifie la connexion à la machine maison');
+    throw new NovaOfflineError('Nova injoignable, vérifie la connexion à la machine maison');
   }
   if (!r.ok) {
     let detail = r.status >= 500 ? `erreur du serveur (${r.status})` : `${r.status}`;
@@ -259,6 +262,8 @@ export function useWorkData(refreshKey: number) {
   const [board, setBoard] = useState<TicketCard[] | null>(null);
   const [todos, setTodos] = useState<Todo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Tableau en échec parce que Nova est injoignable (et non parce que GitHub refuse).
+  const [boardOffline, setBoardOffline] = useState(false);
   const [todosError, setTodosError] = useState<string | null>(null);
   // Une réponse plus ancienne que la dernière demandée est jetée, et aucun rechargement ne
   // s'applique pendant une écriture (un déplacement de carte), qui le referait revenir en arrière.
@@ -286,6 +291,7 @@ export function useWorkData(refreshKey: number) {
     if (profile.known && !profile.tickets_enabled) {
       setBoard([]);
       setError(null);
+      setBoardOffline(false);
       return;
     }
     try {
@@ -297,6 +303,7 @@ export function useWorkData(refreshKey: number) {
       const staleErr = r.headers.get('X-Nova-Stale-Error');
       const staleAt = Number(r.headers.get('X-Nova-Stale-At') || 0);
       setBoard(rows);
+      setBoardOffline(false);
       if (staleErr) {
         setError(decodeURIComponent(staleErr));
         if (staleAt) setBoardAt(staleAt);
@@ -306,7 +313,10 @@ export function useWorkData(refreshKey: number) {
       }
       writeCache(CACHE_BOARD, rows, staleErr && staleAt ? staleAt : Date.now());
     } catch (e) {
-      if (mine === seq.current) setError((e as Error).message);
+      if (mine === seq.current) {
+        setError((e as Error).message);
+        setBoardOffline(e instanceof NovaOfflineError);
+      }
     }
   }, []);
   /** Enveloppe une écriture sur les tickets : le tableau ne se recharge qu'après elle. */
@@ -356,6 +366,7 @@ export function useWorkData(refreshKey: number) {
       todos,
       setTodos,
       error,
+      boardOffline,
       todosError,
       boardAt,
       todosAt,
@@ -364,7 +375,19 @@ export function useWorkData(refreshKey: number) {
       loadBoard,
       write,
     }),
-    [board, todos, error, todosError, boardAt, todosAt, reload, loadTodos, loadBoard, write]
+    [
+      board,
+      todos,
+      error,
+      boardOffline,
+      todosError,
+      boardAt,
+      todosAt,
+      reload,
+      loadTodos,
+      loadBoard,
+      write,
+    ]
   );
 }
 export type WorkData = ReturnType<typeof useWorkData>;

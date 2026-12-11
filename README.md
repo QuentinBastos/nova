@@ -181,9 +181,12 @@ pas : sans elle, les notifications passent par l'Éditeur de script, sans clic. 
 ./scripts/install_mac.sh --app-only
 ```
 
-Elle s'ouvre ensuite à chaque connexion ; autorise-la dans Réglages Système > Notifications. N'oublie pas
-`--app-only` : sans cette option, `install_mac.sh` refait toute l'installation macOS (Homebrew requis) et range
-les journaux dans `~/Library/Logs/Nova/`.
+Elle s'ouvre ensuite à chaque connexion ; autorise-la dans Réglages Système > Notifications. Quand elle date
+d'une version précédente de Nova, `install.sh` le signale : la même commande la recompile. N'oublie pas
+`--app-only` : sans cette option, `install_mac.sh` refait toute l'installation macOS (Homebrew requis), range
+les journaux dans `~/Library/Logs/Nova/` et finit en éteignant et désactivant tous les services, Studio
+compris : Nova reste injoignable, même depuis le téléphone, jusqu'à ce que tu les rallumes depuis Nova.app
+(menu « Studio », ou ⌥Espace).
 
 ### 3. Premier lancement
 
@@ -221,7 +224,9 @@ Pour ne jamais ouvrir Tailscale à la main sur le téléphone : **Android** : Pa
 roue dentée de Tailscale > **VPN permanent** (laisse « Bloquer les connexions sans VPN » coupé) ; **iPhone** :
 Tailscale > réglages > *VPN On Demand*. Si Nova est injoignable (Tailscale coupé, machine maison éteinte), l'appli
 affiche une page « Nova injoignable » au lieu de l'erreur du navigateur, avec un bouton qui ouvre Tailscale
-sur Android ; si c'est Nova qui est arrêté sur la machine maison, elle le dit aussi.
+sur Android (parfois par sa fiche Play Store : touche alors « Ouvrir ») ; si c'est Nova qui est arrêté sur la
+machine maison, elle le dit aussi. Sur la machine maison elle-même (`http://127.0.0.1:8430`, Nova.app), la page
+dit « Nova ne répond pas » (interface arrêtée, redémarrage ou mise à jour) sans parler de Tailscale.
 
 Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscale, code).
 
@@ -257,12 +262,23 @@ Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscal
 - **Actions de Claude Code** lancé par Nova : validées dans le Studio selon le même mode. En *Auto*, Claude
   demande ta validation pour ouvrir une adresse (WebFetch, navigateur Playwright), pour toute commande Bash qui
   n'est pas une lecture seule, et pour lire un fichier sensible (`.env`, clés SSH, `*.pem`, dossier de données de
-  Nova, `~/.aws`, `~/.gnupg`…), par Read, par un motif de fichiers de Grep (`*.env`) ou par une commande Bash qui
-  le nomme. « Toujours » vaut pour cet outil jusqu'à la fin de la conversation, sauf pour une commande
-  destructive, la lecture d'un secret ou une action externe critique, validées chaque fois. Les commandes
-  destructives (suppression, `crontab -r`, `chmod -R` ou `000`, `cp` depuis `/dev/null`, `tee` sans `-a`, code en
-  ligne comme `node -p`, `deno eval` ou `bun -e`) sont validées même en *Sans limite*, avec la confirmation des
-  actions critiques.
+  Nova, `~/.aws`, `~/.gnupg`…). Exception : `npm test`, `npm run` et `make`, autorisés d'avance par
+  `claude.allowed_tools`, passent sans validation en *Auto* et en *Sans limite* ; ils lancent les scripts du
+  projet (pour les retirer, recopie `claude.allowed_tools` sans eux dans `config.local.yaml` : la liste y
+  remplace celle de `config.yaml`, pour tous les dossiers).
+  En *Demander*, seules les règles `git status` et `ls` de cette liste passent sans validation ; `git diff`,
+  `git log` et `git show` passent par Nova dans tous les modes. Un secret est repéré par son chemin ou un motif
+  de fichiers donné à Read, Glob ou Grep (pour Grep, seuls le dossier et le filtre de fichiers comptent, pas le
+  texte cherché), par une commande Bash qui le nomme ou le désigne par un motif de chemin (`~/.s?h/*`, `*.pem`),
+  et par une recherche récursive (`grep -r`, `rg`) qui part de `~` ou de `/`. Claude Code reçoit aussi des
+  règles « ask » pour ces fichiers (`claude-secrets.json` dans le dossier de données de Nova) : il demande avant
+  de les lire, même dans son dossier de travail. « Toujours » vaut pour cet outil jusqu'à la fin de la
+  conversation, sauf pour une commande destructive, la lecture d'un secret ou une action externe critique,
+  validées chaque fois. Les commandes destructives (suppression, `crontab -r`, `chmod -R` ou `000`, `cp` depuis
+  `/dev/null`, `tee` sans `-a`, code en ligne comme `node -p`, `deno eval` ou `bun -e`,
+  `sort --compress-program` ; sous Windows, `robocopy` avec `/MIR`, `/PURGE`, `/MOV` ou `/MOVE`, appel
+  `& $variable`, `[IO.File]::Write…`) et l'écrasement de fichiers par un rangement en lot de Nova
+  (`files_move_batch`) sont validés même en *Sans limite*, avec la confirmation des actions critiques.
 - **Compatible Ollama et OpenAI** : `/ollama/api/*` et `/v1/*` pour d'autres clients (Enchanted, scripts), avec
   une clé API.
 
@@ -284,7 +300,9 @@ montre sur la carte et propose de suivre l'activité au lieu de lancer un doublo
 
 Selon le système, certaines fonctions manquent (bac à sable du shell hors macOS sans bubblewrap, notifications
 Linux sans `notify-send`, interrupteurs sans gestionnaire de services) : Nova les désactive et **Réglages > Cette
-machine** dit pourquoi.
+machine** dit pourquoi. Le bac à sable (`sandbox-exec` sur macOS, bubblewrap sous Linux) empêche une commande de
+lecture d'écrire des fichiers, pas d'utiliser le réseau : sous Linux, `sed` y est donc validé comme une écriture,
+car la commande `e` de GNU sed lance un programme.
 
 ## Sécurité
 
@@ -347,8 +365,17 @@ Tes données sont dans `~/.nova` et `~/NovaMemory`.
   `rm -f ~/.config/systemd/user/nova-*.service && systemctl --user daemon-reload` ; au besoin
   `~/.local/share/nova/node` (et les liens `node`, `npm` et `npx` de `~/.local/bin` qui y mènent) et
   `~/.local/bin/livekit-server`.
-- Windows : `Unregister-ScheduledTask -TaskPath \Nova\ -TaskName agent -Confirm:$false` (idem `ui`, `livekit`
-  et `voice`), puis l'identité des notifications
+- Windows : `Unregister-ScheduledTask` ne fait que retirer la tâche, et `Stop-ScheduledTask` n'arrête que le
+  lanceur : les programmes de Nova (ports 8420 et 8430, voix) continueraient et garderaient leurs fichiers
+  ouverts. Dans PowerShell, depuis le dossier de Nova :
+  ```powershell
+  foreach ($t in 'agent', 'ui', 'livekit', 'voice') {
+      Stop-ScheduledTask -TaskPath \Nova\ -TaskName $t -ErrorAction SilentlyContinue
+      powershell -ExecutionPolicy Bypass -File .\scripts\windows\nova-stop.ps1 -Name $t
+      Unregister-ScheduledTask -TaskPath \Nova\ -TaskName $t -Confirm:$false -ErrorAction SilentlyContinue
+  }
+  ```
+  puis l'identité des notifications
   (`Remove-Item HKCU:\Software\Classes\AppUserModelId\Nova.Studio -Recurse`) et le dossier `%LOCALAPPDATA%\Nova`.
 - Interface publiée sur le tailnet (`--tailscale`) : `tailscale serve --https=8430 off`.
 
@@ -357,8 +384,10 @@ Tes données sont dans `~/.nova` et `~/NovaMemory`.
 Réglages > Entretien :
 
 - **Mise à jour en un clic** : récupère la dernière version, met à jour les dépendances, reconstruit et relance
-  (sur Mac, recompile aussi Nova.app si `macos_app/` a changé) ; si une étape échoue, Nova revient seule à la
-  version d'avant (`scripts/update.sh`, journal dans `~/.nova/logs/update.log`). macOS et Linux ; sous Windows,
+  (sur Mac, recompile aussi Nova.app quand ses sources, `macos_app/`, diffèrent de celles de l'app installée :
+  une app restée en arrière est rattrapée à la mise à jour suivante, ou tout de suite par
+  `scripts/install_mac.sh --app-only`) ; si une étape échoue, Nova revient seule à la version d'avant
+  (`scripts/update.sh`, journal dans `~/.nova/logs/update.log`). macOS et Linux ; sous Windows,
   relance `install.ps1` ; avec Docker, dans le dossier de Nova sur l'hôte : `git pull` puis
   `docker compose up -d --build`.
 - **État de santé** : services, erreurs récentes des journaux, quota GitHub, place sur le disque.

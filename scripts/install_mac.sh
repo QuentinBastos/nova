@@ -48,6 +48,9 @@ build_app() {
   local build; build="$(mktemp -d)"
   swiftc -parse-as-library -O "$REPO/macos_app/NovaApp.swift" \
     -framework Cocoa -framework Carbon -framework UserNotifications -o "$build/Nova" 2> >(grep -v DVTFilePath >&2)
+  # Nova.app relancée juste après (login_item) : elle ne ferme pas la fenêtre du Studio ouverte, celle qui suit
+  # peut-être une mise à jour (update.sh). Au démarrage de session, sans ce marqueur, elle ferme les orphelines.
+  touch "$DATA/app-relaunch"
   pkill -x Nova 2>/dev/null || true
   rm -rf "$APP_DIR"
   mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
@@ -55,6 +58,14 @@ build_app() {
   cp "$REPO/macos_app/Info.plist" "$APP_DIR/Contents/Info.plist"
   # Icône de l'app et icônes de la barre des menus (régénérées par brand/build_icons.sh)
   cp "$REPO/macos_app/AppIcon.icns" "$REPO"/macos_app/Menubar*Template*.png "$APP_DIR/Contents/Resources/"
+  # Empreinte des sources compilées : update.sh et install.sh la comparent à l'arbre courant (app à recompiler ?).
+  # Pas d'empreinte si macos_app/ a des modifications non commitées : l'app ne correspond pas à HEAD, elle sera
+  # recompilée à la mise à jour suivante.
+  local tree=""
+  if [[ -z "$(git -C "$REPO" status --porcelain -- macos_app 2>/dev/null)" ]]; then
+    tree="$(git -C "$REPO" rev-parse HEAD:macos_app 2>/dev/null || true)"
+  fi
+  if [[ -n "$tree" ]]; then printf '%s\n' "$tree" > "$APP_DIR/Contents/Resources/source-tree"; fi
   # Signature ad hoc : sans elle, macOS refuse la demande d'accès au micro (TCC).
   codesign --force --deep --sign - "$APP_DIR"
   rm -rf "$build"

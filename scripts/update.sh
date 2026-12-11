@@ -40,10 +40,6 @@ if ! git merge --ff-only FETCH_HEAD; then
   exit 1
 fi
 NEW="$(git rev-parse --short HEAD)"
-if [[ "$OLD" == "$NEW" ]]; then
-  status ok "Déjà à jour"
-  exit 0
-fi
 
 build() {
   # La voix (faster-whisper) n'est réinstallée que si elle l'était déjà.
@@ -65,11 +61,17 @@ restart() {
   fi
 }
 
-app_rebuild() {  # Nova.app (barre des menus, macOS) : recompilée seulement si macos_app/ a changé
+app_rebuild() {  # Nova.app (barre des menus, macOS) : recompilée seulement si ses sources ont changé
   [[ -n "${NOVA_UPDATE_NO_RESTART:-}" ]] && return 0   # install_mac.sh --app-only ferme et rouvre l'app
   [[ "$(uname -s)" == Darwin && -d "$HOME/Applications/Nova.app" ]] || return 0
-  git diff --quiet "$OLD" "$NEW" -- macos_app && return 0
-  status running "Mise à jour de $OLD vers $NEW : recompilation de Nova.app"
+  # Empreinte des sources de l'app installée (écrite par install_mac.sh) comparée à l'arbre courant, et non l'écart
+  # OLD..NEW : une mise à jour faite par un ancien update.sh (sans recompilation) est rattrapée à la suivante.
+  # Sans empreinte (app construite avant), l'app est recompilée une fois.
+  local want have
+  want="$(git rev-parse HEAD:macos_app 2>/dev/null)"
+  have="$(cat "$HOME/Applications/Nova.app/Contents/Resources/source-tree" 2>/dev/null)"
+  [[ -n "$want" && "$want" == "$have" ]] && return 0
+  status running "Recompilation de Nova.app"
   # swiftc passe avant toute suppression (set -e dans install_mac.sh) : un échec laisse l'ancienne app en place.
   if bash scripts/install_mac.sh --app-only; then
     MSG="$MSG (Nova.app recompilée)"
@@ -77,6 +79,13 @@ app_rebuild() {  # Nova.app (barre des menus, macOS) : recompilée seulement si 
     MSG="$MSG ; Nova.app n'a pas été recompilée : lance scripts/install_mac.sh --app-only"
   fi
 }
+
+if [[ "$OLD" == "$NEW" ]]; then
+  MSG="Déjà à jour"
+  app_rebuild   # Nova.app laissée à une version précédente (ancien update.sh, git pull à la main) : rattrapée
+  status ok "$MSG"
+  exit 0
+fi
 
 status running "Mise à jour de $OLD vers $NEW : dépendances et interface"
 if build; then

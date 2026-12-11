@@ -68,12 +68,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerHotKey()
         setupNotifications()
         watchTailscale()
-        let pkill = Process()
-        pkill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        pkill.arguments = ["-f", "user-data-dir=\(studioProfile)"]
-        try? pkill.run()
-        pkill.waitUntilExit()
-        Thread.sleep(forTimeInterval: 0.3)
+        // Fenêtres du Studio restées d'une session précédente : fermées au démarrage de session. Pas après une
+        // recompilation (install_mac.sh pose ~/.nova/app-relaunch) : la fenêtre qui suit la mise à jour reste ouverte.
+        if !relaunchedAfterRebuild() {
+            let pkill = Process()
+            pkill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+            pkill.arguments = ["-f", "user-data-dir=\(studioProfile)"]
+            try? pkill.run()
+            pkill.waitUntilExit()
+            Thread.sleep(forTimeInterval: 0.3)
+        }
         refreshIcon()
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             self?.refreshIcon()
@@ -83,6 +87,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private let studioProfile = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".nova/chrome-profile").path
+
+    /// Vrai si install_mac.sh vient de recompiler l'app (marqueur de moins de 10 min) ; le marqueur est retiré.
+    private func relaunchedAfterRebuild() -> Bool {
+        let marker = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".nova/app-relaunch")
+        let date = (try? FileManager.default.attributesOfItem(atPath: marker.path))?[.modificationDate] as? Date
+        try? FileManager.default.removeItem(at: marker)
+        guard let date else { return false }
+        return Date().timeIntervalSince(date) < 600
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 

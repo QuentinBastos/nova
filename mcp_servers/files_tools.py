@@ -276,6 +276,8 @@ def _confirm_overwrite_moves(args: dict[str, Any], _ctx: dict[str, Any]) -> str 
     if args.get("dry_run"):
         return None
     seen: set[Path] = set()
+    overwritten: list[str] = []
+    clash: str | None = None
     for op in args.get("operations") or []:
         if isinstance(op, BaseModel):
             op = op.model_dump()
@@ -283,10 +285,19 @@ def _confirm_overwrite_moves(args: dict[str, Any], _ctx: dict[str, Any]) -> str 
             continue
         target = _move_target(expand(str(op.get("src", ""))), expand(str(op.get("dst", ""))))
         if target.is_file():
-            return f"Écraser un fichier existant lors du déplacement ({target.name})"
-        if target in seen:
-            return f"Plusieurs éléments du lot vont au même endroit ({target.name})"
+            if str(target) not in overwritten:
+                overwritten.append(str(target))
+        elif target in seen and clash is None:
+            clash = target.name
         seen.add(target)
+    if overwritten:
+        # Toutes les cibles écrasées sont nommées : la validation porte sur chacune.
+        shown = ", ".join(overwritten[:10]) + (f" et {len(overwritten) - 10} autre(s)" if len(overwritten) > 10 else "")
+        if len(overwritten) == 1:
+            return f"Écraser un fichier existant lors du déplacement ({shown})"
+        return f"Écraser {len(overwritten)} fichiers existants lors du déplacement ({shown})"
+    if clash:
+        return f"Plusieurs éléments du lot vont au même endroit ({clash})"
     return None
 
 

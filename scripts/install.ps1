@@ -46,6 +46,7 @@ function Warn([string]$Text) { Write-Host "  !  $Text" -ForegroundColor Yellow }
 # avec le message : on lève une exception, qui arrête l'installation et laisse la fenêtre ouverte.
 function Die([string]$Text) {
     Write-Host "`nERREUR : $Text" -ForegroundColor Red
+    Restart-StoppedTasks
     if ($PSCommandPath) { exit 1 }
     throw 'Installation de Nova interrompue.'
 }
@@ -147,13 +148,29 @@ function Register-NovaTask([string]$Name, [switch]$Disabled) {
     }
 }
 
+# Tâches arrêtées par Stop-NovaApp, relancées par Die si l'installation s'interrompt avant Register-NovaTask :
+# sinon Nova resterait éteinte jusqu'à la prochaine ouverture de session.
+$StoppedTasks = New-Object System.Collections.ArrayList
+function Restart-StoppedTasks {
+    if ($StoppedTasks.Count -eq 0) { return }
+    foreach ($Name in $StoppedTasks) {
+        try { Start-ScheduledTask -TaskPath '\Nova\' -TaskName $Name -ErrorAction Stop } catch { }
+    }
+    Write-Host "  Nova est relancée telle quelle (\Nova\$($StoppedTasks -join ', \Nova\')) : corrige l'erreur puis relance ce script." -ForegroundColor Yellow
+    $StoppedTasks.Clear()
+}
+
 # Mise à jour : arrête la version en cours avant uv sync et la construction. Stop-ScheduledTask ne termine que le
 # lanceur PowerShell : python (8420) et node (8430) lui survivraient avec l'ancien code, garderaient les ports (les
 # nouveaux lanceurs échoueraient en boucle) et verrouilleraient les fichiers du .venv.
 function Stop-NovaApp([string]$RepoDir) {
     try {
         # Les tâches d'abord : sinon le lanceur relance le processus arrêté 3 s plus tard.
-        foreach ($Name in 'agent', 'ui') { Stop-ScheduledTask -TaskPath '\Nova\' -TaskName $Name -ErrorAction SilentlyContinue }
+        foreach ($Name in 'agent', 'ui') {
+            $Task = Get-ScheduledTask -TaskPath '\Nova\' -TaskName $Name -ErrorAction SilentlyContinue
+            if ($Task -and $Task.State -eq 'Running' -and -not $StoppedTasks.Contains($Name)) { [void]$StoppedTasks.Add($Name) }
+            Stop-ScheduledTask -TaskPath '\Nova\' -TaskName $Name -ErrorAction SilentlyContinue
+        }
         $Ids = @(Get-NetTCPConnection -State Listen -LocalPort 8420, 8430 -ErrorAction SilentlyContinue |
             Select-Object -ExpandProperty OwningProcess -Unique)
         $Procs = @()
@@ -220,7 +237,7 @@ foreach ($Tool in @(
         Warn "$($Tool.Label) absent, Nova ne pourra pas lire ces documents : winget install -e --id $($Tool.Id), puis relance ce script"
     }
 }
-# Nova lance l'OCR en français et en anglais : sans fra.traineddata, Tesseract refuse la page.
+# Nova lance l'OCR en français et en anglais : sans fra.traineddata, il se replie sur l'anglais seul (accents mal lus).
 $Tesseract = Get-DocTool 'tesseract.exe'
 if ($Tesseract -and -not ((Invoke-NativeOutput $Tesseract @('--list-langs')) | Where-Object { $_.Trim() -eq 'fra' })) {
     Warn "Tesseract sans le français : ajoute fra.traineddata (dépôt tesseract-ocr/tessdata_fast) dans $(Join-Path (Split-Path -Parent $Tesseract) 'tessdata')"
@@ -347,6 +364,15 @@ if ($Voice) {
     }
 
     Step 'Voix : agent vocal (voice_agent)'
+    # Agent vocal allumé : son python garde chargés les .pyd et .dll du venv, et uv sync ne pourrait pas les
+    # remplacer. On l'arrête le temps de la mise à jour (même raison que Stop-NovaApp), puis on le relance.
+    $VoiceTask = Get-ScheduledTask -TaskPath '\Nova\' -TaskName 'voice' -ErrorAction SilentlyContinue
+    $VoiceWasRunning = $VoiceTask -and $VoiceTask.State -eq 'Running'
+    if ($VoiceWasRunning) {
+        Stop-ScheduledTask -TaskPath '\Nova\' -TaskName 'voice' -ErrorAction SilentlyContinue
+        & (Join-Path $Repo 'scripts\windows\nova-stop.ps1') -Name voice | Out-Host
+        Start-Sleep -Seconds 2
+    }
     Set-Location (Join-Path $Repo 'voice_agent')
     if ((Invoke-Native 'uv' @('sync')) -eq 0) {
         # Modèles de l'agent (détection de voix, fin de tour de parole) téléchargés une fois pour toutes.
@@ -355,6 +381,7 @@ if ($Voice) {
     } else {
         Warn 'uv sync de voice_agent a échoué : agent vocal indisponible'
     }
+    if ($VoiceWasRunning) { Start-ScheduledTask -TaskPath '\Nova\' -TaskName 'voice' -ErrorAction SilentlyContinue }
     Set-Location $Repo
 }
 

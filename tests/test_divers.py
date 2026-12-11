@@ -6,7 +6,7 @@ import pytest
 from backend import alerts, setup
 from backend.hardware import recommend
 from backend.memory import MemoryStore
-from backend.ollama_api import _conversation_id, remember_conversation, resolve_conversation
+from backend.ollama_api import _conversation_id, remember_shown, resolve_conversation
 
 
 @pytest.mark.parametrize("ram,gpus,model", [
@@ -50,7 +50,7 @@ def test_discussions_externes_separees(store):
         cid = store.ensure_conversation(resolve_conversation(msgs, store), msgs[0]["content"], create_with_id=True)
         store.add_message(cid, "user", msgs[-1]["content"])
         store.add_message(cid, "assistant", reply)
-        remember_conversation(cid, store)
+        remember_shown(cid, store, msgs, reply)
         return cid
     a = turn([{"role": "user", "content": "Salut"}], "Réponse A")
     b = turn([{"role": "user", "content": "Salut"}], "Réponse B")

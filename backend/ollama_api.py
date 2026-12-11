@@ -154,8 +154,8 @@ def remember_shown(cid: str, memory: Any, messages: list[dict[str, Any]], shown:
 
 
 def remember_conversation(cid: str, memory: Any) -> None:
-    """Après le premier tour : retient le couple premier message + première réponse enregistrée (forme
-    d'avant remember_shown, gardée pour les appels existants)."""
+    """Premier tour relu depuis la base : remember_shown avec le premier message et la première réponse
+    enregistrée. Les routeurs appellent remember_shown avec le texte envoyé ; seuls des tests passent par ici."""
     try:
         msgs = memory.messages(cid)
     except Exception:  # noqa: BLE001
@@ -163,9 +163,7 @@ def remember_conversation(cid: str, memory: Any) -> None:
     first_user = next((m.get("content") for m in msgs if m.get("role") == "user"), None)
     first_reply = next((m.get("content") for m in msgs if m.get("role") == "assistant"), None)
     if first_user and first_reply:
-        key = _pair_key(first_user, first_reply)
-        if memory.kv_get(key) is None:
-            memory.kv_set(key, cid)
+        remember_shown(cid, memory, [{"role": "user", "content": first_user}], first_reply)
 
 
 def build_router(agent: Agent) -> APIRouter:

@@ -135,7 +135,8 @@ node_ok || die "Node.js 20 ou plus requis"
 NODE_BIN="$(command -v node)"
 ok "node $(node --version) ($NODE_BIN)"
 if [[ "$NODE_BIN" == "$HOME/.local/share/nova/node/"* ]]; then
-  # Node de Nova utilisable depuis le shell : ~/.local/bin est dans le PATH (~/.profile) à la prochaine connexion.
+  # Node de Nova utilisable depuis le shell : sous Linux, ~/.local/bin est dans le PATH (~/.profile) à la prochaine
+  # connexion ; sur macOS, zsh ne lit pas ~/.profile : il faut l'ajouter à ~/.zprofile (docs/ia-locale.md).
   # On ne remplace pas un node / npm / npx à soi déjà présent dans ~/.local/bin.
   mkdir -p "$HOME/.local/bin"
   for b in node npm npx; do
@@ -356,7 +357,7 @@ SVC_PATH="$HOME/.local/bin:$(dirname "$NODE_BIN"):/opt/homebrew/bin:/usr/local/b
 # macOS, Ollama hors Ollama.app (Homebrew) : service com.nova.ollama, comme scripts/install_mac.sh, piloté par
 # l'interrupteur IA locale du panneau Machines. Ollama.app se lance seule ; sous Linux, l'installateur officiel
 # crée déjà le service système ollama.
-OLLAMA_SVC=0
+OLLAMA_SVC=0; OLLAMA_WAS_OFF=0
 if [[ $WITH_OLLAMA == 1 && "$OS" == macos && ! -d /Applications/Ollama.app ]] && command -v ollama >/dev/null; then
   OLLAMA_SVC=1
 fi
@@ -414,6 +415,8 @@ PLIST
     ON_DEMAND=$((1 - first)) plist com.nova.ollama "$HOME" ollama \
       "OLLAMA_HOST=127.0.0.1:11434;OLLAMA_FLASH_ATTENTION=1;OLLAMA_KV_CACHE_TYPE=q8_0;OLLAMA_KEEP_ALIVE=10m" \
       "$(command -v ollama)" serve
+    # Coupé par l'interrupteur : allumé seulement le temps du téléchargement du modèle (plus bas), puis recoupé.
+    launchctl print "gui/$UIDN/com.nova.ollama" >/dev/null 2>&1 || OLLAMA_WAS_OFF=1
     ok "Ollama : com.nova.ollama (interrupteur IA locale du panneau Machines)"
   fi
   if [[ $VOICE_READY == 1 ]]; then
@@ -466,7 +469,8 @@ StandardError=append:$LOGS/ui.log
 WantedBy=default.target
 UNIT
     if [[ $VOICE_READY == 1 ]]; then
-      # Pas de « enable » : l'interrupteur Voix du panneau Machines les démarre (systemctl --user start).
+      # Pas de « enable » ici : l'interrupteur Voix du panneau Machines les active et les démarre
+      # (systemctl --user enable --now), ou les arrête (disable --now).
       cat > "$UNITS/nova-livekit.service" <<UNIT
 [Unit]
 Description=Nova : serveur LiveKit local (voix)
@@ -551,10 +555,20 @@ if [[ $WITH_OLLAMA == 1 ]]; then
     MODEL="$("$PY" -m backend.hardware --model 2>/dev/null || echo gemma4:12b)"
   fi
   if [[ -n "$MODEL" && "$MODEL" != "none" ]]; then
+    if [[ $OLLAMA_WAS_OFF == 1 ]]; then
+      launchctl enable "gui/$UIDN/com.nova.ollama" 2>/dev/null || true
+      launchctl bootstrap "gui/$UIDN" "$AGENTS/com.nova.ollama.plist" 2>/dev/null || true
+      ok "IA locale allumée le temps du téléchargement"
+    fi
     # Le serveur Ollama vient peut-être d'être lancé (com.nova.ollama, service système sous Linux) : on l'attend.
     for _ in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:11434/api/tags && break; sleep 1; done
     ollama pull "$MODEL" && ok "$MODEL" || warn "téléchargement de $MODEL impossible (Ollama démarré ?)"
     ollama pull bge-m3 >/dev/null 2>&1 && ok "bge-m3 (recherche dans la mémoire)" || warn "bge-m3 non téléchargé"
+    if [[ $OLLAMA_WAS_OFF == 1 ]]; then
+      launchctl disable "gui/$UIDN/com.nova.ollama" 2>/dev/null || true
+      launchctl bootout "gui/$UIDN/com.nova.ollama" 2>/dev/null || true
+      ok "IA locale recoupée, comme avant (interrupteur IA locale du panneau Machines)"
+    fi
   else
     warn "Pas assez de mémoire pour un modèle local confortable : choisis l'IA cloud dans l'assistant"
   fi
@@ -603,4 +617,10 @@ elif [[ $WITH_VOICE == 0 && $KEEP_VOICE == 0 ]]; then
 fi
 if [[ "$OS" == macos && ! -d "$HOME/Applications/Nova.app" ]]; then
   echo "  Notifications avec la planète (facultatif) : xcode-select --install, puis $REPO/scripts/install_mac.sh --app-only"
+elif [[ "$OS" == macos ]]; then
+  # Empreinte des sources écrite par install_mac.sh : install.sh ne recompile pas Nova.app, il le signale.
+  APP_TREE="$(git -C "$REPO" rev-parse HEAD:macos_app 2>/dev/null || true)"
+  if [[ -n "$APP_TREE" && "$APP_TREE" != "$(cat "$HOME/Applications/Nova.app/Contents/Resources/source-tree" 2>/dev/null || true)" ]]; then
+    echo "  Nova.app (barre des menus) date d'une version précédente : $REPO/scripts/install_mac.sh --app-only la recompile"
+  fi
 fi

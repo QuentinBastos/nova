@@ -85,8 +85,8 @@ def subscribe(subscription: dict[str, Any], label: str = "", device_id: str | No
 def forget_device(device_id: str) -> int:
     """Appareil retiré : plus aucune notification vers lui. Les abonnements d'avant le rattachement aux
     appareils (sans clé « device_id ») ne disent pas à qui ils sont : ils restent, sinon tous les téléphones
-    abonnés avant perdraient leurs rappels sans le savoir. Ils ne sont rattachés à leur appareil qu'au
-    prochain « Notifs » activé sur lui."""
+    abonnés avant perdraient leurs rappels sans le savoir. Ils sont rattachés à leur appareil à la prochaine
+    ouverture de la vue Todo sur lui (refresh() de push.ts renvoie l'abonnement, une fois par abonnement)."""
     subs = _load()
     kept = [s for s in subs if s.get("device_id") != device_id]
     if len(kept) != len(subs):

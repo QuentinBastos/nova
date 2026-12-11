@@ -49,6 +49,19 @@ function readFlag(key: string): string | null {
   }
 }
 
+/**
+ * Appareil appairé de nouveau (après un retrait, qui a supprimé ses abonnements côté machine maison) :
+ * l'abonnement du navigateur, lui, est resté. Le drapeau oublié, refresh() le renvoie sous le nouvel
+ * appairage au lieu d'afficher « Notifs » allumé sans plus rien recevoir.
+ */
+export function forgetPushAttachment() {
+  try {
+    localStorage.removeItem(ATTACHED_KEY);
+  } catch {
+    /* stockage interdit : rien n'a pu y être écrit non plus */
+  }
+}
+
 function writeFlag(key: string, value: string) {
   try {
     localStorage.setItem(key, value);

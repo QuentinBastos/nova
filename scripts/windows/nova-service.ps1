@@ -30,8 +30,11 @@ if ($Name -eq 'agent') {
 }
 
 # Sortie d'un programme ajoutée au journal en texte (stderr compris, sans les enveloppes d'erreur de PowerShell).
+# Une ligne à la fois, fichier refermé aussitôt : une cmdlet en fin de pipeline garderait le journal ouvert sans
+# partage en lecture tant que le programme tourne, et l'état de santé (ou Bloc-notes) ne pourrait plus le lire.
+$Utf8 = New-Object System.Text.UTF8Encoding($false)
 function Write-ToLog([scriptblock]$Command) {
-    & $Command 2>&1 | ForEach-Object { "$_" } | Add-Content -LiteralPath $Log -Encoding UTF8
+    & $Command 2>&1 | ForEach-Object { try { [IO.File]::AppendAllText($Log, "$_`r`n", $Utf8) } catch { } }
 }
 
 # Journal écrit en UTF-16 par une version précédente (redirection « *>> » de Windows PowerShell 5.1) : l'état de
@@ -62,11 +65,13 @@ while ($true) {
         Write-ToLog { & $Server --dev --bind 127.0.0.1 --node-ip 127.0.0.1 }
     } else {
         Set-Location (Join-Path $Repo 'voice_agent')
+        # Chemin complet de agent.py : nova-stop.ps1 reconnaît ainsi l'agent de ce dépôt, et lui seul.
+        $AgentPy = Join-Path $Repo 'voice_agent\agent.py'
         $Uv = Get-Command uv -ErrorAction SilentlyContinue
         if ($Uv) {
-            Write-ToLog { & $Uv.Source run python agent.py start }
+            Write-ToLog { & $Uv.Source run python $AgentPy start }
         } else {
-            Write-ToLog { & (Join-Path $Repo 'voice_agent\.venv\Scripts\python.exe') agent.py start }
+            Write-ToLog { & (Join-Path $Repo 'voice_agent\.venv\Scripts\python.exe') $AgentPy start }
         }
     }
     Add-Content -Path $Log -Encoding UTF8 -Value "$(Get-Date -Format s) : $Name arrêté (code $LASTEXITCODE), relance dans 3 s"

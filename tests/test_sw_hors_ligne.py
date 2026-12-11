@@ -55,7 +55,7 @@ def test_tailscale_coupe_page_nova_avec_bouton(tmp_path):
     assert "Nova injoignable" in r["body"] and "Tailscale est-il activé" in r["body"]
     assert "Ouvrir Tailscale" in r["body"] and "package=com.tailscale.ipn" in r["body"]
     assert "Réessayer" in r["body"] and "<svg" in r["body"]   # planète écrite dans la page, rien à télécharger
-    assert "—" not in r["body"]
+    assert "\u2014" not in r["body"]   # pas de tiret cadratin
 
 
 def test_iphone_sans_bouton_android(tmp_path):

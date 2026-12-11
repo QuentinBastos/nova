@@ -18,6 +18,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ValidationError, create_model
 
 RiskLevel = Literal["read", "write_local", "secret", "external_critical"]
+# Outils dont la raison « Écraser … » annonce une perte définitive (rien ne va à la Corbeille).
+_OVERWRITE_TOOLS = {"files_move_batch"}
 ConfirmRule = bool | Callable[[dict[str, Any], dict[str, Any]], str | None]
 
 
@@ -43,9 +45,12 @@ class ToolSpec:
             custom_reason = f"Action sensible : {self.name}"
 
         # L'utilisateur a autorisé cet outil pour toute la session (sauf actions externes critiques).
-        # « Toujours » donné pour un « brew install » ne couvre pas un « sudo » ou un « rm -rf » ensuite.
+        # « Toujours » donné pour un « brew install » ne couvre pas un « sudo » ou un « rm -rf » ensuite, ni celui
+        # donné pour un déplacement sans risque un lot qui écrase des fichiers (perdus, comme avec « mv »).
         command = str(args.get("command", "")) if self.name == "run_shell" else ""
-        destructive = self.name == "run_shell" and bool(custom_reason) and _is_destructive_shell(custom_reason, command)
+        destructive = bool(custom_reason) and (
+            (self.name == "run_shell" and _is_destructive_shell(str(custom_reason), command))
+            or (self.name in _OVERWRITE_TOOLS and str(custom_reason).startswith("Écraser")))
         if self.name in session_allowed and self.risk != "external_critical" and not destructive:
             return None
 
@@ -99,7 +104,14 @@ _INLINE_MORE = {"node": ({"-p", "--print"}, "p"), "bun": ({"-e", "--eval", "-p",
 # Lire l'un de ces fichiers spéciaux, c'est vider la destination (« cp /dev/null ~/these.docx »).
 _EMPTY_SOURCES = {"/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"}
 _REASON_PROG = re.compile(r"^«\s*([^\s»]+)")
-_WIN_WRITE = re.compile(r"\.delete\s*\(|\s-enc(?:odedcommand)?\b|(?<![\d&*])>(?!\s*\$null)", re.I)
+_DESTRUCTIVE_WORDS = re.compile(r"privilège|\brm\b|suppression|dangereuse|redirection|mal formée")
+# PowerShell : suppression par .Delete(), commande encodée, redirection, écriture ou effacement par les méthodes
+# [IO.File] (« [IO.File]::WriteAllText($f, '') » vide le fichier), appel d'une commande nommée par une variable
+# (« & $p », « & "$p" » : la chaîne entre guillemets doubles est développée, aussi opaque qu'iex). « & 'C:\…' »
+# reste lisible : les guillemets simples ne développent rien.
+_WIN_WRITE = re.compile(r"\.delete\s*\(|\s-enc(?:odedcommand)?\b|(?<![\d&*])>(?!\s*\$null)|"
+                        r"\[(?:system\.)?io\.(?:file|directory)\]::(?:write|append|delete|move|replace)|"
+                        r"(?:^|[\s;|{(])&\s*(?:\$|\"[^\"]*\$)", re.I)
 
 
 def _prog_destructive(prog: str, args: list[str]) -> bool:
@@ -136,6 +148,9 @@ def _prog_destructive(prog: str, args: list[str]) -> bool:
         return any(k in a for a in low for k in ("erase", "delete", "partition", "zero", "reformat", "randomdisk"))
     if prog == "rsync":
         return any(a.startswith(("--delete", "--remove-source-files")) for a in low)
+    if prog in {"robocopy", "robocopy.exe"}:
+        # /MIR et /PURGE effacent à la destination ce qui manque à la source ; /MOV et /MOVE effacent la source.
+        return any(a in {"/mir", "/purge", "/mov", "/move"} for a in low)
     if prog in {"docker", "podman"}:
         return any(a in {"rm", "rmi", "prune"} for a in low)
     if prog == "find":
@@ -185,7 +200,9 @@ def _is_destructive_shell(reason: str, command: str = "") -> bool:
     """La commande perd des données ou lance une commande non lue : `reason` vient de classify_shell, `command`
     (si connue) est relue en entier."""
     low = reason.lower()
-    if any(k in low for k in ("privilège", "rm", "suppression", "dangereuse", "redirection")):
+    # « rm » en mot entier : ni « format.sh », ni une adresse (« …/permissions », « #format-spec »). Une commande
+    # mal formée n'a pas pu être relue : elle compte comme dangereuse.
+    if _DESTRUCTIVE_WORDS.search(low):
         return True
     if command:
         return _command_destructive(command)

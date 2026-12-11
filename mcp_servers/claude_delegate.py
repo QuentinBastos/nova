@@ -192,6 +192,37 @@ def _needs_login(text: str) -> bool:
     return any(k in low for k in ("/login", "not logged in", "invalid api key", "please run", "authentication", "oauth token"))
 
 
+# Règles « Bash(git diff…:*) » et semblables : leurs options écrivent un fichier (--output) ou lancent un programme
+# (--ext-diff, --textconv), sans que nova-permission le voie.
+_PREFIX_WRITES = ("Bash(gitdiff", "Bash(gitlog", "Bash(gitshow")
+# Noms de fichiers de secrets (même liste que _SECRET_NAME dans backend/agent.py) et dossiers de secrets.
+_SECRET_FILES = (".env", ".env.*", "*.env", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "*.pem", "*.key",
+                 "*.p12", "*.pfx", ".netrc", ".npmrc", ".pypirc", "credentials", "credentials.json",
+                 "config.local.yaml", "power_token", "app_token")
+_SECRET_DIRS = ("~/.ssh", "~/.gnupg", "~/.aws", "~/.config/gh", "~/Library/Keychains", "~/.password-store")
+
+
+def _secret_read_rules() -> list[str]:
+    """Règles « ask » de Claude Code pour la lecture des secrets (Read vaut aussi pour Grep et Glob)."""
+    data = Path(settings.data_path).expanduser().resolve().as_posix()
+    if data[1:3] == ":/":
+        data = f"/{data[0].lower()}{data[2:]}"   # Windows : C:/Users/… s'écrit /c/Users/… dans les règles
+    rules = [f"Read(**/{name})" for name in _SECRET_FILES] + [f"Read({folder}/**)" for folder in _SECRET_DIRS]
+    rules.append(f"Read(/{data}/**)")   # « //chemin » : chemin absolu
+    return rules
+
+
+def _secret_settings_file() -> Path:
+    """Fichier de réglages passé à --settings (un fichier plutôt que du JSON en argument, que cmd.exe pourrait
+    découper sous Windows)."""
+    path = settings.data_path / "claude-secrets.json"
+    text = json.dumps({"permissions": {"ask": _secret_read_rules()}}, ensure_ascii=False, indent=1)
+    if not path.is_file() or path.read_text(encoding="utf-8") != text:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return path
+
+
 async def run_claude(project_path: str, task: str, *, session_id: str | None = None,
                      on_event: OnEvent | None = None, studio_mode: str = "auto") -> dict[str, Any]:
     cwd = expand(project_path or settings.claude.default_project)
@@ -209,13 +240,19 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
             "--permission-mode", perm, *claude_mcp_args(), "--append-system-prompt", nova_hint()]
     if streaming:
         argv.append("--verbose")
-    allowed = list(settings.claude.allowed_tools)
+    # Claude Code lit une règle « Bash(git diff:*) » comme un préfixe, options comprises : « git diff --output=F »
+    # ou « git log --output=F » écrirait n'importe quel fichier sans passer par nova-permission (qui le refuse).
+    # Ces commandes passent donc par nova-permission, qui laisse les lectures sans validation en Auto.
+    allowed = [t for t in settings.claude.allowed_tools if not t.replace(" ", "").startswith(_PREFIX_WRITES)]
     if studio_mode == "ask":
         # Mode Demander : seules les commandes en lecture seule passent sans validation ; npm run, npm test et make
         # lancent des scripts du projet.
-        allowed = [t for t in allowed if t.startswith(("Bash(git status", "Bash(git diff", "Bash(git log", "Bash(ls"))]
+        allowed = [t for t in allowed if t.startswith(("Bash(git status", "Bash(ls"))]
     if allowed:
         argv += ["--allowedTools", ",".join(allowed)]
+    # Claude Code lit sans demander les fichiers de son dossier de travail : la lecture d'un secret lui est
+    # signalée comme à demander, et passe ainsi par nova-permission (validation du Studio, même en Auto).
+    argv += ["--settings", str(_secret_settings_file())]
     if settings.claude.model:
         argv += ["--model", settings.claude.model]
     if session_id:

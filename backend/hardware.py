@@ -35,7 +35,10 @@ EMBED_MODEL = ("bge-m3", 1.2)   # recherche dans la mémoire, en plus du modèle
 
 _cache: tuple[float, dict[str, Any]] | None = None
 _DEDICATED = re.compile(r"NVIDIA|GeForce|Quadro|Tesla|Radeon|AMD/ATI|\bArc\b", re.I)
-_INTEGRATED = re.compile(r"(Radeon|Arc)(\(TM\))? Graphics\b|Radeon Vega|\bVega \d", re.I)
+# Puces intégrées : « Radeon Graphics », Vega, les Radeon numérotées des Ryzen (680M, 780M, 890M, 8060S) et les Arc
+# des Core Ultra (140V, 140T). Les cartes dédiées portent RX, Pro ou HD avant le numéro (Radeon RX 7600M).
+_INTEGRATED = re.compile(r"(Radeon|Arc)(\(TM\))? Graphics\b|Radeon Vega|\bVega \d|Radeon(\(TM\))?\s+\d{3,4}[MS]\b"
+                         r"|\bArc(\(TM\))?\s+1\d0[VT]\b", re.I)
 
 
 async def _gpus() -> list[dict[str, Any]]:

@@ -62,8 +62,9 @@ claude:
   binary: claude
   default_project: "~"           # dossier où Claude travaille par défaut (tes projets de code)
   timeout_s: 1800
-  permission_mode: acceptEdits    # écrit des fichiers sans demander ; les commandes non listées sont refusées
-  allowed_tools: ["Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(ls:*)", "Bash(npm test:*)", "Bash(npm run:*)", "Bash(make:*)"]
+  permission_mode: acceptEdits    # écrit des fichiers sans demander ; les autres commandes attendent ta validation
+  # Commandes lancées sans validation (hors mode Demander, où seules git status et ls le restent) :
+  allowed_tools: ["Bash(git status:*)", "Bash(ls:*)", "Bash(npm test:*)", "Bash(npm run:*)", "Bash(make:*)"]
   model: ""                       # vide = modèle par défaut de Claude Code
   config_dir: ~/.nova/claude    # profil Claude propre à Nova, séparé de ton profil Claude Code habituel
 

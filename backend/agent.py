@@ -874,7 +874,7 @@ class Agent:
         reason: str | None = None
         command = str(args.get("command", "")) if tool_name == "Bash" else ""
         url = args.get("url")
-        if (tool_name in _CLAUDE_READ and (secret := _secret_path_in(args))) or (
+        if (tool_name in _CLAUDE_READ and (secret := _secret_path_in(args, tool_name))) or (
                 tool_name == "Bash" and (secret := _secret_word_in(command))):
             # Une clé lue sans validation pourrait partir ensuite dans une adresse web (« cat ~/.ssh/id_ed25519 »).
             risk, reason = "secret", f"{origin} veut lire un fichier sensible : {secret}"
@@ -888,11 +888,14 @@ class Agent:
         elif tool_name.startswith("mcp__") and _CRITICAL.search(short):
             risk = "external_critical"
         elif tool_name == "Bash":
-            risk, reason = "write_local", macos_tools.classify_shell(command)
+            # Le Bash de Claude Code ne passe pas par le bac à sable de Nova : sort -o, sed w, tree -o écrivent.
+            risk, reason = "write_local", macos_tools.classify_shell(command, sandboxed=False)
         else:
             risk = "write_local"
 
-        destructive = bool(reason and _is_destructive_shell(reason, command))
+        # Seule une commande Bash se relit comme destructive : une adresse (« …/permissions ») ou un chemin dans la
+        # raison ne dit rien de ce qui est effacé.
+        destructive = tool_name == "Bash" and bool(reason) and _is_destructive_shell(str(reason), command)
         # « Toujours » vaut pour cet outil de Claude jusqu'à la fin de la conversation, comme pour run_shell : ni
         # pour un secret, ni pour une action externe critique, ni pour une commande destructive.
         key = f"{origin}·{tool_name}"
@@ -904,6 +907,8 @@ class Agent:
             needed = self.confirm_critical_external and (risk == "external_critical" or destructive)
         elif self.permission_mode == "auto":
             # Comme run_shell en Auto : toute commande qui n'est pas une lecture seule (réseau compris) est validée.
+            # (npm test, npm run et make de claude.allowed_tools sont passés à --allowedTools par run_claude hors
+            # mode Demander : Claude Code les lance sans passer par ici.)
             needed = risk == "external_critical" or bool(reason)
         else:
             needed = risk != "read"
@@ -919,8 +924,9 @@ class Agent:
 _CLAUDE_READ = {"Read", "Glob", "Grep", "LS", "WebSearch", "TodoWrite", "Task", "NotebookRead"}
 # Fichiers de secrets : leur lecture par Claude passe par une validation, même en mode Auto.
 _SECRET_NAME = re.compile(
-    r"(?:^|[\\/])(?:\.env(?:\.[\w.-]+)?|[\w.-]+\.env|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|[\w.-]+\.(?:pem|key|p12|pfx)|"
-    r"\.netrc|\.npmrc|\.pypirc|credentials(?:\.json)?|config\.local\.yaml|power_token)$",
+    r"(?:^|[\\/])(?:\.env(?!\.(?:example|sample|template|dist)$)(?:\.[\w.-]+)?|[\w.-]+\.env|"
+    r"id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|[\w.-]+\.(?:pem|key|p12|pfx)|"
+    r"\.netrc|\.npmrc|\.pypirc|credentials(?:\.json)?|config\.local\.yaml|power_token|app_token)$",
     re.I,
 )
 
@@ -934,7 +940,7 @@ def _secret_dirs() -> list[Path]:
 # Noms types que pourrait viser un motif de fichiers (« *.env », « **/*.pem », « id_* ») passé à Grep.
 _SECRET_SAMPLES = (".env", ".env.local", "cloud.env", "id_rsa", "id_ed25519", "cle.pem", "cle.key", "cert.p12",
                    ".netrc", ".npmrc", ".pypirc", "credentials", "credentials.json", "config.local.yaml",
-                   "power_token")
+                   "power_token", "app_token")
 
 
 def _is_secret_path(raw: str) -> bool:
@@ -957,31 +963,224 @@ def _is_secret_path(raw: str) -> bool:
     return False
 
 
+_BRACE_LIMIT = 256
+
+
+def _brace_variants(raw: str) -> list[str] | None:
+    """Variantes d'un mot après l'expansion d'accolades du shell (« .{ssh,aws} », « {a..c} »), ou None s'il y en
+    a trop. Des accolades sans virgule ni « .. » (« {} ») restent telles quelles."""
+    done: list[str] = []
+    todo = [raw]
+    while todo:
+        o = todo.pop()
+        m = re.search(r"\{([^{}]*)\}", o)
+        if not m:
+            done.append(o.replace("\0", "{").replace("\1", "}"))
+            continue
+        body = m.group(1)
+        seq = re.fullmatch(r"(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.-?\d+)?", body)
+        if "," in body:
+            parts = body.split(",")
+        elif seq and seq.group(1).lstrip("-").isdigit() == seq.group(2).lstrip("-").isdigit():
+            a, b = seq.group(1), seq.group(2)
+            if a.lstrip("-").isdigit():
+                lo, hi = sorted((int(a), int(b)))
+                if hi - lo >= _BRACE_LIMIT:
+                    return None
+                parts = [str(n) for n in range(lo, hi + 1)]
+            else:
+                lo, hi = sorted((ord(a), ord(b)))
+                parts = [chr(n) for n in range(lo, hi + 1)]
+        else:
+            parts = ["\0" + body + "\1"]  # accolades littérales
+        todo += [o[:m.start()] + part + o[m.end():] for part in parts]
+        if len(todo) + len(done) > _BRACE_LIMIT:
+            return None
+    return done
+
+
 def _secret_glob(raw: str) -> bool:
     """Motif de fichiers qui vise des secrets : « *.env » oui, « * » ou « *.py » non."""
     last = re.split(r"[\\/]", raw.strip())[-1]
     if not re.sub(r"[*?\[\]{},]", "", last):
         return False
-    options = [last]
-    while any("{" in o for o in options):  # {env,pem} : chaque variante
-        o = next(o for o in options if "{" in o)
-        m = re.search(r"\{([^{}]*)\}", o)
-        if not m:
-            break
-        options.remove(o)
-        options += [o[:m.start()] + part + o[m.end():] for part in m.group(1).split(",")]
+    options = _brace_variants(last) or [last]  # {env,pem} : chaque variante
     return any(fnmatch.fnmatchcase(name, o) for o in options for name in _SECRET_SAMPLES)
 
 
-def _secret_path_in(args: dict[str, Any]) -> str | None:
-    """Premier chemin des arguments d'un outil de lecture de Claude qui vise un secret, sinon None."""
-    for key in ("file_path", "path", "notebook_path", "pattern", "glob"):
+def _secret_path_in(args: dict[str, Any], tool_name: str = "") -> str | None:
+    """Premier chemin des arguments d'un outil de lecture de Claude qui vise un secret, sinon None. Le « pattern »
+    de Grep est une expression cherchée dans le contenu, pas un chemin : seul celui de Glob est lu comme tel."""
+    keys = ("file_path", "path", "notebook_path", "glob") + (("pattern",) if tool_name != "Grep" else ())
+    for key in keys:
         raw = args.get(key)
         if not isinstance(raw, str) or not raw.strip():
             continue
-        if _is_secret_path(raw) or (key == "glob" and _secret_glob(raw)):
+        if _is_secret_path(raw) or (key in {"glob", "pattern"} and _secret_glob_path(raw)):
+            return raw
+        if tool_name == "Grep" and key == "path" and _holds_secret(raw):
+            # Grep sur ~ ou / : la recherche descend dans ~/.ssh ou le dossier de données.
             return raw
     return None
+
+
+_GLOB_CHARS = re.compile(r"[*?\[]")
+
+
+def _holds_secret(raw: str) -> bool:
+    """Chemin absolu (ou depuis ~) d'un dossier qui contient un dossier de secrets, ou ce dossier lui-même : une
+    recherche récursive qui part de là les lit. Un chemin relatif dépend du dossier de Claude, inconnu ici."""
+    try:
+        path = expand(raw.strip())
+        if not path.is_absolute():
+            return False
+        path = path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    for folder in _secret_dirs():
+        try:
+            folder = folder.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if path == folder or path in folder.parents:
+            return True
+    return False
+
+
+def _secret_glob_path(raw: str, recursive: bool = False) -> bool:
+    """Motif de chemin qui peut désigner un secret : nom de secret (« *.pem », « id_* »), dossier caché désigné par
+    un motif (« ~/.s?h/… », « .*/… »), ou motif absolu dont les dossiers peuvent mener dans un dossier de secrets
+    (« ~/Library/*/login.keychain-db »). `recursive` : le motif est la racine d'une recherche récursive, un
+    dossier parent d'un dossier de secrets suffit (« grep -r x ~/* »). Les accolades du shell sont développées
+    d'abord : « ~/.{ssh,aws}/* » vaut « ~/.ssh/* » et « ~/.aws/* »."""
+    raw = raw.strip()
+    if "{" in raw:
+        variants = _brace_variants(raw)
+        if variants is None:   # trop de variantes pour les lire : un chemin compte comme un secret possible
+            return bool(re.search(r"[\\/~]", raw))
+        if variants != [raw]:
+            return any(_is_secret_path(v) or (recursive and _holds_secret(v)) or _secret_glob_path(v, recursive)
+                       for v in variants)
+    if not _GLOB_CHARS.search(raw):
+        return False
+    if not recursive and _secret_glob(raw):
+        return True
+    parts = [p for p in re.split(r"[\\/]", raw) if p]
+    if any(p.startswith(".") and _GLOB_CHARS.search(p) for p in (parts if recursive else parts[:-1])):
+        return True
+    try:
+        pattern = expand(raw)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if not pattern.is_absolute():
+        return False
+    pat = pattern.parts
+    for folder in _secret_dirs():
+        try:
+            dirs = folder.resolve().parts
+        except (OSError, RuntimeError):
+            continue
+        if (recursive or len(pat) >= len(dirs)) and all(
+                fnmatch.fnmatchcase(d, p) and (p.startswith(".") or not d.startswith("."))
+                for d, p in zip(dirs, pat)):
+            return True
+    return False
+
+
+# Recherches dans le contenu des fichiers : le premier argument est le motif cherché (pas un fichier lu), sauf
+# avec -e / -f. Options suivies d'une valeur, et options longues sans valeur connues : une autre option longue
+# sans « = » rend la lecture incertaine, et le motif est alors vérifié comme les autres mots. Une option longue
+# n'est comptée comme suivie d'une valeur que si la valeur est obligatoire dans toutes les variantes du
+# programme : « --context » est facultatif pour le grep de macOS, « --sort » pour ugrep (le grep du Bash de
+# Claude Code), le motif serait sinon pris pour leur valeur.
+_SEARCH_VALUE_SHORT = {"grep": "efABCmdD", "rg": "efgtTmABCMjEr"}
+_GREP_VALUE_LONG = {"--regexp", "--file", "--after-context", "--before-context", "--max-count", "--directories",
+                    "--devices", "--include", "--exclude", "--exclude-dir", "--exclude-from", "--label",
+                    "--binary-files", "--encoding"}
+_SEARCH_VALUE_LONG = {"grep": _GREP_VALUE_LONG,
+                      "rg": _GREP_VALUE_LONG | {"--context", "--glob", "--iglob", "--type", "--type-not",
+                                                "--max-depth", "--ignore-file", "--replace", "--threads",
+                                                "--max-columns", "--sort", "--sortr"}}
+_SEARCH_FLAG_LONG = {"--recursive", "--dereference-recursive", "--line-number", "--ignore-case", "--word-regexp",
+                     "--line-regexp", "--count", "--files-with-matches", "--files-without-match", "--only-matching",
+                     "--no-filename", "--with-filename", "--invert-match", "--fixed-strings", "--extended-regexp",
+                     "--perl-regexp", "--basic-regexp", "--quiet", "--silent", "--no-messages", "--null", "--text",
+                     "--hidden", "--no-ignore", "--follow", "--smart-case", "--case-sensitive", "--multiline",
+                     "--no-heading", "--heading", "--vimgrep", "--json", "--no-line-number", "--search-zip",
+                     "--unrestricted", "--color", "--colour"}
+
+
+def _search_words(words: list[str]) -> tuple[set[int], list[str]]:
+    """(index des motifs de grep / rg, à ne pas lire comme des chemins ; dossiers parcourus récursivement)."""
+    patterns: set[int] = set()
+    roots: list[str] = []
+    start = True
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if _is_operator(word):
+            start = True
+            i += 1
+            continue
+        if start and re.match(r"^\w+=", word):
+            i += 1
+            continue
+        prog = word.rsplit("/", 1)[-1] if start else ""
+        start = False
+        if prog not in {"grep", "egrep", "fgrep", "rg"}:
+            i += 1
+            continue
+        kind = "rg" if prog == "rg" else "grep"
+        recursive = kind == "rg"
+        given, certain = False, True
+        positionals: list[int] = []
+        ended = False
+        i += 1
+        while i < len(words) and not _is_operator(words[i]):
+            w = words[i]
+            if ended or not w.startswith("-") or w == "-":
+                positionals.append(i)
+            elif w == "--":
+                ended = True
+            elif w.startswith("--"):
+                name = w.split("=", 1)[0]
+                if kind == "grep" and (macos_tools._long_opt(name, "--recursive", "--dereference-recursive")
+                                       or w == "--directories=recurse"):
+                    recursive = True
+                if macos_tools._long_opt(name, "--regexp", "--file"):
+                    given = True
+                if "=" not in w:
+                    if name in _SEARCH_VALUE_LONG[kind]:
+                        i += 1
+                    elif name not in _SEARCH_FLAG_LONG:
+                        certain = False
+            else:
+                letters = w[1:]
+                for k, c in enumerate(letters):
+                    if kind == "grep" and c in "rR":
+                        recursive = True
+                    if c in "ef":
+                        given = True
+                    if c in _SEARCH_VALUE_SHORT[kind]:
+                        if c == "d" and (letters[k + 1:] == "recurse"
+                                         or (k == len(letters) - 1 and words[i + 1:i + 2] == ["recurse"])):
+                            recursive = True
+                        if k == len(letters) - 1:
+                            i += 1   # valeur dans le mot suivant
+                        break
+            i += 1
+        if positionals and not given and certain:
+            patterns.add(positionals[0])
+            positionals = positionals[1:]
+        if recursive:
+            roots += [words[k] for k in positionals]
+        start = True
+    return patterns, roots
+
+
+def _is_operator(word: str) -> bool:
+    """Opérateur du shell rendu seul par shlex (« | », « && », « ; ») : la commande suivante commence après."""
+    return bool(word) and set(word) <= set("|&;()<>\n")
 
 
 def _secret_word_in(command: str) -> str | None:
@@ -994,10 +1193,18 @@ def _secret_word_in(command: str) -> str | None:
         words = list(lexer)
     except ValueError:
         words = command.split()
-    for word in words:
+    patterns, roots = _search_words(words)
+    for index, word in enumerate(words):
+        if index in patterns and "/" not in word and word[:1] not in {"~", "$"}:
+            continue   # « grep -rn power_token backend » cherche un mot, ne lit pas le fichier power_token
         # « --key-file=~/.ssh/id_rsa » : la valeur après le signe égal compte aussi.
         for part in {word, word.split("=", 1)[-1]}:
             if part[:1] in {"/", "~", "$", "."} or "/" in part or _SECRET_NAME.search(part):
                 if _is_secret_path(part):
                     return word
+            if _secret_glob_path(part):
+                return word   # « cat ~/.s?h/id_ed2551* »
+    for root in roots:
+        if _holds_secret(root) or _secret_glob_path(root, recursive=True):
+            return root   # « grep -r 'PRIVATE KEY' ~/ » parcourt ~/.ssh
     return None

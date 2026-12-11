@@ -19,23 +19,65 @@ const PLANET =
   '<svg viewBox="0 0 1024 1024" width="88" height="88" aria-hidden="true"><circle cx="512" cy="512" r="500" fill="#16205C"/>' +
   '<g transform="translate(512 512) scale(1.05)"><g transform="rotate(-20)"><path d="M-330 0 A330 96 0 0 1 330 0" fill="none" stroke="#FF8A3D" stroke-width="46" stroke-linecap="round"/></g>' +
   '<circle r="190" fill="#FFFFFF"/><g transform="rotate(-20)"><path d="M330 0 A330 96 0 0 1 -330 0" fill="none" stroke="#FF8A3D" stroke-width="46" stroke-linecap="round"/></g></g></svg>';
-// Ouvre l'appli Tailscale d'Android (Play Store si elle n'est pas installée).
+// Ouvre l'appli Tailscale d'Android, ou sa fiche Play Store : Chrome n'ouvre directement depuis une page
+// que les applis qui l'acceptent, sinon il passe par la fiche, qui a alors un bouton « Ouvrir ».
 const TAILSCALE_ANDROID =
   'intent://#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.tailscale.ipn;end';
 
+// Studio ouvert sur la machine maison elle-même (Nova.app, navigateur local) : Tailscale n'y est pour rien,
+// un refus de connexion veut dire que l'interface de Nova est arrêtée.
+function onHomeMachine() {
+  const host = String((self.location && self.location.hostname) || '').replace(/^\[|\]$/g, '');
+  return host === 'localhost' || host === '::1' || /^127\./.test(host);
+}
+
+// Une notification touchée pendant que cette page est affichée : on va à la page visée (ticket,
+// conversation) au lieu de rester ici. Seulement sur la même origine.
+const FOLLOW_NOTIFICATION = `<script>
+if (navigator.serviceWorker) {
+  navigator.serviceWorker.addEventListener('message', function (e) {
+    var d = e.data;
+    if (!d || d.type !== 'nova-open' || typeof d.url !== 'string') return;
+    try {
+      var u = new URL(d.url, location.href);
+      if (u.origin === location.origin) location.href = u.href;
+    } catch (err) {}
+  });
+  if (navigator.serviceWorker.startMessages) navigator.serviceWorker.startMessages();
+}
+</script>`;
+
+// kind : 'unreachable' (rien ne répond), 'down' (tailscale serve répond, Nova non), 'local' (machine maison).
 function offlinePage(kind) {
-  const machineDown = kind === 'down';
-  const title = machineDown ? 'Nova ne répond pas' : 'Nova injoignable';
-  const lead = machineDown
-    ? 'La machine maison est joignable, mais Nova n’y tourne pas en ce moment (redémarrage, mise à jour ou service arrêté).'
-    : 'Tailscale est-il activé sur ce téléphone ? Nova passe par Tailscale pour joindre la machine maison.';
-  const help = machineDown
-    ? 'Réessaie dans une minute. Si ça dure, regarde la machine maison (Nova.app, ou le panneau Machines).'
-    : 'Active Tailscale puis réessaie. Pour ne plus y penser : Paramètres d’Android, Réseau et Internet, VPN, ' +
-      'roue dentée de Tailscale, « VPN permanent ». Si Tailscale est déjà actif, la machine maison est peut-être éteinte.';
-  const isAndroid = /Android/i.test((self.navigator && self.navigator.userAgent) || '');
+  const ua = (self.navigator && self.navigator.userAgent) || '';
+  const isAndroid = /Android/i.test(ua);
+  const isIos = /iPhone|iPad|iPod/i.test(ua);
+  const isMac = /Macintosh/i.test(ua) && !isIos;
+  const device = isAndroid || /iPhone|iPod/i.test(ua) ? 'ce téléphone' : 'cet appareil';
+  const title = kind === 'unreachable' ? 'Nova injoignable' : 'Nova ne répond pas';
+  let lead;
+  let help;
+  if (kind === 'local') {
+    lead =
+      'L’interface de Nova ne tourne pas sur cette machine en ce moment (redémarrage, mise à jour ou service arrêté).';
+    help = `Réessaie dans une minute. Si ça dure, relance Nova sur cette machine${isMac ? ' (Nova.app)' : ''}.`;
+  } else if (kind === 'down') {
+    lead =
+      'La machine maison est joignable, mais Nova n’y tourne pas en ce moment (redémarrage, mise à jour ou service arrêté).';
+    help =
+      'Réessaie dans une minute. Si ça dure, relance Nova sur la machine maison (Nova.app sur un Mac).';
+  } else {
+    lead = `Tailscale est-il activé sur ${device} ? Nova passe par Tailscale pour joindre la machine maison.`;
+    const always = isAndroid
+      ? ' Le bouton peut passer par la fiche Play Store de Tailscale : touche alors « Ouvrir ».' +
+        ' Pour ne plus y penser : Paramètres d’Android, Réseau et Internet, VPN, roue dentée de Tailscale, « VPN permanent ».'
+      : isIos
+        ? ' Pour ne plus y penser : dans Tailscale, réglages, « VPN On Demand ».'
+        : '';
+    help = `Active Tailscale puis réessaie.${always} Si Tailscale est déjà actif, la machine maison est peut-être éteinte.`;
+  }
   const open =
-    !machineDown && isAndroid
+    kind === 'unreachable' && isAndroid
       ? `<a class="btn primary" href="${TAILSCALE_ANDROID}">Ouvrir Tailscale</a>`
       : '';
   const html = `<!doctype html><html lang="fr"><head><meta charset="utf-8">
@@ -56,7 +98,7 @@ function offlinePage(kind) {
 </style></head><body><main>
 ${PLANET}<h1>${title}</h1><p>${lead}</p><p class="help">${help}</p>
 <div class="actions">${open}<button class="btn${open ? '' : ' primary'}" onclick="location.reload()">Réessayer</button></div>
-</main></body></html>`;
+</main>${FOLLOW_NOTIFICATION}</body></html>`;
   return new Response(html, {
     status: 503,
     headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
@@ -65,12 +107,15 @@ ${PLANET}<h1>${title}</h1><p>${lead}</p><p class="help">${help}</p>
 
 self.addEventListener('fetch', (event) => {
   if (event.request.mode !== 'navigate') return;
+  const home = onHomeMachine();
   event.respondWith(
     fetch(event.request).then(
       // tailscale serve répond 502 quand l'interface de Nova est arrêtée sur la machine maison.
       (response) =>
-        response.status === 502 || response.status === 504 ? offlinePage('down') : response,
-      () => offlinePage('unreachable')
+        response.status === 502 || response.status === 504
+          ? offlinePage(home ? 'local' : 'down')
+          : response,
+      () => offlinePage(home ? 'local' : 'unreachable')
     )
   );
 });

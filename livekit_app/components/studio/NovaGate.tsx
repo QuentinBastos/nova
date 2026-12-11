@@ -9,6 +9,7 @@ import { NovaStudio } from './NovaStudio';
 import { PairScreen, guessDeviceName } from './PairScreen';
 import { type SetupState, SetupWizard } from './Setup';
 import { refreshProfile } from './profile';
+import { forgetPushAttachment } from './work/push';
 
 const DONE_KEY = 'nova.setup.done';
 
@@ -113,6 +114,7 @@ export function NovaGate() {
     return (
       <PairScreen
         onPaired={() => {
+          forgetPushAttachment();
           setGeneration((g) => g + 1);
           void check();
         }}

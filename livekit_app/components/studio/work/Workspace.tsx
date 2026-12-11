@@ -70,9 +70,10 @@ export function StaleBanner({
   const todosDown = source !== 'board' && Boolean(data.todosError && data.todos);
   const boardDown = source !== 'todos' && Boolean(data.error && data.board);
   if (!todosDown && !boardDown) return null;
-  // La todo ne répond pas : c'est le Mac (ou le réseau) qui manque. Sinon, seul GitHub refuse
-  // (quota, panne) et Nova répond : on ne parle pas de connexion.
-  const title = todosDown ? 'Hors connexion' : 'GitHub indisponible';
+  // La todo ne répond pas, ou le tableau échoue faute de réponse de Nova : c'est le Mac (ou le réseau)
+  // qui manque. Sinon, seul GitHub refuse (quota, panne) et Nova répond : on ne parle pas de connexion.
+  const offline = todosDown || (boardDown && data.boardOffline);
+  const title = offline ? 'Hors connexion' : 'GitHub indisponible';
   const at = todosDown ? hhmm(data.todosAt) : hhmm(data.boardAt);
   const what = todosDown ? 'données' : 'tickets';
   return (
