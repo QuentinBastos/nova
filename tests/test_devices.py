@@ -27,11 +27,11 @@ def test_fichier_illisible_jamais_ecrase(data_dir):
     token, _ = devices.register("A")
     path = data_dir / "devices.json"
     saved = path.read_text(encoding="utf-8")
-    path.write_text("{corrompu")
+    path.write_text("{corrompu", encoding="utf-8")
     try:
         assert devices.verify(token) is None
         with pytest.raises(devices.DevicesUnreadable):
             devices.register("B")
         assert path.read_text(encoding="utf-8") == "{corrompu"
     finally:
-        path.write_text(saved)
+        path.write_text(saved, encoding="utf-8")

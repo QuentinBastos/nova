@@ -184,13 +184,13 @@ def test_erreurs_recentes(monkeypatch, tmp_path):
 def test_version_avec_references_empaquetees(monkeypatch, tmp_path):
     git = tmp_path / ".git"
     git.mkdir()
-    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     (git / "packed-refs").write_text("# pack-refs with: peeled fully-peeled sorted\n"
-                                     "693dd76aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/main\n")
+                                     "693dd76aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa refs/heads/main\n", encoding="utf-8")
     monkeypatch.setattr(maintenance, "ROOT", tmp_path)
     assert maintenance._git_version() == "693dd76"
     (git / "refs" / "heads").mkdir(parents=True)
-    (git / "refs" / "heads" / "main").write_text("0be69f1bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n")
+    (git / "refs" / "heads" / "main").write_text("0be69f1bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n", encoding="utf-8")
     assert maintenance._git_version() == "0be69f1"
 
 
@@ -248,11 +248,11 @@ def test_retour_arriere_garde_les_modifications(tmp_path):
     origin, clone = tmp_path / "origin", tmp_path / "clone"
     origin.mkdir()
     git("init", "-q", "-b", "main", cwd=origin)
-    (origin / "app.py").write_text("v1\n")
+    (origin / "app.py").write_text("v1\n", encoding="utf-8")
     git("add", ".", cwd=origin)
     git("commit", "-qm", "v1", cwd=origin)
     git("clone", "-q", str(origin), str(clone), cwd=tmp_path)
-    (origin / "app.py").write_text("v1\nv2\n")
+    (origin / "app.py").write_text("v1\nv2\n", encoding="utf-8")
     git("commit", "-qam", "v2", cwd=origin)
     (clone / "scripts").mkdir()
     shutil.copy(ROOT / "scripts" / "update.sh", clone / "scripts" / "update.sh")
@@ -261,9 +261,9 @@ def test_retour_arriere_garde_les_modifications(tmp_path):
     # Le build échoue ; au premier passage, « Claude » modifie un fichier suivi.
     fake.write_text('#!/bin/bash\nd="$(dirname "$0")/../.."\n'
                     'if [[ ! -f "$d/.fait" ]]; then echo "travail de Claude" >> "$d/app.py"; touch "$d/.fait"; fi\n'
-                    "exit 1\n")
+                    "exit 1\n", encoding="utf-8")
     fake.chmod(0o755)
-    (clone / ".git" / "info" / "exclude").write_text(".venv/\n.fait\nscripts/\n")
+    (clone / ".git" / "info" / "exclude").write_text(".venv/\n.fait\nscripts/\n", encoding="utf-8")
     r = subprocess.run(["bash", "scripts/update.sh"], cwd=clone, env=env, capture_output=True, timeout=120)
     assert r.returncode == 1
     assert (clone / "app.py").read_text(encoding="utf-8") == "v1\n"
@@ -346,9 +346,9 @@ def test_journal_le_plus_recent_des_deux_dossiers(monkeypatch, tmp_path):
     logs.mkdir(parents=True)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.setattr(settings, "data_dir", str(data))
-    (mac_logs / "backend.log").write_text("ancien\n")
-    (logs / "backend.log").write_text("récent\n")
-    (mac_logs / "ui.log").write_text("seul\n")
+    (mac_logs / "backend.log").write_text("ancien\n", encoding="utf-8")
+    (logs / "backend.log").write_text("récent\n", encoding="utf-8")
+    (mac_logs / "ui.log").write_text("seul\n", encoding="utf-8")
     os.utime(mac_logs / "backend.log", (time.time() - 3 * 86400,) * 2)
     files = maintenance._log_files()
     assert files == {"backend": logs / "backend.log", "ui": mac_logs / "ui.log"}

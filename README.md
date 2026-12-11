@@ -171,7 +171,9 @@ Sur macOS, ne mets pas le dossier dans Bureau, Documents ou Téléchargements : 
 #### Nova.app (macOS, facultative)
 
 L'app de la barre des menus affiche les notifications avec la planète de Nova (un clic ouvre la bonne page),
-ouvre le Studio avec ⌥Espace, allume et coupe les services de Nova, dont la voix. `install.sh` ne la construit
+ouvre le Studio avec ⌥Espace, allume et coupe les services de Nova, dont la voix. Elle relance aussi Tailscale en
+arrière-plan s'il s'est arrêté (vérifié au démarrage puis chaque minute ; sa connexion n'est pas touchée, et
+`defaults write com.nova.app RelaunchTailscale -bool false` coupe ce réflexe). `install.sh` ne la construit
 pas : sans elle, les notifications passent par l'Éditeur de script, sans clic. Il faut les outils Xcode
 (`xcode-select --install`, pas besoin de Homebrew), puis, depuis le dossier de Nova :
 
@@ -214,6 +216,12 @@ Tout se rechange plus tard : Réglages > « Relancer l'assistant de configuratio
      stockage : ouvre-la depuis l'écran d'accueil et entre un **nouveau** code dedans.
 5. Pour les rappels sur le téléphone : vue Todo > « Notifs » > autoriser, puis « Tester » (iPhone : iOS 16.4 ou
    plus, appli installée sur l'écran d'accueil).
+
+Pour ne jamais ouvrir Tailscale à la main sur le téléphone : **Android** : Paramètres > Réseau et Internet > VPN >
+roue dentée de Tailscale > **VPN permanent** (laisse « Bloquer les connexions sans VPN » coupé) ; **iPhone** :
+Tailscale > réglages > *VPN On Demand*. Si Nova est injoignable (Tailscale coupé, machine maison éteinte), l'appli
+affiche une page « Nova injoignable » au lieu de l'erreur du navigateur, avec un bouton qui ouvre Tailscale
+sur Android ; si c'est Nova qui est arrêté sur la machine maison, elle le dit aussi.
 
 Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscale, code).
 
@@ -303,7 +311,7 @@ machine** dit pourquoi.
 |---|---|
 | « Appairer cet appareil » sur la machine maison | Ouvre bien `http://127.0.0.1:8430` (pas l'adresse Tailscale) ; sinon donne un code : `.venv/bin/python -m backend.devices code` dans le dossier de Nova |
 | Plus d'accès depuis le téléphone, aucun appareil connecté | Sur la machine maison (au besoin par SSH) : `.venv/bin/python -m backend.devices code` |
-| La page ne s'ouvre pas sur le téléphone | Tailscale connecté des deux côtés ? `tailscale serve status` sur la machine maison ; HTTPS activé dans la console Tailscale |
+| La page ne s'ouvre pas sur le téléphone, ou « Nova injoignable » | Tailscale connecté des deux côtés ? `tailscale serve status` sur la machine maison ; HTTPS activé dans la console Tailscale |
 | « Hors connexion » dans le Studio | Le backend est arrêté : voir « Services » ci-dessous et le journal `backend.log` |
 | L'IA locale ne répond pas | `ollama list` ; modèle trop gros pour la mémoire (Réglages > IA locale et cloud) ; sur Mac avec 16 Go, quitte Docker Desktop |
 | Tickets vides ou « GitHub injoignable » | `gh auth status`, sinon `gh auth login` ; le dépôt doit être lisible par ce compte |

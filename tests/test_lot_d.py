@@ -64,7 +64,7 @@ def fake_launchctl(tmp_path):
     bindir.mkdir()
     state.mkdir()
     lc = bindir / "launchctl"
-    lc.write_text(FAKE_LAUNCHCTL)
+    lc.write_text(FAKE_LAUNCHCTL, encoding="utf-8")
     lc.chmod(0o755)
     return bindir, state
 
@@ -102,7 +102,7 @@ def test_install_mac_relance_un_service_desactive(tmp_path, fake_launchctl):
     (state / "disabled.com.nova.ollama").touch()  # fin du premier passage : nova_power.sh off all
     agents = tmp_path / "LaunchAgents"
     agents.mkdir()
-    (agents / "com.nova.ollama.plist").write_text("<plist/>")
+    (agents / "com.nova.ollama.plist").write_text("<plist/>", encoding="utf-8")
     script = (f'set -euo pipefail\nAGENTS="{agents}"; UID_NUM=501\n'
               + _function(INSTALL_MAC.read_text(encoding="utf-8"), "reload_agent")
               + "\nreload_agent com.nova.ollama\necho fini\n")
@@ -185,7 +185,7 @@ def _bin_with(tmp_path, tools: dict[str, str]) -> Path:
     bindir.mkdir()
     for name, body in tools.items():
         f = bindir / name
-        f.write_text(f"#!/bin/sh\n{body}\n")
+        f.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
         f.chmod(0o755)
     for name in ("grep",):  # seuls outils système utiles au bloc
         os.symlink(shutil.which(name), bindir / name)
@@ -247,7 +247,7 @@ def test_app_only_sans_outils_xcode(tmp_path):
     # Comme sur un vrai Mac sans Outils Xcode : /usr/bin/swiftc existe (relais de xcrun), mais pas d'outils actifs.
     for name, body in {"swiftc": f'touch "{tmp_path}/swiftc-appele"', "xcode-select": "exit 2",
                        "xcrun": f'touch "{tmp_path}/xcrun-appele"; exit 1'}.items():
-        (bindir / name).write_text(f"#!/bin/sh\n{body}\n")
+        (bindir / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
         (bindir / name).chmod(0o755)
     home = tmp_path / "home"
     home.mkdir()

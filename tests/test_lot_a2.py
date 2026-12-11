@@ -95,8 +95,8 @@ def _ctx() -> dict:
 def test_deplacement_vers_un_dossier_ne_ecrase_pas_sans_question(tmp_path: Path):
     (tmp_path / "dl").mkdir()
     (tmp_path / "docs").mkdir()
-    (tmp_path / "dl" / "facture.pdf").write_text("NOUVELLE")
-    (tmp_path / "docs" / "facture.pdf").write_text("ANCIENNE")
+    (tmp_path / "dl" / "facture.pdf").write_text("NOUVELLE", encoding="utf-8")
+    (tmp_path / "docs" / "facture.pdf").write_text("ANCIENNE", encoding="utf-8")
     args = {"operations": [{"src": str(tmp_path / "dl" / "facture.pdf"), "dst": str(tmp_path / "docs")}]}
     assert REGISTRY["files_move_batch"].confirmation_reason(args, _ctx())
 
@@ -104,7 +104,7 @@ def test_deplacement_vers_un_dossier_ne_ecrase_pas_sans_question(tmp_path: Path)
 def test_deux_fichiers_du_lot_vers_la_meme_cible(tmp_path: Path):
     for d, content in (("a", "photo A"), ("b", "photo B")):
         (tmp_path / d).mkdir()
-        (tmp_path / d / "IMG_1.jpg").write_text(content)
+        (tmp_path / d / "IMG_1.jpg").write_text(content, encoding="utf-8")
     (tmp_path / "Photos").mkdir()
     ops = [{"src": str(tmp_path / d / "IMG_1.jpg"), "dst": str(tmp_path / "Photos")} for d in ("a", "b")]
     assert REGISTRY["files_move_batch"].confirmation_reason({"operations": ops}, _ctx())
@@ -115,7 +115,7 @@ def test_deux_fichiers_du_lot_vers_la_meme_cible(tmp_path: Path):
 
 
 def test_deplacement_sans_conflit_sans_question(tmp_path: Path):
-    (tmp_path / "x.txt").write_text("x")
+    (tmp_path / "x.txt").write_text("x", encoding="utf-8")
     (tmp_path / "rangement").mkdir()
     args = {"operations": [{"src": str(tmp_path / "x.txt"), "dst": str(tmp_path / "rangement")}]}
     assert REGISTRY["files_move_batch"].confirmation_reason(args, _ctx()) is None
@@ -137,7 +137,7 @@ def test_documents_binaires_refuses(tmp_path: Path):
     blob.write_bytes(b"abc\x00def")
     assert "error" in asyncio.run(files_tools.files_read_document(str(blob)))
     note = tmp_path / "note.txt"
-    note.write_text("bonjour")
+    note.write_text("bonjour", encoding="utf-8")
     assert asyncio.run(files_tools.files_read_document(str(note)))["content"] == "bonjour"
     windows = tmp_path / "export.csv"
     windows.write_text("nom;prix\ncafé;2\n", encoding="utf-16")

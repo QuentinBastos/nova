@@ -67,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         buildStatusItem()
         registerHotKey()
         setupNotifications()
+        watchTailscale()
         let pkill = Process()
         pkill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
         pkill.arguments = ["-f", "user-data-dir=\(studioProfile)"]
@@ -616,5 +617,39 @@ extension AppDelegate: UNUserNotificationCenterDelegate, URLSessionDataDelegate 
             }
         }
         completionHandler()
+    }
+}
+
+// MARK: Tailscale : le téléphone et le PC à GPU joignent la machine maison par lui
+
+extension AppDelegate {
+    /// Appli Tailscale du Mac : version autonome (site de Tailscale) ou App Store.
+    private static let tailscaleBundleIds = ["io.tailscale.ipn.macsys", "io.tailscale.ipn.macos"]
+
+    /// Au démarrage puis chaque minute : si Tailscale est installé mais ne tourne pas, il est relancé en arrière-plan
+    /// (sans prendre la main). Nova ne touche pas à sa connexion : seulement au fait qu'il tourne.
+    /// Pour s'en passer : defaults write com.nova.app RelaunchTailscale -bool false
+    func watchTailscale() {
+        ensureTailscale()
+        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in self?.ensureTailscale() }
+    }
+
+    func ensureTailscale() {
+        guard UserDefaults.standard.object(forKey: "RelaunchTailscale") as? Bool ?? true else { return }
+        let ids = AppDelegate.tailscaleBundleIds
+        if ids.contains(where: { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }) { return }
+        guard let app = ids.lazy.compactMap({ NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }).first else {
+            return   // Tailscale non installé : rien à relancer
+        }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = false
+        config.addsToRecentItems = false
+        NSWorkspace.shared.openApplication(at: app, configuration: config) { _, error in
+            if let error {
+                appLog("Tailscale arrêté, relance impossible (\(error.localizedDescription))")
+            } else {
+                appLog("Tailscale était arrêté : relancé en arrière-plan")
+            }
+        }
     }
 }
