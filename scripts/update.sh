@@ -111,8 +111,10 @@ app_rebuild() {  # Nova.app (barre des menus, macOS) : recompilée seulement si 
 native_rebuild() {  # Nova Studio (native_app/) : reconstruite en arrière-plan si ses sources ont changé
   [[ -n "${NOVA_UPDATE_NO_RESTART:-}" ]] && return 0
   [[ "$(uname -s)" == Darwin ]] || return 0
-  # Rust de rustup (~/.cargo/bin) ou de Homebrew (rustup est « keg-only », hors du PATH des services).
-  command -v cargo >/dev/null || [[ -x "$HOME/.cargo/bin/cargo" || -x /opt/homebrew/opt/rustup/bin/cargo ]] || return 0
+  # Rust de rustup (~/.cargo/bin) ou de Homebrew (rustup est « keg-only », hors du PATH des services) ; sans
+  # Rust, gh connecté suffit pour l'installateur Windows (construit par la CI GitHub).
+  command -v cargo >/dev/null || [[ -x "$HOME/.cargo/bin/cargo" || -x /opt/homebrew/opt/rustup/bin/cargo ]] ||
+    { command -v gh >/dev/null && gh auth status >/dev/null 2>&1; } || return 0
   local want have
   want="$(git rev-parse HEAD:native_app 2>/dev/null)"
   have="$(sed -n 's/^ *"build": *"\([^"]*\)".*/\1/p' "$DATA/native/manifest.json" 2>/dev/null | head -n 1)"
@@ -127,6 +129,8 @@ native_rebuild() {  # Nova Studio (native_app/) : reconstruite en arrière-plan 
 if [[ "$OLD" == "$NEW" ]]; then
   MSG="Déjà à jour"
   app_rebuild   # Nova.app laissée à une version précédente (ancien update.sh, git pull à la main) : rattrapée
+  # Installateur Windows pas encore prêt dans la CI à la dernière construction : nouvel essai.
+  [[ -f "$DATA/native/windows-pending" ]] && native_rebuild
   status ok "$MSG"
   exit 0
 fi

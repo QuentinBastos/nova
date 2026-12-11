@@ -4,8 +4,8 @@ Nova Studio ouvre l'interface de Nova dans une vraie fenêtre d'appli, au lieu d
 d'une appli web installée (PWA). Elle est faite avec [Tauri 2](https://tauri.app) (Rust) : une seule base de
 code pour Mac, Windows et Android, et une appli de quelques Mo.
 
-**Prototype.** Elle marche, notifications comprises sur Android si la machine maison a un projet Firebase (voir
-[Notifications sur Android](#notifications-sur-android)) ; sinon, garde la PWA pour les rappels.
+**Prototype.** Elle marche, notifications comprises sur Android : aussitôt si la machine maison a un projet
+Firebase, sinon relevées toutes les 15 minutes environ (voir [Notifications sur Android](#notifications-sur-android)).
 
 ## Ce qu'elle fait
 
@@ -23,7 +23,10 @@ code pour Mac, Windows et Android, et une appli de quelques Mo.
   fenêtre de Nova.
 - **Micro** pour la conversation vocale (demandé à la première utilisation).
 - **Mac** : menu Nova Studio (Changer l'adresse de Nova, Recharger ⌘R, plein écran). Quand elle est installée
-  dans Applications, Nova.app (barre des menus) et ⌥Espace l'ouvrent à la place de la fenêtre Chrome.
+  dans Applications, Nova.app (barre des menus) et ⌥Espace l'ouvrent à la place de la fenêtre Chrome, et une
+  notification de Nova touchée ouvre sa page dans l'appli (adresse `nova-studio://open?path=/…`).
+- **Android** : « Partager > Nova » depuis une autre appli (lien, texte) ouvre la page de partage du Studio
+  (ajouter à la todo, garder en mémoire, demander à Nova), comme la PWA.
 
 Les pages de Nova n'ont aucun accès natif : seules les pages locales de l'appli (`src/`) appellent ses
 commandes (`src-tauri/capabilities/default.json`).
@@ -34,7 +37,10 @@ L'interface se met à jour avec Nova (elle est servie par la machine maison). L'
 ainsi, sans rendre le dépôt public : la machine maison la construit et la distribue par Tailscale.
 
 - **Construction** : `scripts/build_native.sh` construit l'APK Android et, si Nova Studio est installée dans
-  Applications, l'appli Mac (mise à sa place, l'ancienne gardée en `Nova Studio.app.old`). Une mise à jour de
+  Applications, l'appli Mac (mise à sa place, l'ancienne gardée en `Nova Studio.app.old`). L'installateur
+  Windows se construit dans la CI GitHub (`.github/workflows/native-windows.yml`, seulement quand `native_app/`
+  change) : avec `gh` connecté sur la machine maison, le script le récupère pour les mêmes sources (en
+  attendant la CI au besoin, 40 minutes au plus, puis nouvel essai à la vérification suivante). Une mise à jour de
   Nova qui touche `native_app/` la lance toute seule en arrière-plan, et Réglages > Nova Studio a un bouton
   « Reconstruire Nova Studio ». Le résultat est décrit dans `~/.nova/native/manifest.json` (version, empreinte
   des sources, taille et sha256 de l'APK), le journal dans `~/.nova/logs/native.log`.
@@ -43,6 +49,8 @@ ainsi, sans rendre le dépôt public : la machine maison la construit et la dist
 - **Android** : Réglages > Nova Studio > « Installer la mise à jour ». L'appli demande un ticket à usage unique
   (5 min, un seul fichier), télécharge l'APK elle-même, vérifie son sha256 puis ouvre l'installateur d'Android,
   qui demande confirmation. La première fois, Android demande d'autoriser Nova Studio à installer des applis.
+- **Windows** : même chemin ; l'appli télécharge l'installateur, vérifie son sha256, l'ouvre et se ferme pendant
+  l'installation. Première installation : Réglages > Nova Studio > « Télécharger » depuis le navigateur du PC.
 - **Signature Android** : une mise à jour ne s'installe que signée par la même clé que l'appli en place. Par
   défaut, la clé de développement de la machine maison (`~/.android/debug.keystore`, créée au besoin comme le
   ferait Android Studio) ; pour une autre clé,
@@ -51,7 +59,6 @@ ainsi, sans rendre le dépôt public : la machine maison la construit et la dist
   la suivante. Le `versionCode` vaut 100000 plus le nombre de commits du dépôt : il augmente toujours et reste
   au-dessus de celui d'une construction faite à la main.
 - **Machine maison** : la construction se fait sous macOS. Sur une machine maison Linux ou Windows, pas encore.
-- **Windows** : pas encore de mise à jour automatique (la construction Windows se fait sur le PC).
 - **Sécurité** : la page de Nova ne parle à l'appli qu'avec une clé tirée au lancement de l'appli
   (`window.__novaShell.key`) ; un lien écrit d'avance (dans un ticket, une réponse d'IA) ne déclenche ni
   relance ni installation. Le `versionCode` ne redescend jamais, même après un retour à une version précédente.
@@ -59,15 +66,18 @@ ainsi, sans rendre le dépôt public : la machine maison la construit et la dist
 ## Notifications sur Android
 
 La vue web d'Android ne gère pas le Web Push de la PWA : l'appli reçoit les notifications de Nova par Firebase
-Cloud Messaging (FCM). **Chaque installation de Nova utilise son propre projet Firebase** (gratuit) : rien de
-Firebase n'est dans le dépôt, et personne ne dépend du projet d'un autre.
+Cloud Messaging (FCM), aussitôt. **Chaque installation de Nova utilise son propre projet Firebase** (gratuit) :
+rien de Firebase n'est dans le dépôt, et personne ne dépend du projet d'un autre. Sans Firebase, l'appli relève
+ses notifications elle-même (voir plus bas).
 
 - **Contenu chiffré de bout en bout** : à son enregistrement, l'appli tire une clé AES-256 qu'elle ne donne qu'à
   la machine maison (par le Studio appairé, sur Tailscale). Chaque notification part chiffrée ; Google ne
   transporte qu'un message illisible, déchiffré sur le téléphone.
-- **Sans projet Firebase**, l'appli marche normalement, sans notifications (Réglages > Nova Studio le dit).
-- **Téléphone sans services Google** (Huawei récents, GrapheneOS sans Play Services…) : pas de notifications de
-  l'appli ; la PWA n'en a pas non plus sur ces téléphones (Chrome passe aussi par FCM).
+- **Sans Firebase** (pas de projet Firebase sur la machine maison, appli construite sans, ou téléphone sans
+  services Google : Huawei récents, GrapheneOS sans Play Services…) : l'appli relève ses notifications chez
+  Nova toutes les 15 minutes environ (le minimum d'Android), par Tailscale, sans rien faire passer par Google.
+  Elles attendent 12 heures au plus (30 par appareil). Réglages > Nova Studio dit quel mode est actif et pourquoi.
+- **Rappels** : boutons « Fait » et « Reporter 1 h », comme dans la PWA, sans ouvrir l'appli.
 - **Android 13 et plus** : l'appli demande l'autorisation d'afficher des notifications au premier lancement.
 
 Mettre en place, une fois, sur la machine maison :
@@ -127,7 +137,8 @@ npx tauri build --bundles nsis
 ```
 
 L'installateur est dans `src-tauri\target\release\bundle\nsis\`. Non signé : SmartScreen avertit au premier
-lancement (« Informations complémentaires » > « Exécuter quand même »).
+lancement (« Informations complémentaires » > « Exécuter quand même »). Plus simple : celui de la CI, servi par
+la machine maison (Réglages > Nova Studio > « Télécharger »). Les mises à jour suivantes se font depuis l'appli.
 
 ### Android
 
@@ -154,9 +165,11 @@ Tailscale, installation de la mise à jour), la signature de la version finale, 
 
 ## Limites
 
-- **Notifications** : sur Android, seulement avec un projet Firebase (voir plus haut). Sur Mac, rien ne change :
-  c'est Nova.app qui affiche les notifications.
-- **Notification touchée sur Mac** : elle ouvre encore la page visée dans la fenêtre Chrome.
+- **Notifications** : sur Android, aussitôt avec un projet Firebase, sinon toutes les 15 minutes environ (voir
+  plus haut). Sur Mac, c'est Nova.app qui affiche les notifications. Sur un PC Windows, l'appli n'en reçoit pas
+  encore : garde la PWA (Chrome ou Edge) pour les rappels.
+- **Micro sur Mac** : l'appli est signée sans certificat (signature « ad hoc »). Chaque reconstruction change
+  sa signature : macOS peut redemander l'accès au micro après une mise à jour.
 - **Tailscale reste nécessaire** hors de la machine maison : l'appli n'est qu'une autre façon d'ouvrir Nova.
 - **iPhone** : possible avec Tauri, mais il faut un Mac avec Xcode et un compte développeur Apple (99 $ par an)
   pour l'installer durablement.

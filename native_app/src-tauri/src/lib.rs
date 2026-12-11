@@ -398,6 +398,22 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Nova Studio n'a pas pu démarrer")
         .run(|_app, _event| {
+            // Mac : notification de Nova touchée (Nova.app ouvre nova-studio://open?path=…) : sa page, au premier plan.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &_event {
+                if urls.iter().filter(|url| push::remember_link(url)).count() > 0 {
+                    if let Some(window) = _app.get_webview_window("main") {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                    // Avant la création de la fenêtre, le lien attend le chargement de la page de Nova.
+                    if let Some(state) = _app.try_state::<Server>() {
+                        let server = state.0.lock().unwrap().clone();
+                        push::open_pending(_app, server);
+                    }
+                }
+            }
             // Retour au premier plan (notification touchée, appli déjà ouverte) : sa page s'ouvre. Sur Android,
             // le onResume de l'activité arrive comme évènement de fenêtre (RunEvent::Resumed n'y est pas émis).
             #[cfg(mobile)]

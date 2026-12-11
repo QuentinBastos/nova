@@ -41,6 +41,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- « Partager > Nova » depuis une autre appli : lien ou texte (MainActivity.shareLink). -->
+            <intent-filter android:label="Nova">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
 
         <!-- Notifications de Nova par Firebase Cloud Messaging : contenu chiffré, déchiffré ici. -->
@@ -51,6 +57,11 @@
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>
+
+        <!-- Boutons « Fait » et « Reporter 1 h » des rappels (NovaPoll.kt). -->
+        <receiver
+            android:name=".NovaActionReceiver"
+            android:exported="false" />
 
         <provider
           android:name="androidx.core.content.FileProvider"

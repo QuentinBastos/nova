@@ -1,0 +1,55 @@
+# Installateur Windows de Nova Studio (NSIS), construit ici parce que la machine maison est un Mac. Seulement
+# quand native_app/ change (les minutes Windows comptent double). La machine maison le récupère avec gh
+# (scripts/build_native.sh), vérifie qu'il correspond à ses sources et le propose aux PC où l'appli est installée.
+name: Nova Studio Windows
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "native_app/**"
+      - ".github/workflows/native-windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-windows
+  cancel-in-progress: true
+
+jobs:
+  installer:
+    name: Installateur Windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: native_app/src-tauri
+      # Empreinte des sources de l'appli : la même que celle de la machine maison (git rev-parse HEAD:native_app).
+      - run: echo "NOVA_STUDIO_BUILD=$(git rev-parse HEAD:native_app)" >> "$GITHUB_ENV"
+      - run: npm ci --no-audit --no-fund
+        working-directory: native_app
+      - run: npx tauri build --bundles nsis --ci
+        working-directory: native_app
+      - name: Installateur et son empreinte
+        run: |
+          mkdir out
+          exe="$(ls native_app/src-tauri/target/release/bundle/nsis/*-setup.exe | head -n 1)"
+          [ -f "$exe" ] || { echo "installateur introuvable"; exit 1; }
+          cp "$exe" out/nova-studio-windows.exe
+          printf '%s' "$NOVA_STUDIO_BUILD" > out/build.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nova-studio-windows
+          path: out/
+          retention-days: 90
+          if-no-files-found: error

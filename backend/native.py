@@ -1,11 +1,12 @@
 """Nova Studio (native_app/) : ce que la machine maison a construit, et sa distribution aux appareils.
 
-scripts/build_native.sh construit l'appli (APK Android signé, appli Mac installée à sa place) et écrit
+scripts/build_native.sh construit l'appli (APK Android signé, appli Mac installée à sa place, installateur Windows
+récupéré de la CI GitHub) et écrit
 <données>/native/manifest.json : empreinte des sources (`build`, git rev-parse HEAD:native_app), version, et pour
 chaque plateforme le fichier, sa taille et son sha256. Le backend :
 - publie ce manifeste (GET /api/native) : le Studio le compare à l'appli qui l'affiche (window.__novaShell) ;
-- donne un ticket à usage unique (5 min, un seul fichier) pour télécharger un fichier : l'appli Android le
-  télécharge elle-même, sans le cookie de l'appareil (src/update.rs), et vérifie le sha256 du manifeste ;
+- donne un ticket à usage unique (5 min, un seul fichier) pour télécharger un fichier : l'appli (Android,
+  Windows) le télécharge elle-même, sans le cookie de l'appareil (src/update.rs), et vérifie le sha256 du manifeste ;
 - lance une reconstruction à la demande (Réglages > Entretien), détachée, avec son propre état.
 Le dépôt GitHub reste privé : aucun jeton ne quitte la machine maison, tout passe par Tailscale.
 """

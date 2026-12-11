@@ -113,6 +113,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
     // Notifications (sans google-services.json, Firebase ne démarre pas et l'appli s'en passe).
     implementation("com.google.firebase:firebase-messaging:26.0.3")
+    // Relève des notifications sans Firebase (NovaPoll.kt).
+    implementation("androidx.work:work-runtime:2.12.0")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")

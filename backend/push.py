@@ -4,6 +4,10 @@ Android Nova Studio, Firebase Cloud Messaging (fcm.py, facultatif, projet Fireba
 Le contenu est chiffré pour l'appareil : RFC 8291 pour Web Push, AES-GCM avec la clé de l'appareil pour FCM. Le
 service de push (FCM de Google, Mozilla, Apple) ne transporte qu'un message illisible. Clés VAPID et abonnements
 restent dans ~/.nova ; un abonnement de l'appli a pour « endpoint » « fcm:<jeton> ».
+
+Sans Firebase (installation sans projet Firebase, téléphone sans services Google), l'appli Android s'abonne en
+« relève » (« endpoint » « poll:<appareil> ») : ses notifications attendent dans ~/.nova/push_outbox.json et elle
+vient les chercher toutes les 15 minutes environ (GET /api/push/poll, par Tailscale : rien ne passe par Google).
 """
 
 from __future__ import annotations
@@ -11,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -88,9 +93,96 @@ def subscribe(subscription: dict[str, Any], label: str = "", device_id: str | No
 FCM_PREFIX = "fcm:"
 
 
+POLL_PREFIX = "poll:"
+_NATIVE = (FCM_PREFIX, POLL_PREFIX)
+# Relève : au plus 30 notifications par appareil, gardées 12 h (comme le délai de vie d'un message FCM).
+_OUTBOX_KEEP = 30
+_OUTBOX_TTL = 12 * 3600
+_outbox_lock = threading.Lock()
+
+
+def _outbox_path() -> Path:
+    return settings.data_path / "push_outbox.json"
+
+
+def _outbox_load() -> dict[str, list[dict[str, Any]]]:
+    try:
+        data = json.loads(_outbox_path().read_text())
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def _outbox_save(data: dict[str, list[dict[str, Any]]]) -> None:
+    # Écrite à côté puis renommée : un arrêt pendant l'écriture ne vide pas la file des autres appareils.
+    path = _outbox_path()
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False))
+    tmp.chmod(0o600)
+    tmp.replace(path)
+
+
+def _queue(device_id: str, message: dict[str, Any]) -> str:
+    now = time.time()
+    with _outbox_lock:
+        data = _outbox_load()
+        kept = [m for m in data.get(device_id, []) if now - m.get("at", 0) < _OUTBOX_TTL]
+        # « id » croissant : l'appli dit le dernier reçu, rien n'est perdu si une relève échoue en route.
+        last = max((m.get("id", 0) for m in kept), default=0)
+        entry = {"id": max(last + 1, int(now * 1000)), "at": now, "message": message}
+        data[device_id] = (kept + [entry])[-_OUTBOX_KEEP:]
+        _outbox_save(data)
+    return "ok"
+
+
+def queued(device_id: str, after: int = 0) -> dict[str, Any]:
+    """Relève de l'appli : notifications de cet appareil plus récentes que `after` (le dernier « id » reçu). Celles
+    que l'appli a déjà reçues (id <= after) et celles de plus de 12 h quittent la file."""
+    now = time.time()
+    with _outbox_lock:
+        data = _outbox_load()
+        current = data.get(device_id, [])
+        waiting = [m for m in current if now - m.get("at", 0) < _OUTBOX_TTL and m.get("id", 0) > after]
+        if len(waiting) != len(current):
+            if waiting:
+                data[device_id] = waiting
+            else:
+                data.pop(device_id, None)
+            _outbox_save(data)
+    return {"messages": [m["message"] for m in waiting],
+            "last": max((m.get("id", 0) for m in waiting), default=after)}
+
+
+def _drop_queue(device_id: str) -> None:
+    with _outbox_lock:
+        data = _outbox_load()
+        if data.pop(device_id, None) is not None:
+            _outbox_save(data)
+
+
+def _replace_native(subs: list[dict[str, Any]], endpoint: str, device_id: str | None) -> list[dict[str, Any]]:
+    """Un appareil n'a qu'un abonnement de l'appli (FCM ou relève) : le nouveau remplace l'ancien."""
+    return [s for s in subs if s["endpoint"] != endpoint
+            and not (device_id and s.get("device_id") == device_id and s["endpoint"].startswith(_NATIVE))]
+
+
+def subscribe_poll(label: str = "", device_id: str | None = None) -> dict[str, Any]:
+    """Appli Android sans Firebase : elle relèvera ses notifications (GET /api/push/poll)."""
+    if not device_id:
+        raise ValueError("Relève des notifications : appareil inconnu")
+    endpoint = POLL_PREFIX + device_id
+    current = _load()
+    previous = next((s for s in current if s["endpoint"] == endpoint), None)
+    subs = _replace_native(current, endpoint, device_id)
+    subs.append({"endpoint": endpoint, "keys": {}, "label": label[:60],
+                 "added_at": (previous or {}).get("added_at") or time.time(), "device_id": device_id})
+    _save(subs)
+    return {"ok": True, "devices": len(subs)}
+
+
 def subscribe_native(token: str, key: str, label: str = "", device_id: str | None = None) -> dict[str, Any]:
     """Appli Android Nova Studio : jeton FCM et clé de chiffrement de l'appareil (PushPlugin.kt). Un appareil n'a
-    qu'un abonnement de l'appli : un nouveau jeton remplace l'ancien."""
+    qu'un abonnement de l'appli : un nouveau jeton remplace l'ancien (ou la relève)."""
     token, key = token.strip(), key.strip()
     if not token or len(token) > 4096 or not key:
         raise ValueError("Abonnement incomplet")
@@ -98,8 +190,7 @@ def subscribe_native(token: str, key: str, label: str = "", device_id: str | Non
     endpoint = FCM_PREFIX + token
     current = _load()
     previous = next((s for s in current if s["endpoint"] == endpoint), None)
-    subs = [s for s in current if s["endpoint"] != endpoint
-            and not (device_id and s.get("device_id") == device_id and s["endpoint"].startswith(FCM_PREFIX))]
+    subs = _replace_native(current, endpoint, device_id)
     subs.append({"endpoint": endpoint, "keys": {"fcm": key}, "label": label[:60],
                  "added_at": (previous or {}).get("added_at") or time.time(), "device_id": device_id})
     _save(subs)
@@ -115,6 +206,7 @@ def forget_device(device_id: str) -> int:
     kept = [s for s in subs if s.get("device_id") != device_id]
     if len(kept) != len(subs):
         _save(kept)
+    _drop_queue(device_id)
     return len(subs) - len(kept)
 
 
@@ -131,6 +223,8 @@ def devices() -> list[dict[str, Any]]:
 def _send_one(sub: dict[str, Any], payload: str) -> str:
     """« ok » si le service de push a accepté, « dead » si l'abonnement est mort (à retirer), « fail » sinon
     (refusé par le service de push, machine hors ligne)."""
+    if sub["endpoint"].startswith(POLL_PREFIX):
+        return _queue(sub["endpoint"][len(POLL_PREFIX):], json.loads(payload))
     if sub["endpoint"].startswith(FCM_PREFIX):
         return fcm.send(sub["endpoint"][len(FCM_PREFIX):], sub["keys"].get("fcm", ""), json.loads(payload))
     _vapid()  # crée la clé au premier envoi
@@ -158,7 +252,10 @@ def _paired(subs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     known = _devices.known_ids()
     if known is None:
         return subs
-    return [s for s in subs if not s.get("device_id") or s["device_id"] in known]
+    # Relève d'une appli quand l'appairage est coupé (« app-<installation> ») : pas un appareil de devices.json.
+    unpaired = not settings.security.device_pairing
+    return [s for s in subs if not s.get("device_id") or s["device_id"] in known
+            or (unpaired and s["device_id"].startswith("app-"))]
 
 
 async def send_all(title: str, body: str, url: str = "/", tag: str = "", todo_id: int | None = None,

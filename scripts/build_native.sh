@@ -8,6 +8,8 @@
 #   <données>/firebase/google-services.json (ou NOVA_GOOGLE_SERVICES), l'APK reçoit les notifications (fcm.py).
 # - Mac : si Nova Studio est installée dans Applications, elle est reconstruite puis mise à sa place (l'ancienne
 #   gardée en « .old ») ; l'appli ouverte propose de se relancer.
+# - Windows : l'installateur se construit dans la CI GitHub (.github/workflows/native-windows.yml) ; avec gh
+#   connecté, il est récupéré ici pour les mêmes sources (en attendant la CI au besoin), puis servi comme l'APK.
 # Manifeste dans <données>/native/manifest.json, état dans build-status.json, journal dans logs/native.log.
 # Lancé par update.sh après une mise à jour qui touche native_app/, ou par Réglages > Entretien.
 set -uo pipefail
@@ -93,14 +95,27 @@ for d in "$HOME/Applications/Nova Studio.app" "/Applications/Nova Studio.app"; d
   [[ -d "$d" ]] && { MAC_DEST="$d"; break; }
 done
 
+# Windows : gh connecté à GitHub, dépôt « origin » sur GitHub (celui-là, même avec d'autres remotes), sources
+# commitées (la CI ne construit que des commits).
+WINDOWS_READY=""
+REPO_SLUG="$(git remote get-url origin 2>/dev/null |
+  sed -E 's#^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)##; s#\.git$##')"
+if [[ "$BUILD" != *-local && "$REPO_SLUG" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && command -v gh >/dev/null &&
+  gh auth status >/dev/null 2>&1; then
+  WINDOWS_READY=1
+fi
+
 # Par plateforme : à construire si ses sources ont changé depuis sa dernière construction, ou si elle vient de
-# devenir possible (SDK installé, appli Mac copiée dans Applications).
+# devenir possible (SDK installé, appli Mac copiée dans Applications, gh connecté).
 NEED_ANDROID=""
 NEED_MAC=""
+NEED_WINDOWS=""
 [[ -n "$ANDROID_READY" && ( -n "$FORCE" || "$(built_for android)" != "$BUILD_ANDROID" ) ]] && NEED_ANDROID=1
 [[ -n "$MAC_DEST" && ( -n "$FORCE" || "$(built_for macos)" != "$BUILD" ) ]] && NEED_MAC=1
-if [[ -z "$NEED_ANDROID" && -z "$NEED_MAC" ]]; then
-  if [[ -n "$ANDROID_READY" || -n "$MAC_DEST" ]]; then
+[[ -n "$WINDOWS_READY" && "$(built_for windows)" != "$BUILD" ]] && NEED_WINDOWS=1
+if [[ -z "$NEED_ANDROID" && -z "$NEED_MAC" && -z "$NEED_WINDOWS" ]]; then
+  rm -f "$OUT/windows-pending"
+  if [[ -n "$ANDROID_READY" || -n "$MAC_DEST" || -n "$WINDOWS_READY" ]]; then
     status ok "Nova Studio est déjà construite pour cette version ($VERSION)"
   else
     status ok "Rien à construire : ni outils Android, ni Nova Studio installée dans Applications"
@@ -109,14 +124,18 @@ if [[ -z "$NEED_ANDROID" && -z "$NEED_MAC" ]]; then
 fi
 status running "Construction de Nova Studio $VERSION"
 
-(cd native_app && { [[ -d node_modules ]] || npm ci --no-audit --no-fund; }) || {
-  status failed "Outils de construction absents (npm ci dans native_app a échoué)"; exit 1; }
-command -v cargo >/dev/null || { status failed "Rust absent : brew install rustup && rustup default stable"; exit 1; }
+if [[ -n "$NEED_ANDROID" || -n "$NEED_MAC" ]]; then
+  (cd native_app && { [[ -d node_modules ]] || npm ci --no-audit --no-fund; }) || {
+    status failed "Outils de construction absents (npm ci dans native_app a échoué)"; exit 1; }
+  command -v cargo >/dev/null || { status failed "Rust absent : brew install rustup && rustup default stable"; exit 1; }
+fi
 
 DONE=()
 SKIPPED=()
+PENDING=()
 ANDROID_JSON="null"
 MAC_JSON="null"
+WINDOWS_JSON="null"
 
 # ---------------------------------------------------------------- Android
 android() {
@@ -171,17 +190,95 @@ mac() {
   DONE+=("Mac")
 }
 
+# ---------------------------------------------------------------- Windows
+# Exécution de la CI pour ces sources (n'importe quel commit aux mêmes sources de l'appli : un commit qui ne touche
+# pas native_app/ ne relance pas la CI), plus récente que $1 : « ok <id> » (réussie), « wait » (en cours),
+# « failed » (échouée), rien s'il n'y en a pas.
+windows_run() {
+  gh run list -R "$REPO_SLUG" --workflow native-windows.yml --branch main --limit 30 \
+    --json databaseId,headSha,status,conclusion 2>/dev/null | python3 -c '
+import json, subprocess, sys
+build, newer, state = sys.argv[1], int(sys.argv[2]), ""
+for run in json.load(sys.stdin):          # du plus récent au plus ancien
+    if run["databaseId"] <= newer:
+        continue
+    tree = subprocess.run(["git", "rev-parse", run["headSha"] + ":native_app"], capture_output=True, text=True)
+    if tree.stdout.strip() != build:
+        continue
+    if run["status"] != "completed":
+        state = "wait"
+    elif run["conclusion"] == "success":
+        print("ok %d" % run["databaseId"])
+        sys.exit(0)
+    elif run["conclusion"] in ("failure", "timed_out", "startup_failure") and not state:
+        state = "failed"
+print(state)' "$BUILD" "${1:-0}"
+}
+
+windows() {
+  local found="" waited=0 newer=0 dispatched="" dir out sum size
+  if [[ -z "$WINDOWS_READY" ]]; then
+    SKIPPED+=("Windows (gh non connecté à GitHub, ou modifications non commitées)")
+    return 0
+  fi
+  [[ -n "$NEED_WINDOWS" ]] || return 0
+  # La CI construit en 15 à 25 minutes après le push : attente d'au plus 40 minutes, puis nouvel essai à la
+  # prochaine vérification des mises à jour (windows-pending, update.sh). Sans exécution pour ces sources, ou si
+  # son installateur a expiré (gardé 90 jours), la CI est relancée une fois.
+  while [[ $waited -lt 2400 ]]; do
+    found="$(windows_run "$newer")"
+    if [[ "$found" == ok* ]]; then
+      dir="$(mktemp -d)"
+      if gh run download -R "$REPO_SLUG" "${found#ok }" -n nova-studio-windows -D "$dir" &&
+        [[ "$(cat "$dir/build.txt" 2>/dev/null)" == "$BUILD" && -f "$dir/nova-studio-windows.exe" ]]; then
+        break
+      fi
+      rm -rf "$dir"
+      echo "installateur de l'exécution ${found#ok } introuvable (expiré ?)"
+      newer="${found#ok }"
+      found=""
+    fi
+    if [[ "$found" == failed ]]; then
+      SKIPPED+=("Windows (la CI Windows a échoué pour ces sources : voir GitHub Actions)")
+      return 0
+    fi
+    if [[ -z "$found" ]]; then
+      [[ -n "$dispatched" ]] || { gh workflow run native-windows.yml -R "$REPO_SLUG" --ref main && dispatched=1; } ||
+        break
+    fi
+    status running "Nova Studio : attente de l'installateur Windows (CI GitHub)"
+    sleep 60
+    waited=$((waited + 60))
+  done
+  if [[ "$found" != ok* ]]; then
+    PENDING+=("Windows (installateur pas encore construit par la CI GitHub)")
+    touch "$OUT/windows-pending"
+    return 0
+  fi
+  out="$OUT/nova-studio-windows.exe"
+  if ! { cp "$dir/nova-studio-windows.exe" "$out.tmp" && mv "$out.tmp" "$out"; }; then
+    rm -rf "$dir"
+    return 1
+  fi
+  rm -rf "$dir" "$OUT/windows-pending"
+  sum="$(shasum -a 256 "$out" | cut -d ' ' -f 1)"
+  size="$(wc -c < "$out" | tr -d ' ')"
+  WINDOWS_JSON="{\"build\": \"$BUILD\", \"version\": \"$VERSION\", \"file\": \"nova-studio-windows.exe\", \"size\": $size, \"sha256\": \"$sum\", \"at\": $(date +%s)}"
+  DONE+=("Windows")
+}
+
 write_manifest() {  # $1 = nombre d'échecs ; « build » (sauter la prochaine fois) n'avance que sans échec
-  python3 - "$OUT/manifest.json" "$BUILD" "$ANDROID_JSON" "$MAC_JSON" "$1" <<'PY'
+  python3 - "$OUT/manifest.json" "$BUILD" "$ANDROID_JSON" "$MAC_JSON" "$WINDOWS_JSON" "$1" <<'PY'
 import json, sys, os
-path, build, android, mac = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), json.loads(sys.argv[4])
-failed = int(sys.argv[5])
+path, build = sys.argv[1], sys.argv[2]
+android, mac, windows = (json.loads(a) for a in sys.argv[3:6])
+failed = int(sys.argv[6])
 try:
     current = json.load(open(path))
 except Exception:
     current = {}
 platforms = current.get("platforms") or {}
-for name, entry in (("android", android), ("macos", mac)):
+for name, entry in (("android", android), ("macos", mac), ("windows", windows)):
     if entry:
         platforms[name] = entry
 data = {"build": current.get("build", "") if failed else build, "platforms": platforms}
@@ -196,7 +293,11 @@ android || FAILED+=("Android")
 # Publié tout de suite : le nouvel APK et son manifeste ne divergent pas pendant la construction Mac.
 [[ "$ANDROID_JSON" != null ]] && write_manifest 1
 mac || FAILED+=("Mac")
-write_manifest "${#FAILED[@]}"
+# Android et Mac publiés avant l'attente éventuelle de la CI pour Windows.
+[[ "$MAC_JSON" != null ]] && write_manifest 1
+windows || FAILED+=("Windows")
+# Windows en attente : « build » n'avance pas, la prochaine vérification des mises à jour relance la récupération.
+write_manifest "$(( ${#FAILED[@]} + ${#PENDING[@]} ))"
 
 # Manifeste : les plateformes construites remplacent les anciennes, les autres sont gardées telles quelles.
 join() { local out="" item; for item in "$@"; do out="${out:+$out, }$item"; done; echo "$out"; }
@@ -204,11 +305,22 @@ if [[ ${#FAILED[@]} -gt 0 ]]; then
   status failed "Construction de Nova Studio en échec : $(join "${FAILED[@]}") (voir logs/native.log)"
   exit 1
 fi
+# ${A[@]+"${A[@]}"} : un tableau vide sans erreur sous set -u avec le bash 3.2 de macOS.
 if [[ ${#DONE[@]} -gt 0 ]]; then
   MSG="Nova Studio $VERSION construite : $(join "${DONE[@]}")"
-  [[ ${#SKIPPED[@]} -gt 0 ]] && MSG="$MSG ; pas construite : $(join "${SKIPPED[@]}")"
+elif [[ ${#SKIPPED[@]} -gt 0 && ${#PENDING[@]} -eq 0 ]]; then
+  MSG="Rien à construire"
 else
-  MSG="Rien à construire : $(join "${SKIPPED[@]}")"
+  MSG="Nova Studio $VERSION"
 fi
+[[ ${#SKIPPED[@]} -gt 0 ]] && MSG="$MSG ; pas construite : $(join ${SKIPPED[@]+"${SKIPPED[@]}"})"
+[[ ${#PENDING[@]} -gt 0 ]] && MSG="$MSG ; en attente : $(join ${PENDING[@]+"${PENDING[@]}"})"
 status ok "$MSG"
+# Sources de l'appli changées pendant la construction (mise à jour arrivée pendant l'attente de la CI, refusée
+# par le verrou) : une nouvelle construction, une fois le verrou rendu.
+if [[ "$BUILD" != *-local && "$(git rev-parse HEAD:native_app 2>/dev/null)" != "$BUILD" ]]; then
+  rm -rf "$OUT/.lock"
+  trap - EXIT
+  nohup bash "$REPO/scripts/build_native.sh" </dev/null >/dev/null 2>&1 &
+fi
 exit 0

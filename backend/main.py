@@ -1000,7 +1000,9 @@ async def native_download(name: str, ticket: str | None = None) -> FileResponse:
         path = native.use_ticket(name, ticket)
     except LookupError as exc:
         raise HTTPException(403, str(exc)) from exc
-    media = "application/vnd.android.package-archive" if name.endswith(".apk") else "application/octet-stream"
+    media = ("application/vnd.android.package-archive" if name.endswith(".apk")
+             else "application/vnd.microsoft.portable-executable" if name.endswith(".exe")
+             else "application/octet-stream")
     return FileResponse(path, media_type=media, filename=name)
 
 
@@ -1576,6 +1578,18 @@ async def patch_todo(todo_id: int, body: TodoBody) -> dict[str, Any]:
     return item
 
 
+class ReminderActionBody(BaseModel):
+    action: Literal["done", "snooze"]
+
+
+@app.post("/api/todos/{todo_id}/reminder")
+async def todo_reminder_action(todo_id: int, body: ReminderActionBody) -> dict[str, Any]:
+    """Boutons « Fait » et « Reporter 1 h » d'un rappel de l'appli Android (NovaActionReceiver.kt) : comme le
+    PATCH du service worker de la PWA, en POST (que la pile HTTP d'Android envoie partout)."""
+    change = TodoBody(done=True) if body.action == "done" else TodoBody(snooze_minutes=60)
+    return await patch_todo(todo_id, change)
+
+
 @app.delete("/api/todos/{todo_id}")
 async def delete_todo(todo_id: int) -> dict[str, Any]:
     res = work.todo_delete(todo_id)
@@ -1777,10 +1791,14 @@ async def push_subscribe(body: PushSubscribe, request: Request) -> dict[str, Any
 
 
 class NativePushBody(BaseModel):
-    token: str = Field(min_length=1, max_length=4096)
-    key: str = Field(min_length=1, max_length=200)
+    # « fcm » : jeton et clé de l'appareil ; « poll » : relève toutes les 15 min environ (pas de Firebase).
+    mode: Literal["fcm", "poll"] = "fcm"
+    token: str = Field(default="", max_length=4096)
+    key: str = Field(default="", max_length=200)
     label: str = Field(default="", max_length=60)
     project: str = Field(default="", max_length=100)   # projet Firebase de la construction de l'appli
+    # Identifiant de l'installation de l'appli (relève) : sert seulement quand l'appairage est coupé.
+    install: str = Field(default="", max_length=40)
 
 
 @app.get("/api/push/native")
@@ -1791,7 +1809,12 @@ async def push_native_status() -> dict[str, Any]:
 
 @app.post("/api/push/native")
 async def push_native_subscribe(body: NativePushBody, request: Request) -> dict[str, Any]:
-    """L'appli Android Nova Studio s'abonne (jeton FCM et clé de chiffrement de l'appareil)."""
+    """L'appli Android Nova Studio s'abonne : jeton FCM et clé de chiffrement de l'appareil, ou relève."""
+    if body.mode == "poll":
+        try:
+            return push.subscribe_poll(body.label, _poll_device(request, body.install))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     st = fcm.status()
     if not st["configured"]:
         raise HTTPException(409, "Notifications de l'appli non configurées sur la machine maison (Firebase)")
@@ -1802,6 +1825,24 @@ async def push_native_subscribe(body: NativePushBody, request: Request) -> dict[
         return push.subscribe_native(body.token, body.key, body.label, _device_of(request))
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+def _poll_device(request: Request, install: str = "") -> str | None:
+    """File de relève de l'appli : son appareil appairé ; appairage coupé, l'identifiant de son installation."""
+    device = _device_of(request)
+    if device or settings.security.device_pairing:
+        return device
+    install = install.strip()
+    ok = 8 <= len(install) <= 40 and all(c.isalnum() or c == "-" for c in install)
+    return f"app-{install}" if ok else None
+
+
+@app.get("/api/push/poll")
+async def push_poll(request: Request, after: int = 0, install: str = "") -> dict[str, Any]:
+    """Relève de l'appli Android sans Firebase : ses notifications plus récentes que `after` (le dernier « id »
+    reçu par l'appli ; les précédentes quittent la file)."""
+    device = _poll_device(request, install)
+    return push.queued(device, after) if device else {"messages": [], "last": after}
 
 
 @app.post("/api/push/unsubscribe")

@@ -166,3 +166,71 @@ def test_routes(creds, monkeypatch, data_dir):
             subs_file.unlink(missing_ok=True)
         else:
             subs_file.write_text(before, encoding="utf-8")
+
+
+def test_releve_sans_firebase(monkeypatch, data_dir):
+    """Sans Firebase, l'appli relève ses notifications : elles attendent pour son appareil seul, jusqu'à ce qu'elle
+    dise les avoir reçues (une relève perdue en route est refaite)."""
+    monkeypatch.setattr(push, "_subs_path", lambda: data_dir / "subs-poll.json")
+    monkeypatch.setattr(push, "_outbox_path", lambda: data_dir / "outbox-poll.json")
+    monkeypatch.setattr(push, "_paired", lambda subs: subs)
+    with pytest.raises(ValueError):
+        push.subscribe_poll("Appli", None)           # appareil inconnu : pas de file à son nom
+    push.subscribe_native("jeton", _key(), "Appli", "tel-1")
+    push.subscribe_poll("Appli (Pixel)", "tel-1")    # remplace l'abonnement FCM du même appareil
+    push.subscribe_poll("Autre", "tel-2")
+    assert sorted(s["endpoint"] for s in push._load()) == ["poll:tel-1", "poll:tel-2"]
+    import asyncio
+    assert asyncio.run(push.send_all("Rappel", "Payer le loyer", url="/?view=todo", todo_id=4)) == 2
+    got = push.queued("tel-1")
+    assert [(m["title"], m["todo_id"]) for m in got["messages"]] == [("Rappel", 4)]
+    assert push.queued("tel-1")["messages"] == got["messages"]       # pas confirmée : encore là
+    assert push.queued("tel-1", got["last"]) == {"messages": [], "last": got["last"]}   # reçue : partie
+    push.forget_device("tel-2")                      # appareil retiré : sa file part avec lui
+    assert push.queued("tel-2")["messages"] == [] and [s["endpoint"] for s in push._load()] == ["poll:tel-1"]
+    # Au plus 30 notifications gardées, et pas plus de 12 h ; « id » toujours croissant.
+    for i in range(35):
+        push._queue("tel-1", {"title": str(i)})
+    data = push._outbox_load()
+    ids = [m["id"] for m in data["tel-1"]]
+    assert ids == sorted(set(ids))
+    data["tel-1"][0]["at"] -= 13 * 3600
+    push._outbox_save(data)
+    assert [m["title"] for m in push.queued("tel-1")["messages"]] == [str(i) for i in range(6, 35)]
+
+
+def test_routes_releve_et_boutons_des_rappels(monkeypatch, data_dir):
+    from backend import main, work
+    monkeypatch.setattr(push, "_subs_path", lambda: data_dir / "subs-routes.json")
+    monkeypatch.setattr(push, "_outbox_path", lambda: data_dir / "outbox-routes.json")
+    monkeypatch.setattr(main, "_device_of", lambda request, allow_query=False: "tel-9")
+    client = TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420")
+    assert client.post("/api/push/native", json={"mode": "poll", "label": "Appli"}).status_code == 200
+    push._queue("tel-9", {"title": "Rappel"})
+    got = client.get("/api/push/poll").json()
+    assert got["messages"] == [{"title": "Rappel"}]
+    assert client.get("/api/push/poll", params={"after": got["last"]}).json()["messages"] == []
+    calls = []
+    monkeypatch.setattr(work, "todo_update", lambda todo_id, **f: calls.append((todo_id, f)) or {"id": todo_id})
+    assert client.post("/api/todos/7/reminder", json={"action": "done"}).status_code == 200
+    assert client.post("/api/todos/7/reminder", json={"action": "snooze"}).status_code == 200
+    assert client.post("/api/todos/7/reminder", json={"action": "supprimer"}).status_code == 422
+    assert calls[0][1]["done"] is True and calls[0][1]["remind_at"] is None
+    assert calls[1][1]["done"] is None and calls[1][1]["remind_at"]
+
+
+def test_releve_sans_appairage(monkeypatch, data_dir):
+    """Appairage coupé : la file de relève porte l'identifiant de l'installation de l'appli."""
+    from backend.config import settings
+    monkeypatch.setattr(push, "_subs_path", lambda: data_dir / "subs-libre.json")
+    monkeypatch.setattr(push, "_outbox_path", lambda: data_dir / "outbox-libre.json")
+    monkeypatch.setattr(settings.security, "device_pairing", False)
+    client = TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420")
+    install = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+    assert client.post("/api/push/native", json={"mode": "poll", "label": "Appli"}).status_code == 400
+    assert client.post("/api/push/native", json={"mode": "poll", "install": "x;rm"}).status_code == 400
+    assert client.post("/api/push/native", json={"mode": "poll", "install": install}).status_code == 200
+    assert [s["endpoint"] for s in push._paired(push._load())] == [f"poll:app-{install}"]
+    push._queue(f"app-{install}", {"title": "Rappel"})
+    assert client.get("/api/push/poll", params={"install": install}).json()["messages"] == [{"title": "Rappel"}]
+    assert client.get("/api/push/poll", params={"install": "autre-install"}).json()["messages"] == []

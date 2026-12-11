@@ -2,6 +2,7 @@ package com.nova.studio
 
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import androidx.activity.SystemBarStyle
@@ -28,21 +29,41 @@ class MainActivity : TauriActivity() {
       view.setPadding(edges.left, edges.top, edges.right, edges.bottom)
       WindowInsetsCompat.CONSUMED
     }
-    // Lancée par une notification : son lien. Pas quand Android recrée l'activité (processus tué puis rouvert
+    // Lancée par une notification ou un partage : sa page. Pas quand Android recrée l'activité (processus tué puis rouvert
     // depuis les applis récentes, changement de configuration) : l'intent d'origine y revient, déjà traité.
     val fromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
     if (savedInstanceState == null && !fromHistory) rememberUrl(intent)
-    intent.removeExtra(NovaPush.EXTRA_URL)
+    forget(intent)
   }
 
-  // Notification touchée, appli déjà ouverte : son lien est repris au retour au premier plan (src/push.rs).
+  // Notification touchée ou partage, appli déjà ouverte : la page est ouverte au retour au premier plan
+  // (src/push.rs).
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     rememberUrl(intent)
-    intent.removeExtra(NovaPush.EXTRA_URL)
+    forget(intent)
   }
 
   private fun rememberUrl(intent: Intent?) {
-    intent?.getStringExtra(NovaPush.EXTRA_URL)?.let { NovaPush.pendingUrl = it }
+    intent ?: return
+    intent.getStringExtra(NovaPush.EXTRA_URL)?.let { NovaPush.pendingUrl = it }
+    shareLink(intent)?.let { NovaPush.pendingUrl = it }
+  }
+
+  /** « Partager > Nova » depuis une autre appli (lien, texte) : la page de partage du Studio, comme la PWA. */
+  private fun shareLink(intent: Intent): String? {
+    if (intent.action != Intent.ACTION_SEND) return null
+    val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.take(4000).orEmpty()
+    val title = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.take(300).orEmpty()
+    if (text.isBlank() && title.isBlank()) return null
+    return Uri.Builder().path("/share")
+      .appendQueryParameter("title", title)
+      .appendQueryParameter("text", text)
+      .build().toString()
+  }
+
+  private fun forget(intent: Intent) {
+    intent.removeExtra(NovaPush.EXTRA_URL)
+    if (intent.action == Intent.ACTION_SEND) intent.action = Intent.ACTION_MAIN
   }
 }

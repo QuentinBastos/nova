@@ -4,5 +4,17 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Nova utilise le micro pour la conversation vocale.</string>
+  <!-- nova-studio://open?path=/… : Nova.app ouvre ici la page d'une notification touchée (src/push.rs). -->
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>com.nova.studio</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>nova-studio</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>

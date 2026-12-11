@@ -19,3 +19,6 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# WorkManager (relève des notifications, NovaPoll.kt) : sa base Room est créée par réflexion ; sans cette règle,
+# R8 retire le constructeur et l'appli s'arrête au lancement.
+-keep class * extends androidx.room.RoomDatabase { <init>(); }

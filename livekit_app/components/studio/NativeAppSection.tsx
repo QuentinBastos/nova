@@ -39,6 +39,8 @@ type Shell = {
   bundle?: string | null;
   /** Clé de cette session de l'appli, exigée par ses adresses réservées (un lien écrit d'avance ne l'a pas). */
   key?: string;
+  /** L'appli sait télécharger et installer sa mise à jour (Android, Windows). Absent : version plus ancienne. */
+  install?: boolean;
 };
 
 /** L'appli qui affiche cette page (posé par Nova Studio, src/update.rs), sinon null (navigateur, PWA). */
@@ -61,6 +63,12 @@ export function shellUpdate(m: Manifest | null, shell: Shell | null): Platform |
   if (!p || !p.build || p.build === shell.build) return null;
   if (shell.platform === 'android') {
     return (p.version_code ?? 0) > (shell.version_code ?? 0) ? p : null;
+  }
+  if (shell.platform === 'windows') {
+    // Installateur construit par la CI GitHub et récupéré par la machine maison : le même pour tous les PC.
+    // Une appli d'avant cette mise à jour ne sait pas l'installer : rien à lui proposer (réinstallation depuis
+    // Réglages > Nova Studio > « Télécharger » dans le navigateur).
+    return shell.install && p.file && p.sha256 ? p : null;
   }
   if (shell.platform === 'macos') {
     // La machine maison elle-même (page servie en local) et son appli installée, pas un autre Mac au même chemin.
@@ -100,17 +108,28 @@ async function readManifest(): Promise<Manifest | null> {
   }
 }
 
-/** Android : ticket à usage unique, puis adresse réservée que l'appli intercepte (téléchargement, vérification du
- *  sha256, installateur d'Android). La suite arrive par l'évènement « nova-shell ». */
-async function startInstall(update: Platform, shell: Shell): Promise<void> {
-  if (!update.file || !update.sha256) throw new Error('Fichier inconnu');
+/** Ticket à usage unique (5 min) pour télécharger un fichier de l'appli (backend/native.py). */
+async function ticketFor(file: string): Promise<string> {
   const r = await fetch('/backend/api/native/ticket', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ file: update.file }),
+    body: JSON.stringify({ file }),
   });
   if (!r.ok) throw new Error(String(r.status));
-  const { ticket } = (await r.json()) as { ticket: string };
+  return ((await r.json()) as { ticket: string }).ticket;
+}
+
+/** Navigateur ou PWA : télécharge l'APK ou l'installateur Windows pour une première installation. */
+async function downloadFile(file: string): Promise<void> {
+  const ticket = await ticketFor(file);
+  window.location.href = `/backend/api/native/download/${encodeURIComponent(file)}?ticket=${encodeURIComponent(ticket)}`;
+}
+
+/** Android et Windows : ticket à usage unique, puis adresse réservée que l'appli intercepte (téléchargement,
+ *  vérification du sha256, installateur). La suite arrive par l'évènement « nova-shell ». */
+async function startInstall(update: Platform, shell: Shell): Promise<void> {
+  if (!update.file || !update.sha256) throw new Error('Fichier inconnu');
+  const ticket = await ticketFor(update.file);
   const q = new URLSearchParams({
     file: update.file,
     sha256: update.sha256,
@@ -146,9 +165,8 @@ function useShellReply(onReply: (d: ShellReply) => void) {
 // Firebase (machine maison ou construction de l'appli) ni services Google sur le téléphone : l'état le dit.
 type PushState =
   | { state: 'off' }
-  | { state: 'unconfigured' }
   | { state: 'unavailable'; reason: string }
-  | { state: 'on'; permission: boolean }
+  | { state: 'on'; permission: boolean; poll: string | null }
   | { state: 'error'; message: string };
 let pushState: PushState = { state: 'off' };
 const pushListeners = new Set<() => void>();
@@ -169,7 +187,10 @@ export function usePushState(): PushState {
   );
 }
 
-/** Enregistrement des notifications de l'appli Android, une fois par lancement. Ne rend rien. */
+// Pourquoi la machine maison ne propose pas Firebase (null : elle le propose), pour le texte de Réglages.
+let pushWhy: string | null = null;
+
+/** Enregistrement des notifications de l'appli Android : au lancement et au retour dans l'appli. Ne rend rien. */
 export function NativePushRegister() {
   const [shell] = useState(novaShell);
   useShellReply((d) => {
@@ -179,27 +200,32 @@ export function NativePushRegister() {
       setPushState({ state: 'unavailable', reason: String(data.reason ?? '') });
       return;
     }
+    // Relève (pas de Firebase) : pourquoi, la machine maison pouvant le préciser (projets différents).
+    const poll = data.mode === 'poll' ? (pushWhy ?? String(data.why ?? '')) : null;
+    const label = `Appli Nova Studio${data.device ? ` (${String(data.device)})` : ''}`.slice(0, 60);
     void (async () => {
       try {
         const r = await fetch('/backend/api/push/native', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            token: data.token,
-            key: data.key,
-            project: data.project ?? '',
-            label: `Appli Nova Studio${data.device ? ` (${String(data.device)})` : ''}`.slice(
-              0,
-              60
-            ),
-          }),
+          body: JSON.stringify(
+            poll !== null
+              ? { mode: 'poll', label, install: String(data.install ?? '') }
+              : {
+                  mode: 'fcm',
+                  token: data.token,
+                  key: data.key,
+                  project: data.project ?? '',
+                  label,
+                }
+          ),
         });
         if (!r.ok) {
           const body = (await r.json().catch(() => null)) as { detail?: string } | null;
           setPushState({ state: 'error', message: body?.detail ?? `Erreur ${r.status}` });
           return;
         }
-        setPushState({ state: 'on', permission: data.permission !== false });
+        setPushState({ state: 'on', permission: data.permission !== false, poll });
       } catch {
         setPushState({ state: 'error', message: 'Nova est injoignable' });
       }
@@ -217,20 +243,11 @@ export function NativePushRegister() {
         const r = await fetch('/backend/api/push/native', { cache: 'no-store' });
         if (!r.ok) return;
         const st = (await r.json()) as { configured: boolean; mismatch?: boolean };
-        if (!st.configured) {
-          setPushState({ state: 'unconfigured' });
-          return;
-        }
-        if (st.mismatch) {
-          setPushState({
-            state: 'error',
-            message:
-              'les deux fichiers Firebase de la machine maison viennent de projets différents (~/.nova/firebase).',
-          });
-          return;
-        }
+        // Sans projet Firebase utilisable sur la machine maison, l'appli relève ses notifications.
+        pushWhy = !st.configured ? 'server' : st.mismatch ? 'mismatch' : null;
+        const fcm = pushWhy === null ? '1' : '0';
         // Adresse réservée : l'appli répond par l'évènement « nova-shell » (action « push »).
-        window.location.href = `/__nova_shell__/push?k=${encodeURIComponent(shell.key ?? '')}`;
+        window.location.href = `/__nova_shell__/push?k=${encodeURIComponent(shell.key ?? '')}&fcm=${fcm}`;
       } catch {
         /* hors connexion : nouvel essai au prochain retour dans l'appli */
       }
@@ -242,30 +259,38 @@ export function NativePushRegister() {
   return null;
 }
 
+// Pourquoi l'appli relève ses notifications au lieu de les recevoir aussitôt par Firebase.
+const POLL_REASONS: Record<string, string> = {
+  server: 'pas de projet Firebase sur la machine maison (voir native_app/README.md)',
+  mismatch:
+    'les deux fichiers Firebase de la machine maison viennent de projets différents (~/.nova/firebase)',
+  'no-firebase': 'appli construite sans projet Firebase',
+  'no-token': 'pas de services Google sur ce téléphone',
+};
+
 const PUSH_REASONS: Record<string, string> = {
-  'no-firebase':
-    'cette version de l’appli a été construite sans projet Firebase : reconstruis-la sur la machine maison.',
-  'no-token':
-    'pas de services Google sur ce téléphone (ou Google injoignable) : garde la PWA pour les rappels.',
+  ...POLL_REASONS,
+  plugin: 'erreur de l’appli',
 };
 
 function pushText(p: PushState): { tone: string; text: string } | null {
   switch (p.state) {
-    case 'on':
-      return p.permission
-        ? {
-            tone: 'text-sys-green',
-            text: 'Notifications de l’appli actives. Si la PWA est aussi installée sur ce téléphone, coupe ses notifications (Todo > Notifs dans la PWA) pour ne pas les recevoir en double.',
-          }
+    case 'on': {
+      if (!p.permission) {
+        return {
+          tone: 'text-sys-orange',
+          text: 'Notifications de l’appli : autorise-les quand Android le demande (ou dans les réglages d’Android).',
+        };
+      }
+      const twice =
+        ' Si la PWA est aussi installée sur ce téléphone, coupe ses notifications (Todo > Notifs dans la PWA) pour ne pas les recevoir en double.';
+      return p.poll === null
+        ? { tone: 'text-sys-green', text: `Notifications de l’appli actives.${twice}` }
         : {
-            tone: 'text-sys-orange',
-            text: 'Notifications de l’appli : autorise-les quand Android le demande (ou dans les réglages d’Android).',
+            tone: 'text-sys-green',
+            text: `Notifications de l’appli actives, relevées toutes les 15 minutes environ (${POLL_REASONS[p.poll] ?? p.poll}).${twice}`,
           };
-    case 'unconfigured':
-      return {
-        tone: 'text-label-2',
-        text: 'Notifications de l’appli non configurées sur la machine maison (projet Firebase, voir native_app/README.md).',
-      };
+    }
     case 'unavailable':
       return {
         tone: 'text-sys-orange',
@@ -324,6 +349,8 @@ export function ShellUpdateDialog() {
   if (!open || !shell || !update) return null;
 
   const android = shell.platform === 'android';
+  // Android et Windows téléchargent la nouvelle version ; le Mac se relance (reconstruite sur place).
+  const download = android || shell.platform === 'windows';
   const close = () => {
     window.sessionStorage.setItem(LATER_KEY, update.build);
     setLater(update.build);
@@ -331,7 +358,7 @@ export function ShellUpdateDialog() {
   };
   const act = async () => {
     setMessage(null);
-    if (!android) {
+    if (!download) {
       restartShell(shell);
       return;
     }
@@ -375,7 +402,9 @@ export function ShellUpdateDialog() {
         <p className="text-subhead text-label-2">
           {android
             ? `Une nouvelle version de l’appli est prête (${updateLabel(update)} ; tu as le n° ${shell.version_code || 'de développement'}). Android te demandera de confirmer l’installation.`
-            : `Nova Studio a été reconstruite sur ce Mac le ${when(update.at)}. Relance l’appli pour utiliser la nouvelle version.`}
+            : download
+              ? `Une nouvelle version de l’appli est prête (${updateLabel(update)}). L’installateur de Windows s’ouvrira et Nova Studio se fermera pendant l’installation.`
+              : `Nova Studio a été reconstruite sur ce Mac le ${when(update.at)}. Relance l’appli pour utiliser la nouvelle version.`}
         </p>
         {message && (
           <p
@@ -396,7 +425,7 @@ export function ShellUpdateDialog() {
             {busy && <Loader2 className="h-4 w-4 animate-spin" />}
             {busy
               ? 'Téléchargement…'
-              : android
+              : download
                 ? 'Mettre à jour maintenant'
                 : 'Relancer maintenant'}
           </button>
@@ -504,7 +533,7 @@ export function NativeAppSection({ open }: { open: boolean }) {
             <p className="text-label">
               {shell
                 ? `Cette appli : ${NAMES[shell.platform] ?? shell.platform}, version ${shell.version}${shell.version_code ? `, n° ${shell.version_code}` : ''}`
-                : 'Appli native (Mac, Android)'}
+                : 'Appli native (Mac, Android, Windows)'}
             </p>
             {(() => {
               const t = pushText(push);
@@ -519,7 +548,7 @@ export function NativeAppSection({ open }: { open: boolean }) {
           </div>
         </div>
 
-        {update && shell?.platform === 'android' && (
+        {update && (shell?.platform === 'android' || shell?.platform === 'windows') && (
           <button
             type="button"
             onClick={() => void install()}
@@ -553,6 +582,23 @@ export function NativeAppSection({ open }: { open: boolean }) {
               {NAMES[key] ?? key} : version {p.version}
               {p.version_code ? ` (${p.version_code})` : ''}, construite le {when(p.at)}
               {p.size ? `, ${Math.round(p.size / 1e6)} Mo` : ''}
+              {/* Première installation, depuis le navigateur ou la PWA de l'appareil. */}
+              {!shell && p.file && (
+                <>
+                  {' · '}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void downloadFile(p.file ?? '').catch(() =>
+                        toast.error('Téléchargement impossible : Nova est injoignable')
+                      )
+                    }
+                    className="text-sys-blue font-semibold"
+                  >
+                    Télécharger
+                  </button>
+                </>
+              )}
             </li>
           ))}
           {Object.keys(m.platforms).length === 0 && <li>Pas encore construite.</li>}
@@ -587,8 +633,9 @@ export function NativeAppSection({ open }: { open: boolean }) {
               {busy === 'build' ? 'Lancement…' : 'Reconstruire Nova Studio'}
             </button>
             <p className="text-label-3 text-footnote">
-              Sur la machine maison : APK Android, et l’appli Mac si elle est installée. Une mise à
-              jour de Nova qui touche l’appli la reconstruit aussi.
+              Sur la machine maison : APK Android, l’appli Mac si elle est installée, et
+              l’installateur Windows construit par la CI GitHub (avec gh connecté). Une mise à jour
+              de Nova qui touche l’appli la reconstruit aussi.
             </p>
           </div>
         )}

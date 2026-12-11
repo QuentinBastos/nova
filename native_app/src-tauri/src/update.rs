@@ -59,6 +59,8 @@ pub fn identity_script(platform: &str) -> String {
         "version_code": VERSION_CODE.parse::<u32>().unwrap_or(0),
         "platform": platform,
         "bundle": bundle,
+        // L'appli sait télécharger et installer sa mise à jour (Android, Windows) ; le Mac se reconstruit en place.
+        "install": cfg!(any(target_os = "android", windows)),
         "key": key(),
     });
     format!("window.__novaShell = Object.freeze({info});")
@@ -81,8 +83,11 @@ pub fn valid_sha256(hex: &str) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     Restart,
-    /// Notifications : jeton FCM et clé de l'appareil, rendus à la page (push.rs).
-    Push,
+    /// Notifications : jeton FCM et clé de l'appareil, ou relève sans Firebase, rendus à la page (push.rs).
+    /// `fcm` faux : la machine maison n'a pas de projet Firebase utilisable, l'appli relève ses notifications.
+    Push {
+        fcm: bool,
+    },
     Install {
         file: String,
         sha256: String,
@@ -103,7 +108,9 @@ fn parse_with_key(url: &Url, expected: &str) -> Option<Action> {
     }
     match action {
         "restart" => Some(Action::Restart),
-        "push" => Some(Action::Push),
+        "push" => Some(Action::Push {
+            fcm: url.query_pairs().all(|(k, v)| k != "fcm" || v != "0"),
+        }),
         "install" => {
             let get = |k: &str| url.query_pairs().find(|(key, _)| key == k).map(|(_, v)| v.into_owned());
             let (file, sha256, ticket) = (get("file")?, get("sha256")?.to_lowercase(), get("ticket")?);
@@ -168,8 +175,8 @@ pub fn run(app: &AppHandle, server: &Url, action: Action) {
                     "Relance automatique impossible ici : ferme puis rouvre l'appli.",
                 );
             }
-            Action::Push => {
-                let data = crate::push::register(&app);
+            Action::Push { fcm } => {
+                let data = crate::push::register(&app, &server, fcm);
                 let ok = data.get("available").and_then(|v| v.as_bool()) == Some(true);
                 reply_with(&app, "push", ok, "", Some(data));
             }
@@ -240,12 +247,38 @@ async fn install(app: &AppHandle, server: &Url, file: &str, sha256: &str, ticket
     Ok("Installateur ouvert : confirme la mise à jour.".into())
 }
 
-#[cfg(not(target_os = "android"))]
+/// Windows : l'installateur (construit par la CI GitHub, servi par la machine maison) est téléchargé, vérifié,
+/// puis ouvert ; l'appli se ferme pour qu'il puisse remplacer ses fichiers (sa dernière page relance l'appli).
+#[cfg(windows)]
+async fn install(app: &AppHandle, server: &Url, file: &str, sha256: &str, ticket: &str) -> Result<String, String> {
+    if !file.ends_with(".exe") {
+        return Err("Ce fichier n'est pas un installateur Windows".into());
+    }
+    let bytes = download(server, file, sha256, ticket).await?;
+    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("updates");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let part = dir.join(format!("{file}.part"));
+    let exe = dir.join(file);
+    std::fs::write(&part, &bytes).map_err(|e| format!("Écriture impossible : {e}"))?;
+    std::fs::rename(&part, &exe).map_err(|e| format!("Écriture impossible : {e}"))?;
+    std::process::Command::new(&exe)
+        .spawn()
+        .map_err(|e| format!("Installateur impossible à ouvrir : {e}"))?;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        // Le temps que la page affiche la réponse.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        app.exit(0);
+    });
+    Ok("Installateur ouvert : suis ses étapes. Nova Studio se ferme pendant l'installation.".into())
+}
+
+#[cfg(not(any(target_os = "android", windows)))]
 async fn install(_app: &AppHandle, server: &Url, file: &str, sha256: &str, ticket: &str) -> Result<String, String> {
-    // Hors Android, l'appli se reconstruit sur la machine maison (Mac) : téléchargement vérifié seulement, pour
-    // que l'erreur soit claire si une page le demande quand même.
+    // Mac : l'appli se reconstruit sur la machine maison (téléchargement vérifié seulement, pour que l'erreur soit
+    // claire si une page le demande quand même).
     download(server, file, sha256, ticket).await?;
-    Err("Mise à jour par téléchargement prévue pour Android seulement".into())
+    Err("Mise à jour par téléchargement prévue pour Android et Windows seulement".into())
 }
 
 /// Poignée du plugin Kotlin d'installation (Android).

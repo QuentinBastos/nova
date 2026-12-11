@@ -257,8 +257,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Ouvre une page précise du Studio dans sa fenêtre d'appli (profil de Nova), sinon le navigateur.
+    /// Ouvre une page précise du Studio : dans Nova Studio (appli native) quand elle est installée, sinon dans
+    /// sa fenêtre d'appli Chrome (profil de Nova), sinon le navigateur.
     func openStudioPage(_ url: URL) {
+        // L'appli installée elle-même (pas une autre copie), si elle connaît ces liens (versions récentes) ; en cas
+        // d'échec, repli sur la fenêtre Chrome.
+        if let native = installedNativeStudio(), acceptsStudioLinks(native), let link = nativeStudioLink(url) {
+            NSWorkspace.shared.open([link], withApplicationAt: native,
+                                    configuration: NSWorkspace.OpenConfiguration()) { [weak self] _, error in
+                guard error != nil else { return }
+                DispatchQueue.main.async { self?.openInChrome(url) }
+            }
+            return
+        }
+        openInChrome(url)
+    }
+
+    /// Nova Studio déclare-t-elle les liens nova-studio:// (CFBundleURLTypes de son Info.plist) ?
+    private func acceptsStudioLinks(_ app: URL) -> Bool {
+        // Relu sur le disque à chaque fois (Bundle garde en cache l'Info.plist d'une appli remplacée depuis).
+        let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+        let types = info?["CFBundleURLTypes"] as? [[String: Any]] ?? []
+        return types.contains { ($0["CFBundleURLSchemes"] as? [String] ?? []).contains("nova-studio") }
+    }
+
+    private func openInChrome(_ url: URL) {
         guard FileManager.default.isExecutableFile(atPath: chromeBinary) else {
             NSWorkspace.shared.open(url)
             return
@@ -268,6 +291,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         process.arguments = ["--app=\(url.absoluteString)", "--user-data-dir=\(studioProfile)", "--no-first-run",
                              "--no-default-browser-check"]
         do { try process.run() } catch { NSWorkspace.shared.open(url) }
+    }
+
+    /// http://127.0.0.1:8430/?view=todo -> nova-studio://open?path=/?view=todo (géré par native_app/src-tauri/src/push.rs).
+    private func nativeStudioLink(_ url: URL) -> URL? {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        var path = parts.percentEncodedPath.isEmpty ? "/" : parts.percentEncodedPath
+        if let query = parts.percentEncodedQuery { path += "?" + query }
+        var link = URLComponents()
+        link.scheme = "nova-studio"
+        link.host = "open"
+        link.queryItems = [URLQueryItem(name: "path", value: path.removingPercentEncoding ?? path)]
+        return link.url
     }
 
     // MARK: Barre de menus : clic = Studio, clic droit = switches & contrôle
