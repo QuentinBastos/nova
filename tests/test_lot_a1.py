@@ -267,8 +267,11 @@ def test_chemin_absolu_hors_users(tmp_path):
     if depot.parts[1] not in agent_mod._SYSTEM_TOP:   # dépôt sous /tmp ou /var dans un conteneur : rien à voir
         assert project_path_in(f"corrige le bug dans {depot}/backend/agent.py stp") == str(depot / "backend")
     assert project_path_in("regarde https://exemple.test/home/a/b et/ou /etc/hosts") is None
-    for text in ("le binaire /usr/local/bin/bw", "/opt/homebrew/bin/bw ne marche pas", "lis /var/log/system.log",
-                 "/private/tmp/x/y", f"{tmp_path}/projet/src/main.py"):
+    textes = ["le binaire /usr/local/bin/bw", "/opt/homebrew/bin/bw ne marche pas", "lis /var/log/system.log",
+              "/private/tmp/x/y"]
+    if os.name != "nt":   # sous Windows, le dossier temporaire est dans le profil de l'utilisateur
+        textes.append(f"{tmp_path}/projet/src/main.py")
+    for text in textes:
         assert project_path_in(text) is None, text
 
 
@@ -343,7 +346,7 @@ def test_claude_session_tot_et_enfants_arretes(tmp_path, monkeypatch):
     async def go():
         task = asyncio.create_task(claude_delegate.run_claude(str(tmp_path), "tâche", on_event=on_event))
         for _ in range(100):
-            if events and pidfile.exists() and pidfile.read_text():
+            if events and pidfile.exists() and pidfile.read_text(encoding="utf-8"):
                 break
             await asyncio.sleep(0.1)
         task.cancel()
@@ -352,7 +355,7 @@ def test_claude_session_tot_et_enfants_arretes(tmp_path, monkeypatch):
 
     asyncio.run(go())
     assert {"kind": "session", "session_id": "sess-123"} in events
-    child = int(pidfile.read_text())
+    child = int(pidfile.read_text(encoding="utf-8"))
     for _ in range(50):
         try:
             os.kill(child, 0)
@@ -483,7 +486,7 @@ def test_gemini_enfants_arretes(tmp_path, monkeypatch):
     async def go():
         task = asyncio.create_task(gemini_delegate.run_gemini(str(tmp_path), "tâche", on_event=on_event))
         for _ in range(100):
-            if pidfile.exists() and pidfile.read_text():
+            if pidfile.exists() and pidfile.read_text(encoding="utf-8"):
                 break
             await asyncio.sleep(0.1)
         seen_running.append(bool(claude_delegate._RUNNING))
@@ -493,7 +496,7 @@ def test_gemini_enfants_arretes(tmp_path, monkeypatch):
 
     asyncio.run(go())
     assert seen_running == [True]
-    child = int(pidfile.read_text())
+    child = int(pidfile.read_text(encoding="utf-8"))
     for _ in range(50):
         try:
             os.kill(child, 0)

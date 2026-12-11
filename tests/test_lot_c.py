@@ -38,6 +38,7 @@ def test_bwrap_refuse_par_le_noyau_retombe_sans_bac(monkeypatch):
 
 
 # ---------------------------------------------------------------- fuseau
+@pytest.mark.skipif(os.name == "nt", reason="base des fuseaux IANA absente sous Windows sans le paquet tzdata")
 def test_fuseau_suit_tz(monkeypatch):
     """Docker : TZ règle datetime.now() (les rappels) ; /api/clock doit donner le même fuseau."""
     monkeypatch.setattr(oskit, "IS_WIN", False)
@@ -236,6 +237,7 @@ def test_consigne_docker_dit_git_pull(monkeypatch, tmp_path):
 
 
 @pytest.mark.skipif(not shutil.which("git") or not shutil.which("bash"), reason="git et bash requis")
+@pytest.mark.skipif(os.name == "nt", reason="scripts/update.sh : macOS et Linux seulement")
 def test_retour_arriere_garde_les_modifications(tmp_path):
     """Un fichier suivi modifié pendant le build (session Claude) n'est pas effacé par le retour arrière."""
     env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
@@ -264,10 +266,10 @@ def test_retour_arriere_garde_les_modifications(tmp_path):
     (clone / ".git" / "info" / "exclude").write_text(".venv/\n.fait\nscripts/\n")
     r = subprocess.run(["bash", "scripts/update.sh"], cwd=clone, env=env, capture_output=True, timeout=120)
     assert r.returncode == 1
-    assert (clone / "app.py").read_text() == "v1\n"
+    assert (clone / "app.py").read_text(encoding="utf-8") == "v1\n"
     stash = subprocess.run(["git", "stash", "show", "-p"], cwd=clone, env=env, capture_output=True, text=True)
     assert "+travail de Claude" in stash.stdout
-    assert "git stash" in (tmp_path / "data" / "update-status.json").read_text()
+    assert "git stash" in (tmp_path / "data" / "update-status.json").read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------- présence du PC vue du relais

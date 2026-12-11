@@ -178,88 +178,11 @@ async def _notify_mac(title: str, text: str, sound: str, url: str | None) -> boo
     return code == 0
 
 
-# Toast du Centre de notifications. Tous les textes arrivent par l'environnement et le XML est construit par
-# l'API DOM (CreateTextNode, SetAttribute) : un titre contenant < > & " ' ou $() reste du texte, rien n'est exécuté.
-# Codes de sortie : 0 montré, 3 notifications de Nova coupées par l'utilisateur (pas de repli), autre : échec.
-_WIN_TOAST = r"""
-$ErrorActionPreference = 'Stop'
-try {
-    $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
-    $null = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime]
-    $null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
-    $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier([string]$env:NOVA_AUMID)
-    $setting = ''
-    try { $setting = [string]$notifier.Setting } catch { $setting = '' }
-    if ($setting -eq 'DisabledForApplication' -or $setting -eq 'DisabledForUser' -or $setting -eq 'DisabledByGroupPolicy') {
-        [Console]::Error.WriteLine("notifications coupees : $setting")
-        exit 3
-    }
-    if ($setting -eq 'DisabledByManifest') { throw 'identite Nova.Studio non reconnue' }
-    $xml = [Windows.Data.Xml.Dom.XmlDocument]::new()
-    $toast = $xml.CreateElement('toast')
-    $null = $xml.AppendChild($toast)
-    if ($env:NOVA_URL) {
-        $toast.SetAttribute('activationType', 'protocol')
-        $toast.SetAttribute('launch', [string]$env:NOVA_URL)
-    }
-    $visual = $xml.CreateElement('visual')
-    $null = $toast.AppendChild($visual)
-    $binding = $xml.CreateElement('binding')
-    $binding.SetAttribute('template', 'ToastGeneric')
-    $null = $visual.AppendChild($binding)
-    foreach ($value in @([string]$env:NOVA_TITLE, [string]$env:NOVA_TEXT)) {
-        $line = $xml.CreateElement('text')
-        $null = $line.AppendChild($xml.CreateTextNode($value))
-        $null = $binding.AppendChild($line)
-    }
-    if ($env:NOVA_ICON_URI) {
-        $image = $xml.CreateElement('image')
-        $image.SetAttribute('placement', 'appLogoOverride')
-        $image.SetAttribute('src', [string]$env:NOVA_ICON_URI)
-        $null = $binding.AppendChild($image)
-    }
-    $audio = $xml.CreateElement('audio')
-    if ($env:NOVA_SILENT -eq '1') { $audio.SetAttribute('silent', 'true') }
-    else { $audio.SetAttribute('src', 'ms-winsoundevent:Notification.Default') }
-    $null = $toast.AppendChild($audio)
-    $notifier.Show([Windows.UI.Notifications.ToastNotification]::new($xml))
-    exit 0
-} catch {
-    [Console]::Error.WriteLine("toast impossible : $($_.Exception.Message)")
-    exit 1
-}
-"""
+# Notifications Windows : scripts/windows/notify.ps1, lancé avec -File (un fichier lisible du dépôt, pas de
+# commande encodée), textes par l'environnement uniquement.
+_WIN_NOTIFY = Path(__file__).resolve().parent.parent / "scripts" / "windows" / "notify.ps1"
+_WIN_STOP = Path(__file__).resolve().parent.parent / "scripts" / "windows" / "nova-stop.ps1"
 
-# Repli : bulle de la zone de notification (Windows sans Centre de notifications, WinRT absent), avec la planète
-# quand l'image se charge. Même règle : les textes ne viennent que de l'environnement.
-_WIN_BALLOON = r"""
-$ErrorActionPreference = 'Stop'
-try {
-    Add-Type -AssemblyName System.Windows.Forms
-    Add-Type -AssemblyName System.Drawing
-    $icon = [System.Drawing.SystemIcons]::Information
-    if ($env:NOVA_ICON_PATH -and (Test-Path -LiteralPath $env:NOVA_ICON_PATH)) {
-        try {
-            $source = New-Object System.Drawing.Bitmap -ArgumentList ([string]$env:NOVA_ICON_PATH)
-            $small = New-Object System.Drawing.Bitmap -ArgumentList $source, 32, 32
-            $icon = [System.Drawing.Icon]::FromHandle($small.GetHicon())
-        } catch { $icon = [System.Drawing.SystemIcons]::Information }
-    }
-    $text = [string]$env:NOVA_TEXT
-    if (-not $text) { $text = ' ' }
-    $tray = New-Object System.Windows.Forms.NotifyIcon
-    $tray.Icon = $icon
-    $tray.Text = 'Nova'
-    $tray.Visible = $true
-    $tray.ShowBalloonTip(8000, [string]$env:NOVA_TITLE, $text, [System.Windows.Forms.ToolTipIcon]::None)
-    Start-Sleep -Seconds 9
-    $tray.Dispose()
-    exit 0
-} catch {
-    [Console]::Error.WriteLine("bulle impossible : $($_.Exception.Message)")
-    exit 1
-}
-"""
 
 _win_aumid_done = False
 
@@ -286,13 +209,6 @@ def _win_register_aumid() -> bool:
     return True
 
 
-def _win_encoded(script: str) -> str:
-    """Script pour -EncodedCommand (UTF-16LE en base64) : aucun guillemet à protéger sur la ligne de commande."""
-    import base64
-
-    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-
-
 async def _notify_windows(title: str, text: str, sound: str | None, url: str | None) -> bool:
     """Toast du Centre de notifications au nom de « Nova », repli sur une bulle. Vrai si quelque chose s'est affiché."""
     exe = _win_powershell()
@@ -312,14 +228,15 @@ async def _notify_windows(title: str, text: str, sound: str | None, url: str | N
         "NOVA_SILENT": "" if sound else "1",
     }
     # Pas de -WindowStyle Hidden : il cacherait la console de Nova lancé à la main. Aucune console à la place.
-    base = [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand"]
-    code, out = await run(*base, _win_encoded(_WIN_TOAST), timeout=20, env=env, no_window=True)
+    base = [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(_WIN_NOTIFY),
+            "-Mode"]
+    code, out = await run(*base, "toast", timeout=20, env=env, no_window=True)
     if code == 0:
         return True
     if code == 3:  # l'utilisateur a coupé les notifications de Nova : son choix est respecté, pas de bulle
         return False
     log.info("Toast Windows impossible (code %s), repli sur la bulle : %s", code, out.strip()[-300:])
-    code, out = await run(*base, _win_encoded(_WIN_BALLOON), timeout=20, env=env, no_window=True)
+    code, out = await run(*base, "balloon", timeout=20, env=env, no_window=True)
     if code != 0:
         log.warning("Bulle Windows impossible (code %s) : %s", code, out.strip()[-300:])
     return code == 0
@@ -433,6 +350,12 @@ async def service_set(name: str, enabled: bool) -> tuple[bool, str]:
             # Comme launchctl disable sur macOS : éteint ET ne repart pas à la prochaine ouverture de session.
             # /End échoue quand rien ne tourne : seul le résultat de /DISABLE compte.
             await run("schtasks", "/End", "/TN", sid)
+            # /End n'arrête que le lanceur PowerShell : le programme qu'il a lancé (livekit-server, agent vocal,
+            # backend, interface) continuerait seul. nova-stop.ps1 l'arrête, avec ses processus enfants.
+            exe = _win_powershell()
+            if exe:
+                await run(exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                          str(_WIN_STOP), "-Name", name, timeout=30, no_window=True)
             code, out = await run("schtasks", "/Change", "/TN", sid, "/DISABLE")
         return code == 0, out.strip()[-200:]
     # Comme sur macOS et Windows : l'état choisi survit à un redémarrage (enable/disable), et s'applique tout de suite.

@@ -70,7 +70,7 @@ Deux façons :
 
 - **Le PC est la machine maison** (allumé quand tu t'en sers) : dans PowerShell,
   ```powershell
-  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/QuentinBastos/nova/main/scripts/install.ps1).TrimStart([char]0xFEFF))) -Ollama -Tailscale
+  irm https://raw.githubusercontent.com/QuentinBastos/nova/main/scripts/install.ps1 -OutFile "$env:TEMP\nova-install.ps1"; powershell -ExecutionPolicy Bypass -File "$env:TEMP\nova-install.ps1" -Ollama -Tailscale
   ```
   Sous Linux avec une carte NVIDIA ou AMD : la commande `curl … | bash -s -- --ollama --tailscale` du Mac.
 - **Une petite machine reste allumée, le PC ne se réveille que pour les gros calculs** : installe Nova sur la

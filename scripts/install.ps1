@@ -1,10 +1,10 @@
-﻿# Installation de Nova sur une machine maison Windows 10 ou 11, en une ligne (PowerShell) :
+﻿# Installation de Nova sur une machine maison Windows 10 ou 11, en une ligne (PowerShell) : le script est
+# enregistré dans un fichier, puis lancé avec -File (rien n'est exécuté directement depuis le réseau).
 #
-#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/QuentinBastos/nova/main/scripts/install.ps1).TrimStart([char]0xFEFF)))
+#   irm https://raw.githubusercontent.com/QuentinBastos/nova/main/scripts/install.ps1 -OutFile "$env:TEMP\nova-install.ps1"; powershell -ExecutionPolicy Bypass -File "$env:TEMP\nova-install.ps1"
 #
-# (options à la suite, ex. ... .TrimStart([char]0xFEFF))) -Ollama -Tailscale)
-# TrimStart retire le BOM UTF-8 du fichier, qu'irm laisse en tête du texte : sans lui, le bloc ne s'analyse pas.
-# Le BOM reste dans le fichier : Windows PowerShell 5.1 en a besoin pour lire les accents avec -File.
+# (options à la suite, ex. ... -File "$env:TEMP\nova-install.ps1" -Ollama -Tailscale). Lancé hors d'un dépôt, il
+# clone Nova dans -Dir (défaut %USERPROFILE%\nova).
 #
 # ou depuis un dépôt cloné :  powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 [options]
 #

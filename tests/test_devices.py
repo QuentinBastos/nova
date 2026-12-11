@@ -26,12 +26,12 @@ def test_code_usage_unique_et_limites():
 def test_fichier_illisible_jamais_ecrase(data_dir):
     token, _ = devices.register("A")
     path = data_dir / "devices.json"
-    saved = path.read_text()
+    saved = path.read_text(encoding="utf-8")
     path.write_text("{corrompu")
     try:
         assert devices.verify(token) is None
         with pytest.raises(devices.DevicesUnreadable):
             devices.register("B")
-        assert path.read_text() == "{corrompu"
+        assert path.read_text(encoding="utf-8") == "{corrompu"
     finally:
         path.write_text(saved)

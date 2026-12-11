@@ -19,6 +19,7 @@ import shutil
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -39,7 +40,9 @@ def backups_dir() -> Path:
 
 
 def _copy_db(src: Path, dst: Path) -> None:
-    with sqlite3.connect(src) as source, sqlite3.connect(dst) as target:
+    # closing() : « with sqlite3.connect » valide la transaction mais ne ferme pas la base. Sous Windows, un fichier
+    # resté ouvert empêche de renommer ou supprimer le dossier de la sauvegarde (deuxième sauvegarde du jour).
+    with closing(sqlite3.connect(src)) as source, closing(sqlite3.connect(dst)) as target:
         source.backup(target)
 
 

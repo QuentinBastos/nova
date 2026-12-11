@@ -2,7 +2,6 @@
 partout ; le dernier, marqué Windows, envoie une vraie notification (CI Windows)."""
 
 import asyncio
-import base64
 import os
 import shutil
 import subprocess
@@ -43,9 +42,14 @@ def fake_run(monkeypatch):
     return calls, codes
 
 
-def script_of(call: dict) -> str:
+NOTIFY_PS1 = oskit._WIN_NOTIFY.read_text(encoding="utf-8-sig")
+
+
+def mode_of(call: dict) -> str:
+    """Mode demandé à scripts/windows/notify.ps1 (lancé avec -File, jamais en commande encodée)."""
     argv = call["argv"]
-    return base64.b64decode(argv[argv.index("-EncodedCommand") + 1]).decode("utf-16-le")
+    assert argv[argv.index("-File") + 1] == str(oskit._WIN_NOTIFY)
+    return argv[argv.index("-Mode") + 1]
 
 
 def notify(*args, **kwargs) -> bool:
@@ -60,14 +64,13 @@ def test_toast_textes_par_environnement(windows, fake_run):
     call = calls[0]
     argv = call["argv"]
     assert argv[0] == POWERSHELL
-    assert "-NoProfile" in argv and "-NonInteractive" in argv and "-EncodedCommand" in argv
-    assert "-Command" not in argv
+    assert "-NoProfile" in argv and "-NonInteractive" in argv and "-File" in argv
+    assert "-Command" not in argv and "-EncodedCommand" not in argv
+    assert mode_of(call) == "toast"
     # Les textes ne sont nulle part sur la ligne de commande ni dans le script : seulement dans l'environnement.
-    script = script_of(call)
     for value in (PIEGE, "accentué", url, "Remove-Item", "pwned"):
-        assert value not in script
+        assert value not in NOTIFY_PS1
         assert all(value not in a for a in argv)
-    assert script == oskit._WIN_TOAST
     env = call["env"]
     assert env["NOVA_TITLE"] == PIEGE
     assert env["NOVA_TEXT"] == "Texte & <i>accentué</i> é à ç"
@@ -79,7 +82,7 @@ def test_toast_textes_par_environnement(windows, fake_run):
 
 
 def test_script_toast(windows):
-    s = oskit._WIN_TOAST
+    s = NOTIFY_PS1
     assert "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]" in s
     assert "Windows.Data.Xml.Dom.XmlDocument" in s
     for needed in ("ToastGeneric", "appLogoOverride", "'activationType', 'protocol'", "CreateTextNode",
@@ -89,7 +92,7 @@ def test_script_toast(windows):
     # Pas de XML assemblé à la main ni d'évaluation de texte.
     for forbidden in ("LoadXml", "Invoke-Expression", "iex ", "ExpandString", "<toast"):
         assert forbidden not in s
-    assert "\u2014" not in s and "\u2014" not in oskit._WIN_BALLOON  # pas de tiret cadratin
+    assert "\u2014" not in s  # pas de tiret cadratin
 
 
 def test_repli_bulle_si_toast_echoue(windows, fake_run):
@@ -97,10 +100,8 @@ def test_repli_bulle_si_toast_echoue(windows, fake_run):
     codes.extend([1, 0])
     assert notify("Titre", "Texte") is True
     assert len(calls) == 2
-    assert script_of(calls[0]) == oskit._WIN_TOAST
-    balloon = script_of(calls[1])
-    assert balloon == oskit._WIN_BALLOON
-    assert "NotifyIcon" in balloon and "GetHicon" in balloon and "$env:NOVA_ICON_PATH" in balloon
+    assert mode_of(calls[0]) == "toast" and mode_of(calls[1]) == "balloon"
+    assert "NotifyIcon" in NOTIFY_PS1 and "GetHicon" in NOTIFY_PS1 and "$env:NOVA_ICON_PATH" in NOTIFY_PS1
     assert calls[1]["env"]["NOVA_TITLE"] == "Titre"
 
 
@@ -155,15 +156,15 @@ def _powershell_parser() -> str | None:
 
 
 @pytest.mark.skipif(_powershell_parser() is None, reason="PowerShell absent")
-@pytest.mark.parametrize("name", ["_WIN_TOAST", "_WIN_BALLOON"])
-def test_scripts_analysables_par_powershell(name):
+@pytest.mark.parametrize("path", [oskit._WIN_NOTIFY, oskit._WIN_STOP], ids=lambda p: p.name)
+def test_scripts_analysables_par_powershell(path):
     check = ("$errors = $null; $tokens = $null; "
-             "$null = [System.Management.Automation.Language.Parser]::ParseInput($env:NOVA_SCRIPT, "
+             "$null = [System.Management.Automation.Language.Parser]::ParseFile($env:NOVA_SCRIPT, "
              "[ref]$tokens, [ref]$errors); "
              "if ($errors) { $errors | ForEach-Object { $_.Message }; exit 1 }")
     proc = subprocess.run([_powershell_parser(), "-NoProfile", "-NonInteractive", "-Command", check],
-                          env=os.environ | {"NOVA_SCRIPT": getattr(oskit, name)},
-                          capture_output=True, text=True, timeout=60)
+                          env=os.environ | {"NOVA_SCRIPT": str(path)},
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
@@ -191,3 +192,22 @@ def test_aucune_console_cachee_ni_ouverte(windows, fake_run):
     assert len(calls) == 2
     for call in calls:
         assert "-WindowStyle" not in call["argv"] and call["no_window"] is True
+
+
+def test_interrupteur_windows_arrete_aussi_le_programme(monkeypatch):
+    """schtasks /End n'arrête que le lanceur : nova-stop.ps1 (lancé avec -File) arrête le programme et ses enfants."""
+    monkeypatch.setattr(oskit, "IS_MAC", False)
+    monkeypatch.setattr(oskit, "IS_WIN", True)
+    monkeypatch.setattr(oskit, "_win_powershell", lambda: POWERSHELL)
+    calls = []
+
+    async def run(*argv, **kwargs):
+        calls.append(list(argv))
+        return 0, ""
+    monkeypatch.setattr(oskit, "run", run)
+    asyncio.run(oskit.service_set("voice", False))
+    assert calls[0][:3] == ["schtasks", "/End", "/TN"]
+    stop = calls[1]
+    assert stop[0] == POWERSHELL and stop[stop.index("-File") + 1] == str(oskit._WIN_STOP)
+    assert stop[-2:] == ["-Name", "voice"] and "-EncodedCommand" not in stop
+    assert calls[2][-1] == "/DISABLE"

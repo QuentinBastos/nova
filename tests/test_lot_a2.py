@@ -110,8 +110,8 @@ def test_deux_fichiers_du_lot_vers_la_meme_cible(tmp_path: Path):
     assert REGISTRY["files_move_batch"].confirmation_reason({"operations": ops}, _ctx())
     out = files_tools.files_move_batch([files_tools.MoveOp(**op) for op in ops])
     assert not out["ok"] and len(out["moved"]) == 1 and len(out["errors"]) == 1
-    assert (tmp_path / "Photos" / "IMG_1.jpg").read_text() == "photo A"
-    assert (tmp_path / "b" / "IMG_1.jpg").read_text() == "photo B"
+    assert (tmp_path / "Photos" / "IMG_1.jpg").read_text(encoding="utf-8") == "photo A"
+    assert (tmp_path / "b" / "IMG_1.jpg").read_text(encoding="utf-8") == "photo B"
 
 
 def test_deplacement_sans_conflit_sans_question(tmp_path: Path):

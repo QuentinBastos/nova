@@ -36,12 +36,12 @@ def test_bom_kept_for_windows_powershell_51() -> None:
         assert path.read_bytes().startswith(b"\xef\xbb\xbf"), path
 
 
-def test_one_liner_strips_bom() -> None:
-    # irm laisse U+FEFF en tête du texte : [scriptblock]::Create échoue sans TrimStart.
-    lines = [line for line in _text(INSTALL).splitlines() if "[scriptblock]::Create" in line]
-    assert lines
-    for line in lines:
-        assert ".TrimStart([char]0xFEFF)" in line, line
+def test_one_liner_runs_a_file() -> None:
+    # La commande en une ligne enregistre le script puis le lance avec -File : pas de [scriptblock]::Create sur du
+    # texte téléchargé (motif que Windows Defender prend pour un logiciel malveillant), et le BOM est lu normalement.
+    for doc in (_text(INSTALL), (ROOT / "README.md").read_text(encoding="utf-8")):
+        assert "[scriptblock]::Create" not in doc
+        assert '-OutFile "$env:TEMP\\nova-install.ps1"; powershell -ExecutionPolicy Bypass -File "$env:TEMP\\nova-install.ps1"' in doc
 
 
 def test_npx_called_through_cmd_shim() -> None:
@@ -163,3 +163,16 @@ def test_conventions() -> None:
         text = _text(path)
         assert "\u2014" not in text, path
         assert "jarvis" not in text.lower(), path
+
+
+def test_aucun_motif_de_logiciel_malveillant() -> None:
+    """Windows Defender a signalé le dépôt au clonage : aucun des motifs qu'il associe aux logiciels malveillants
+    (commande encodée, C# compilé à la volée avec appels à kernel32, script exécuté depuis une chaîne téléchargée)."""
+    files = [*ROOT.joinpath("scripts").rglob("*.ps1"), *ROOT.joinpath("windows_node").rglob("*.ps1"),
+             ROOT / "backend" / "oskit.py", ROOT / "README.md", ROOT / "docs" / "ia-locale.md"]
+    for path in files:
+        text = path.read_text(encoding="utf-8-sig")
+        for motif in ("-EncodedCommand", "FromBase64String", "Add-Type -TypeDefinition", "DllImport",
+                      "[scriptblock]::Create", "Invoke-Expression", "DownloadString"):
+            assert motif not in text, f"{path.name} : {motif}"
+        assert not re.search(r"\|\s*iex\b", text, re.I), path.name

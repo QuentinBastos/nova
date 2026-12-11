@@ -32,11 +32,19 @@ jobs:
           $errors = $null
           [System.Management.Automation.Language.Parser]::ParseFile("$PWD\scripts\install.ps1", [ref]$null, [ref]$errors) | Out-Null
           if ($errors) { $errors | ForEach-Object { Write-Host $_ }; exit 1 }
-      - name: Commande en une ligne du README (texte avec BOM, comme irm)
+      - name: Scripts Windows (analyse PowerShell 5.1, aucun motif suspect)
         shell: powershell
         run: |
-          $s = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes("$PWD\scripts\install.ps1"))
-          [scriptblock]::Create($s.TrimStart([char]0xFEFF)) | Out-Null
+          $bad = 0
+          foreach ($f in Get-ChildItem -Recurse -Filter *.ps1 -Path scripts, windows_node) {
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors) | Out-Null
+            if ($errors) { $errors | ForEach-Object { Write-Host "$($f.Name) : $_" }; $bad++ }
+          }
+          if ($bad) { exit 1 }
+      - name: Arrêt d'un service absent (nova-stop.ps1 sans effet)
+        shell: powershell
+        run: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\windows\nova-stop.ps1 -Name voice
       - name: Notification de test
         run: uv run python -c "import asyncio; from backend import oskit; print(oskit.notifications_available()); print('montree :', asyncio.run(oskit.notify('Nova', 'Test de la CI', url='/?view=today')))"
 

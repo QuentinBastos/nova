@@ -45,52 +45,9 @@ try {
     }
 } catch { }
 
-# Voix : ce lanceur entre dans un objet tâche (job) « tuer à la fermeture ». Quand l'interrupteur arrête la tâche
-# planifiée (schtasks /End ne termine que ce processus), livekit-server ou l'agent vocal s'arrêtent avec lui au
-# lieu de rester orphelins. Réservé à la voix : le backend doit pouvoir lancer des processus qui lui survivent.
-if ($Name -eq 'livekit' -or $Name -eq 'voice') {
-    try {
-        Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class NovaJob {
-    [StructLayout(LayoutKind.Sequential)]
-    struct BasicLimits {
-        public long PerProcessUserTimeLimit; public long PerJobUserTimeLimit; public uint LimitFlags;
-        public UIntPtr MinimumWorkingSetSize; public UIntPtr MaximumWorkingSetSize; public uint ActiveProcessLimit;
-        public UIntPtr Affinity; public uint PriorityClass; public uint SchedulingClass;
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    struct IoCounters { public ulong R; public ulong W; public ulong O; public ulong RB; public ulong WB; public ulong OB; }
-    [StructLayout(LayoutKind.Sequential)]
-    struct ExtendedLimits {
-        public BasicLimits Basic; public IoCounters Io; public UIntPtr ProcessMemoryLimit; public UIntPtr JobMemoryLimit;
-        public UIntPtr PeakProcessMemoryUsed; public UIntPtr PeakJobMemoryUsed;
-    }
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    static extern IntPtr CreateJobObject(IntPtr attributes, string name);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref ExtendedLimits info, uint length);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-    [DllImport("kernel32.dll")]
-    static extern IntPtr GetCurrentProcess();
-    static IntPtr handle = IntPtr.Zero;
-    public static bool Enter() {
-        handle = CreateJobObject(IntPtr.Zero, null);
-        if (handle == IntPtr.Zero) return false;
-        ExtendedLimits info = new ExtendedLimits();
-        info.Basic.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        if (!SetInformationJobObject(handle, 9, ref info, (uint)Marshal.SizeOf(typeof(ExtendedLimits)))) return false;
-        return AssignProcessToJobObject(handle, GetCurrentProcess());
-    }
-}
-'@
-        if (-not [NovaJob]::Enter()) { Add-Content -Path $Log -Encoding UTF8 -Value "$(Get-Date -Format s) : objet tâche indisponible, arrêt des processus enfants non garanti" }
-    } catch {
-        Add-Content -Path $Log -Encoding UTF8 -Value "$(Get-Date -Format s) : objet tâche indisponible ($($_.Exception.Message))"
-    }
-}
+# Un lanceur précédent arrêté par « schtasks /End » a pu laisser son programme tourner seul (port occupé, voix
+# allumée alors que l'interrupteur est éteint) : on l'arrête avant de relancer.
+& (Join-Path $PSScriptRoot 'nova-stop.ps1') -Name $Name | ForEach-Object { Add-Content -Path $Log -Encoding UTF8 -Value "$(Get-Date -Format s) : $_" }
 
 while ($true) {
     if ($Name -eq 'agent') {

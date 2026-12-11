@@ -258,6 +258,7 @@ def test_route_de_retrait_efface_les_abonnements(subs, native):
 
 
 # ---------------------------------------------------------------- fichiers privés
+@pytest.mark.skipif(os.name == "nt", reason="droits Unix (chmod 600/700) : sans effet sous Windows")
 def test_jeton_local_et_dossier_de_donnees_prives(tmp_path, monkeypatch):
     data = tmp_path / "neuf"
     local = tmp_path / "local.yaml"
@@ -352,6 +353,7 @@ def test_serveur_d_embeddings_eteint_arrete_la_passe(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------- applications (Linux)
+@pytest.mark.skipif(os.name == "nt", reason="processus et utilisateurs Unix")
 def test_linux_ne_ferme_ni_la_session_ni_nova(monkeypatch):
     procs = {10: "/usr/bin/gnome-shell", 11: "/usr/bin/Xwayland", 12: "/usr/bin/node", 13: "/usr/lib/firefox/firefox",
              14: "/lib/systemd/systemd", 15: "-bash", 16: "sshd:", 17: "sshd-session:"}
@@ -424,6 +426,7 @@ def test_services_sans_gestionnaire_etat_inconnu(monkeypatch):
 
 # ---------------------------------------------------------------- passe 2 : demandes des autres lots
 def test_commande_de_connexion_claude(monkeypatch):
+    monkeypatch.setattr(setup.os, "name", "posix")   # forme du shell Unix d'abord, PowerShell ensuite
     monkeypatch.setattr(settings.claude, "config_dir", "~/a b")
     cmd = setup._claude_login_command()
     assert "~" not in cmd and cmd.endswith(" claude") and "/login" not in cmd

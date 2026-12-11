@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parent.parent
 INSTALL = ROOT / "scripts" / "install.sh"
 INSTALL_MAC = ROOT / "scripts" / "install_mac.sh"
 
-pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="bash requis")
+pytestmark = pytest.mark.skipif(shutil.which("bash") is None or os.name == "nt",
+                                reason="installateurs macOS et Linux : bash et un système de type Unix requis")
 
 
 def run(args: list[str], **kw) -> subprocess.CompletedProcess:
@@ -38,7 +39,7 @@ def test_aide_depuis_le_fichier():
 
 
 def test_aide_en_mode_une_ligne():
-    r = run(["bash", "-s", "--", "--help"], input=INSTALL.read_text())
+    r = run(["bash", "-s", "--", "--help"], input=INSTALL.read_text(encoding="utf-8"))
     assert r.returncode == 0
     assert "--tailscale" in r.stdout
 
@@ -84,7 +85,7 @@ def test_install_sh_relance_un_service_desactive(tmp_path, fake_launchctl):
     agents = tmp_path / "LaunchAgents"
     agents.mkdir()
     script = (f'set -euo pipefail\nAGENTS="{agents}"; UIDN=501; SVC_PATH=/usr/bin; LOGS="{tmp_path}"\n'
-              + _function(INSTALL.read_text(), "plist")
+              + _function(INSTALL.read_text(encoding="utf-8"), "plist")
               + '\nplist com.nova.agent /tmp backend "PYTHONUNBUFFERED=1" /usr/bin/python3 -m x\n'
               + 'ON_DEMAND=1 plist com.nova.voice /tmp voice "" /usr/bin/python3 agent.py start\necho fini\n')
     r = run(["bash", "-c", script], env=_env(tmp_path, bindir, state))
@@ -103,7 +104,7 @@ def test_install_mac_relance_un_service_desactive(tmp_path, fake_launchctl):
     agents.mkdir()
     (agents / "com.nova.ollama.plist").write_text("<plist/>")
     script = (f'set -euo pipefail\nAGENTS="{agents}"; UID_NUM=501\n'
-              + _function(INSTALL_MAC.read_text(), "reload_agent")
+              + _function(INSTALL_MAC.read_text(encoding="utf-8"), "reload_agent")
               + "\nreload_agent com.nova.ollama\necho fini\n")
     r = run(["bash", "-c", script], env=_env(tmp_path, bindir, state))
     assert r.returncode == 0, r.stderr
@@ -112,7 +113,7 @@ def test_install_mac_relance_un_service_desactive(tmp_path, fake_launchctl):
 
 # ---------------------------------------------------------------- systemd : dépôt dont le chemin a une espace
 def test_unites_systemd_avec_espace(tmp_path):
-    text = INSTALL.read_text()
+    text = INSTALL.read_text(encoding="utf-8")
     blocks = re.findall(r'cat > "\$UNITS/([\w.-]+)" <<UNIT\n(.*?)\nUNIT\n', text, re.S)
     assert {name for name, _ in blocks} >= {"nova-agent.service", "nova-ui.service", "nova-livekit.service",
                                             "nova-voice.service"}
@@ -139,13 +140,13 @@ def test_unites_systemd_avec_espace(tmp_path):
 # ---------------------------------------------------------------- scripts publics : rien chez les logiciels tiers
 @pytest.mark.parametrize("path", ["scripts/install_mac.sh", "scripts/nova_power.sh", "scripts/remote_access.sh"])
 def test_pas_de_service_tiers(path):
-    text = (ROOT / path).read_text()
+    text = (ROOT / path).read_text(encoding="utf-8")
     assert "openclaw" not in text.lower()
     assert "--https=10000" not in text
 
 
 def test_remote_access_ne_touche_que_tailscale():
-    text = (ROOT / "scripts" / "remote_access.sh").read_text()
+    text = (ROOT / "scripts" / "remote_access.sh").read_text(encoding="utf-8")
     for word in ("launchctl", "livekit.yaml", "LaunchAgents", ".env", "8443"):
         assert word not in text, word
     assert "serve --bg --https=8430" in text
@@ -153,16 +154,16 @@ def test_remote_access_ne_touche_que_tailscale():
 
 # ---------------------------------------------------------------- Docker
 def test_docker_claude_et_fuseau():
-    dockerfile = (ROOT / "docker" / "Dockerfile").read_text()
+    dockerfile = (ROOT / "docker" / "Dockerfile").read_text(encoding="utf-8")
     assert "npm install -g @anthropic-ai/claude-code" in dockerfile
     assert dockerfile.index("@anthropic-ai/claude-code") < dockerfile.index("\nENV HOME=/data")  # hors du volume
-    compose = (ROOT / "docker-compose.yml").read_text()
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert re.search(r"^\s+TZ: \$\{TZ:-", compose, re.M)
-    assert "/etc/localtime" in (ROOT / "docker" / "entrypoint.sh").read_text()
+    assert "/etc/localtime" in (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
 
 
 def test_consignes_manuelles_dans_le_bon_ordre():
-    src = INSTALL.read_text()
+    src = INSTALL.read_text(encoding="utf-8")
     # ~/.local/bin n'entre dans le PATH (~/.profile) qu'à la prochaine connexion : se reconnecter d'abord, npm ensuite.
     hint = re.search(r'^\s+CLAUDE_HINT="reconnecte-toi \(ou lance \. ~/\.profile dans le terminal\), puis : (npm install[^"]*)"',
                      src, re.M)
@@ -174,7 +175,7 @@ def test_consignes_manuelles_dans_le_bon_ordre():
 
 # ---------------------------------------------------------------- lecteurs de documents, bubblewrap, messages
 def _docs_block() -> str:
-    m = re.search(r"^# Lecteurs de documents.*?^fi$", INSTALL.read_text(), re.S | re.M)
+    m = re.search(r"^# Lecteurs de documents.*?^fi$", INSTALL.read_text(encoding="utf-8"), re.S | re.M)
     assert m
     return m.group(0)
 
@@ -211,29 +212,29 @@ def test_lecteurs_macos_brew_en_echec_non_bloquant(tmp_path):
              + _docs_block() + "\necho fini\n"
     r = run([shutil.which("bash"), "-c", script], env={"PATH": str(bindir)})
     assert r.returncode == 0, r.stderr
-    assert (tmp_path / "brew").read_text().split() == ["install", "poppler", "tesseract", "tesseract-lang"]
+    assert (tmp_path / "brew").read_text(encoding="utf-8").split() == ["install", "poppler", "tesseract", "tesseract-lang"]
     assert "! lecteurs de documents absents" in r.stdout and "fini" in r.stdout
     # Le gros téléchargement (toutes les langues de Tesseract) est annoncé avant d'être lancé.
     assert r.stdout.index("plusieurs centaines de Mo") < r.stdout.index("! lecteurs de documents absents")
-    assert "plusieurs centaines de Mo" in INSTALL_MAC.read_text()
+    assert "plusieurs centaines de Mo" in INSTALL_MAC.read_text(encoding="utf-8")
 
 
 def test_bubblewrap_essai_reel():
-    src = INSTALL.read_text()
+    src = INSTALL.read_text(encoding="utf-8")
     # Mêmes options que l'essai du backend : un conteneur peut accepter --ro-bind et refuser /proc.
     assert "bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --die-with-parent true" in src
-    assert '"--proc", "/proc"' in (ROOT / "backend" / "oskit.py").read_text()
+    assert '"--proc", "/proc"' in (ROOT / "backend" / "oskit.py").read_text(encoding="utf-8")
     assert "bubblewrap refusé par le noyau" in src
 
 
 def test_messages_voix_sans_promesse_d_interface():
-    src = INSTALL.read_text()
+    src = INSTALL.read_text(encoding="utf-8")
     # Machines est un panneau de la barre latérale, pas une page de Réglages ; le Studio n'a pas d'écran vocal.
     assert "Réglages > Machines" not in src
     assert "parle à Nova depuis l'interface" not in src
     assert "reste grisé" not in src
     assert "install_mac.sh --app-only" in src
-    assert "orbe" not in INSTALL_MAC.read_text()
+    assert "orbe" not in INSTALL_MAC.read_text(encoding="utf-8")
     # Une réinstallation relance la voix si elle tournait : ne pas l'annoncer « éteinte ».
     assert "éteints" not in src
 

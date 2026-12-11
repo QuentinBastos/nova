@@ -64,7 +64,7 @@ def _run_sw(tmp_path: Path, scenario: str) -> dict:
     harness = tmp_path / "harness.cjs"
     harness.write_text(_SW_HARNESS, encoding="utf-8")
     out = subprocess.run([NODE, str(harness), str(APP / "public" / "sw.js"), scenario],
-                         capture_output=True, text=True, timeout=30, check=True)
+                         capture_output=True, text=True, encoding="utf-8", timeout=30, check=True)
     return json.loads(out.stdout)
 
 
@@ -135,7 +135,7 @@ def test_markdown_sans_image_distante(tmp_path: Path) -> None:
           '<svg><filter id="f"><feImage href="https://f.example/i.png"/></filter></svg> '
           "[![badge](https://img.shields.io/x.svg)](https://destination.org)")
     out = subprocess.run([NODE, "--no-warnings", str(harness), str(APP), str(mod), md],
-                         capture_output=True, text=True, timeout=60, check=True)
+                         capture_output=True, text=True, encoding="utf-8", timeout=60, check=True)
     res = json.loads(out.stdout)
     for html in res.values():
         loaded = re.findall(r'(?:src|href|srcSet|imageSrcSet|poster)="([^"]+)"', html)
