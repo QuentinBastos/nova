@@ -19,10 +19,12 @@ const PLANET =
   '<svg viewBox="0 0 1024 1024" width="88" height="88" aria-hidden="true"><circle cx="512" cy="512" r="500" fill="#16205C"/>' +
   '<g transform="translate(512 512) scale(1.05)"><g transform="rotate(-20)"><path d="M-330 0 A330 96 0 0 1 330 0" fill="none" stroke="#FF8A3D" stroke-width="46" stroke-linecap="round"/></g>' +
   '<circle r="190" fill="#FFFFFF"/><g transform="rotate(-20)"><path d="M330 0 A330 96 0 0 1 -330 0" fill="none" stroke="#FF8A3D" stroke-width="46" stroke-linecap="round"/></g></g></svg>';
-// Ouvre l'appli Tailscale d'Android, ou sa fiche Play Store : Chrome n'ouvre directement depuis une page
-// que les applis qui l'acceptent, sinon il passe par la fiche, qui a alors un bouton « Ouvrir ».
+// Ouvre l'appli Tailscale d'Android sur sa liste d'appareils (interrupteur de connexion en haut). Chrome n'ouvre
+// depuis une page qu'un lien que l'appli accepte du web (catégorie BROWSABLE) : « tailscale://navigate/… » en est
+// un ; l'écran principal (MAIN, LAUNCHER) n'en est pas, Chrome passait alors par la fiche Play Store. Appli
+// absente ou trop ancienne pour ce lien : Chrome ouvre la fiche Play Store de Tailscale.
 const TAILSCALE_ANDROID =
-  'intent://#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=com.tailscale.ipn;end';
+  'intent://navigate/main/devices#Intent;scheme=tailscale;package=com.tailscale.ipn;end';
 
 // Studio ouvert sur la machine maison elle-même (Nova.app, navigateur local) : Tailscale n'y est pour rien,
 // un refus de connexion veut dire que l'interface de Nova est arrêtée.
@@ -69,7 +71,7 @@ function offlinePage(kind) {
   } else {
     lead = `Tailscale est-il activé sur ${device} ? Nova passe par Tailscale pour joindre la machine maison.`;
     const always = isAndroid
-      ? ' Le bouton peut passer par la fiche Play Store de Tailscale : touche alors « Ouvrir ».' +
+      ? ' Si la fiche Play Store de Tailscale s’ouvre à la place, mets Tailscale à jour.' +
         ' Pour ne plus y penser : Paramètres d’Android, Réseau et Internet, VPN, roue dentée de Tailscale, « VPN permanent ».'
       : isIos
         ? ' Pour ne plus y penser : dans Tailscale, réglages, « VPN On Demand ».'

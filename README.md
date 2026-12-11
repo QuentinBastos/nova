@@ -224,7 +224,7 @@ Pour ne jamais ouvrir Tailscale à la main sur le téléphone : **Android** : Pa
 roue dentée de Tailscale > **VPN permanent** (laisse « Bloquer les connexions sans VPN » coupé) ; **iPhone** :
 Tailscale > réglages > *VPN On Demand*. Si Nova est injoignable (Tailscale coupé, machine maison éteinte), l'appli
 affiche une page « Nova injoignable » au lieu de l'erreur du navigateur, avec un bouton qui ouvre Tailscale
-sur Android (parfois par sa fiche Play Store : touche alors « Ouvrir ») ; si c'est Nova qui est arrêté sur la
+sur Android (sa liste d'appareils, avec l'interrupteur de connexion) ; si c'est Nova qui est arrêté sur la
 machine maison, elle le dit aussi. Sur la machine maison elle-même (`http://127.0.0.1:8430`, Nova.app), la page
 dit « Nova ne répond pas » (interface arrêtée, redémarrage ou mise à jour) sans parler de Tailscale.
 

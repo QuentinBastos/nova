@@ -154,7 +154,7 @@ def test_readme_previent_que_install_mac_coupe_les_services():
 def test_readme_page_hors_ligne_et_recompilation_de_nova_app():
     readme = _text(README)
     sw = (ROOT / "livekit_app" / "public" / "sw.js").read_text(encoding="utf-8")
-    assert "fiche Play Store" in sw and "fiche Play Store : touche alors « Ouvrir »" in readme
+    assert "fiche Play Store" in sw and "sa liste d'appareils, avec l'interrupteur de connexion" in readme
     assert "onHomeMachine" in sw and "Sur la machine maison elle-même" in readme
     update = (ROOT / "scripts" / "update.sh").read_text(encoding="utf-8")
     assert "source-tree" in update

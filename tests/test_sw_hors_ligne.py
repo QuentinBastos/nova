@@ -54,6 +54,9 @@ def test_tailscale_coupe_page_nova_avec_bouton(tmp_path):
     assert r["intercepted"] and r["status"] == 503
     assert "Nova injoignable" in r["body"] and "Tailscale est-il activé" in r["body"]
     assert "Ouvrir Tailscale" in r["body"] and "package=com.tailscale.ipn" in r["body"]
+    # Lien accepté du web par Tailscale (BROWSABLE) : l'écran MAIN/LAUNCHER renvoyait vers la fiche Play Store.
+    assert "intent://navigate/main/devices#Intent;scheme=tailscale;" in r["body"]
+    assert "LAUNCHER" not in r["body"]
     assert "Réessayer" in r["body"] and "<svg" in r["body"]   # planète écrite dans la page, rien à télécharger
     assert "\u2014" not in r["body"]   # pas de tiret cadratin
 
