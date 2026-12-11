@@ -95,6 +95,10 @@ def test_pkill_epargne_une_autre_app_nommee_nova(tmp_path):
     for exe in (ours, other):
         exe.parent.mkdir(parents=True)
         exe.symlink_to(sleep)
+    # sleep d'un exécutable « multi-appel » (uutils, busybox) choisit son outil d'après son nom : appelé « Nova »,
+    # il s'arrête tout de suite. Le faux processus n'est alors pas possible ici.
+    if subprocess.run([str(other), "0"], capture_output=True, timeout=10).returncode != 0:
+        pytest.skip("sleep ne se lance pas sous un autre nom ici (exécutable multi-appel)")
     procs = [subprocess.Popen([str(exe), "30"]) for exe in (ours, other)]
     try:
         line = next(line.strip() for line in _function(read(INSTALL_MAC), "build_app").splitlines()
