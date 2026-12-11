@@ -270,6 +270,9 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
     if (conv := current_conversation.get()):
         env["NOVA_CONVERSATION_ID"] = conv
     env["NOVA_CLAUDE_CWD"] = str(cwd)   # et d'où partent ses chemins relatifs (« cat .ssh/config » depuis ~)
+    # Le Bash de Claude repart de ce dossier à chaque commande : un « cd ~/.config » d'une commande précédente ne
+    # change pas le dossier d'où Nova juge « cat gh/hosts.yml ». Un cd placé dans la même commande est suivi.
+    env["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] = "1"
     from backend.setup import cloud_env
 
     env.update(cloud_env())  # clés ANTHROPIC_API_KEY / GEMINI_API_KEY de l'assistant, si données

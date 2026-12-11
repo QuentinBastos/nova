@@ -182,9 +182,10 @@ READ_ONLY_COMMANDS = {
     # Linux
     "free", "lsblk", "lscpu", "nproc", "nvidia-smi", "rocm-smi", "journalctl", "systemctl", "sha256sum", "md5sum",
 }
-# Lectures qui, hors du bac à sable de Nova (Bash de Claude Code), emportent des données dans le nom demandé
-# (« dig <donnée>.exemple.test ») ou montrent les clés passées à Claude (printenv) : validées en Auto.
-UNSANDBOXED_ASK = {"ping", "dig", "host", "nslookup", "printenv"}
+# Lectures qui emportent des données dans le nom demandé (« dig <donnée>.exemple.test », « tailscale ping … ») ou
+# montrent les variables d'environnement, donc les clés (printenv, et env sans programme à lancer) : le bac à sable
+# de Nova n'interdit que l'écriture, pas le réseau. Validées en Auto, pour run_shell comme pour le Bash de Claude.
+NETWORK_ASK = {"ping", "dig", "host", "nslookup", "tailscale", "printenv"}
 READ_ONLY_SUBCOMMANDS = {
     "git": {"status", "log", "diff", "show", "branch", "remote", "rev-parse", "ls-files", "blame", "describe", "tag"},
     "brew": {"list", "info", "search", "outdated", "config", "doctor", "--version"},
@@ -247,6 +248,13 @@ def _writes_without_sandbox(prog: str, args: list[str]) -> bool:
     if prog == "less":
         return any(_short_opt(a, "oO") or _long_opt(a, "--log-file", "--LOG-FILE") for a in args)
     return False
+
+
+def _ps_shows_env(args: list[str]) -> bool:
+    """ps montre l'environnement des programmes (clés comprises) : lettre e sans tiret (« ps eww », « ps auxe »),
+    ou -E sous macOS. « ps -e » (tous les programmes sous Linux) n'en fait pas partie."""
+    return any((a[:1] != "-" and a.isalpha() and "e" in a)
+               or (a.startswith("-") and not a.startswith("--") and "E" in a) for a in args)
 
 
 def _changes_setting(prog: str, args: list[str]) -> bool:
@@ -515,10 +523,10 @@ def classify_shell(command: str, sandboxed: bool | None = None) -> str | None:
             if any(t.split("=", 1)[0] in DANGEROUS_FLAGS["git"] for t in tokens[2:]):
                 return "Option dangereuse pour git"
             continue
+        if prog == "env" and all(t.startswith("-") or re.match(r"^\w+=", t) for t in tokens[1:]):
+            return "« env » montre les variables d'environnement : validation"   # « env rm -rf x » : plus bas
         if prog not in READ_ONLY_COMMANDS:
             return f"« {prog} » peut modifier le système"
-        if not sandboxed and prog in UNSANDBOXED_ASK:
-            return f"« {prog} » accède au réseau ou aux variables d'environnement (pas de bac à sable)"
         if not sandboxed and _writes_without_sandbox(prog, tokens[1:]):
             # sed (commandes e et w de GNU sed), sort -o, uniq entrée sortie : écrivent ou exécutent. Sans bac à
             # sable pour les arrêter, ils sont validés comme une écriture.
@@ -543,6 +551,11 @@ def classify_shell(command: str, sandboxed: bool | None = None) -> str | None:
             prog == "sed" and any(_sed_in_place(t) for t in tokens[1:])
         ):
             return f"Option dangereuse pour {prog}"
+        # Après les sous-commandes : « tailscale funnel 8420 » garde sa raison (modifie le système).
+        if prog in NETWORK_ASK:
+            return f"« {prog} » accède au réseau ou aux variables d'environnement : validation"
+        if prog == "ps" and _ps_shows_env(tokens[1:]):
+            return "« ps » avec e ou -E montre les variables d'environnement des programmes : validation"
     # Parenthèse entre guillemets doubles (« "${(e)var}" ») : validée, sans masquer un motif plus grave.
     return paren
 

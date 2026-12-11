@@ -106,7 +106,7 @@ console.log(JSON.stringify({
         assert out[k].startswith("npm install -g @anthropic-ai/claude-code"), k
     assert "--prefix ~/.local" in out["linux"]
     for v in out.values():
-        assert "—" not in v
+        assert "\u2014" not in v
 
 
 # ---------------------------------------------------------------- 2. bandeau du tableau : Nova ou GitHub

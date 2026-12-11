@@ -149,8 +149,8 @@ def test_recherche_git_bash_dans_le_dossier_personnel(monkeypatch):
                                  "ls && dig x.exemple.test"])
 def test_sorties_reseau_validees_en_auto(macos, cmd):
     assert _decider()("Bash", {"command": cmd}) == (False, True)
-    # run_shell, dans le bac à sable de Nova, garde ses lectures libres.
-    assert classify_shell(cmd.split("&& ")[-1]) is None
+    # run_shell aussi : le bac à sable de Nova ne coupe que l'écriture, pas le réseau.
+    assert classify_shell(cmd.split("&& ")[-1]) is not None
 
 
 def test_navigateur_en_auto(macos):

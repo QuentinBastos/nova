@@ -8,7 +8,6 @@ import logging
 import fnmatch
 import glob
 import re
-import shlex
 import time
 import uuid
 from dataclasses import dataclass
@@ -879,8 +878,9 @@ class Agent:
         command = str(args.get("command", "")) if tool_name == "Bash" else ""
         url = args.get("url")
         base = _claude_dir(cwd)
+        doubt: tuple[str, bool] | None = None
         if (tool_name in _CLAUDE_READ and (secret := _secret_path_in(args, tool_name, base))) or (
-                tool_name == "Bash" and (secret := _secret_word_in(command, base))):
+                tool_name == "Bash" and (secret := _secret_word_in(command, base) or _secret_cd(command, base))):
             # Une clé lue sans validation pourrait partir ensuite dans une adresse web (« cat ~/.ssh/id_ed25519 »).
             risk, reason = "secret", f"{origin} veut lire un fichier sensible : {secret}"
         elif tool_name == "WebFetch" or (tool_name.startswith("mcp__") and isinstance(url, str) and url.strip()
@@ -902,7 +902,15 @@ class Agent:
             risk, reason = "write_local", f"{origin} veut agir dans le navigateur : {short}"
         elif tool_name == "Bash":
             # Le Bash de Claude Code ne passe pas par le bac à sable de Nova : sort -o, sed w, tree -o écrivent.
-            risk, reason = "write_local", macos_tools.classify_shell(command, sandboxed=False)
+            # Sûr par défaut : une commande que Nova ne comprend pas entièrement (variable, `…`, « \ », cd, variable
+            # posée devant, redirection autre que vers /dev/null) est validée aussi (_bash_doubt).
+            why = macos_tools.classify_shell(command, sandboxed=False)
+            doubt = _bash_doubt(command, base)
+            risk = "write_local"
+            if why and (_is_destructive_shell(why, command) or doubt is None or doubt[1]):
+                reason = why
+            else:
+                reason = doubt[0] if doubt else why
         else:
             risk = "write_local"
 
@@ -911,9 +919,10 @@ class Agent:
         destructive = (tool_name == "Bash" and bool(reason) and _is_destructive_shell(str(reason), command)) \
             or bool(overwrite)
         # « Toujours » vaut pour cet outil de Claude jusqu'à la fin de la conversation, comme pour run_shell : ni
-        # pour un secret, ni pour une action externe critique, ni pour une commande destructive.
+        # pour un secret, ni pour une action externe critique, ni pour une commande destructive, ni pour une commande
+        # dont Nova ne peut pas vérifier les chemins (« cat $HOME/.ssh/config », « cd $X && cat config »).
         key = f"{origin}·{tool_name}"
-        lasting = risk not in {"secret", "external_critical"}
+        lasting = risk not in {"secret", "external_critical"} and not (doubt and not doubt[1])
         allowed = self._session_allowed.setdefault(conversation_id, set()) if conversation_id else set()
         if lasting and not destructive and key in allowed:
             return True, ""
@@ -1004,22 +1013,41 @@ _SECRET_SAMPLES = (".env", ".env.local", "cloud.env", "id_rsa", "id_ed25519", "c
                    "power_token", "app_token")
 
 
+# Variables d'environnement d'un processus sous Linux (« cat /proc/self/environ ») : les clés passées à Claude.
+_PROC_ENVIRON = re.compile(r"(?:^|/)proc/[^/]+/(?:task/[^/]+/)?environ$")
+
+
+def _key(path: Path) -> tuple[str, ...]:
+    """Morceaux d'un chemin pour le comparer à un dossier de secrets : sans la casse (« ~/.SSH » est ~/.ssh sur
+    macOS et Windows) ni le préfixe /System/Volumes/Data de macOS (le même dossier sous un autre nom)."""
+    text = path.as_posix()
+    if text.startswith("/System/Volumes/Data/"):
+        text = text[len("/System/Volumes/Data"):]
+    return tuple(part.casefold() for part in Path(text).parts)
+
+
 def _is_secret_path(raw: str, base: Path | None = None) -> bool:
     raw = raw.strip()
     if not raw:
         return False
-    if _SECRET_NAME.search(raw.rstrip("/\\")):
+    if _SECRET_NAME.search(raw.rstrip("/\\")) or _PROC_ENVIRON.search(raw.replace("\\", "/")):
         return True
     try:
-        path = _path(raw, base).resolve()
+        path = _path(raw, base)
+        if _PROC_ENVIRON.search(path.as_posix()):
+            return True
+        path = path.resolve()
+        if _PROC_ENVIRON.search(path.as_posix()):
+            return True
     except (OSError, RuntimeError, ValueError):
         return False
+    key = _key(path)
     for folder in _secret_dirs():
         try:
-            folder = folder.resolve()
+            dirs = _key(folder.resolve())
         except (OSError, RuntimeError):
             continue
-        if path == folder or folder in path.parents:
+        if key[:len(dirs)] == dirs:
             return True
     return False
 
@@ -1103,12 +1131,13 @@ def _holds_secret(raw: str, base: Path | None = None) -> bool:
         path = path.resolve()
     except (OSError, RuntimeError, ValueError):
         return False
+    key = _key(path)
     for folder in _secret_dirs():
         try:
-            folder = folder.resolve()
+            dirs = _key(folder.resolve())
         except (OSError, RuntimeError):
             continue
-        if path == folder or path in folder.parents:
+        if dirs[:len(key)] == key:
             return True
     return False
 
@@ -1142,10 +1171,10 @@ def _secret_glob_path(raw: str, recursive: bool = False, base: Path | None = Non
         return False
     if not pattern.is_absolute():
         return False
-    pat = pattern.parts
+    pat = _key(pattern)
     for folder in _secret_dirs():
         try:
-            dirs = folder.resolve().parts
+            dirs = _key(folder.resolve())
         except (OSError, RuntimeError):
             continue
         if (recursive or len(pat) >= len(dirs)) and all(
@@ -1181,32 +1210,343 @@ _SEARCH_FLAG_LONG = {"--recursive", "--dereference-recursive", "--line-number", 
                      "--unrestricted", "--color", "--colour"}
 
 
-def _search_words(words: list[str]) -> tuple[set[int], list[tuple[int, str]]]:
+# ---------------------------------------------------------------- Bash de Claude : découpage comme le shell
+# Les commandes Bash de Claude sont lues mot à mot, comme le shell les découpe : guillemets retirés, opérateurs
+# (« && », « | », « ; ») notés à part, redirections (« 2>/dev/null », « < .env ») sorties des mots de la commande.
+# Un opérateur est rangé dans la liste des mots sous la forme « \0&& » : un mot entre guillemets (« grep -r '|' ~ »)
+# n'est jamais pris pour un opérateur.
+_REDIRECT_OPS = ("&>>", "<<<", "<<-", "<<", ">>", "<>", ">|", ">&", "<&", "&>", ">", "<")
+_CONTROL_OPS = ("&&", "||", ";;", "|&", ";", "|", "&", "(", ")")
+_OPS = tuple(sorted(_REDIRECT_OPS + _CONTROL_OPS, key=len, reverse=True))
+
+
+@dataclass
+class _Word:
+    text: str = ""            # mot sans ses guillemets
+    op: str = ""              # opérateur (« && », « > », retour à la ligne) ; vide pour un mot
+    fd: str = ""              # descripteur devant une redirection (« 2 » de « 2> »)
+    quoted: bool = False
+    dollar: bool = False      # « $ » ou « ` » hors guillemets simples : le shell développe le mot
+    backslash: bool = False   # barre oblique inverse, même entre guillemets simples
+    tilde: bool = False       # « ~nom », « ~+ », « ~- » en tête du mot
+
+
+@dataclass
+class _Parsed:
+    words: list[str]                                  # mots et opérateurs (« \0&& »), sans les redirections
+    tokens: list[_Word]                               # le _Word de chaque entrée de `words`
+    redirects: list[tuple[int, _Word, _Word | None]]  # (index du mot de la commande, opérateur, cible)
+    texts: list[tuple[str, bool]]                     # textes en ligne (<<) : (contenu, délimiteur entre guillemets)
+    comment: bool = False
+
+
+_QUOTED_TEXT = re.compile(r"\$\(cat[ \t]+<<(-?)[ \t]*(['\"])(\w+)\2[ \t]*\n")
+
+
+def _quoted_text_at(command: str, i: int) -> tuple[str, int] | None:
+    """Message de commit écrit par Claude Code (« "$(cat <<'EOF' … EOF)" »), reconnu là où le shell le lit (entre
+    guillemets doubles, hors du corps d'un autre texte en ligne, hors guillemets simples et commentaire) : un texte
+    en ligne au délimiteur entre guillemets n'est pas développé, la substitution vaut son contenu. (contenu, index
+    après la parenthèse), ou None. Le texte s'arrête à la première ligne égale au délimiteur, comme pour le shell :
+    une commande placée après n'est pas un texte (« $ » reste alors une substitution, validée)."""
+    m = _QUOTED_TEXT.match(command, i)
+    if m is None:
+        return None
+    body: list[str] = []
+    pos = m.end()
+    while True:
+        nl = command.find("\n", pos)
+        stop = len(command) if nl < 0 else nl
+        line = command[pos:stop].lstrip("\t") if m.group(1) else command[pos:stop]
+        if line == m.group(3):
+            break
+        if nl < 0:
+            return None
+        body.append(line)
+        pos = nl + 1
+    close = re.compile(r"\s*\)").match(command, stop)
+    if close is None:
+        return None
+    return "\n".join(body).rstrip("\n"), close.end()
+
+
+def _bash_tokens(command: str) -> tuple[list[_Word], list[tuple[str, bool]], bool] | None:
+    """Mots et opérateurs d'une commande, textes en ligne (<<) à part, présence d'un commentaire. None si la
+    commande est mal formée (guillemet non fermé, texte en ligne sans fin)."""
+    words: list[_Word] = []
+    texts: list[tuple[str, bool]] = []
+    pending: list[tuple[str, bool, bool]] = []
+    comment = False
+    cur: _Word | None = None
+    c, i, n = command, 0, len(command)
+    while i < n:
+        ch = c[i]
+        if ch == "\\" and c[i + 1:i + 2] == "\n":
+            i += 2   # suite de la ligne
+            continue
+        if ch in " \t":
+            if cur is not None:
+                words.append(cur)
+                cur = None
+            i += 1
+            continue
+        if ch == "\n":
+            if cur is not None:
+                words.append(cur)
+                cur = None
+            words.append(_Word("\n", op="\n"))
+            i += 1
+            for delim, quoted, strip in pending:   # corps des textes en ligne ouverts sur cette ligne
+                body: list[str] = []
+                while True:
+                    if i >= n:
+                        return None
+                    nl = c.find("\n", i)
+                    stop = n if nl < 0 else nl
+                    line, i = c[i:stop], stop + 1
+                    if (line.lstrip("\t") if strip else line) == delim:
+                        break
+                    body.append(line)
+                texts.append(("\n".join(body), quoted))
+            pending = []
+            continue
+        if cur is None and ch == "#":
+            comment = True
+            nl = c.find("\n", i)
+            i = n if nl < 0 else nl
+            continue
+        if ch in "|&;()<>":
+            fd = ""
+            if cur is not None:
+                if ch in "<>" and cur.text.isdigit() and not cur.quoted and not cur.backslash:
+                    fd = cur.text   # « 2>/dev/null » : 2 est le descripteur, pas un argument
+                else:
+                    words.append(cur)
+                cur = None
+            op = next(o for o in _OPS if c.startswith(o, i))
+            i += len(op)
+            words.append(_Word(op, op=op, fd=fd))
+            if op in {"<<", "<<-"}:
+                m = re.match(r"[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|([^\s|&;()<>'\"]+))", c[i:])
+                if not m:
+                    return None
+                delim = next(g for g in m.groups() if g is not None)
+                quoted = m.group(3) is None or "\\" in delim
+                delim = delim.replace("\\", "")
+                pending.append((delim, quoted, op == "<<-"))
+                words.append(_Word(delim, quoted=True))
+                i += m.end()
+            continue
+        if cur is None:
+            cur = _Word()
+            if ch == "~" and re.match(r"~[^/\s|&;()<>]", c[i:]):
+                cur.tilde = True   # ~nom, ~+, ~- : un autre dossier que le dossier personnel
+        if ch == "'":
+            j = c.find("'", i + 1)
+            if j < 0:
+                return None
+            cur.text += c[i + 1:j]
+            cur.quoted = True
+            cur.backslash = cur.backslash or "\\" in c[i + 1:j]   # « 'C:\Users\…' » : chemin Windows
+            i = j + 1
+            continue
+        if ch == '"':
+            cur.quoted = True
+            i += 1
+            while i < n and c[i] != '"':
+                if c[i] == "$" and (text := _quoted_text_at(c, i)) is not None:
+                    cur.text += text[0]
+                    i = text[1]
+                    continue
+                if c[i] == "\\" and i + 1 < n:
+                    cur.backslash = True
+                    nxt = c[i + 1]
+                    cur.text += nxt if nxt in '$`"\\' else "" if nxt == "\n" else "\\" + nxt
+                    i += 2
+                    continue
+                if c[i] in "$`":
+                    cur.dollar = True
+                cur.text += c[i]
+                i += 1
+            if i >= n:
+                return None
+            i += 1
+            continue
+        if ch == "\\":
+            cur.backslash = True
+            cur.text += c[i + 1:i + 2]
+            i += 2
+            continue
+        if ch in "$`":
+            cur.dollar = True
+        cur.text += ch
+        i += 1
+    if cur is not None:
+        words.append(cur)
+    if pending:
+        return None
+    return words, texts, comment
+
+
+def _bash_parse(command: str) -> _Parsed | None:
+    """Commande découpée (voir _bash_tokens), redirections sorties des mots. None si elle est mal formée."""
+    got = _bash_tokens(command)
+    if got is None:
+        return None
+    toks, texts, comment = got
+    words: list[str] = []
+    tokens: list[_Word] = []
+    redirects: list[tuple[int, _Word, _Word | None]] = []
+    last: int | None = None   # dernier mot de la commande en cours
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t.op in _REDIRECT_OPS:
+            target = toks[i + 1] if i + 1 < len(toks) and not toks[i + 1].op else None
+            redirects.append((last if last is not None else len(words), t, target))
+            i += 2 if target is not None else 1
+            continue
+        words.append("\0" + t.op if t.op else t.text)
+        tokens.append(t)
+        last = None if t.op else len(words) - 1
+        i += 1
+    return _Parsed(words, tokens, redirects, texts, comment)
+
+
+def _loose_parse(command: str) -> _Parsed:
+    """Découpage de secours d'une commande mal formée (repérage des secrets seulement)."""
+    words = ["\0" + w if set(w) <= set("|&;()<>") else w for w in command.split()]
+    return _Parsed(words, [_Word(w) for w in words], [], [])
+
+
+def _is_operator(word: str) -> bool:
+    """Opérateur du shell (« \0| », « \0&& », « \0; ») : la commande suivante commence après."""
+    return word.startswith("\0")
+
+
+def _prog_name(word: str) -> str:
+    return word.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _programs(words: list[str]) -> tuple[list[str], set[int]]:
+    """Programme de la commande de chaque mot (vide pour un opérateur ou une variable posée devant), et index des
+    mots qui sont ce programme."""
+    progs: list[str] = []
+    at: set[int] = set()
+    prog, start = "", True
+    for i, word in enumerate(words):
+        if _is_operator(word):
+            progs.append("")
+            start = True
+            continue
+        if start and re.match(r"^\w+=", word):
+            progs.append("")
+            continue
+        if start:
+            prog, start = _prog_name(word), False
+            at.add(i)
+        progs.append(prog)
+    return progs, at
+
+
+# Recherches dans le contenu, et programmes qui en lancent un autre (« timeout 5 grep -r … », « xargs rg … »).
+_SEARCH_PROGS = {"grep": "grep", "egrep": "grep", "fgrep": "grep", "ugrep": "grep", "rg": "rg", "ag": "rg",
+                 "ack": "rg"}
+_WRAPPERS = {"timeout", "gtimeout", "nice", "nohup", "env", "command", "builtin", "exec", "time", "stdbuf", "xargs",
+             "sudo", "doas", "caffeinate", "ionice", "taskset", "unbuffer", "watch", "chronic"}
+
+
+_FIND_RUNS = {"-exec", "-execdir", "-ok", "-okdir"}
+# Programmes qui, derrière « find … | », ne font que filtrer ou compter les noms reçus (« find ~ -name x | head »).
+_NAME_FILTERS = {"head", "tail", "wc", "sort", "uniq", "grep", "egrep", "fgrep", "rg", "cut", "tr", "cat", "nl",
+                 "column", "less", "more"}
+
+
+def _find_lists_names(words: list[str], at: int) -> bool:
+    """Le find du mot `at` ne fait que lister des noms, comme « ls -R » : ni -exec, -execdir, -ok ou -okdir, et sa
+    sortie ne va qu'à des filtres de texte (« | head », « | wc -l »), pas à « | xargs cat » ou « | tar -T - »."""
+    i = at + 1
+    while i < len(words) and not _is_operator(words[i]):
+        if words[i] in _FIND_RUNS:
+            return False
+        i += 1
+    while i < len(words) and words[i] in {"\0|", "\0|&"}:
+        i += 1
+        if i >= len(words) or _is_operator(words[i]) or _prog_name(words[i]) not in _NAME_FILTERS:
+            return False
+        while i < len(words) and not _is_operator(words[i]):
+            i += 1
+    return True
+
+
+def _search_words(words: list[str]) -> tuple[set[int], list[tuple[int, str]], set[int]]:
     """(index des motifs de grep / rg, à ne pas lire comme des chemins ; dossiers parcourus récursivement, avec
-    l'index du mot qui les donne, ou du programme pour le dossier courant « . »)."""
+    l'index du mot qui les donne, ou du programme pour le dossier courant « . » ; index des mots d'un find qui ne
+    lit que des noms). find compte comme une recherche récursive s'il lance un programme sur ce qu'il trouve
+    (« find ~ -exec cat {} + ») ou passe sa liste à un autre (« find ~ -name id_rsa | xargs cat ») ; sinon il ne
+    lit que des noms, comme « ls -R ~ »."""
     patterns: set[int] = set()
     roots: list[tuple[int, str]] = []
-    start = True
-    piped = False
+    listing: set[int] = set()
+    start, wrapper, piped = True, False, False
     i = 0
     while i < len(words):
         word = words[i]
         if _is_operator(word):
-            start = True
-            piped = word in {"|", "|&"}
+            start, wrapper = True, False
+            piped = word in {"\0|", "\0|&"}
             i += 1
             continue
         if start and re.match(r"^\w+=", word):
             i += 1
             continue
-        prog = word.rsplit("/", 1)[-1] if start else ""
-        start = False
-        if prog not in {"grep", "egrep", "fgrep", "rg"}:
+        if not (start or wrapper):
             i += 1
             continue
-        kind = "rg" if prog == "rg" else "grep"
+        name = _prog_name(word)
+        wrapped = not start
+        start = False
+        if name in _WRAPPERS:
+            wrapper = True
+            i += 1
+            continue
+        if name == "find":
+            at, found = i, []
+            i += 1
+            while i < len(words) and not _is_operator(words[i]):
+                w = words[i]
+                if w in {"-H", "-L", "-P", "-E", "-X", "-s", "-x", "-d"} or re.fullmatch(r"-O\d", w):
+                    i += 1
+                elif w == "-f":   # find -f dossier (macOS)
+                    found += [i + 1] if i + 1 < len(words) else []
+                    i += 2
+                elif w.startswith("-") or w in {"!", "("}:
+                    break
+                else:
+                    found.append(i)
+                    i += 1
+            while i < len(words) and not _is_operator(words[i]):
+                i += 1
+            if _find_lists_names(words, at):
+                listing.update(range(at, i))
+            else:
+                roots += [(k, words[k]) for k in found if not _is_operator(words[k])] or [(at, ".")]
+            wrapper = False
+            continue
+        forced = False
+        if name == "git":   # « git grep --no-index KEY » parcourt le dossier courant
+            j = i + 1
+            while j < len(words) and not _is_operator(words[j]) and words[j].startswith("-"):
+                j += 2 if words[j] in {"-C", "-c", "--git-dir", "--work-tree"} else 1
+            if j < len(words) and words[j] == "grep":
+                i, name, forced = j, "grep", True
+        kind = _SEARCH_PROGS.get(name)
+        if kind is None:
+            i += 1
+            continue
+        wrapper = False
         at = i
-        recursive = kind == "rg"
+        recursive = kind == "rg" or forced
         given, certain = False, True
         positionals: list[int] = []
         ended = False
@@ -1218,16 +1558,16 @@ def _search_words(words: list[str]) -> tuple[set[int], list[tuple[int, str]]]:
             elif w == "--":
                 ended = True
             elif w.startswith("--"):
-                name = w.split("=", 1)[0]
-                if kind == "grep" and (macos_tools._long_opt(name, "--recursive", "--dereference-recursive")
+                lname = w.split("=", 1)[0]
+                if kind == "grep" and (macos_tools._long_opt(lname, "--recursive", "--dereference-recursive")
                                        or w == "--directories=recurse"):
                     recursive = True
-                if macos_tools._long_opt(name, "--regexp", "--file"):
+                if macos_tools._long_opt(lname, "--regexp", "--file"):
                     given = True
                 if "=" not in w:
-                    if name in _SEARCH_VALUE_LONG[kind]:
+                    if lname in _SEARCH_VALUE_LONG[kind]:
                         i += 1
-                    elif name not in _SEARCH_FLAG_LONG:
+                    elif lname not in _SEARCH_FLAG_LONG:
                         certain = False
             else:
                 letters = w[1:]
@@ -1245,7 +1585,8 @@ def _search_words(words: list[str]) -> tuple[set[int], list[tuple[int, str]]]:
                         break
             i += 1
         if positionals and not given and certain:
-            patterns.add(positionals[0])
+            if not wrapped:   # lancé par un autre programme : le motif reste vérifié comme un mot ordinaire
+                patterns.add(positionals[0])
             positionals = positionals[1:]
         if recursive:
             roots += [(k, words[k]) for k in positionals]
@@ -1255,17 +1596,16 @@ def _search_words(words: list[str]) -> tuple[set[int], list[tuple[int, str]]]:
             if (not positionals or not certain) and not (kind == "rg" and piped):
                 roots.append((at, "."))
         start = True
-    return patterns, roots
+    return patterns, roots, listing
 
 
-def _is_operator(word: str) -> bool:
-    """Opérateur du shell rendu seul par shlex (« | », « && », « ; ») : la commande suivante commence après."""
-    return bool(word) and set(word) <= set("|&;()<>\n")
+_CD = {"cd", "pushd", "popd", "chdir"}
 
 
 def _cd_bases(words: list[str], base: Path | None) -> list[Path | None]:
-    """Dossier courant en vigueur à chaque mot : un « cd » ou « pushd » de la même commande le change pour la
-    suite (« cd ~ && rg KEY » parcourt ~). Une cible inconnue (« cd - », « cd $(…) ») garde le dossier d'avant."""
+    """Dossier courant en vigueur à chaque mot, puis à la fin de la commande (une entrée de plus que de mots) : un
+    « cd » ou « pushd » de la même commande le change pour la suite (« cd ~ && rg KEY » parcourt ~). Une cible
+    inconnue (« cd - », « cd $(…) ») garde le dossier d'avant ; _bash_doubt la fait valider."""
     bases: list[Path | None] = []
     current, start, i = base, True, 0
     while i < len(words):
@@ -1277,8 +1617,8 @@ def _cd_bases(words: list[str], base: Path | None) -> list[Path | None]:
             continue
         if start and re.match(r"^\w+=", word):
             continue
-        prog, start = (word.rsplit("/", 1)[-1] if start else ""), False
-        if prog not in {"cd", "pushd"}:
+        prog, start = (_prog_name(word) if start else ""), False
+        if prog not in _CD - {"popd"}:
             continue
         args: list[str] = []
         while i < len(words) and not _is_operator(words[i]):
@@ -1290,40 +1630,203 @@ def _cd_bases(words: list[str], base: Path | None) -> list[Path | None]:
         if target == "-" or "$(" in target or "`" in target:
             continue
         try:
-            path = _path(target, current)
+            path = _path(_claude_vars(target, current), current)
         except (OSError, RuntimeError, ValueError):
             continue
         current = path if path.is_absolute() else current
+    bases.append(current)
     return bases
+
+
+_HOME_VAR = re.compile(r"\$\{HOME\}|\$HOME(?!\w)")
+_PWD_VAR = re.compile(r"\$\{PWD\}|\$PWD(?!\w)")
+
+
+def _claude_vars(word: str, base: Path | None) -> str:
+    """$HOME et $PWD tels que les voit le Bash de Claude : son dossier personnel (Git Bash le pose sous Windows, où
+    le backend ne l'a pas) et son dossier courant (pas celui du backend)."""
+    if "$" not in word:
+        return word
+    word = _HOME_VAR.sub(lambda _m: Path.home().as_posix(), word)
+    if base is not None:
+        word = _PWD_VAR.sub(lambda _m: base.as_posix(), word)
+    return word
+
+
+# Programmes qui, d'un dossier donné, ne lisent que les noms ou les tailles (ou rien) : « ls ~ », « du -sh ~ » ne
+# lisent pas ~/.ssh. Un autre programme (« tar cz ~ », « cp -r ~ /tmp/x », « zip -r x ~/.config ») peut lire tout
+# ce que contient le dossier : s'il contient un dossier de secrets, c'est une lecture de secret.
+_NAME_ONLY = {"ls", "cd", "pushd", "popd", "chdir", "du", "df", "stat", "file", "tree", "echo", "printf", "pwd",
+              "realpath", "basename", "dirname", "test", "[", "which", "type", "mdls", "wc", "head", "tail", "cat",
+              "less", "more", "mkdir", "touch"}
+# Mot qui ressemble à du code (« python3 -c "print(open('/x/.ssh/id_rsa').read())" ») : ses morceaux sont lus aussi.
+_CODE_LIKE = re.compile(r"[\s()'\"`;,]")
+_CODE_SPLIT = re.compile(r"[\s()'\"`;,=:<>|&{}\[\]+]+")
+
+
+def _secret_arg(word: str, base: Path | None, deep: bool) -> bool:
+    """Le mot désigne-t-il un secret ? `deep` : le programme peut lire tout ce que contient un dossier, un dossier
+    qui contient un dossier de secrets (« ~ », « / ») compte alors aussi."""
+    word = _claude_vars(word, base)
+    parts = {word, word.split("=", 1)[-1]}   # « --key-file=~/.ssh/id_rsa » : la valeur après le signe égal
+    if word.startswith("-") and not word.startswith("--"):
+        parts |= {word[k:] for k in range(2, len(word))}   # valeur collée à une option courte (« -f~/.ssh/x »)
+    for part in parts:
+        if not part.strip():
+            continue
+        if _is_secret_path(part, base) or _secret_glob_path(part, base=base):
+            return True   # « cat ~/.s?h/id_ed2551* », « cat hosts.yml » depuis ~/.config/gh
+        if deep and not part.startswith("-") and (
+                _holds_secret(part, base) or _secret_glob_path(part, recursive=True, base=base)):
+            return True
+    if _CODE_LIKE.search(word):
+        for piece in _CODE_SPLIT.split(word):
+            if not piece or piece == word:
+                continue
+            if (piece[:1] in {"~", "/", "."} or "/" in piece or _SECRET_NAME.search(piece)) \
+                    and _is_secret_path(piece, base):
+                return True
+            if (piece[:1] == "~" or (piece[:1] == "/" and len(piece) > 1)) and _holds_secret(piece, base):
+                return True
+    return False
 
 
 def _secret_word_in(command: str, base: Path | None = None) -> str | None:
     """Premier mot d'une commande Bash qui désigne un secret (« cat ~/.nova/cloud.env », « base64 < .env »).
     `base` : dossier de travail de Claude, d'où partent les chemins relatifs (« cat .ssh/config » depuis ~) ; un
-    « cd » placé plus tôt dans la même commande le change (« cd ~ && rg KEY »)."""
+    « cd » placé plus tôt dans la même commande le change (« cd ~ && rg KEY »). Chaque mot est vérifié, même un
+    nom nu (« cd ~/.config && cd gh && cat hosts.yml »), ainsi que les cibles des redirections."""
     if not command.strip():
         return None
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        words = list(lexer)
-    except ValueError:
-        words = command.split()
-    patterns, roots = _search_words(words)
+    parsed = _bash_parse(command) or _loose_parse(command)
+    words = parsed.words
+    patterns, roots, listing = _search_words(words)
     bases = _cd_bases(words, base)
+    progs, at = _programs(words)
     for index, word in enumerate(words):
+        if _is_operator(word):
+            continue
         if index in patterns and "/" not in word and word[:1] not in {"~", "$"}:
             continue   # « grep -rn power_token backend » cherche un mot, ne lit pas le fichier power_token
-        # « --key-file=~/.ssh/id_rsa » : la valeur après le signe égal compte aussi.
-        for part in {word, word.split("=", 1)[-1]}:
-            if part[:1] in {"/", "~", "$", "."} or "/" in part or _SECRET_NAME.search(part):
-                if _is_secret_path(part, bases[index]):
-                    return word
-            if _secret_glob_path(part, base=bases[index]):
-                return word   # « cat ~/.s?h/id_ed2551* »
+        deep = index not in at and progs[index] not in _NAME_ONLY and index not in patterns and index not in listing
+        if _secret_arg(word, bases[index], deep):
+            return word
+    for anchor, _op, target in parsed.redirects:
+        if target is not None and _secret_arg(target.text, bases[anchor], False):
+            return target.text   # « base64 < .env »
+    for text, _quoted in parsed.texts:
+        if _secret_arg(text, base, False):
+            return text[:80]
     for index, root in roots:
         where = bases[index]
+        root = _claude_vars(root, where)
         if _holds_secret(root, where) or _secret_glob_path(root, recursive=True, base=where):
             # « grep -r 'PRIVATE KEY' ~/ » parcourt ~/.ssh, « rg KEY » aussi quand Claude travaille dans ~.
             return str(where) if root == "." and where is not None else root
     return None
+
+
+def _secret_cd(command: str, base: Path | None) -> str | None:
+    """Cible d'un « cd » qui est ou contient un dossier de secrets, hors dossier de travail de Claude lui-même :
+    si Claude Code y restait d'une commande à l'autre, un chemin relatif (« cat gh/hosts.yml » après
+    « cd ~/.config ») ne serait plus jugé depuis le bon dossier."""
+    parsed = _bash_parse(command)
+    if parsed is None:
+        return None
+    words = parsed.words
+    bases = _cd_bases(words, base)
+    _progs, at = _programs(words)
+    for i in sorted(at):
+        if _prog_name(words[i]) not in _CD - {"popd"}:
+            continue
+        j = i + 1
+        while j < len(words) and not _is_operator(words[j]) and words[j].startswith("-") and words[j] != "-":
+            j += 1
+        target = words[j] if j < len(words) and not _is_operator(words[j]) else "~"
+        where = bases[i]
+        target = _claude_vars(target, where)
+        try:
+            path = _path(target, where)
+            if not path.is_absolute():
+                continue
+            if base is not None and path.resolve() == base.resolve():
+                continue
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if _is_secret_path(target, where) or _holds_secret(target, where):
+            return target
+    return None
+
+
+def _bash_doubt(command: str, base: Path | None) -> tuple[str, bool] | None:
+    """Ce que Nova ne comprend pas entièrement dans une commande Bash de Claude : (raison, « Toujours » peut la
+    couvrir). None : chaque mot est un texte littéral, sans cd, sans variable posée devant, sans autre redirection
+    que « 2>/dev/null », « 2>&1 » ou « >/dev/null », et chaque chemin a été vérifié (_secret_word_in).
+    Une raison qui ne vaut pas pour « Toujours » cache peut-être un chemin ($HOME, `…`, « \\ », cd sans cible
+    connue) : elle est validée chaque fois en Auto."""
+    parsed = _bash_parse(command)
+    if parsed is None:
+        return "Commande que Nova ne sait pas découper (guillemet ou texte en ligne non fermé)", False
+    if parsed.comment:
+        return "Commentaire (#) dans la commande : Nova ne la lit pas entièrement", False
+    words, tokens = parsed.words, parsed.tokens
+    patterns, _roots, _listing = _search_words(words)
+    progs, at = _programs(words)
+    targets = [t for _a, _op, t in parsed.redirects if t is not None]
+    literal = [t for t in tokens if not t.op] + targets
+    if any(t.dollar for t in literal) \
+            or any(not quoted and re.search(r"[$`\\]", body) for body, quoted in parsed.texts):
+        return "Variable ou commande développée par le shell ($…, `…`) : Nova ne peut pas vérifier ce qui est lu", False
+    if any(t.backslash for k, t in enumerate(tokens) if not t.op and k not in patterns) \
+            or any(t.backslash for t in targets):
+        return "Barre oblique inverse dans la commande : Nova ne peut pas vérifier les chemins", False
+    if any(t.tilde for t in literal):
+        return "Forme « ~nom » dans la commande : Nova ne peut pas vérifier le dossier visé", False
+    if any(w in {"\0(", "\0)"} for w in words):
+        return "Sous-shell entre parenthèses : Nova ne suit pas son dossier courant", False
+    if any(t is None for _a, _op, t in parsed.redirects):
+        return "Redirection sans cible : Nova ne comprend pas la commande", False
+    bases = _cd_bases(words, base)
+    lasting: tuple[str, bool] | None = None
+    for i, word in enumerate(words):
+        if _is_operator(word) or i in patterns:
+            continue
+        name = _prog_name(word)
+        if i in at and name in {"source", ".", "eval", "exec"}:
+            return f"« {name} » lance des commandes que Nova ne lit pas", False
+        if name not in _CD:
+            continue
+        if i not in at or name == "popd":
+            return f"« {name} » placé où Nova ne suit pas le dossier courant", False
+        args: list[str] = []
+        j = i + 1
+        while j < len(words) and not _is_operator(words[j]):
+            args.append(words[j])
+            j += 1
+        cible = [a for a in args if a == "-" or not a.startswith(("-", "+"))]
+        if "-" in cible or len(cible) > 1 or any(re.fullmatch(r"[+-]\d+", a) for a in args) \
+                or (name == "pushd" and not cible):
+            return f"« {name} » vers un dossier que Nova ne suit pas", False
+        target = cible[0] if cible else "~"
+        where = bases[i]
+        try:
+            found = (where is not None or target.startswith(("/", "~"))) and _path(target, where).is_dir()
+        except (OSError, RuntimeError, ValueError):
+            found = False
+        if not found:
+            return f"« {name} {target} » : dossier introuvable, Nova ne sait pas où la suite s'exécute", False
+        lasting = lasting or (f"« {name} » change de dossier", True)
+    if any(progs[i] == "" and not _is_operator(w) for i, w in enumerate(words)):
+        lasting = lasting or ("Variable d'environnement posée devant la commande", True)
+    for _anchor, op, target in parsed.redirects:
+        kind, aim = op.op, target.text if target is not None else ""
+        if (kind in {">", ">>", "&>", "&>>", ">|", "<"} and aim == "/dev/null") \
+                or (kind in {">&", "<&"} and re.fullmatch(r"\d|-", aim)):
+            continue   # 2>/dev/null, 2>&1, >/dev/null : rien de lu ni d'écrit
+        if kind in {"<<", "<<-", "<<<"}:
+            lasting = lasting or ("Texte passé en entrée (<<)", True)
+        elif kind in {"<", "<&"}:
+            lasting = lasting or (f"Lecture d'un fichier par « < » ({aim})", True)
+        else:
+            lasting = lasting or (f"Écriture dans un fichier par « {op.fd}{kind} » ({aim})", True)
+    return lasting

@@ -263,25 +263,33 @@ Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscal
   demande ta validation pour ouvrir une adresse (WebFetch, navigateur Playwright), pour toute autre action du
   navigateur Playwright que lire la page (capture, console, liste des onglets : un code lancé dans la page ou un
   clic peut changer de page), pour toute commande Bash qui n'est pas une lecture seule (et pour `ping`, `dig`,
-  `host`, `nslookup`, `git remote show` vers une adresse et `printenv`, qui peuvent emporter des données dans
-  l'adresse demandée ou montrer les clés passées à Claude), et pour lire un fichier sensible (`.env`, clés SSH, `*.pem`, dossier de données de
-  Nova, `~/.aws`, `~/.gnupg`…). Exception : `npm test`, `npm run` et `make`, autorisés d'avance par
-  `claude.allowed_tools`, passent sans validation en *Auto* et en *Sans limite* ; ils lancent les scripts du
-  projet (pour les retirer, recopie `claude.allowed_tools` sans eux dans `config.local.yaml` : la liste y
+  `host`, `nslookup`, `tailscale`, `git remote show` vers une adresse, `printenv`, `env` et `ps e`, qui peuvent
+  emporter des données dans l'adresse demandée ou montrer les clés passées à Claude ; le bac à sable de Nova ne
+  coupant pas le réseau, ils sont validés aussi pour son propre `run_shell`), et pour lire un fichier sensible
+  (`.env`, clés SSH, `*.pem`, dossier de données de Nova, `~/.aws`, `~/.gnupg`, `/proc/*/environ`…). Sûr par
+  défaut : en Auto, une commande de Claude que Nova ne comprend pas entièrement demande une validation. Seule
+  passe sans validation une commande de lecture faite de mots littéraux (ni `$…`, ni `` `…` ``, ni `~nom`, ni
+  barre oblique inverse hors du motif de `grep` ou `rg`), sans `cd`, sans variable posée devant, sans autre
+  redirection que `2>/dev/null`, `2>&1` ou `>/dev/null`, et dont chaque chemin a été vérifié.
+  Exception : `npm test`, `npm run` et `make`, autorisés d'avance par `claude.allowed_tools`, passent sans
+  validation en *Auto* et en *Sans limite* ; ils lancent les scripts du projet (pour les retirer, recopie `claude.allowed_tools` sans eux dans `config.local.yaml` : la liste y
   remplace celle de `config.yaml`, pour tous les dossiers).
   En *Demander*, seules les règles `git status` et `ls` de cette liste passent sans validation ; `git diff`,
   `git log` et `git show` passent par Nova dans tous les modes. Un secret est repéré par son chemin ou un motif
   de fichiers donné à Read, Glob ou Grep (pour Grep, seuls le dossier et le filtre de fichiers comptent, pas le
   texte cherché), par une commande Bash qui le nomme ou le désigne par un motif de chemin (`~/.s?h/*`, `*.pem`),
-  et par une recherche récursive (`grep -r`, `rg`, Grep sans dossier) qui part de `~` ou de `/`. Un chemin
-  relatif, ou une recherche sans dossier, part du dossier de travail de Claude (`~` par défaut) :
-  `cat .ssh/config` ou `rg KEY` y sont validés. Un `cd` placé plus tôt dans la même commande est suivi
-  (`cd ~ && rg KEY`), pas celui d'une commande précédente. Sous
+  et par une recherche récursive (`grep -r`, `rg`, Grep sans dossier, `find` avec `-exec` ou dont la liste va à
+  un autre programme comme `| xargs cat` ; sans cela, `find` ne lit que des noms, comme `ls -R`) ou un programme
+  (`tar`, `cp -r`) qui part de `~` ou de `/`. Un chemin relatif, ou une recherche sans dossier, part du dossier
+  de travail de Claude (`~` par défaut) : `cat .ssh/config` ou `rg KEY` y sont validés. Le Bash de Claude repart de ce dossier
+  à chaque commande ; un `cd` placé plus tôt dans la même commande est suivi (`cd ~ && rg KEY`), et un `cd` vers
+  un dossier qui est ou contient un dossier de secrets (`cd ~/.config`) est validé comme une lecture de secret.
+  Ce qui cache un chemin (`$HOME`, `$PWD`, `` `…` ``, `C:\Users\…`, `cd -`) est validé chaque fois. Sous
   Windows, un chemin écrit à la manière de Git Bash (`/c/Users/…`) est lu comme `C:/Users/…`. Claude Code
   reçoit aussi des règles « ask » pour ces fichiers (`claude-secrets.json` dans le dossier de données de Nova) :
   il demande avant de les lire, même dans son dossier de travail. « Toujours » vaut pour cet outil jusqu'à la
-  fin de la conversation, sauf pour une commande destructive, la lecture d'un secret ou une action externe
-  critique, validées chaque fois. Les commandes destructives (suppression, `crontab -r`, `chmod -R` ou `000`, `cp` depuis
+  fin de la conversation, sauf pour une commande destructive, la lecture d'un secret, une commande dont Nova ne
+  peut pas vérifier les chemins ou une action externe critique, validées chaque fois. Les commandes destructives (suppression, `crontab -r`, `chmod -R` ou `000`, `cp` depuis
   `/dev/null`, `tee` sans `-a`, code en ligne comme `node -p`, `deno eval` ou `bun -e`,
   `sort --compress-program` ; sous Windows, `robocopy` avec `/MIR`, `/PURGE`, `/MOV` ou `/MOVE`, appel
   `& $variable`, `[IO.File]::Write…`), l'écrasement de fichiers par un rangement en lot de Nova
