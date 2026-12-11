@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <title>Nova</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main>
+      <svg class="planet" viewBox="0 0 1024 1024" width="88" height="88" aria-hidden="true">
+        <circle cx="512" cy="512" r="500" fill="#16205C" />
+        <g transform="translate(512 512) scale(1.05)">
+          <g transform="rotate(-20)">
+            <path d="M-330 0 A330 96 0 0 1 330 0" fill="none" stroke="#FF8A3D" stroke-width="46" stroke-linecap="round" />
+          </g>
+          <circle r="190" fill="#FFFFFF" />
+          <g transform="rotate(-20)">
+            <path d="M330 0 A330 96 0 0 1 -330 0" fill="none" stroke="#FF8A3D" stroke-width="46" stroke-linecap="round" />
+          </g>
+        </g>
+      </svg>
+
+      <section id="connecting" hidden>
+        <h1>Connexion à Nova…</h1>
+        <p class="help address"></p>
+      </section>
+
+      <section id="setup" hidden>
+        <h1>Adresse de Nova</h1>
+        <p>L'adresse affichée par la machine maison, celle que tu ouvres dans le navigateur.</p>
+        <form id="setup-form">
+          <input id="address" type="url" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false"
+            placeholder="https://ma-machine.ton-tailnet.ts.net:8430" required />
+          <p id="setup-error" class="error" role="alert" hidden></p>
+          <div class="actions">
+            <button class="btn primary" type="submit">Se connecter</button>
+            <button id="setup-cancel" class="btn" type="button" hidden>Annuler</button>
+          </div>
+        </form>
+        <p class="help">Sur la machine maison elle-même : http://127.0.0.1:8430</p>
+      </section>
+
+      <section id="offline" hidden>
+        <h1 id="offline-title">Nova injoignable</h1>
+        <p id="offline-lead"></p>
+        <p id="offline-help" class="help"></p>
+        <div class="actions">
+          <button id="open-tailscale" class="btn primary" type="button" hidden>Ouvrir Tailscale</button>
+          <button id="retry" class="btn" type="button">Réessayer</button>
+          <button id="change" class="btn" type="button">Changer d'adresse</button>
+        </div>
+        <p class="help">La page se recharge toute seule dès que Nova répond.</p>
+        <p class="help address"></p>
+      </section>
+    </main>
+    <script src="main.js"></script>
+  </body>
+</html>

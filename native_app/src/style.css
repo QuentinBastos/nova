@@ -1,0 +1,93 @@
+/* Mêmes couleurs que la page « Nova injoignable » du service worker (livekit_app/public/sw.js). */
+:root {
+  color-scheme: dark;
+}
+/* « hidden » l'emporte sur les display des boutons (.btn est en display: block). */
+[hidden] {
+  display: none !important;
+}
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+  color: #f5f5f7;
+  font: 16px/1.45 -apple-system, system-ui, 'Segoe UI', Roboto, sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+}
+main {
+  width: 100%;
+  max-width: 26rem;
+  padding: 2rem 1.5rem;
+  text-align: center;
+  box-sizing: border-box;
+}
+h1 {
+  font-size: 1.5rem;
+  margin: 1.25rem 0 0.5rem;
+}
+p {
+  margin: 0.5rem 0;
+  color: #c7c7cc;
+}
+p.help {
+  font-size: 0.9rem;
+  color: #8e8e93;
+}
+p.address {
+  word-break: break-all;
+  -webkit-user-select: text;
+  user-select: text;
+}
+p.error {
+  color: #ff6961;
+  font-size: 0.9rem;
+}
+input {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 1rem;
+  padding: 0.85rem 1rem;
+  border-radius: 12px;
+  border: 1px solid #3a3a3c;
+  background: #1c1c1e;
+  color: #f5f5f7;
+  font-size: 1rem;
+  -webkit-user-select: text;
+  user-select: text;
+}
+input:focus {
+  outline: 2px solid #0a84ff;
+  outline-offset: 1px;
+}
+.actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin: 1.5rem 0 1rem;
+}
+.btn {
+  display: block;
+  padding: 0.85rem 1rem;
+  border-radius: 999px;
+  font-weight: 600;
+  border: 0;
+  font-size: 1rem;
+  cursor: pointer;
+  background: #2c2c2e;
+  color: #0a84ff;
+}
+.btn.primary {
+  background: #0a84ff;
+  color: #fff;
+}
+.btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.btn:active {
+  transform: scale(0.98);
+}

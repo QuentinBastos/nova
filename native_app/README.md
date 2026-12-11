@@ -1,0 +1,96 @@
+# Nova Studio : l'appli native (Mac, Windows, Android)
+
+Nova Studio ouvre l'interface de Nova dans une vraie fenêtre d'appli, au lieu d'un onglet de navigateur ou
+d'une appli web installée (PWA). Elle est faite avec [Tauri 2](https://tauri.app) (Rust) : une seule base de
+code pour Mac, Windows et Android, et une appli de quelques Mo.
+
+**Prototype.** Elle marche, mais la PWA reste la voie conseillée sur téléphone tant que les notifications n'y
+sont pas (voir [Limites](#limites)).
+
+## Ce qu'elle fait
+
+- **Elle ne contient pas l'interface** : elle ouvre celle que sert la machine maison (`http://127.0.0.1:8430`
+  sur la machine maison, l'adresse Tailscale ailleurs). Une mise à jour de Nova arrive donc partout sans
+  réinstaller l'appli.
+- **Écran de démarrage** : au premier lancement sur téléphone, elle demande l'adresse de Nova (celle que tu
+  ouvres dans le navigateur, par exemple `https://ma-machine.ton-tailnet.ts.net:8430`). Sur un ordinateur, elle
+  essaie d'abord `http://127.0.0.1:8430`.
+- **« Nova injoignable »** à la place de l'erreur du navigateur : nouvel essai toutes les 2 secondes et dès que
+  l'appli revient à l'écran, bouton « Ouvrir Tailscale », bouton « Changer d'adresse ». Elle distingue Tailscale
+  coupé, interface de Nova arrêtée (Tailscale répond 502) et machine maison elle-même.
+- **Les liens vers d'autres sites** (GitHub, documentation) s'ouvrent dans le navigateur, jamais dans la
+  fenêtre de Nova.
+- **Micro** pour la conversation vocale (demandé à la première utilisation).
+- **Mac** : menu Nova Studio (Changer l'adresse de Nova, Recharger ⌘R, plein écran). Quand elle est installée
+  dans Applications, Nova.app (barre des menus) et ⌥Espace l'ouvrent à la place de la fenêtre Chrome.
+
+Les pages de Nova n'ont aucun accès natif : seules les pages locales de l'appli (`src/`) appellent ses
+commandes (`src-tauri/capabilities/default.json`).
+
+## Construire
+
+Outils : [Rust](https://rustup.rs) (`brew install rustup && rustup default stable`), Node.js, et pour Android
+le SDK Android avec le NDK et un JDK 17 ou plus.
+
+```bash
+cd native_app
+npm install
+```
+
+### Mac
+
+```bash
+npx tauri build --bundles app
+```
+
+L'appli est dans `src-tauri/target/release/bundle/macos/Nova Studio.app`. Pour l'installer :
+
+```bash
+cp -R "src-tauri/target/release/bundle/macos/Nova Studio.app" ~/Applications/
+```
+
+Elle n'est pas signée par Apple : au premier lancement, clic droit sur l'appli > Ouvrir (ou Réglages Système >
+Confidentialité et sécurité > Ouvrir quand même). Pour revenir à la fenêtre Chrome, supprime l'appli
+d'Applications.
+
+### Windows
+
+Sur le PC, dans `native_app` :
+
+```powershell
+npx tauri build --bundles nsis
+```
+
+L'installateur est dans `src-tauri\target\release\bundle\nsis\`. Non signé : SmartScreen avertit au premier
+lancement (« Informations complémentaires » > « Exécuter quand même »).
+
+### Android
+
+```bash
+export JAVA_HOME=/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home
+export ANDROID_HOME=$HOME/Library/Android/sdk
+export NDK_HOME=$ANDROID_HOME/ndk/<version>
+npx tauri android build --apk --target aarch64
+```
+
+L'APK est dans `src-tauri/gen/android/app/build/outputs/apk/universal/release/`. Il doit être signé pour
+s'installer : voir [la doc de Tauri](https://v2.tauri.app/distribute/sign/android/). Pour essayer sans signer,
+la version de développement s'installe directement :
+
+```bash
+npx tauri android build --apk --debug --target aarch64
+adb install -r src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+```
+
+Le projet Android (`src-tauri/gen/android`) est versionné : il porte les permissions (micro, lien vers
+Tailscale) et le fond noir au lancement.
+
+## Limites
+
+- **Notifications** : le téléphone reçoit les rappels de Nova par Web Push, que la vue web d'Android ne gère
+  pas. Garde la PWA installée pour les rappels, ou attends une version qui les reçoit en natif. Sur Mac, rien ne
+  change : c'est Nova.app qui affiche les notifications.
+- **Notification touchée sur Mac** : elle ouvre encore la page visée dans la fenêtre Chrome.
+- **Tailscale reste nécessaire** hors de la machine maison : l'appli n'est qu'une autre façon d'ouvrir Nova.
+- **iPhone** : possible avec Tauri, mais il faut un Mac avec Xcode et un compte développeur Apple (99 $ par an)
+  pour l'installer durablement.

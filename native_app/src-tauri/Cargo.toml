@@ -1,0 +1,27 @@
+[package]
+name = "nova-studio"
+version = "0.1.0"
+description = "Nova Studio : l'interface de Nova dans une vraie appli"
+edition = "2021"
+publish = false
+
+[lib]
+# staticlib et cdylib : Android charge la bibliothèque ; rlib : l'exécutable du bureau.
+name = "nova_studio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+url = "2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

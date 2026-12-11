@@ -1,0 +1,12 @@
+{
+  "name": "nova-studio",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Nova Studio : l'interface de Nova dans une vraie appli (Mac, Windows, Android)",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
+  }
+}

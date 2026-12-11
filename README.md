@@ -19,7 +19,8 @@ Code). Tout en français.
 - [Licence](#licence)
 
 Guides : [IA locale, PC à GPU ou cloud](docs/ia-locale.md) ·
-[PC Windows à GPU](windows_node/WINDOWS_SESSION.md) · [IA de code](docs/ia-de-code.md)
+[PC Windows à GPU](windows_node/WINDOWS_SESSION.md) · [IA de code](docs/ia-de-code.md) ·
+[Appli native](native_app/README.md)
 
 ## Comment c'est fait
 
@@ -230,6 +231,10 @@ machine maison, elle le dit aussi. Sur la machine maison elle-même (`http://127
 dit « Nova ne répond pas » (interface arrêtée, redémarrage ou mise à jour) sans parler de Tailscale.
 
 Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscale, code).
+
+**Appli native (prototype)** : [Nova Studio](native_app/README.md) ouvre la même interface dans une vraie
+fenêtre d'appli sur Mac, Windows et Android (Tauri), avec son propre écran « Nova injoignable ». Sur téléphone,
+garde la PWA pour les rappels : l'appli ne reçoit pas encore les notifications.
 
 ## Ce que fait Nova
 
@@ -452,6 +457,7 @@ mcp_servers/   outils MCP (fichiers, mémoire, travail, délégation à Claude e
 livekit_app/   interface Next.js : Studio, PWA, service worker, appairage, assistant, Réglages
 voice_agent/   agent vocal LiveKit (facultatif : --voice / -Voice)
 macos_app/     app de la barre des menus (facultative, macOS)
+native_app/    Nova Studio, appli native Tauri (Mac, Windows, Android) qui ouvre l'interface (prototype)
 windows_node/  nœud PC à GPU : Ollama, agent de veille, Wake-on-LAN
 scripts/       installateurs (install.sh, install.ps1 ; install_mac.sh --app-only : Nova.app) et utilitaires
 docker/        image et configuration du conteneur

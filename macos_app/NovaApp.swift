@@ -9,6 +9,8 @@ import UserNotifications
 
 private let studioURL = "http://127.0.0.1:8430/"
 private let backendBase = "http://127.0.0.1:8420"
+/// Nova Studio, l'appli native (native_app/) : quand elle est installée, ⌥Espace et l'icône l'ouvrent à la place de Chrome.
+private let nativeStudioId = "com.nova.studio"
 private let studioLabels = ["com.nova.agent", "com.nova.ui"]
 private let ollamaLabels = ["com.nova.ollama"]
 private let voiceLabels = ["com.nova.livekit", "com.nova.voice"]
@@ -122,6 +124,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Fenêtre Nova Studio (Chrome mode application, profil dédié pour WebRTC/micro)
 
     private var studioApp: NSRunningApplication? {
+        // Nova Studio (appli native, native_app/) : prioritaire sur Chrome quand elle est installée.
+        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: nativeStudioId).first {
+            return running
+        }
         // Appli installée (logo Nova dans le Dock) : on la retrouve par son identifiant.
         if let shim = installedStudioApp(),
            let bundleId = Bundle(url: shim)?.bundleIdentifier,
@@ -163,6 +169,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         adoptedStudioPid = nil
     }
 
+    /// Nova Studio installée dans Applications (celle de /Applications ou de ~/Applications). Une copie restée
+    /// dans le dossier de compilation (native_app/src-tauri/target) ne compte pas : seule une appli installée
+    /// remplace Chrome.
+    private func installedNativeStudio() -> URL? {
+        let folders = ["/Applications/", FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path + "/"]
+        return NSWorkspace.shared.urlsForApplications(withBundleIdentifier: nativeStudioId)
+            .first { url in folders.contains { url.path.hasPrefix($0) } }
+    }
+
     // Le Studio installé comme appli par Chrome, depuis le profil de Nova : il a son propre logo dans le
     // Dock, Spotlight et ⌘Tab. Sans lui, repli sur une fenêtre Chrome (--app), rangée sous l'icône de Chrome.
     private func installedStudioApp() -> URL? {
@@ -200,6 +215,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 app.unhide()
                 app.activate()
+            }
+            return
+        }
+        if let native = installedNativeStudio() {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.openApplication(at: native, configuration: config) { _, error in
+                if let error { NSLog("Nova : ouverture de Nova Studio impossible (\(error))") }
             }
             return
         }

@@ -1,0 +1,7 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Base application theme. -->
+    <style name="Theme.nova_studio" parent="Theme.Material3.DayNight.NoActionBar">
+        <!-- Fond noir comme Nova : pas d’éclair blanc au lancement. -->
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+</resources>

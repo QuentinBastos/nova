@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Écran de connexion de l'appli (pages locales seulement : les pages de Nova n'ont aucun accès natif)",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
