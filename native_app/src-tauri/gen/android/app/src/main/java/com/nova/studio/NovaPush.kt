@@ -24,7 +24,14 @@ import javax.crypto.spec.SecretKeySpec
  * relève ses notifications chez Nova (NovaPoll.kt).
  */
 object NovaPush {
+  /** Un canal par type (réglages d'Android : chacun se coupe à part). « nova » : tout le reste. */
   const val CHANNEL = "nova"
+  val CHANNELS = listOf(
+    Triple("reminder", "Rappels", "Rappels de la todo"),
+    Triple("session", "Sessions des IA", "Une IA a fini, a échoué ou attend ta réponse"),
+    Triple("ticket", "Tickets", "Tickets terminés ou bloqués"),
+    Triple(CHANNEL, "Autres", "Résumé du matin, mises à jour de Nova"),
+  )
   const val EXTRA_URL = "nova_url"
   private const val PREFS = "nova_push"
 
@@ -77,13 +84,29 @@ object NovaPush {
   fun ensureChannel(context: Context) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     val manager = context.getSystemService(NotificationManager::class.java)
-    if (manager.getNotificationChannel(CHANNEL) == null) {
-      manager.createNotificationChannel(
-        NotificationChannel(CHANNEL, "Nova", NotificationManager.IMPORTANCE_HIGH).apply {
-          description = "Rappels, sessions des IA, tickets"
-        }
-      )
+    // Ancien canal unique « nova » (avant les canaux par type) : ses réglages (silencieux, coupé, son) passent
+    // aux nouveaux canaux à leur création, au lieu de faire de nouveau sonner ce que l'utilisateur avait coupé.
+    val previous = manager.getNotificationChannel(CHANNEL)
+    for ((id, name, about) in CHANNELS) {
+      val existing = manager.getNotificationChannel(id)
+      val channel = NotificationChannel(id, name, existing?.importance ?: previous?.importance
+        ?: NotificationManager.IMPORTANCE_HIGH).apply { description = about }
+      if (existing == null && previous != null && id != CHANNEL) {
+        channel.setSound(previous.sound, previous.audioAttributes)
+        channel.enableVibration(previous.shouldVibrate())
+        previous.vibrationPattern?.let { channel.vibrationPattern = it }
+        channel.enableLights(previous.shouldShowLights())
+        channel.setShowBadge(previous.canShowBadge())
+      }
+      // Nom et description mis à jour à chaque fois ; l'importance choisie par l'utilisateur reste la sienne.
+      manager.createNotificationChannel(channel)
     }
+  }
+
+  /** Canal d'un message selon son type (« kind » posé par Nova, backend/push.py). */
+  fun channelOf(message: JSONObject): String {
+    val kind = message.optString("kind", "")
+    return if (CHANNELS.any { it.first == kind }) kind else CHANNEL
   }
 
   fun show(context: Context, message: JSONObject) {
@@ -97,7 +120,7 @@ object NovaPush {
     val pending = PendingIntent.getActivity(
       context, id, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
-    val builder = NotificationCompat.Builder(context, CHANNEL)
+    val builder = NotificationCompat.Builder(context, channelOf(message))
       .setSmallIcon(R.drawable.ic_stat_nova)
       .setColor(0xFF16205C.toInt())
       .setContentTitle(message.optString("title", "Nova"))
@@ -106,6 +129,8 @@ object NovaPush {
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setAutoCancel(true)
       .setContentIntent(pending)
+      // Mise à jour d'une notification déjà là (réponse envoyée, rappel non mis à jour) : sans nouvelle alerte.
+      .setOnlyAlertOnce(message.optBoolean("quiet", false))
     // Rappel d'une todo : « Fait » et « Reporter 1 h », comme dans la PWA (NovaActionReceiver).
     if (message.has("todo_id")) {
       val todo = message.optInt("todo_id", -1)
@@ -115,6 +140,17 @@ object NovaPush {
         NovaActionReceiver.intent(context, "done", todo, notifTag, id, title, url, id * 2))
       builder.addAction(0, "Reporter 1 h",
         NovaActionReceiver.intent(context, "snooze", todo, notifTag, id, title, url, id * 2 + 1))
+    }
+    // Une IA attend ta réponse : « Répondre » directement dans la notification (NovaActionReceiver).
+    val conversation = message.optString("reply", "")
+    if (conversation.isNotEmpty()) {
+      val input = androidx.core.app.RemoteInput.Builder(NovaActionReceiver.EXTRA_REPLY)
+        .setLabel("Ta réponse")
+        .build()
+      val action = NotificationCompat.Action.Builder(
+        0, "Répondre", NovaActionReceiver.replyIntent(context, conversation, tag.ifEmpty { null }, id, url)
+      ).addRemoteInput(input).setAllowGeneratedReplies(false).build()
+      builder.addAction(action)
     }
     try {
       NotificationManagerCompat.from(context).notify(tag.ifEmpty { null }, id, builder.build())

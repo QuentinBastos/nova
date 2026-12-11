@@ -18,15 +18,21 @@ Firebase, sinon relevées toutes les 15 minutes environ (voir [Notifications sur
   `http://127.0.0.1:8430`.
 - **« Nova injoignable »** à la place de l'erreur du navigateur : nouvel essai toutes les 2 secondes et dès que
   l'appli revient à l'écran, bouton « Ouvrir Tailscale », bouton « Changer d'adresse ». Elle distingue Tailscale
-  coupé, interface de Nova arrêtée (Tailscale répond 502) et machine maison elle-même.
+  coupé, interface de Nova arrêtée (Tailscale répond 502) et machine maison elle-même. Elle montre aussi la
+  dernière copie des tâches à faire (« Aujourd'hui, la dernière fois »), gardée par l'appli à chaque
+  chargement de la todo.
 - **Les liens vers d'autres sites** (GitHub, documentation) s'ouvrent dans le navigateur, jamais dans la
   fenêtre de Nova.
 - **Micro** pour la conversation vocale (demandé à la première utilisation).
 - **Mac** : menu Nova Studio (Changer l'adresse de Nova, Recharger ⌘R, plein écran). Quand elle est installée
   dans Applications, Nova.app (barre des menus) et ⌥Espace l'ouvrent à la place de la fenêtre Chrome, et une
   notification de Nova touchée ouvre sa page dans l'appli (adresse `nova-studio://open?path=/…`).
-- **Android** : « Partager > Nova » depuis une autre appli (lien, texte) ouvre la page de partage du Studio
-  (ajouter à la todo, garder en mémoire, demander à Nova), comme la PWA.
+- **Android** : « Partager > Nova » depuis une autre appli ouvre la page de partage du Studio. Un lien ou un
+  texte : ajouter à la todo, garder en mémoire, demander à Nova, comme la PWA. Des photos, vidéos, PDF ou
+  documents (5 au plus, 50 Mo chacun) : l'appli les copie puis les envoie à Nova, même si tu la quittes ou
+  si le réseau revient plus tard ; ensuite la page propose de les garder dans la
+  mémoire (dossier Partages) ou de les joindre à un ticket ; sans suite, Nova les efface au bout de 24 heures.
+- **Android, appui long sur l'icône** : Aujourd'hui, Nouvelle conversation, Tickets, Todo.
 
 Les pages de Nova n'ont aucun accès natif : seules les pages locales de l'appli (`src/`) appellent ses
 commandes (`src-tauri/capabilities/default.json`).
@@ -78,6 +84,10 @@ ses notifications elle-même (voir plus bas).
   Nova toutes les 15 minutes environ (le minimum d'Android), par Tailscale, sans rien faire passer par Google.
   Elles attendent 12 heures au plus (30 par appareil). Réglages > Nova Studio dit quel mode est actif et pourquoi.
 - **Rappels** : boutons « Fait » et « Reporter 1 h », comme dans la PWA, sans ouvrir l'appli.
+- **Une IA attend ta réponse** : « Répondre » dans la notification, sans ouvrir l'appli. La réponse repart vers
+  l'IA qui a posé la question ; la notification dit si elle est partie.
+- **Un canal par type** dans les réglages d'Android (Rappels, Sessions des IA, Tickets, Autres) : chacun se
+  coupe ou change de son à part.
 - **Android 13 et plus** : l'appli demande l'autorisation d'afficher des notifications au premier lancement.
 
 Mettre en place, une fois, sur la machine maison :
@@ -166,8 +176,10 @@ Tailscale, installation de la mise à jour), la signature de la version finale, 
 ## Limites
 
 - **Notifications** : sur Android, aussitôt avec un projet Firebase, sinon toutes les 15 minutes environ (voir
-  plus haut). Sur Mac, c'est Nova.app qui affiche les notifications. Sur un PC Windows, l'appli n'en reçoit pas
-  encore : garde la PWA (Chrome ou Edge) pour les rappels.
+  plus haut). Sur Mac, c'est Nova.app qui affiche les notifications. Sur Windows, l'appli les relève chaque
+  minute et les affiche par Windows tant qu'elle est ouverte (même réduite) ; fermée, plus rien : garde la
+  PWA (Chrome ou Edge) si tu veux les rappels l'appli fermée. Une notification Windows touchée ne mène pas
+  encore à sa page.
 - **Micro sur Mac** : l'appli est signée sans certificat (signature « ad hoc »). Chaque reconstruction change
   sa signature : macOS peut redemander l'accès au micro après une mise à jour.
 - **Tailscale reste nécessaire** hors de la machine maison : l'appli n'est qu'une autre façon d'ouvrir Nova.

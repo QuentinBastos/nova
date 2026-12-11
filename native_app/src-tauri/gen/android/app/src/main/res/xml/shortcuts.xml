@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Appui long sur l'icône : les mêmes raccourcis que la PWA (livekit_app/app/manifest.ts). ShortcutActivity
+     passe le lien à l'appli ouverte comme une notification touchée (MainActivity.onNewIntent, src/push.rs). -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="today"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_today"
+        android:shortcutShortLabel="@string/shortcut_today">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.nova.studio"
+            android:targetClass="com.nova.studio.ShortcutActivity">
+            <extra android:name="nova_url" android:value="/?view=today" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="chat"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_chat"
+        android:shortcutShortLabel="@string/shortcut_chat">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.nova.studio"
+            android:targetClass="com.nova.studio.ShortcutActivity">
+            <extra android:name="nova_url" android:value="/?new=chat" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="tickets"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_tickets"
+        android:shortcutShortLabel="@string/shortcut_tickets">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.nova.studio"
+            android:targetClass="com.nova.studio.ShortcutActivity">
+            <extra android:name="nova_url" android:value="/?view=tickets" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="todo"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_todo"
+        android:shortcutShortLabel="@string/shortcut_todo">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.nova.studio"
+            android:targetClass="com.nova.studio.ShortcutActivity">
+            <extra android:name="nova_url" android:value="/?view=todo" />
+        </intent>
+    </shortcut>
+</shortcuts>

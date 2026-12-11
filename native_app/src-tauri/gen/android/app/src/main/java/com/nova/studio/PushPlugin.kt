@@ -34,6 +34,10 @@ class RegisterArgs {
  */
 @TauriPlugin
 class PushPlugin(private val activity: Activity) : Plugin(activity) {
+  override fun load(webView: android.webkit.WebView) {
+    NovaShare.webView = java.lang.ref.WeakReference(webView)
+  }
+
   @Command
   fun register(invoke: Invoke) {
     val args = invoke.parseArgs(RegisterArgs::class.java)
@@ -50,13 +54,14 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
       ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4242)
     }
     val result = JSObject()
-    // Ce que l'utilisateur verra vraiment : notifications de l'appli et canal « Nova » non coupés (Android 7 à 12
+    // Ce que l'utilisateur verra vraiment : notifications de l'appli et canaux non coupés (Android 7 à 12
     // compris, où il n'y a pas de permission à demander).
-    val channel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      activity.getSystemService(NotificationManager::class.java).getNotificationChannel(NovaPush.CHANNEL)
-    } else null
-    result.put("permission", NotificationManagerCompat.from(activity).areNotificationsEnabled() &&
-      (channel == null || channel.importance != NotificationManager.IMPORTANCE_NONE))
+    // Au moins un canal (Rappels, Sessions des IA, Tickets, Autres) non coupé.
+    val someChannel = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+      activity.getSystemService(NotificationManager::class.java).notificationChannels
+        .filter { c -> NovaPush.CHANNELS.any { it.first == c.id } }
+        .any { it.importance != NotificationManager.IMPORTANCE_NONE }
+    result.put("permission", NotificationManagerCompat.from(activity).areNotificationsEnabled() && someChannel)
     result.put("device", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
 
     if (!args.fcm || FirebaseApp.getApps(activity).isEmpty()) {

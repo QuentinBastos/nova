@@ -1,0 +1,181 @@
+package com.nova.studio
+
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import android.webkit.WebView
+import android.widget.Toast
+import androidx.work.Constraints
+import androidx.work.Data
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
+import androidx.work.WorkManager
+import androidx.work.Worker
+import androidx.work.WorkerParameters
+import org.json.JSONObject
+import java.io.File
+import java.lang.ref.WeakReference
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+/**
+ * « Partager > Nova » d'une photo, d'un PDF ou d'un document. Les fichiers sont d'abord copiés dans le cache de
+ * l'appli, tant qu'Android en autorise la lecture (l'autorisation tombe avec l'écran qui l'a reçue). L'envoi à
+ * Nova (POST /api/share/files, cookie d'appairage de la vue web) passe ensuite par WorkManager : il survit à
+ * l'appli fermée ou tuée, et reprend si le réseau revient. Puis la page de partage du Studio s'ouvre et propose de
+ * les garder dans la mémoire ou de les joindre à un ticket.
+ */
+object NovaShare {
+  const val MAX_BYTES = 50L * 1024 * 1024
+  private const val MAX_FILES = 5
+
+  /** Vue web de l'appli (PushPlugin.load), pour ouvrir la page de partage une fois l'envoi fini. */
+  @Volatile var webView: WeakReference<WebView>? = null
+
+  /** Copie les fichiers partagés (fil d'arrière-plan, appelé tout de suite par MainActivity), puis l'envoi. */
+  fun stage(context: Context, uris: List<Uri>, title: String) {
+    if (NovaPush.server(context) == null) {
+      toast(context, "Ouvre Nova une fois dans l'appli avant d'y partager des fichiers.")
+      return
+    }
+    val dir = File(context.cacheDir, "share").apply { mkdirs() }
+    val copies = mutableListOf<String>()
+    var tooBig = 0
+    var unreadable = 0
+    for ((i, uri) in uris.take(MAX_FILES).withIndex()) {
+      val name = displayName(context, uri).replace('/', '_')
+      val target = File(dir, "${System.currentTimeMillis()}-$i-$name")
+      try {
+        val input = context.contentResolver.openInputStream(uri) ?: throw SecurityException()
+        var size = 0L
+        input.use { inp ->
+          target.outputStream().use { out ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+              val n = inp.read(buffer)
+              if (n < 0) break
+              size += n
+              if (size > MAX_BYTES) throw IllegalStateException("trop gros")
+              out.write(buffer, 0, n)
+            }
+          }
+        }
+        copies.add(target.absolutePath)
+      } catch (e: IllegalStateException) {
+        target.delete()
+        tooBig++
+      } catch (_: Exception) {
+        target.delete()
+        unreadable++
+      }
+    }
+    val skipped = (uris.size - MAX_FILES).coerceAtLeast(0)
+    val notes = listOfNotNull(
+      if (skipped > 0) "seuls les $MAX_FILES premiers fichiers partent" else null,
+      if (tooBig > 0) "$tooBig de plus de 50 Mo laissé(s) de côté" else null,
+      if (unreadable > 0) "$unreadable illisible(s)" else null,
+    )
+    if (copies.isEmpty()) {
+      toast(context, "Rien à envoyer à Nova" + if (notes.isEmpty()) "." else " : " + notes.joinToString(", ") + ".")
+      return
+    }
+    toast(context, "Envoi à Nova…" + if (notes.isEmpty()) "" else " (" + notes.joinToString(", ") + ")")
+    val request = OneTimeWorkRequest.Builder(NovaShareWorker::class.java)
+      .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+      .setInputData(Data.Builder().putStringArray("files", copies.toTypedArray()).putString("title", title).build())
+      .build()
+    WorkManager.getInstance(context).enqueue(request)
+  }
+
+  private fun displayName(context: Context, uri: Uri): String = try {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+      ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+  } catch (_: Exception) {
+    null
+  } ?: "fichier"
+
+  /** Envoi en multipart, en flux. Identifiant du fichier chez Nova ; null si Nova ne répond pas ; "" si refusé. */
+  fun send(context: Context, server: String, file: File, name: String): String? = try {
+    val boundary = "nova" + System.nanoTime()
+    val connection = URL(server + "backend/api/share/files").openConnection() as HttpURLConnection
+    connection.requestMethod = "POST"
+    connection.doOutput = true
+    connection.connectTimeout = 15000
+    connection.readTimeout = 120000
+    connection.setChunkedStreamingMode(64 * 1024)
+    connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+    // Formulaire : Nova exige l'en-tête du Studio (garde contre les formulaires forgés, backend/main.py).
+    connection.setRequestProperty("X-Nova", "1")
+    android.webkit.CookieManager.getInstance().getCookie(server)?.let { connection.setRequestProperty("Cookie", it) }
+    val type = android.webkit.MimeTypeMap.getSingleton()
+      .getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
+    val safe = name.replace("\"", "'").replace("\r", " ").replace("\n", " ")
+    connection.outputStream.use { out ->
+      out.write(("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$safe\"\r\n" +
+        "Content-Type: $type\r\n\r\n").toByteArray(Charsets.UTF_8))
+      file.inputStream().use { it.copyTo(out, 64 * 1024) }
+      out.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+    }
+    val code = connection.responseCode
+    val body = (if (code < 400) connection.inputStream else connection.errorStream)
+      ?.bufferedReader()?.use { it.readText() }
+    connection.disconnect()
+    if (code in 200..299) JSONObject(body.orEmpty()).optString("id") else ""
+  } catch (_: Exception) {
+    null
+  }
+
+  /** Ouvre la page dans la vue web si elle est à l'écran, sinon au prochain chargement de Nova (src/push.rs). */
+  fun open(server: String, path: String) {
+    Handler(Looper.getMainLooper()).post {
+      val view = webView?.get()
+      if (view == null || !view.isAttachedToWindow) {
+        NovaPush.pendingUrl = path
+      } else {
+        view.loadUrl(server.trimEnd('/') + path)
+      }
+    }
+  }
+
+  fun toast(context: Context, text: String) {
+    Handler(Looper.getMainLooper()).post { Toast.makeText(context, text, Toast.LENGTH_LONG).show() }
+  }
+}
+
+/** Envoi des fichiers copiés : réessayé (3 fois) si Nova ne répond pas, puis la page de partage s'ouvre. */
+class NovaShareWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
+  override fun doWork(): Result {
+    val context = applicationContext
+    val files = inputData.getStringArray("files").orEmpty().map { File(it) }.filter { it.isFile }
+    val title = inputData.getString("title").orEmpty()
+    val server = NovaPush.server(context) ?: return done(files, Result.failure())
+    val ids = mutableListOf<String>()
+    var unreachable = false
+    for (file in files) {
+      // Nom d'origine : le préfixe « horodatage-rang- » de la copie est retiré.
+      val name = file.name.split('-', limit = 3).getOrElse(2) { file.name }
+      when (val id = NovaShare.send(context, server, file, name)) {
+        null -> unreachable = true
+        "" -> {}
+        else -> ids.add(id)
+      }
+    }
+    if (ids.isEmpty() && unreachable && runAttemptCount < 3) return Result.retry()
+    if (ids.isEmpty()) {
+      NovaShare.toast(context, "Envoi impossible : Nova est injoignable, ou a refusé le fichier.")
+      return done(files, Result.failure())
+    }
+    val path = "/share?files=" + ids.joinToString(",") +
+      if (title.isNotBlank()) "&title=" + URLEncoder.encode(title.take(300), "UTF-8") else ""
+    NovaShare.open(server, path)
+    return done(files, Result.success())
+  }
+
+  private fun done(files: List<File>, result: Result): Result {
+    files.forEach { it.delete() }
+    return result
+  }
+}

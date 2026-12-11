@@ -61,6 +61,10 @@ pub fn identity_script(platform: &str) -> String {
         "bundle": bundle,
         // L'appli sait télécharger et installer sa mise à jour (Android, Windows) ; le Mac se reconstruit en place.
         "install": cfg!(any(target_os = "android", windows)),
+        // Windows : la page relève les notifications et l'appli les affiche (action « notify »).
+        "notify": cfg!(windows),
+        // Dernière copie d'Aujourd'hui pour l'écran « Nova injoignable » (action « snapshot »).
+        "snapshot": true,
         "key": key(),
     });
     format!("window.__novaShell = Object.freeze({info});")
@@ -93,6 +97,65 @@ pub enum Action {
         sha256: String,
         ticket: String,
     },
+    /// Windows : notifications relevées par la page (GET /api/push/poll), affichées par Windows. Titre et texte.
+    Notify {
+        items: Vec<(String, String)>,
+    },
+    /// Dernière copie des tâches d'Aujourd'hui (titre, échéance), montrée quand Nova est injoignable.
+    Snapshot {
+        items: Vec<(String, String)>,
+    },
+}
+
+/// `d` : liste JSON de tâches `{"title", "when"}`, 40 au plus. Une liste vide est valable (plus rien à faire).
+fn snapshot_items(raw: &str) -> Option<Vec<(String, String)>> {
+    if raw.len() > 30_000 {
+        return None;
+    }
+    let list: Vec<serde_json::Value> = serde_json::from_str(raw).ok()?;
+    let cut = |v: &serde_json::Value, key: &str, n: usize| -> String {
+        v.get(key)
+            .and_then(|s| s.as_str())
+            .unwrap_or_default()
+            .chars()
+            .take(n)
+            .collect()
+    };
+    Some(
+        list.iter()
+            .take(40)
+            .map(|v| (cut(v, "title", 200), cut(v, "when", 40)))
+            .filter(|(title, _)| !title.is_empty())
+            .collect(),
+    )
+}
+
+/// Fichier de la dernière copie d'Aujourd'hui, dans les réglages de l'appli.
+pub fn snapshot_file(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path().app_config_dir().ok().map(|dir| dir.join("today.json"))
+}
+
+/// `n` : liste JSON de notifications `{"title", "body"}`, 10 au plus, textes raccourcis.
+fn notify_items(raw: &str) -> Option<Vec<(String, String)>> {
+    if raw.len() > 20_000 {
+        return None;
+    }
+    let list: Vec<serde_json::Value> = serde_json::from_str(raw).ok()?;
+    let cut = |v: &serde_json::Value, key: &str, n: usize| -> String {
+        v.get(key)
+            .and_then(|s| s.as_str())
+            .unwrap_or_default()
+            .chars()
+            .take(n)
+            .collect()
+    };
+    let items: Vec<(String, String)> = list
+        .iter()
+        .take(10)
+        .map(|v| (cut(v, "title", 120), cut(v, "body", 600)))
+        .filter(|(title, body)| !title.is_empty() || !body.is_empty())
+        .collect();
+    (!items.is_empty()).then_some(items)
 }
 
 /// Adresse réservée -> action. None : pas une adresse de l'appli, ou paramètres invalides.
@@ -111,6 +174,14 @@ fn parse_with_key(url: &Url, expected: &str) -> Option<Action> {
         "push" => Some(Action::Push {
             fcm: url.query_pairs().all(|(k, v)| k != "fcm" || v != "0"),
         }),
+        "snapshot" => {
+            let raw = url.query_pairs().find(|(k, _)| k == "d").map(|(_, v)| v.into_owned())?;
+            snapshot_items(&raw).map(|items| Action::Snapshot { items })
+        }
+        "notify" => {
+            let raw = url.query_pairs().find(|(k, _)| k == "n").map(|(_, v)| v.into_owned())?;
+            notify_items(&raw).map(|items| Action::Notify { items })
+        }
         "install" => {
             let get = |k: &str| url.query_pairs().find(|(key, _)| key == k).map(|(_, v)| v.into_owned());
             let (file, sha256, ticket) = (get("file")?, get("sha256")?.to_lowercase(), get("ticket")?);
@@ -174,6 +245,25 @@ pub fn run(app: &AppHandle, server: &Url, action: Action) {
                     false,
                     "Relance automatique impossible ici : ferme puis rouvre l'appli.",
                 );
+            }
+            Action::Snapshot { items } => {
+                // Rien à répondre à la page : la copie sert seulement à l'écran « Nova injoignable ».
+                let at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let items: Vec<_> = items
+                    .iter()
+                    .map(|(title, when)| serde_json::json!({ "title": title, "when": when }))
+                    .collect();
+                if let Some(file) = snapshot_file(&app) {
+                    let _ = file.parent().map(std::fs::create_dir_all);
+                    let _ = std::fs::write(file, serde_json::json!({ "at": at, "items": items }).to_string());
+                }
+            }
+            Action::Notify { items } => {
+                let shown = show_notifications(&app, &items);
+                reply(&app, "notify", shown, "");
             }
             Action::Push { fcm } => {
                 let data = crate::push::register(&app, &server, fcm);
@@ -281,6 +371,25 @@ async fn install(_app: &AppHandle, server: &Url, file: &str, sha256: &str, ticke
     Err("Mise à jour par téléchargement prévue pour Android et Windows seulement".into())
 }
 
+/// Notifications de Windows (centre de notifications), une par élément.
+#[cfg(windows)]
+fn show_notifications(app: &AppHandle, items: &[(String, String)]) -> bool {
+    use tauri_plugin_notification::NotificationExt;
+    items.iter().all(|(title, body)| {
+        app.notification()
+            .builder()
+            .title(if title.is_empty() { "Nova" } else { title })
+            .body(body)
+            .show()
+            .is_ok()
+    })
+}
+
+#[cfg(not(windows))]
+fn show_notifications(_app: &AppHandle, _items: &[(String, String)]) -> bool {
+    false // Mac : Nova.app ; Android : Firebase ou relève par l'appli
+}
+
 /// Poignée du plugin Kotlin d'installation (Android).
 #[cfg(target_os = "android")]
 pub struct Installer(pub tauri::plugin::PluginHandle<tauri::Wry>);
@@ -308,6 +417,45 @@ mod tests {
 
     fn parse(url: &Url) -> Option<Action> {
         parse_with_key(url, K)
+    }
+
+    #[test]
+    fn today_snapshot_keeps_titles_only_and_is_bounded() {
+        let mut u = url("https://nova.ts.net:8430/__nova_shell__/snapshot?k=cle");
+        u.query_pairs_mut()
+            .append_pair("d", r#"[{"title":"Payer le loyer","when":"aujourd'hui"},{"when":"x"}]"#);
+        assert_eq!(
+            parse(&u),
+            Some(Action::Snapshot {
+                items: vec![("Payer le loyer".into(), "aujourd'hui".into())]
+            })
+        );
+        let mut empty = url("https://nova.ts.net:8430/__nova_shell__/snapshot?k=cle");
+        empty.query_pairs_mut().append_pair("d", "[]");
+        assert_eq!(parse(&empty), Some(Action::Snapshot { items: vec![] }));
+        let mut bad = url("https://nova.ts.net:8430/__nova_shell__/snapshot?k=cle");
+        bad.query_pairs_mut().append_pair("d", "pas du json");
+        assert_eq!(parse(&bad), None);
+    }
+
+    #[test]
+    fn notifications_from_the_page_are_bounded() {
+        let mut u = url("https://nova.ts.net:8430/__nova_shell__/notify?k=cle");
+        u.query_pairs_mut()
+            .append_pair("n", r#"[{"title":"Rappel","body":"Payer"},{"x":1},{"title":"B"}]"#);
+        assert_eq!(
+            parse(&u),
+            Some(Action::Notify {
+                items: vec![("Rappel".into(), "Payer".into()), ("B".into(), String::new())]
+            })
+        );
+        let mut empty = url("https://nova.ts.net:8430/__nova_shell__/notify?k=cle");
+        empty.query_pairs_mut().append_pair("n", "[]");
+        assert_eq!(parse(&empty), None);
+        let mut long = url("https://nova.ts.net:8430/__nova_shell__/notify?k=cle");
+        let many = format!("[{}]", vec![r#"{"title":"x"}"#; 30].join(","));
+        long.query_pairs_mut().append_pair("n", &many);
+        assert!(matches!(parse(&long), Some(Action::Notify { items }) if items.len() == 10));
     }
 
     #[test]

@@ -133,8 +133,8 @@ def test_alerte_attend_ta_reponse(store, monkeypatch):
     alerts.setup(store)
     sent = []
 
-    async def fake(title, body, url, tag):
-        sent.append((title, body, url))
+    async def fake(title, body, url, tag, reply=None):
+        sent.append((title, body, url, reply))
     monkeypatch.setattr(alerts, "_notify", fake)
 
     async def go():
@@ -142,9 +142,10 @@ def test_alerte_attend_ta_reponse(store, monkeypatch):
         await alerts.turn_finished("c2", "Longue", None, "awaiting", 400, "On y va ?")
         await alerts.turn_finished("c3", "Courte", None, "awaiting", 20, "On y va ?")
     asyncio.run(go())
+    # « reply » : l'appli Android propose « Répondre » dans la notification.
     assert sent == [
-        ("Claude attend ta réponse sur le ticket #7", "Je pousse la branche ?", "/?c=c1"),
-        ("Tâche en attente de ta réponse", "On y va ?", "/?c=c2"),
+        ("Claude attend ta réponse sur le ticket #7", "Je pousse la branche ?", "/?c=c1", "c1"),
+        ("Tâche en attente de ta réponse", "On y va ?", "/?c=c2", "c2"),
     ]
 
 

@@ -1,12 +1,14 @@
 'use client';
 
 // « Partager vers Nova » : ce qu'une appli du téléphone partage (lien, texte) arrive ici, puis devient une
-// tâche, une note dans la mémoire, ou une demande à Nova.
+// tâche, une note dans la mémoire, ou une demande à Nova. Les fichiers (photos, PDF), envoyés à Nova par
+// l'appli Android (backend/sharing.py), se gardent dans la mémoire ou se joignent à un ticket.
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { BookmarkPlus, ListPlus, Loader2, MessageSquare } from 'lucide-react';
+import { BookmarkPlus, FileText, ListPlus, Loader2, MessageSquare, Paperclip } from 'lucide-react';
 
-type Shared = { title: string; text: string; url: string };
+type Shared = { title: string; text: string; url: string; files: string[] };
+type SharedFile = { id: string; name: string; size: number };
 
 function readShared(): Shared {
   const p = new URLSearchParams(window.location.search);
@@ -20,7 +22,131 @@ function readShared(): Shared {
       text = text.replace(m[0], '').trim();
     }
   }
-  return { title: p.get('title') ?? '', text, url };
+  const files = (p.get('files') ?? '').split(',').filter((id) => /^[0-9a-f]{16}$/.test(id));
+  return { title: p.get('title') ?? '', text, url, files };
+}
+
+function size(n: number): string {
+  return n >= 1e6
+    ? `${(n / 1e6).toFixed(1).replace('.', ',')} Mo`
+    : `${Math.max(1, Math.round(n / 1e3))} Ko`;
+}
+
+/** Fichiers partagés : garder dans la mémoire (dossier Partages) ou joindre à un ticket. */
+function SharedFiles({ ids, onDone }: { ids: string[]; onDone: (text: string) => void }) {
+  const [files, setFiles] = useState<SharedFile[] | null>(null);
+  const [ticket, setTicket] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetch(`/backend/api/share/files?ids=${ids.join(',')}`, { cache: 'no-store' })
+      .then((r) => (r.ok ? (r.json() as Promise<SharedFile[]>) : []))
+      .then(setFiles)
+      .catch(() => setFiles([]));
+  }, [ids]);
+
+  const each = async (
+    kind: string,
+    path: (f: SharedFile) => string,
+    body: unknown,
+    then: string
+  ) => {
+    if (!files?.length) return;
+    setBusy(kind);
+    setError(null);
+    try {
+      // Fichier par fichier : un fichier traité quitte la liste, un nouvel essai après une erreur reprend
+      // seulement les suivants.
+      for (const f of [...files]) {
+        const r = await fetch(`/backend/api/share/files/${f.id}${path(f)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        if (!r.ok) {
+          const detail = ((await r.json().catch(() => null)) as { detail?: string } | null)?.detail;
+          throw new Error(detail ?? `erreur ${r.status}`);
+        }
+        setFiles((prev) => (prev ?? []).filter((x) => x.id !== f.id));
+      }
+      onDone(then);
+    } catch (e) {
+      setError(e instanceof TypeError ? 'machine maison injoignable' : (e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const action =
+    'cell cell-press rounded-card text-label text-body flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left disabled:opacity-50';
+  if (files === null) return <Loader2 className="text-label-2 mx-auto h-5 w-5 animate-spin" />;
+  if (!files.length)
+    return (
+      <p className="cell rounded-card text-label-2 text-subhead px-4 py-3.5">
+        Fichiers introuvables : un fichier partagé reste 24 heures chez Nova. Partage-le de nouveau.
+      </p>
+    );
+  const number = Number(ticket);
+  return (
+    <div className="space-y-2">
+      <ul className="bg-fill-2 text-label text-footnote mb-2 space-y-1 rounded-[12px] px-3.5 py-2.5">
+        {files.map((f) => (
+          <li key={f.id} className="flex items-center gap-2">
+            <FileText className="text-label-2 h-4 w-4 shrink-0" />
+            <span className="min-w-0 flex-1 truncate">{f.name}</span>
+            <span className="text-label-3 shrink-0">{size(f.size)}</span>
+          </li>
+        ))}
+      </ul>
+      <button
+        type="button"
+        className={action}
+        disabled={busy !== null}
+        onClick={() =>
+          void each('keep', () => '/keep', {}, 'Gardé dans la mémoire de Nova (dossier Partages).')
+        }
+      >
+        {busy === 'keep' ? (
+          <Loader2 className="h-5 w-5 animate-spin" />
+        ) : (
+          <BookmarkPlus className="text-sys-green h-5 w-5" />
+        )}
+        Garder en mémoire
+      </button>
+      <div className="cell rounded-card flex min-h-12 items-center gap-3 px-4 py-2">
+        <Paperclip className="text-sys-blue h-5 w-5 shrink-0" />
+        <label className="text-label text-body flex flex-1 items-center gap-2">
+          Ticket n°
+          <input
+            value={ticket}
+            onChange={(e) => setTicket(e.target.value.replace(/\D/g, '').slice(0, 7))}
+            inputMode="numeric"
+            aria-label="Numéro du ticket"
+            className="bg-fill-2 text-label w-24 rounded-[10px] px-2.5 py-1.5 outline-none"
+          />
+        </label>
+        <button
+          type="button"
+          disabled={busy !== null || !(number > 0)}
+          onClick={() =>
+            void each('ticket', () => '/ticket', { number }, `Joint au ticket #${number}.`)
+          }
+          className="text-sys-blue text-subhead font-semibold disabled:opacity-40"
+        >
+          {busy === 'ticket' ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Joindre'}
+        </button>
+      </div>
+      {error && (
+        <p
+          role="alert"
+          className="bg-sys-red/15 text-sys-red text-footnote rounded-[12px] px-3.5 py-2.5"
+        >
+          {error}
+        </p>
+      )}
+    </div>
+  );
 }
 
 export function ShareScreen() {
@@ -77,6 +203,8 @@ export function ShareScreen() {
             Ouvrir Nova
           </Link>
         </div>
+      ) : shared.files.length > 0 ? (
+        <SharedFiles ids={shared.files} onDone={setDone} />
       ) : (
         <>
           <label className="mb-3 block space-y-1.5">

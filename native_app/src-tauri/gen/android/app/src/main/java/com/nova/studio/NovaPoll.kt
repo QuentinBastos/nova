@@ -86,9 +86,14 @@ class NovaPollWorker(context: Context, params: WorkerParameters) : Worker(contex
   }
 }
 
-/** Boutons « Fait » et « Reporter 1 h » d'un rappel : comme ceux de la PWA, sans ouvrir l'appli. */
+/** Boutons « Fait » et « Reporter 1 h » d'un rappel, comme ceux de la PWA, et « Répondre » à une IA qui attend
+ * ta réponse : sans ouvrir l'appli. */
 class NovaActionReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
+    if (intent.getStringExtra(EXTRA_ACTION) == "reply") {
+      reply(context, intent)
+      return
+    }
     val todo = intent.getIntExtra(EXTRA_TODO, -1)
     val action = intent.getStringExtra(EXTRA_ACTION) ?: return
     if (todo < 0 || action !in setOf("done", "snooze")) return
@@ -110,6 +115,8 @@ class NovaActionReceiver : BroadcastReceiver() {
             else -> "Nova est injoignable, réessaie depuis l'appli."
           }
           NovaPush.show(context, JSONObject()
+            .put("quiet", true)
+            .put("kind", "reminder")
             .put("title", "Rappel non mis à jour")
             .put("body", "${title.ifEmpty { "La tâche" }} : $why")
             .put("url", url)
@@ -121,7 +128,50 @@ class NovaActionReceiver : BroadcastReceiver() {
     }.start()
   }
 
+  private fun reply(context: Context, intent: Intent) {
+    val tag = intent.getStringExtra(EXTRA_TAG)
+    val id = intent.getIntExtra(EXTRA_ID, 0)
+    val conversation = intent.getStringExtra(EXTRA_CONVERSATION)
+    val text = androidx.core.app.RemoteInput.getResultsFromIntent(intent)
+      ?.getCharSequence(EXTRA_REPLY)?.toString()?.trim().orEmpty()
+    if (conversation == null || text.isEmpty()) {
+      // Android attend une notification mise à jour après une saisie : sans elle, l'envoi tourne sans fin.
+      NotificationManagerCompat.from(context).cancel(tag, id)
+      return
+    }
+    val url = intent.getStringExtra(NovaPush.EXTRA_URL) ?: "/"
+    val pending = goAsync()
+    Thread {
+      try {
+        val reply = NovaHttp.call(context, "POST", "backend/api/chat/$conversation/reply",
+          JSONObject().put("text", text).toString())
+        // Android attend une notification mise à jour après une réponse saisie : elle dit ce qui s'est passé.
+        val code = reply?.first
+        val (title, body) = when (code) {
+          in 200..299 -> "Réponse envoyée" to text
+          409 -> "Réponse non envoyée" to "L'IA travaille encore sur cette conversation : réessaie dans un moment."
+          401 -> "Réponse non envoyée" to "Cet appareil n'est plus appairé à Nova."
+          404 -> "Réponse non envoyée" to "La conversation n'existe plus."
+          else -> "Réponse non envoyée" to "Nova est injoignable, réessaie depuis l'appli."
+        }
+        val message = JSONObject().put("title", title).put("url", url).put("tag", tag ?: "")
+          .put("kind", "session").put("quiet", true)
+        if (code != null && code in 200..299 || code == 401 || code == 404) {
+          message.put("body", body)
+        } else {
+          // Nouvel essai possible depuis la notification, avec le texte tapé sous les yeux.
+          message.put("body", "$body\nTa réponse : $text").put("reply", conversation)
+        }
+        NovaPush.show(context, message)
+      } finally {
+        pending.finish()
+      }
+    }.start()
+  }
+
   companion object {
+    const val EXTRA_REPLY = "nova_reply"
+    const val EXTRA_CONVERSATION = "nova_conversation"
     const val EXTRA_TODO = "nova_todo"
     const val EXTRA_ACTION = "nova_action"
     const val EXTRA_TAG = "nova_tag"
@@ -140,6 +190,22 @@ class NovaActionReceiver : BroadcastReceiver() {
         .putExtra(NovaPush.EXTRA_URL, url)
       return PendingIntent.getBroadcast(context, request, intent,
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    /** « Répondre » : l'intent reçoit le texte saisi, il doit donc rester modifiable (FLAG_MUTABLE). */
+    fun replyIntent(context: Context, conversation: String, tag: String?, id: Int, url: String): PendingIntent {
+      val intent = Intent(context, NovaActionReceiver::class.java)
+        .setAction("com.nova.studio.REPLY")
+        .putExtra(EXTRA_ACTION, "reply")
+        .putExtra(EXTRA_CONVERSATION, conversation)
+        .putExtra(EXTRA_TAG, tag)
+        .putExtra(EXTRA_ID, id)
+        .putExtra(NovaPush.EXTRA_URL, url)
+      val mutable = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+        PendingIntent.FLAG_MUTABLE
+      } else 0
+      return PendingIntent.getBroadcast(context, id * 2 + 1000003, intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or mutable)
     }
   }
 }

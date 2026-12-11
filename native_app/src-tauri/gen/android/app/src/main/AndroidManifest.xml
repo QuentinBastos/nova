@@ -41,13 +41,37 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Appui long sur l'icône : Aujourd'hui, Nouvelle conversation, Tickets, Todo. -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
             <!-- « Partager > Nova » depuis une autre appli : lien ou texte (MainActivity.shareLink). -->
             <intent-filter android:label="Nova">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <!-- Photos, vidéos, PDF et documents, un ou plusieurs (MainActivity.shareFiles, NovaShare.kt). -->
+            <intent-filter android:label="Nova">
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="application/*" />
+                <data android:mimeType="text/*" />
+            </intent-filter>
         </activity>
+
+        <!-- Raccourcis de l'icône : relais invisible vers MainActivity (sans la recréer). -->
+        <activity
+            android:name=".ShortcutActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- Notifications de Nova par Firebase Cloud Messaging : contenu chiffré, déchiffré ici. -->
         <service

@@ -23,6 +23,10 @@ getrandom = "0.3"
 url = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 
+# Notifications de Nova sur Windows (centre de notifications), relevées par la page (src/update.rs).
+[target.'cfg(windows)'.dependencies]
+tauri-plugin-notification = "2"
+
 [profile.release]
 codegen-units = 1
 lto = true

@@ -1,6 +1,12 @@
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
+  // Le middleware (middleware.ts) passe par une copie du corps des requêtes, limitée à 10 Mo par défaut : un
+  // fichier joint à un ticket (200 Mo au plus) ou partagé depuis le téléphone (50 Mo, backend/sharing.py) était
+  // tronqué en route.
+  experimental: {
+    middlewareClientMaxBodySize: '210mb',
+  },
   // Pas de gzip : il met en tampon les flux SSE (/api/events, /api/chat), et le Studio ne recevait
   // ni le statut des interrupteurs ni les demandes de validation.
   compress: false,

@@ -97,6 +97,9 @@ class MemoryStore:
                 (cid, title, now, now))
         return cid
 
+    def has_conversation(self, cid: str) -> bool:
+        return bool(self._q("SELECT 1 FROM conversations WHERE id=?", (cid,)))
+
     def ensure_conversation(self, cid: str | None, first_text: str, create_with_id: bool = False) -> str:
         """Conversation existante, sinon une nouvelle. `create_with_id` garde l'identifiant fourni
         (clients externes comme l'app Enchanted, qui ont leur propre identité de conversation)."""

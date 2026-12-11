@@ -51,9 +51,10 @@ def save_settings(agents: bool | None = None, morning_time: str | None = None) -
     return get_settings()
 
 
-async def _notify(title: str, body: str, url: str, tag: str) -> None:
-    """Téléphone (push) et machine maison ; un canal qui échoue n'empêche pas l'autre."""
-    for send in (push.send_all(title, body, url=url, tag=tag), oskit.notify(title, body, url=url)):
+async def _notify(title: str, body: str, url: str, tag: str, reply: str | None = None) -> None:
+    """Téléphone (push) et machine maison ; un canal qui échoue n'empêche pas l'autre. `reply` : conversation qui
+    attend ta réponse (l'appli Android propose d'y répondre depuis la notification)."""
+    for send in (push.send_all(title, body, url=url, tag=tag, reply=reply), oskit.notify(title, body, url=url)):
         try:
             await asyncio.wait_for(send, 20)
         except Exception:  # noqa: BLE001
@@ -71,18 +72,23 @@ async def turn_finished(cid: str, title: str, ticket: int | None, state: str, du
     réponse finit sur une question ou une demande d'accord (`question`), la session attend ta réponse."""
     if not get_settings()["agents"] or state == "cancelled":
         return
+    # Tour lancé par une réponse écrite dans une notification : personne ne regarde le Studio, sa fin est
+    # notifiée quelle que soit sa durée (une fois).
+    followed = bool(_memory and _memory.get_meta(cid).get("notify_next"))
+    if followed:
+        _memory.set_meta(cid, notify_next=None)
     if ticket is not None:
         if state == "awaiting":
             # La conversation s'ouvre directement : c'est là qu'on répond.
             await _notify(f"Claude attend ta réponse sur le ticket #{ticket}", _short(question or title, 140),
-                          f"/?c={cid}", f"ticket-{ticket}")
+                          f"/?c={cid}", f"ticket-{ticket}", reply=cid)
             return
         what = {"done": "a fini", "failed": "a échoué sur", "interrupted": "s'est arrêté sur"}.get(state, "a fini")
         await _notify(f"Claude {what} le ticket #{ticket}", _short(title, 120), f"/?ticket={ticket}", f"ticket-{ticket}")
-    elif duration_s >= LONG_TASK_S:
+    elif duration_s >= LONG_TASK_S or followed:
         if state == "awaiting":
             await _notify("Tâche en attente de ta réponse", _short(question or title, 140), f"/?c={cid}",
-                          f"conv-{cid}")
+                          f"conv-{cid}", reply=cid)
             return
         verdict = "Tâche finie" if state == "done" else "Tâche en échec"
         await _notify(verdict, f"{_short(title, 100)} ({int(duration_s // 60)} min)", f"/?c={cid}", f"conv-{cid}")

@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from mcp_servers import macos_tools
 
-from . import ai_sessions, alerts, apps_memory, desktop_notify, devices, fcm, hardware, llm, maintenance, native, oskit, push, services, setup, updater, work
+from . import ai_sessions, alerts, apps_memory, desktop_notify, devices, fcm, hardware, llm, maintenance, native, oskit, push, services, setup, sharing, updater, work
 from .agent import Agent, ConfirmBroker
 from .config import settings
 from .desktop import DesktopPower
@@ -115,6 +115,7 @@ async def lifespan(_: FastAPI):
         log.exception("jeton des outils locaux")
     mcp_hub.ask_input = broker.ask_input
     oskit.desktop_sink = desktop_notify.deliver   # notifications du Mac par Nova.app (icône planète)
+    sharing.cleanup()   # fichiers partagés de plus de 24 h (aussi toutes les heures, reminders_forever)
     tasks = [
         asyncio.create_task(router.poll_forever(), name="poll"),
         asyncio.create_task(memory.reindex_forever(300), name="reindex"),
@@ -151,7 +152,7 @@ app = FastAPI(title="Nova", lifespan=lifespan)
 _GUARDED_POST = (
     "/api/services/", "/api/desktop/", "/api/memory/reindex", "/api/voice/preload", "/v1/prime",
     "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices", "/api/notify/", "/api/backup", "/api/update",
-    "/api/ai-sessions/", "/api/voice/stt", "/api/native/",
+    "/api/ai-sessions/", "/api/voice/stt", "/api/native/", "/api/share/",
 )
 
 
@@ -881,6 +882,54 @@ async def chat_sse(body: ChatBody, request: Request) -> StreamingResponse:
     return StreamingResponse(gen(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
 
+class ReplyBody(BaseModel):
+    text: str = Field(min_length=1, max_length=8000)
+
+
+@app.post("/api/chat/{cid}/reply")
+async def chat_reply(cid: str, body: ReplyBody) -> dict[str, Any]:
+    """Réponse écrite dans une notification « attend ta réponse » (appli Android) : le tour part détaché, sans
+    flux à suivre ; le Studio le montre comme les autres. Mode choisi dans le Studio (« Mac seulement » reste
+    sur le Mac) ; en automatique, la réponse retourne à l'IA qui a posé la question (agent.handle). Personne ne
+    regarde : une demande d'accord part en notification, et la fin du tour est notifiée quelle que soit sa
+    durée (alerts.turn_finished)."""
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(400, "Message vide")
+    if not memory.has_conversation(cid):
+        raise HTTPException(404, "Conversation introuvable")
+    running = _runs.get(cid)
+    if running is not None and not running.done():
+        raise HTTPException(409, "Un tour est déjà en cours dans cette conversation")
+
+    async def ignore(_ev: dict[str, Any]) -> None:
+        return None
+
+    async def ask_on_phone(ev: dict[str, Any]) -> None:
+        # Demande d'accord de ce tour : elle expirerait en refus sans que personne ne la voie.
+        if ev.get("type") == "confirm_request" and ev.get("conversation_id") == cid:
+            await alerts.notify_now("Nova attend ton accord", str(ev.get("reason") or ev.get("tool") or "")[:140],
+                                    f"/?c={cid}", f"conv-{cid}")
+
+    async def run() -> None:
+        memory.set_meta(cid, notify_next=True)
+        broker.listeners.append(ask_on_phone)
+        try:
+            await agent.handle(text, cid, router.mode, ignore)
+        except asyncio.CancelledError:
+            pass
+        except Exception:  # noqa: BLE001
+            log.exception("Réponse depuis une notification")
+        finally:
+            broker.listeners.remove(ask_on_phone)
+
+    task = asyncio.create_task(run())
+    _runs[cid] = task
+    _tasks.add(task)
+    task.add_done_callback(_forget_run)
+    return {"ok": True, "conversation_id": cid}
+
+
 # Tours de chat en cours, par conversation (bouton « Arrêter »), et références fortes vers les
 # tâches détachées (sans elles, le ramasse-miettes peut couper une tâche que plus rien ne tient).
 _runs: dict[str, asyncio.Task[None]] = {}
@@ -1493,8 +1542,13 @@ class TicketPatch(BaseModel):
 
 async def reminders_forever() -> None:
     """Toutes les 30 s : les rappels de la todo arrivés à échéance partent en notification sur la machine maison
-    (un clic ouvre le ticket ou la todo), dans le Studio et sur les téléphones."""
+    (un clic ouvre le ticket ou la todo), dans le Studio et sur les téléphones. Toutes les heures : les fichiers
+    partagés laissés sans suite depuis plus de 24 h sont effacés (sharing.py)."""
+    cleaned = time.monotonic()
     while True:
+        if time.monotonic() - cleaned >= 3600:
+            cleaned = time.monotonic()
+            await asyncio.to_thread(sharing.cleanup)
         try:
             for t in work.todo_due_reminders():
                 # Chaque rappel et chaque canal à part : une notification de la machine qui échoue ne doit
@@ -1730,6 +1784,56 @@ async def upload_ticket_file(number: int, file: UploadFile = File(...)) -> dict[
     saved = work.ticket_save_file(number, file.filename or "fichier", data)
     try:
         await work.ticket_comment(number, f"Fichier joint : `{saved['name']}` (sur le Mac : `{saved['path']}`)")
+    except RuntimeError:
+        pass
+    await _work_changed("ticket")
+    return saved
+
+
+@app.post("/api/share/files")
+async def share_file(file: UploadFile = File(...)) -> dict[str, Any]:
+    """« Partager > Nova » d'un fichier (appli Android) : déposé en attendant le choix fait sur la page de partage."""
+    data = await file.read(sharing.MAX_BYTES + 1)
+    try:
+        return sharing.put(file.filename or "fichier", data)
+    except ValueError as exc:
+        raise HTTPException(413 if data else 400, str(exc)) from exc
+
+
+@app.get("/api/share/files")
+async def shared_files(ids: str = "") -> list[dict[str, Any]]:
+    return sharing.info([i for i in ids.split(",") if i])
+
+
+class ShareTicketBody(BaseModel):
+    number: int = Field(gt=0)
+
+
+@app.post("/api/share/files/{fid}/keep")
+async def keep_shared_file(fid: str) -> dict[str, Any]:
+    try:
+        return sharing.keep(fid)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/api/share/files/{fid}/ticket")
+async def attach_shared_file(fid: str, body: ShareTicketBody) -> dict[str, Any]:
+    # Ticket qui n'existe pas (numéro mal tapé) : refusé avant de déplacer le fichier, qui reste partagé.
+    if not settings.work.enabled:
+        raise HTTPException(409, "Tickets désactivés sur cette installation")
+    try:
+        await work.ticket_get(body.number)
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(404, f"Ticket #{body.number} introuvable : vérifie son numéro.") from exc
+    try:
+        saved = sharing.to_ticket(fid, body.number)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    try:
+        await work.ticket_comment(body.number, f"Fichier joint depuis le téléphone : `{saved['name']}`")
     except RuntimeError:
         pass
     await _work_changed("ticket")

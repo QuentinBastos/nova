@@ -3,6 +3,7 @@ package com.nova.studio
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import androidx.core.content.IntentCompat
 import android.os.Bundle
 import android.view.View
 import androidx.activity.SystemBarStyle
@@ -47,7 +48,24 @@ class MainActivity : TauriActivity() {
   private fun rememberUrl(intent: Intent?) {
     intent ?: return
     intent.getStringExtra(NovaPush.EXTRA_URL)?.let { NovaPush.pendingUrl = it }
-    shareLink(intent)?.let { NovaPush.pendingUrl = it }
+    if (!shareFiles(intent)) shareLink(intent)?.let { NovaPush.pendingUrl = it }
+  }
+
+  /** « Partager > Nova » de photos ou de fichiers : envoyés à Nova en arrière-plan (NovaShare). */
+  private fun shareFiles(intent: Intent): Boolean {
+    val uris: List<Uri> = when (intent.action) {
+      Intent.ACTION_SEND ->
+        listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+      Intent.ACTION_SEND_MULTIPLE ->
+        IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+      else -> emptyList()
+    }
+    if (uris.isEmpty()) return false
+    val title = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
+    val context = applicationContext
+    // Copie tout de suite : la lecture n'est permise que tant que cet écran existe.
+    Thread { NovaShare.stage(context, uris, title) }.start()
+    return true
   }
 
   /** « Partager > Nova » depuis une autre appli (lien, texte) : la page de partage du Studio, comme la PWA. */
@@ -64,6 +82,9 @@ class MainActivity : TauriActivity() {
 
   private fun forget(intent: Intent) {
     intent.removeExtra(NovaPush.EXTRA_URL)
-    if (intent.action == Intent.ACTION_SEND) intent.action = Intent.ACTION_MAIN
+    if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
+      intent.action = Intent.ACTION_MAIN
+      intent.removeExtra(Intent.EXTRA_STREAM)
+    }
   }
 }

@@ -41,12 +41,37 @@ type Shell = {
   key?: string;
   /** L'appli sait télécharger et installer sa mise à jour (Android, Windows). Absent : version plus ancienne. */
   install?: boolean;
+  /** Windows : l'appli affiche les notifications que la page relève (adresse réservée « notify »). */
+  notify?: boolean;
+  /** L'appli garde une copie d'Aujourd'hui pour l'écran « Nova injoignable » (adresse réservée « snapshot »). */
+  snapshot?: boolean;
 };
 
 /** L'appli qui affiche cette page (posé par Nova Studio, src/update.rs), sinon null (navigateur, PWA). */
 export function novaShell(): Shell | null {
   if (typeof window === 'undefined') return null;
   return ((window as unknown as { __novaShell?: Shell }).__novaShell ?? null) as Shell | null;
+}
+
+// Adresses réservées de l'appli (src/update.rs) : l'appli les intercepte, la page ne change pas. Deux
+// navigations au même instant s'annuleraient (la seconde remplace la première avant que l'appli la voie) :
+// elles partent une à une, espacées.
+const shellQueue: string[] = [];
+let shellBusy = false;
+function shellGo(url: string) {
+  shellQueue.push(url);
+  if (shellBusy) return;
+  shellBusy = true;
+  const next = () => {
+    const u = shellQueue.shift();
+    if (!u) {
+      shellBusy = false;
+      return;
+    }
+    window.location.href = u;
+    window.setTimeout(next, 400);
+  };
+  next();
 }
 
 /** Plateforme du manifeste qui correspond à l'appli (Mac : « macos »). */
@@ -136,11 +161,11 @@ async function startInstall(update: Platform, shell: Shell): Promise<void> {
     ticket,
     k: shell.key ?? '',
   });
-  window.location.href = `/__nova_shell__/install?${q}`;
+  shellGo(`/__nova_shell__/install?${q}`);
 }
 
 function restartShell(shell: Shell) {
-  window.location.href = `/__nova_shell__/restart?k=${encodeURIComponent(shell.key ?? '')}`;
+  shellGo(`/__nova_shell__/restart?k=${encodeURIComponent(shell.key ?? '')}`);
 }
 
 type ShellReply = { action: string; ok: boolean; message: string };
@@ -247,7 +272,7 @@ export function NativePushRegister() {
         pushWhy = !st.configured ? 'server' : st.mismatch ? 'mismatch' : null;
         const fcm = pushWhy === null ? '1' : '0';
         // Adresse réservée : l'appli répond par l'évènement « nova-shell » (action « push »).
-        window.location.href = `/__nova_shell__/push?k=${encodeURIComponent(shell.key ?? '')}&fcm=${fcm}`;
+        shellGo(`/__nova_shell__/push?k=${encodeURIComponent(shell.key ?? '')}&fcm=${fcm}`);
       } catch {
         /* hors connexion : nouvel essai au prochain retour dans l'appli */
       }
@@ -256,7 +281,112 @@ export function NativePushRegister() {
     document.addEventListener('visibilitychange', register);
     return () => document.removeEventListener('visibilitychange', register);
   }, [shell]);
+  useWindowsNotifications(shell);
   return null;
+}
+
+/** Coupe sur des caractères entiers : la moitié d'un emoji rendrait le JSON illisible pour l'appli (Rust). */
+function cut(text: string, n: number): string {
+  return Array.from(text).slice(0, n).join('');
+}
+
+let lastSnapshot = '';
+let lastSnapshotAt = 0;
+
+/** Nova Studio : garde une copie des tâches à faire (titre, échéance) pour l'écran « Nova injoignable » de
+ *  l'appli. Envoyée quand elle change, au plus toutes les 30 minutes sinon. Rien hors de l'appli. */
+export function shellSnapshot(
+  todos: { title: string; due: string; done: boolean }[],
+  today: string
+) {
+  const shell = novaShell();
+  if (!shell?.key || !shell.snapshot) return;
+  const when = (due: string) =>
+    !due
+      ? ''
+      : due < today
+        ? 'en retard'
+        : due === today
+          ? 'aujourd’hui'
+          : due.split('-').reverse().slice(0, 2).join('/');
+  const items = todos
+    .filter((t) => !t.done)
+    .sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'))
+    .slice(0, 40)
+    .map((t) => ({ title: cut(t.title, 200), when: when(t.due.slice(0, 10)) }));
+  const d = JSON.stringify(items);
+  if (d === lastSnapshot && Date.now() - lastSnapshotAt < 30 * 60000) return;
+  lastSnapshot = d;
+  lastSnapshotAt = Date.now();
+  // Adresse réservée : l'appli enregistre la copie (src/update.rs, action « snapshot »), sans rien répondre.
+  shellGo(`/__nova_shell__/snapshot?k=${encodeURIComponent(shell.key)}&d=${encodeURIComponent(d)}`);
+}
+
+const POLL_LAST_KEY = 'nova-shell-polled';
+const INSTALL_KEY = 'nova-shell-install';
+
+/** Windows : tant que l'appli est ouverte (même réduite), la page relève les notifications de cet appareil chaque
+ *  minute (file de relève de Nova, comme l'appli Android sans Firebase) et l'appli les affiche par Windows. */
+function useWindowsNotifications(shell: Shell | null) {
+  useEffect(() => {
+    if (shell?.platform !== 'windows' || !shell.notify || !shell.key) return;
+    const key = shell.key;
+    let install = window.localStorage.getItem(INSTALL_KEY);
+    if (!install) {
+      install = crypto.randomUUID();
+      window.localStorage.setItem(INSTALL_KEY, install);
+    }
+    let stopped = false;
+    let registered = false;
+    const poll = async () => {
+      try {
+        if (!registered) {
+          const r = await fetch('/backend/api/push/native', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode: 'poll', label: 'Appli Nova Studio (Windows)', install }),
+          });
+          if (!r.ok) {
+            const body = (await r.json().catch(() => null)) as { detail?: string } | null;
+            setPushState({ state: 'error', message: body?.detail ?? `Erreur ${r.status}` });
+            return;
+          }
+          registered = true;
+          setPushState({ state: 'on', permission: true, poll: 'windows' });
+        }
+        const after = window.localStorage.getItem(POLL_LAST_KEY) ?? '0';
+        const r = await fetch(
+          `/backend/api/push/poll?after=${encodeURIComponent(after)}&install=${encodeURIComponent(install ?? '')}`,
+          { cache: 'no-store' }
+        );
+        if (!r.ok || stopped) return;
+        const got = (await r.json()) as {
+          messages: { title?: string; body?: string }[];
+          last: number;
+        };
+        // Par lots de 10 (ce que l'appli accepte par adresse, src/update.rs), textes coupés à ce qu'elle garde :
+        // après une nuit l'appli fermée, rien de ce qui attendait n'est perdu.
+        const all = got.messages.map((m) => ({
+          title: cut(m.title ?? '', 120),
+          body: cut(m.body ?? '', 300),
+        }));
+        for (let i = 0; i < all.length; i += 10) {
+          const n = JSON.stringify(all.slice(i, i + 10));
+          // Adresse réservée : l'appli affiche les notifications (src/update.rs, action « notify »).
+          shellGo(`/__nova_shell__/notify?k=${encodeURIComponent(key)}&n=${encodeURIComponent(n)}`);
+        }
+        window.localStorage.setItem(POLL_LAST_KEY, String(got.last));
+      } catch {
+        /* Nova injoignable : nouvel essai à la minute suivante */
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 60000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [shell]);
 }
 
 // Pourquoi l'appli relève ses notifications au lieu de les recevoir aussitôt par Firebase.
@@ -284,6 +414,12 @@ function pushText(p: PushState): { tone: string; text: string } | null {
       }
       const twice =
         ' Si la PWA est aussi installée sur ce téléphone, coupe ses notifications (Todo > Notifs dans la PWA) pour ne pas les recevoir en double.';
+      if (p.poll === 'windows') {
+        return {
+          tone: 'text-sys-green',
+          text: 'Notifications de Windows actives tant que l’appli est ouverte (même réduite), relevées chaque minute.',
+        };
+      }
       return p.poll === null
         ? { tone: 'text-sys-green', text: `Notifications de l’appli actives.${twice}` }
         : {

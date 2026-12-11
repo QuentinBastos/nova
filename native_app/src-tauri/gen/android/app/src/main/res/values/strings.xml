@@ -1,4 +1,8 @@
 <resources>
     <string name="app_name">"Nova"</string>
     <string name="main_activity_title">"Nova"</string>
+    <string name="shortcut_today">"Aujourd\'hui"</string>
+    <string name="shortcut_chat">"Nouvelle conversation"</string>
+    <string name="shortcut_tickets">"Tickets"</string>
+    <string name="shortcut_todo">"Todo"</string>
 </resources>

@@ -91,3 +91,32 @@ input:focus {
 .btn:active {
   transform: scale(0.98);
 }
+
+/* Dernière copie d'Aujourd'hui, sur l'écran « Nova injoignable ». */
+.snapshot {
+  margin: 20px 0 8px;
+  text-align: left;
+}
+.snapshot h2 {
+  font-size: 15px;
+  margin: 0 0 2px;
+}
+.snapshot ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.snapshot li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 15px;
+}
+.snapshot li span {
+  color: rgba(255, 255, 255, 0.5);
+  flex-shrink: 0;
+}

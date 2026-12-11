@@ -54,6 +54,7 @@
     $('offline-lead').textContent = lead;
     $('offline-help').textContent = help;
     $('open-tailscale').hidden = state.home || kind === 'down';
+    if (!timer) showSnapshot();
     show('offline');
     if (!timer) timer = setInterval(check, 2000);
   }
@@ -61,6 +62,38 @@
   // Les nouveaux essais attendent que l'appli soit à l'écran ; le premier (`first`) part tout de suite, même
   // lancée en arrière-plan (lien d'une notification, ouverture à la connexion) : sinon elle restait sur
   // « Connexion à Nova… » sans jamais réessayer.
+  // Dernière copie des tâches d'Aujourd'hui, posée par la page de Nova (src-tauri/src/update.rs, « snapshot »).
+  function showSnapshot() {
+    invoke('snapshot')
+      .then(function (s) {
+        if (!s || !s.items) return;
+        var list = $('snapshot-list');
+        list.textContent = '';
+        s.items.forEach(function (item) {
+          var li = document.createElement('li');
+          li.textContent = item.title;
+          if (item.when) {
+            var when = document.createElement('span');
+            when.textContent = item.when;
+            li.appendChild(when);
+          }
+          list.appendChild(li);
+        });
+        if (!s.items.length) {
+          var none = document.createElement('li');
+          none.textContent = 'Rien à faire.';
+          list.appendChild(none);
+        }
+        var at = new Date(s.at * 1000);
+        $('snapshot-at').textContent =
+          'Copie du ' +
+          at.toLocaleString('fr-FR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) +
+          ' : ce qui a changé depuis n’y est pas.';
+        $('snapshot').hidden = false;
+      })
+      .catch(function () {});
+  }
+
   function check(first) {
     if (busy || !state.server || (!first && document.visibilityState !== 'visible')) return Promise.resolve();
     busy = true;

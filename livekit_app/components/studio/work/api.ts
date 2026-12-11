@@ -2,6 +2,7 @@
 // Nova, Claude lancé par Nova et toutes les sessions Claude Code du Mac écrivent les mêmes données
 // (serveur MCP nova-work) : on recharge sur l'événement « work » et toutes les 30 s, page visible.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { shellSnapshot } from '../NativeAppSection';
 import { profileNow } from '../profile';
 import { macNow } from './clock';
 
@@ -286,6 +287,9 @@ export function useWorkData(refreshKey: number) {
       setTodosError(null);
       setTodosAt(Date.now());
       writeCache(CACHE_TODOS, rows);
+      const now = macNow();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      shellSnapshot(rows, `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`);
     } catch (e) {
       /* backend coupé : on garde la dernière liste */
       setTodosError((e as Error).message);

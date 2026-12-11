@@ -258,16 +258,31 @@ def _paired(subs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             or (unpaired and s["device_id"].startswith("app-"))]
 
 
+def _kind(tag: str, todo_id: int | None) -> str:
+    """Type de notification, pour les réglages d'Android (un canal par type, coupable à part)."""
+    if todo_id is not None or tag.startswith("todo-"):
+        return "reminder"
+    if tag.startswith("ticket-"):
+        return "ticket"
+    if tag.startswith("conv-"):
+        return "session"
+    return "nova"
+
+
 async def send_all(title: str, body: str, url: str = "/", tag: str = "", todo_id: int | None = None,
-                   badge: int | None = None) -> int:
+                   badge: int | None = None, reply: str | None = None) -> int:
     """Envoie à tous les appareils. `todo_id` fait d'une notification un rappel de la todo : le
-    service worker y ajoute les actions « Fait » et « Reporter 1 h »."""
+    service worker y ajoute les actions « Fait » et « Reporter 1 h ». `reply` : conversation qui attend ta
+    réponse (l'appli Android propose « Répondre » dans la notification, POST /api/chat/{cid}/reply)."""
     subs = _paired(_load())
     if not subs:
         return 0
     # Un titre de tâche collé depuis un mail ne doit pas faire perdre le rappel (message refusé au-delà de 4 Ko).
     message: dict[str, Any] = {"title": _cut(title, 120), "body": _cut(body, 600), "url": (url or "/")[:500],
                                "tag": (tag or f"nova-{time.time()}")[:100]}
+    message["kind"] = "session" if reply else _kind(tag or "", todo_id)
+    if reply:
+        message["reply"] = str(reply)[:100]
     if todo_id is not None:
         message["todo_id"] = int(todo_id)
     if badge is not None:

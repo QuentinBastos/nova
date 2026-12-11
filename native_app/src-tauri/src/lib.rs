@@ -323,9 +323,18 @@ fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     MenuBuilder::new(app).items(&[&nova, &edit, &view, &window]).build()
 }
 
+/// Dernière copie des tâches d'Aujourd'hui (posée par la page de Nova), pour l'écran « Nova injoignable ».
+#[tauri::command]
+fn snapshot(app: AppHandle) -> Option<serde_json::Value> {
+    let text = fs::read_to_string(update::snapshot_file(&app)?).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_notification::init());
     // Installateur d'Android (InstallerPlugin.kt) pour la mise à jour de l'appli.
     #[cfg(target_os = "android")]
     let builder = builder.plugin(update::plugin()).plugin(push::plugin());
@@ -394,7 +403,13 @@ pub fn run() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![start, set_server, probe, open_tailscale])
+        .invoke_handler(tauri::generate_handler![
+            start,
+            set_server,
+            probe,
+            open_tailscale,
+            snapshot
+        ])
         .build(tauri::generate_context!())
         .expect("Nova Studio n'a pas pu démarrer")
         .run(|_app, _event| {
