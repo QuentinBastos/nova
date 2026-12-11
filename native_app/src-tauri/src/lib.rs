@@ -224,13 +224,10 @@ fn is_local(url: &Url) -> bool {
     }
 }
 
+/// Écran de démarrage, rouvert par le menu « Changer l'adresse de Nova » (Mac seulement).
+#[cfg(target_os = "macos")]
 fn launcher_url(query: &str) -> Url {
-    let base = if cfg!(any(windows, target_os = "android")) {
-        "http://tauri.localhost/"
-    } else {
-        "tauri://localhost/"
-    };
-    Url::parse(&format!("{base}index.html{query}")).expect("adresse locale")
+    Url::parse(&format!("tauri://localhost/index.html{query}")).expect("adresse locale")
 }
 
 /// Tout ce qui sort de Nova (GitHub, documentation…) part dans le navigateur ou l'appli concernée.
