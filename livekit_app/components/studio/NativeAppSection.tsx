@@ -7,7 +7,7 @@
 // - Android : ticket à usage unique (backend/native.py), puis l'appli télécharge l'APK, vérifie son sha256 et
 //   ouvre l'installateur d'Android ;
 // - Mac : la machine maison reconstruit l'appli en place (scripts/build_native.sh), l'appli propose de se relancer.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppWindow, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { SectionHeader, cx } from './ui';
@@ -83,6 +83,198 @@ function when(at?: number): string {
 
 const NAMES: Record<string, string> = { android: 'Android', macos: 'Mac', windows: 'Windows' };
 
+/** Ce qui distingue la nouvelle version : son numéro Android (la version « 0.1.0 » ne change pas à chaque
+ *  construction), ou sa date de reconstruction sur le Mac. */
+export function updateLabel(p: Platform): string {
+  return p.version_code
+    ? `${p.version}, n° ${p.version_code}`
+    : `${p.version}, reconstruite le ${when(p.at)}`;
+}
+
+async function readManifest(): Promise<Manifest | null> {
+  try {
+    const r = await fetch('/backend/api/native', { cache: 'no-store' });
+    return r.ok ? ((await r.json()) as Manifest) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Android : ticket à usage unique, puis adresse réservée que l'appli intercepte (téléchargement, vérification du
+ *  sha256, installateur d'Android). La suite arrive par l'évènement « nova-shell ». */
+async function startInstall(update: Platform, shell: Shell): Promise<void> {
+  if (!update.file || !update.sha256) throw new Error('Fichier inconnu');
+  const r = await fetch('/backend/api/native/ticket', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ file: update.file }),
+  });
+  if (!r.ok) throw new Error(String(r.status));
+  const { ticket } = (await r.json()) as { ticket: string };
+  const q = new URLSearchParams({
+    file: update.file,
+    sha256: update.sha256,
+    ticket,
+    k: shell.key ?? '',
+  });
+  window.location.href = `/__nova_shell__/install?${q}`;
+}
+
+function restartShell(shell: Shell) {
+  window.location.href = `/__nova_shell__/restart?k=${encodeURIComponent(shell.key ?? '')}`;
+}
+
+type ShellReply = { action: string; ok: boolean; message: string };
+
+/** Réponses de l'appli (évènement posé par src/update.rs). */
+function useShellReply(onReply: (d: ShellReply) => void) {
+  const ref = useRef(onReply);
+  ref.current = onReply;
+  useEffect(() => {
+    const listener = (e: Event) => {
+      const d = (e as CustomEvent<ShellReply>).detail;
+      if (d) ref.current(d);
+    };
+    window.addEventListener('nova-shell', listener);
+    return () => window.removeEventListener('nova-shell', listener);
+  }, []);
+}
+
+// « Plus tard » : la fenêtre ne revient pas pour cette version avant le prochain lancement de l'appli.
+const LATER_KEY = 'nova-shell-update-later';
+const RECHECK_MS = 30 * 60 * 1000;
+
+/** Fenêtre « Mise à jour de Nova Studio » : au lancement de l'appli, à son retour au premier plan et toutes les
+ *  30 minutes, si la machine maison a une version plus récente de l'appli. Rien hors de Nova Studio. */
+export function ShellUpdateDialog() {
+  const [shell] = useState(novaShell);
+  const [m, setM] = useState<Manifest | null>(null);
+  const [later, setLater] = useState<string | null>(() =>
+    typeof window === 'undefined' ? null : window.sessionStorage.getItem(LATER_KEY)
+  );
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const actionRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!shell) return;
+    const load = async () => {
+      if (document.visibilityState !== 'visible') return;
+      const next = await readManifest();
+      if (next) setM(next);
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), RECHECK_MS);
+    document.addEventListener('visibilitychange', load);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', load);
+    };
+  }, [shell]);
+
+  useShellReply((d) => {
+    if (d.action !== 'install' && d.action !== 'restart') return;
+    setBusy(false);
+    setMessage({ ok: d.ok, text: d.message });
+  });
+
+  const update = shellUpdate(m, shell);
+  const open = Boolean(shell && update && later !== update.build);
+  useEffect(() => {
+    if (open) actionRef.current?.focus();
+  }, [open]);
+  if (!open || !shell || !update) return null;
+
+  const android = shell.platform === 'android';
+  const close = () => {
+    window.sessionStorage.setItem(LATER_KEY, update.build);
+    setLater(update.build);
+    setMessage(null);
+  };
+  const act = async () => {
+    setMessage(null);
+    if (!android) {
+      restartShell(shell);
+      return;
+    }
+    setBusy(true);
+    try {
+      await startInstall(update, shell);
+      // Sans réponse de l'appli en 2 min, le bouton revient.
+      window.setTimeout(() => setBusy(false), 120000);
+    } catch {
+      setBusy(false);
+      setMessage({ ok: false, text: 'Téléchargement impossible : Nova est injoignable.' });
+    }
+  };
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="shell-update-title"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          close();
+        }
+      }}
+    >
+      <button
+        type="button"
+        tabIndex={-1}
+        className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
+        onClick={close}
+        aria-label="Plus tard"
+      />
+      <div className="glass-thick animate-rise relative w-full max-w-md space-y-3 rounded-t-[28px] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-[28px]">
+        <div className="flex items-center gap-3">
+          <AppWindow className="text-sys-blue h-5 w-5 shrink-0" />
+          <h2 id="shell-update-title" className="text-headline text-label font-semibold">
+            Mise à jour de Nova Studio
+          </h2>
+        </div>
+        <p className="text-subhead text-label-2">
+          {android
+            ? `Une nouvelle version de l’appli est prête (${updateLabel(update)} ; tu as le n° ${shell.version_code || 'de développement'}). Android te demandera de confirmer l’installation.`
+            : `Nova Studio a été reconstruite sur ce Mac le ${when(update.at)}. Relance l’appli pour utiliser la nouvelle version.`}
+        </p>
+        {message && (
+          <p
+            role="status"
+            className={cx('text-footnote', message.ok ? 'text-label' : 'text-sys-red')}
+          >
+            {message.text}
+          </p>
+        )}
+        <div className="flex flex-col gap-2 pt-1">
+          <button
+            ref={actionRef}
+            type="button"
+            onClick={() => void act()}
+            disabled={busy}
+            className="btn-tint text-headline flex h-[50px] items-center justify-center gap-2 rounded-full font-semibold disabled:opacity-60 lg:h-10 lg:text-[15px]"
+          >
+            {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+            {busy
+              ? 'Téléchargement…'
+              : android
+                ? 'Mettre à jour maintenant'
+                : 'Relancer maintenant'}
+          </button>
+          <button
+            type="button"
+            onClick={close}
+            className="text-label-2 text-subhead hit-44 relative mx-auto"
+          >
+            Plus tard
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function NativeAppSection({ open }: { open: boolean }) {
   const [m, setM] = useState<Manifest | null>(null);
   const [busy, setBusy] = useState<'' | 'build' | 'install'>('');
@@ -109,18 +301,13 @@ export function NativeAppSection({ open }: { open: boolean }) {
     return () => window.clearInterval(timer);
   }, [open, running, load]);
 
-  // Réponse de l'appli à « Installer » (évènement posé par src/update.rs).
-  useEffect(() => {
-    const onReply = (e: Event) => {
-      const d = (e as CustomEvent<{ action: string; ok: boolean; message: string }>).detail;
-      if (!d || d.action !== 'install') return;
-      setBusy('');
-      if (d.ok) toast.success(d.message);
-      else toast.error(d.message);
-    };
-    window.addEventListener('nova-shell', onReply);
-    return () => window.removeEventListener('nova-shell', onReply);
-  }, []);
+  // Réponse de l'appli à « Installer », depuis cette section (la fenêtre de mise à jour a la sienne).
+  useShellReply((d) => {
+    if (d.action !== 'install' || busy !== 'install') return;
+    setBusy('');
+    if (d.ok) toast.success(d.message);
+    else toast.error(d.message);
+  });
 
   const build = async () => {
     setBusy('build');
@@ -146,24 +333,10 @@ export function NativeAppSection({ open }: { open: boolean }) {
 
   const update = shellUpdate(m, shell);
   const install = async () => {
-    if (!update?.file || !update.sha256) return;
+    if (!update || !shell) return;
     setBusy('install');
     try {
-      const r = await fetch('/backend/api/native/ticket', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ file: update.file }),
-      });
-      if (!r.ok) throw new Error(String(r.status));
-      const { ticket } = (await r.json()) as { ticket: string };
-      const q = new URLSearchParams({
-        file: update.file,
-        sha256: update.sha256,
-        ticket,
-        k: shell?.key ?? '',
-      });
-      // Adresse réservée : l'appli l'intercepte (téléchargement, vérification, installateur d'Android).
-      window.location.href = `/__nova_shell__/install?${q}`;
+      await startInstall(update, shell);
       // Sans réponse de l'appli en 2 min (version trop ancienne pour cette adresse), le bouton revient.
       window.setTimeout(() => setBusy((b) => (b === 'install' ? '' : b)), 120000);
     } catch {
@@ -188,7 +361,7 @@ export function NativeAppSection({ open }: { open: boolean }) {
           <div className="text-subhead min-w-0 flex-1">
             <p className="text-label">
               {shell
-                ? `Cette appli : ${NAMES[shell.platform] ?? shell.platform}, version ${shell.version}`
+                ? `Cette appli : ${NAMES[shell.platform] ?? shell.platform}, version ${shell.version}${shell.version_code ? `, n° ${shell.version_code}` : ''}`
                 : 'Appli native (Mac, Android)'}
             </p>
             {shell?.build === 'dev' && (
@@ -220,9 +393,7 @@ export function NativeAppSection({ open }: { open: boolean }) {
             </p>
             <button
               type="button"
-              onClick={() => {
-                window.location.href = `/__nova_shell__/restart?k=${encodeURIComponent(shell?.key ?? '')}`;
-              }}
+              onClick={() => shell && restartShell(shell)}
               className="btn-tint text-subhead h-9 rounded-full px-4 font-semibold"
             >
               Relancer Nova Studio
