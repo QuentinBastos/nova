@@ -43,7 +43,7 @@ import { DictateButton } from './DictateButton';
 import { DockerWarning } from './DockerWarning';
 import { MaintenanceSection } from './MaintenanceSection';
 import { MemoryPanel } from './MemoryPanel';
-import { NativeAppSection, ShellUpdateDialog } from './NativeAppSection';
+import { NativeAppSection, NativePushRegister, ShellUpdateDialog } from './NativeAppSection';
 import { NotifySection } from './NotifySection';
 import { SettingsSheet } from './SettingsSheet';
 import { ShortcutsDialog, useShortcuts } from './Shortcuts';
@@ -2326,6 +2326,7 @@ export function NovaStudio() {
       </SettingsSheet>
       {/* Nova Studio (appli native) : propose sa mise à jour dès qu'il y en a une. */}
       <ShellUpdateDialog />
+      <NativePushRegister />
 
       {/* Fiche d'un ticket, ouvrable depuis le tableau, l'accueil du chat ou un rappel */}
       {openTicket !== null && ticketsOn && (

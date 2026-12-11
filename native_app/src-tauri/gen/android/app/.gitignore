@@ -4,3 +4,5 @@
 /tauri.build.gradle.kts
 /proguard-tauri.pro
 /tauri.properties
+# Projet Firebase de chaque installation (copié par scripts/build_native.sh) : jamais versionné.
+/google-services.json

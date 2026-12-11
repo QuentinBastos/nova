@@ -4,7 +4,8 @@
 #   ./scripts/build_native.sh --force    même sans changement (ou avec des modifications non commitées)
 # - Android : APK de version finale, signé par la clé de NOVA_ANDROID_KEYSTORE ou, sans elle, par la clé de
 #   développement de cette machine (~/.android/debug.keystore) ; versionCode = 100000 + nombre de commits.
-#   L'appli le télécharge et l'installe depuis Réglages > Entretien (backend/native.py, src/update.rs).
+#   L'appli le télécharge et l'installe depuis Réglages > Entretien (backend/native.py, src/update.rs). Avec
+#   <données>/firebase/google-services.json (ou NOVA_GOOGLE_SERVICES), l'APK reçoit les notifications (fcm.py).
 # - Mac : si Nova Studio est installée dans Applications, elle est reconstruite puis mise à sa place (l'ancienne
 #   gardée en « .old ») ; l'appli ouverte propose de se relancer.
 # Manifeste dans <données>/native/manifest.json, état dans build-status.json, journal dans logs/native.log.
@@ -54,6 +55,11 @@ if [[ -n "$(git status --porcelain -- native_app 2>/dev/null)" ]]; then
   fi
   BUILD="$BUILD-local"
 fi
+# Le projet Firebase fait partie de la construction Android (notifications) : l'ajouter ou le changer reconstruit
+# l'APK, pas l'appli Mac.
+GS_FILE="${NOVA_GOOGLE_SERVICES:-$DATA/firebase/google-services.json}"
+BUILD_ANDROID="$BUILD"
+[[ -f "$GS_FILE" ]] && BUILD_ANDROID="$BUILD+fcm-$(shasum -a 256 "$GS_FILE" | cut -c 1-8)"
 VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' native_app/src-tauri/tauri.conf.json)"
 # Toujours croissant, et au-dessus du versionCode des constructions faites à la main (1000 pour la version 0.1.0) :
 # Android refuse d'installer une version au versionCode plus bas que celle en place.
@@ -91,7 +97,7 @@ done
 # devenir possible (SDK installé, appli Mac copiée dans Applications).
 NEED_ANDROID=""
 NEED_MAC=""
-[[ -n "$ANDROID_READY" && ( -n "$FORCE" || "$(built_for android)" != "$BUILD" ) ]] && NEED_ANDROID=1
+[[ -n "$ANDROID_READY" && ( -n "$FORCE" || "$(built_for android)" != "$BUILD_ANDROID" ) ]] && NEED_ANDROID=1
 [[ -n "$MAC_DEST" && ( -n "$FORCE" || "$(built_for macos)" != "$BUILD" ) ]] && NEED_MAC=1
 if [[ -z "$NEED_ANDROID" && -z "$NEED_MAC" ]]; then
   if [[ -n "$ANDROID_READY" || -n "$MAC_DEST" ]]; then
@@ -127,7 +133,11 @@ android() {
       -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
       -dname "CN=Android Debug,O=Android,C=US" || return 1
   fi
-  (cd native_app && JAVA_HOME="$java" ANDROID_HOME="$ANDROID_SDK" NDK_HOME="$ANDROID_NDK" NOVA_STUDIO_BUILD="$BUILD" \
+  # Notifications (Firebase) : le google-services.json du projet Firebase de CETTE installation, jamais versionné.
+  # Sans lui, l'appli se construit sans notifications.
+  local gs_dest="native_app/src-tauri/gen/android/app/google-services.json"
+  if [[ -f "$GS_FILE" ]]; then cp "$GS_FILE" "$gs_dest"; else rm -f "$gs_dest"; fi
+  (cd native_app && JAVA_HOME="$java" ANDROID_HOME="$ANDROID_SDK" NDK_HOME="$ANDROID_NDK" NOVA_STUDIO_BUILD="$BUILD_ANDROID" \
     NOVA_STUDIO_VERSION_CODE="$CODE" \
     npx tauri android build --apk --target aarch64 --ci \
     --config "{\"bundle\":{\"android\":{\"versionCode\":$CODE}}}") || return 1
@@ -138,7 +148,7 @@ android() {
   sum="$(shasum -a 256 "$out" | cut -d ' ' -f 1)"
   [[ ${#sum} -eq 64 ]] || { echo "sha256 impossible à calculer"; return 1; }
   size="$(wc -c < "$out" | tr -d ' ')"
-  ANDROID_JSON="{\"build\": \"$BUILD\", \"version\": \"$VERSION\", \"version_code\": $CODE, \"file\": \"nova-studio-android.apk\", \"size\": $size, \"sha256\": \"$sum\", \"at\": $(date +%s)}"
+  ANDROID_JSON="{\"build\": \"$BUILD_ANDROID\", \"version\": \"$VERSION\", \"version_code\": $CODE, \"file\": \"nova-studio-android.apk\", \"size\": $size, \"sha256\": \"$sum\", \"at\": $(date +%s)}"
   DONE+=("Android")
 }
 

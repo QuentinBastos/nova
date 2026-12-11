@@ -1,7 +1,9 @@
-"""Notifications Web Push vers les appareils où le Studio est installé (téléphone, navigateur de la machine maison).
+"""Notifications vers les appareils où le Studio est installé : Web Push (PWA, navigateur) et, pour l'appli
+Android Nova Studio, Firebase Cloud Messaging (fcm.py, facultatif, projet Firebase propre à chaque installation).
 
-Le contenu est chiffré pour l'appareil (RFC 8291) : le service de push du navigateur (FCM pour Chrome
-Android) ne transporte qu'un message illisible. Clés VAPID et abonnements restent dans ~/.nova.
+Le contenu est chiffré pour l'appareil : RFC 8291 pour Web Push, AES-GCM avec la clé de l'appareil pour FCM. Le
+service de push (FCM de Google, Mozilla, Apple) ne transporte qu'un message illisible. Clés VAPID et abonnements
+restent dans ~/.nova ; un abonnement de l'appli a pour « endpoint » « fcm:<jeton> ».
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from py_vapid import Vapid, b64urlencode
 from pywebpush import WebPushException, webpush
 
 from . import devices as _devices
+from . import fcm
 from .config import settings
 
 log = logging.getLogger("nova.push")
@@ -82,6 +85,27 @@ def subscribe(subscription: dict[str, Any], label: str = "", device_id: str | No
     return {"ok": True, "devices": len(subs)}
 
 
+FCM_PREFIX = "fcm:"
+
+
+def subscribe_native(token: str, key: str, label: str = "", device_id: str | None = None) -> dict[str, Any]:
+    """Appli Android Nova Studio : jeton FCM et clé de chiffrement de l'appareil (PushPlugin.kt). Un appareil n'a
+    qu'un abonnement de l'appli : un nouveau jeton remplace l'ancien."""
+    token, key = token.strip(), key.strip()
+    if not token or len(token) > 4096 or not key:
+        raise ValueError("Abonnement incomplet")
+    fcm.seal(key, {"title": ""})   # ValueError si la clé n'est pas une clé AES-256 en base64
+    endpoint = FCM_PREFIX + token
+    current = _load()
+    previous = next((s for s in current if s["endpoint"] == endpoint), None)
+    subs = [s for s in current if s["endpoint"] != endpoint
+            and not (device_id and s.get("device_id") == device_id and s["endpoint"].startswith(FCM_PREFIX))]
+    subs.append({"endpoint": endpoint, "keys": {"fcm": key}, "label": label[:60],
+                 "added_at": (previous or {}).get("added_at") or time.time(), "device_id": device_id})
+    _save(subs)
+    return {"ok": True, "devices": len(subs)}
+
+
 def forget_device(device_id: str) -> int:
     """Appareil retiré : plus aucune notification vers lui. Les abonnements d'avant le rattachement aux
     appareils (sans clé « device_id ») ne disent pas à qui ils sont : ils restent, sinon tous les téléphones
@@ -107,6 +131,8 @@ def devices() -> list[dict[str, Any]]:
 def _send_one(sub: dict[str, Any], payload: str) -> str:
     """« ok » si le service de push a accepté, « dead » si l'abonnement est mort (à retirer), « fail » sinon
     (refusé par le service de push, machine hors ligne)."""
+    if sub["endpoint"].startswith(FCM_PREFIX):
+        return fcm.send(sub["endpoint"][len(FCM_PREFIX):], sub["keys"].get("fcm", ""), json.loads(payload))
     _vapid()  # crée la clé au premier envoi
     try:
         webpush({"endpoint": sub["endpoint"], "keys": sub["keys"]}, data=payload,

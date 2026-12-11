@@ -81,6 +81,8 @@ pub fn valid_sha256(hex: &str) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
     Restart,
+    /// Notifications : jeton FCM et clé de l'appareil, rendus à la page (push.rs).
+    Push,
     Install {
         file: String,
         sha256: String,
@@ -101,6 +103,7 @@ fn parse_with_key(url: &Url, expected: &str) -> Option<Action> {
     }
     match action {
         "restart" => Some(Action::Restart),
+        "push" => Some(Action::Push),
         "install" => {
             let get = |k: &str| url.query_pairs().find(|(key, _)| key == k).map(|(_, v)| v.into_owned());
             let (file, sha256, ticket) = (get("file")?, get("sha256")?.to_lowercase(), get("ticket")?);
@@ -124,14 +127,21 @@ struct Reply<'a> {
     action: &'a str,
     ok: bool,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<serde_json::Value>,
 }
 
 /// Réponse à la page (évènement `nova-shell`), sur la fenêtre principale.
 fn reply(app: &AppHandle, action: &str, ok: bool, message: impl Into<String>) {
+    reply_with(app, action, ok, message, None)
+}
+
+fn reply_with(app: &AppHandle, action: &str, ok: bool, message: impl Into<String>, data: Option<serde_json::Value>) {
     let detail = serde_json::to_string(&Reply {
         action,
         ok,
         message: message.into(),
+        data,
     })
     .unwrap_or_default();
     if let Some(window) = app.get_webview_window("main") {
@@ -157,6 +167,11 @@ pub fn run(app: &AppHandle, server: &Url, action: Action) {
                     false,
                     "Relance automatique impossible ici : ferme puis rouvre l'appli.",
                 );
+            }
+            Action::Push => {
+                let data = crate::push::register(&app);
+                let ok = data.get("available").and_then(|v| v.as_bool()) == Some(true);
+                reply_with(&app, "push", ok, "", Some(data));
             }
             Action::Install { file, sha256, ticket } => {
                 let result = install(&app, &server, &file, &sha256, &ticket).await;

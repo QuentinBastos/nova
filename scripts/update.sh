@@ -116,7 +116,8 @@ native_rebuild() {  # Nova Studio (native_app/) : reconstruite en arrière-plan 
   local want have
   want="$(git rev-parse HEAD:native_app 2>/dev/null)"
   have="$(sed -n 's/^ *"build": *"\([^"]*\)".*/\1/p' "$DATA/native/manifest.json" 2>/dev/null | head -n 1)"
-  [[ -n "$want" && "$want" != "$have" ]] || return 0
+  # L'empreinte publiée peut porter un suffixe (« +fcm-… » : projet Firebase de la construction).
+  [[ -n "$want" && "${have%%+*}" != "$want" ]] || return 0
   # Détachée : la construction prend plusieurs minutes, Nova redémarre sans l'attendre (état dans
   # native/build-status.json, visible dans Réglages > Entretien).
   nohup bash scripts/build_native.sh </dev/null >/dev/null 2>&1 &

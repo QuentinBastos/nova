@@ -7,7 +7,7 @@
 // - Android : ticket à usage unique (backend/native.py), puis l'appli télécharge l'APK, vérifie son sha256 et
 //   ouvre l'installateur d'Android ;
 // - Mac : la machine maison reconstruit l'appli en place (scripts/build_native.sh), l'appli propose de se relancer.
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { AppWindow, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { SectionHeader, cx } from './ui';
@@ -138,6 +138,144 @@ function useShellReply(onReply: (d: ShellReply) => void) {
     window.addEventListener('nova-shell', listener);
     return () => window.removeEventListener('nova-shell', listener);
   }, []);
+}
+
+// ------------------------------------------------------------ notifications de l'appli Android (FCM)
+// À chaque lancement de l'appli Android : si la machine maison a un projet Firebase (backend/fcm.py), l'appli
+// donne le jeton FCM de l'appareil et sa clé de chiffrement (src/push.rs), que le Studio transmet à Nova. Sans
+// Firebase (machine maison ou construction de l'appli) ni services Google sur le téléphone : l'état le dit.
+type PushState =
+  | { state: 'off' }
+  | { state: 'unconfigured' }
+  | { state: 'unavailable'; reason: string }
+  | { state: 'on'; permission: boolean }
+  | { state: 'error'; message: string };
+let pushState: PushState = { state: 'off' };
+const pushListeners = new Set<() => void>();
+function setPushState(s: PushState) {
+  pushState = s;
+  pushListeners.forEach((l) => l());
+}
+export function usePushState(): PushState {
+  return useSyncExternalStore(
+    (l) => {
+      pushListeners.add(l);
+      return () => {
+        pushListeners.delete(l);
+      };
+    },
+    () => pushState,
+    () => pushState
+  );
+}
+
+/** Enregistrement des notifications de l'appli Android, une fois par lancement. Ne rend rien. */
+export function NativePushRegister() {
+  const [shell] = useState(novaShell);
+  useShellReply((d) => {
+    if (d.action !== 'push') return;
+    const data = (d as ShellReply & { data?: Record<string, unknown> }).data ?? {};
+    if (!d.ok) {
+      setPushState({ state: 'unavailable', reason: String(data.reason ?? '') });
+      return;
+    }
+    void (async () => {
+      try {
+        const r = await fetch('/backend/api/push/native', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            token: data.token,
+            key: data.key,
+            project: data.project ?? '',
+            label: `Appli Nova Studio${data.device ? ` (${String(data.device)})` : ''}`.slice(
+              0,
+              60
+            ),
+          }),
+        });
+        if (!r.ok) {
+          const body = (await r.json().catch(() => null)) as { detail?: string } | null;
+          setPushState({ state: 'error', message: body?.detail ?? `Erreur ${r.status}` });
+          return;
+        }
+        setPushState({ state: 'on', permission: data.permission !== false });
+      } catch {
+        setPushState({ state: 'error', message: 'Nova est injoignable' });
+      }
+    })();
+  });
+  useEffect(() => {
+    if (shell?.platform !== 'android' || !shell.key) return;
+    let last = 0;
+    const register = async () => {
+      // Au lancement, puis au retour dans l'appli (au plus une fois par minute) : la réponse à la demande
+      // d'autorisation d'Android, ou des notifications coupées entre-temps, se voient sans relancer l'appli.
+      if (document.visibilityState !== 'visible' || Date.now() - last < 60000) return;
+      last = Date.now();
+      try {
+        const r = await fetch('/backend/api/push/native', { cache: 'no-store' });
+        if (!r.ok) return;
+        const st = (await r.json()) as { configured: boolean; mismatch?: boolean };
+        if (!st.configured) {
+          setPushState({ state: 'unconfigured' });
+          return;
+        }
+        if (st.mismatch) {
+          setPushState({
+            state: 'error',
+            message:
+              'les deux fichiers Firebase de la machine maison viennent de projets différents (~/.nova/firebase).',
+          });
+          return;
+        }
+        // Adresse réservée : l'appli répond par l'évènement « nova-shell » (action « push »).
+        window.location.href = `/__nova_shell__/push?k=${encodeURIComponent(shell.key ?? '')}`;
+      } catch {
+        /* hors connexion : nouvel essai au prochain retour dans l'appli */
+      }
+    };
+    void register();
+    document.addEventListener('visibilitychange', register);
+    return () => document.removeEventListener('visibilitychange', register);
+  }, [shell]);
+  return null;
+}
+
+const PUSH_REASONS: Record<string, string> = {
+  'no-firebase':
+    'cette version de l’appli a été construite sans projet Firebase : reconstruis-la sur la machine maison.',
+  'no-token':
+    'pas de services Google sur ce téléphone (ou Google injoignable) : garde la PWA pour les rappels.',
+};
+
+function pushText(p: PushState): { tone: string; text: string } | null {
+  switch (p.state) {
+    case 'on':
+      return p.permission
+        ? {
+            tone: 'text-sys-green',
+            text: 'Notifications de l’appli actives. Si la PWA est aussi installée sur ce téléphone, coupe ses notifications (Todo > Notifs dans la PWA) pour ne pas les recevoir en double.',
+          }
+        : {
+            tone: 'text-sys-orange',
+            text: 'Notifications de l’appli : autorise-les quand Android le demande (ou dans les réglages d’Android).',
+          };
+    case 'unconfigured':
+      return {
+        tone: 'text-label-2',
+        text: 'Notifications de l’appli non configurées sur la machine maison (projet Firebase, voir native_app/README.md).',
+      };
+    case 'unavailable':
+      return {
+        tone: 'text-sys-orange',
+        text: `Notifications de l’appli indisponibles : ${PUSH_REASONS[p.reason] ?? p.reason}`,
+      };
+    case 'error':
+      return { tone: 'text-sys-red', text: `Notifications de l’appli : ${p.message}` };
+    default:
+      return null;
+  }
 }
 
 // « Plus tard » : la fenêtre ne revient pas pour cette version avant le prochain lancement de l'appli.
@@ -276,6 +414,7 @@ export function ShellUpdateDialog() {
 }
 
 export function NativeAppSection({ open }: { open: boolean }) {
+  const push = usePushState();
   const [m, setM] = useState<Manifest | null>(null);
   const [busy, setBusy] = useState<'' | 'build' | 'install'>('');
   const shell = novaShell();
@@ -346,7 +485,10 @@ export function NativeAppSection({ open }: { open: boolean }) {
   };
 
   if (!m || (!m.supported && Object.keys(m.platforms).length === 0)) return null;
-  const outdated = Object.values(m.platforms).some((p) => p.build && p.build !== m.source_build);
+  // L'empreinte publiée peut porter un suffixe (« +fcm-… » : projet Firebase de la construction).
+  const outdated = Object.values(m.platforms).some(
+    (p) => p.build && p.build.split('+')[0] !== m.source_build
+  );
   const failed = m.status.state === 'failed';
   return (
     <section aria-labelledby="settings-native" className="space-y-2">
@@ -364,6 +506,10 @@ export function NativeAppSection({ open }: { open: boolean }) {
                 ? `Cette appli : ${NAMES[shell.platform] ?? shell.platform}, version ${shell.version}${shell.version_code ? `, n° ${shell.version_code}` : ''}`
                 : 'Appli native (Mac, Android)'}
             </p>
+            {(() => {
+              const t = pushText(push);
+              return t ? <p className={cx('text-footnote', t.tone)}>{t.text}</p> : null;
+            })()}
             {shell?.build === 'dev' && (
               <p className="text-label-3 text-footnote">
                 Construite à la main : la mise à jour automatique s’applique à la prochaine

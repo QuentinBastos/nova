@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from mcp_servers import macos_tools
 
-from . import ai_sessions, alerts, apps_memory, desktop_notify, devices, hardware, llm, maintenance, native, oskit, push, services, setup, updater, work
+from . import ai_sessions, alerts, apps_memory, desktop_notify, devices, fcm, hardware, llm, maintenance, native, oskit, push, services, setup, updater, work
 from .agent import Agent, ConfirmBroker
 from .config import settings
 from .desktop import DesktopPower
@@ -1772,6 +1772,34 @@ async def push_subscribe(body: PushSubscribe, request: Request) -> dict[str, Any
     try:
         # Rattaché à l'appareil qui s'abonne : le retirer coupe aussi ses notifications.
         return push.subscribe(body.subscription, body.label, _device_of(request))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+class NativePushBody(BaseModel):
+    token: str = Field(min_length=1, max_length=4096)
+    key: str = Field(min_length=1, max_length=200)
+    label: str = Field(default="", max_length=60)
+    project: str = Field(default="", max_length=100)   # projet Firebase de la construction de l'appli
+
+
+@app.get("/api/push/native")
+async def push_native_status() -> dict[str, Any]:
+    """Notifications de l'appli Android : la machine maison a-t-elle un projet Firebase (fcm.py) ?"""
+    return fcm.status()
+
+
+@app.post("/api/push/native")
+async def push_native_subscribe(body: NativePushBody, request: Request) -> dict[str, Any]:
+    """L'appli Android Nova Studio s'abonne (jeton FCM et clé de chiffrement de l'appareil)."""
+    st = fcm.status()
+    if not st["configured"]:
+        raise HTTPException(409, "Notifications de l'appli non configurées sur la machine maison (Firebase)")
+    if body.project and body.project != st["project_id"]:
+        raise HTTPException(409, f"Appli construite pour le projet Firebase {body.project}, machine maison configurée "
+                                 f"pour {st['project_id']} : reconstruis l'appli et installe la mise à jour")
+    try:
+        return push.subscribe_native(body.token, body.key, body.label, _device_of(request))
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 

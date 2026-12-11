@@ -4,8 +4,8 @@ Nova Studio ouvre l'interface de Nova dans une vraie fenêtre d'appli, au lieu d
 d'une appli web installée (PWA). Elle est faite avec [Tauri 2](https://tauri.app) (Rust) : une seule base de
 code pour Mac, Windows et Android, et une appli de quelques Mo.
 
-**Prototype.** Elle marche, mais la PWA reste la voie conseillée sur téléphone tant que les notifications n'y
-sont pas (voir [Limites](#limites)).
+**Prototype.** Elle marche, notifications comprises sur Android si la machine maison a un projet Firebase (voir
+[Notifications sur Android](#notifications-sur-android)) ; sinon, garde la PWA pour les rappels.
 
 ## Ce qu'elle fait
 
@@ -55,6 +55,38 @@ ainsi, sans rendre le dépôt public : la machine maison la construit et la dist
 - **Sécurité** : la page de Nova ne parle à l'appli qu'avec une clé tirée au lancement de l'appli
   (`window.__novaShell.key`) ; un lien écrit d'avance (dans un ticket, une réponse d'IA) ne déclenche ni
   relance ni installation. Le `versionCode` ne redescend jamais, même après un retour à une version précédente.
+
+## Notifications sur Android
+
+La vue web d'Android ne gère pas le Web Push de la PWA : l'appli reçoit les notifications de Nova par Firebase
+Cloud Messaging (FCM). **Chaque installation de Nova utilise son propre projet Firebase** (gratuit) : rien de
+Firebase n'est dans le dépôt, et personne ne dépend du projet d'un autre.
+
+- **Contenu chiffré de bout en bout** : à son enregistrement, l'appli tire une clé AES-256 qu'elle ne donne qu'à
+  la machine maison (par le Studio appairé, sur Tailscale). Chaque notification part chiffrée ; Google ne
+  transporte qu'un message illisible, déchiffré sur le téléphone.
+- **Sans projet Firebase**, l'appli marche normalement, sans notifications (Réglages > Nova Studio le dit).
+- **Téléphone sans services Google** (Huawei récents, GrapheneOS sans Play Services…) : pas de notifications de
+  l'appli ; la PWA n'en a pas non plus sur ces téléphones (Chrome passe aussi par FCM).
+- **Android 13 et plus** : l'appli demande l'autorisation d'afficher des notifications au premier lancement.
+
+Mettre en place, une fois, sur la machine maison :
+
+1. [console.firebase.google.com](https://console.firebase.google.com) > Créer un projet (Google Analytics et
+   Gemini inutiles, à décocher).
+2. Paramètres du projet > Ajouter une application > Android, nom du package `com.nova.studio`. Télécharge
+   `google-services.json` et place-le dans `~/.nova/firebase/google-services.json`.
+3. Paramètres du projet > Comptes de service > « Générer une nouvelle clé privée ». Place le fichier dans
+   `~/.nova/firebase/service-account.json` (`chmod 600` : c'est un secret, il ne quitte jamais la machine
+   maison). Autre emplacement : variable `NOVA_FCM_CREDENTIALS`.
+4. Reconstruis l'appli (Réglages > Nova Studio > « Reconstruire Nova Studio », ou `scripts/build_native.sh`) et
+   installe la mise à jour sur le téléphone. Au lancement suivant, l'appli s'enregistre seule.
+
+Les deux fichiers doivent venir du même projet Firebase (Réglages > Nova Studio le signale sinon). Changer de
+projet reconstruit l'APK : installe la mise à jour sur chaque téléphone. La clé de chiffrement de chaque
+téléphone n'est ni sauvegardée chez Google ni transférée vers un nouveau téléphone : sur un nouveau téléphone,
+l'appli s'enregistre de nouveau. Si la PWA est aussi installée sur le téléphone, coupe ses notifications pour ne
+pas les recevoir en double.
 
 ## Construire
 
@@ -122,9 +154,8 @@ Tailscale, installation de la mise à jour), la signature de la version finale, 
 
 ## Limites
 
-- **Notifications** : le téléphone reçoit les rappels de Nova par Web Push, que la vue web d'Android ne gère
-  pas. Garde la PWA installée pour les rappels, ou attends une version qui les reçoit en natif. Sur Mac, rien ne
-  change : c'est Nova.app qui affiche les notifications.
+- **Notifications** : sur Android, seulement avec un projet Firebase (voir plus haut). Sur Mac, rien ne change :
+  c'est Nova.app qui affiche les notifications.
 - **Notification touchée sur Mac** : elle ouvre encore la page visée dans la fenêtre Chrome.
 - **Tailscale reste nécessaire** hors de la machine maison : l'appli n'est qu'une autre façon d'ouvrir Nova.
 - **iPhone** : possible avec Tauri, mais il faut un Mac avec Xcode et un compte développeur Apple (99 $ par an)

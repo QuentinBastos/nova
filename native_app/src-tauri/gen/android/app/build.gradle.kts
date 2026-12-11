@@ -18,6 +18,27 @@ android {
     compileSdk = 37
     namespace = "com.nova.studio"
     defaultConfig {
+        // Notifications par Firebase Cloud Messaging : facultatives, propres à chaque installation de Nova. Le
+        // fichier google-services.json de SON projet Firebase est copié ici par scripts/build_native.sh (jamais
+        // versionné) ; ses identifiants deviennent les ressources que Firebase lit au démarrage (ce que ferait le
+        // plugin google-services). Sans lui, l'appli se construit et marche, sans notifications.
+        val googleServices = file("google-services.json")
+        if (googleServices.exists()) {
+            @Suppress("UNCHECKED_CAST")
+            val json = groovy.json.JsonSlurper().parse(googleServices) as Map<String, Any?>
+            val project = json["project_info"] as Map<String, Any?>
+            val clients = json["client"] as List<Map<String, Any?>>
+            val client = clients.first {
+                ((it["client_info"] as Map<String, Any?>)["android_client_info"] as Map<String, Any?>)["package_name"] ==
+                    "com.nova.studio"
+            }
+            val appId = (client["client_info"] as Map<String, Any?>)["mobilesdk_app_id"] as String
+            val apiKey = ((client["api_key"] as List<Map<String, Any?>>).first())["current_key"] as String
+            resValue("string", "google_app_id", appId)
+            resValue("string", "google_api_key", apiKey)
+            resValue("string", "gcm_defaultSenderId", project["project_number"] as String)
+            resValue("string", "project_id", project["project_id"] as String)
+        }
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.nova.studio"
         minSdk = 24
@@ -70,6 +91,7 @@ android {
     }
     buildFeatures {
         buildConfig = true
+        resValues = true   // identifiants Firebase (google-services.json) passés en ressources
     }
 }
 
@@ -89,6 +111,8 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
+    // Notifications (sans google-services.json, Firebase ne démarre pas et l'appli s'en passe).
+    implementation("com.google.firebase:firebase-messaging:26.0.3")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")

@@ -235,7 +235,9 @@ Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscal
 **Appli native (prototype)** : [Nova Studio](native_app/README.md) ouvre la même interface dans une vraie
 fenêtre d'appli sur Mac, Windows et Android (Tauri), avec son propre écran « Nova injoignable ». Elle se met
 à jour depuis la machine maison sous macOS (Réglages > Nova Studio) : reconstruite sur le Mac, APK servi au
-téléphone. Sur téléphone, garde la PWA pour les rappels : l'appli ne reçoit pas encore les notifications.
+téléphone. Ses notifications sur Android passent par Firebase, avec le projet Firebase de ta propre
+installation (contenu chiffré, [mise en place](native_app/README.md#notifications-sur-android)) ; sans lui, garde
+la PWA pour les rappels.
 
 ## Ce que fait Nova
 

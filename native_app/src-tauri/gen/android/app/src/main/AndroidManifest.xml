@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Mise à jour depuis l'appli : ouvrir l'installateur d'Android sur l'APK servi par la machine maison. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Notifications de Nova (Android 13 et plus : demandée au premier enregistrement). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Bouton « Ouvrir Tailscale » : lien tailscale:// vers l'appli Tailscale, sinon sa fiche Play Store. -->
     <queries>
@@ -19,7 +21,12 @@
         </intent>
     </queries>
 
+    <!-- Pas de sauvegarde Google ni de transfert vers un autre téléphone : la clé de chiffrement des notifications
+         (NovaPush.kt) et l'adresse de Nova restent propres à cet appareil. -->
     <application
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:theme="@style/Theme.nova_studio"
@@ -35,6 +42,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Notifications de Nova par Firebase Cloud Messaging : contenu chiffré, déchiffré ici. -->
+        <service
+            android:name=".NovaMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
 
         <provider
           android:name="androidx.core.content.FileProvider"

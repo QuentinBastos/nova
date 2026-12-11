@@ -1,5 +1,6 @@
 package com.nova.studio
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.view.View
@@ -27,5 +28,21 @@ class MainActivity : TauriActivity() {
       view.setPadding(edges.left, edges.top, edges.right, edges.bottom)
       WindowInsetsCompat.CONSUMED
     }
+    // Lancée par une notification : son lien. Pas quand Android recrée l'activité (processus tué puis rouvert
+    // depuis les applis récentes, changement de configuration) : l'intent d'origine y revient, déjà traité.
+    val fromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+    if (savedInstanceState == null && !fromHistory) rememberUrl(intent)
+    intent.removeExtra(NovaPush.EXTRA_URL)
+  }
+
+  // Notification touchée, appli déjà ouverte : son lien est repris au retour au premier plan (src/push.rs).
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    rememberUrl(intent)
+    intent.removeExtra(NovaPush.EXTRA_URL)
+  }
+
+  private fun rememberUrl(intent: Intent?) {
+    intent?.getStringExtra(NovaPush.EXTRA_URL)?.let { NovaPush.pendingUrl = it }
   }
 }

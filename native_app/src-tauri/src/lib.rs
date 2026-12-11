@@ -13,6 +13,7 @@
 
 use std::{fs, path::PathBuf, sync::Mutex, sync::OnceLock, time::Duration};
 
+mod push;
 mod update;
 
 use serde::Serialize;
@@ -327,7 +328,7 @@ pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
     // Installateur d'Android (InstallerPlugin.kt) pour la mise à jour de l'appli.
     #[cfg(target_os = "android")]
-    let builder = builder.plugin(update::plugin());
+    let builder = builder.plugin(update::plugin()).plugin(push::plugin());
     builder
         .setup(|app| {
             let handle = app.handle().clone();
@@ -342,6 +343,16 @@ pub fn run() {
             let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .initialization_script(LINKS_SCRIPT)
                 .initialization_script(update::identity_script(platform()))
+                // Page de Nova chargée : une notification touchée avant l'ouverture de l'appli ouvre sa page.
+                .on_page_load(|window, payload| {
+                    if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                        let app = window.app_handle().clone();
+                        let server = app.state::<Server>().0.lock().unwrap().clone();
+                        if server.as_ref().is_some_and(|s| s.origin() == payload.url().origin()) {
+                            push::open_pending(&app, server);
+                        }
+                    }
+                })
                 .on_navigation(move |url| allow_navigation(&nav, url))
                 // Lien « nouvel onglet » : une page de Nova s'ouvre dans la fenêtre, le reste dans le navigateur.
                 .on_new_window(move |url, _features| {
@@ -384,8 +395,21 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![start, set_server, probe, open_tailscale])
-        .run(tauri::generate_context!())
-        .expect("Nova Studio n'a pas pu démarrer");
+        .build(tauri::generate_context!())
+        .expect("Nova Studio n'a pas pu démarrer")
+        .run(|_app, _event| {
+            // Retour au premier plan (notification touchée, appli déjà ouverte) : sa page s'ouvre. Sur Android,
+            // le onResume de l'activité arrive comme évènement de fenêtre (RunEvent::Resumed n'y est pas émis).
+            #[cfg(mobile)]
+            if let tauri::RunEvent::WindowEvent {
+                event: tauri::WindowEvent::Resumed,
+                ..
+            } = _event
+            {
+                let server = _app.state::<Server>().0.lock().unwrap().clone();
+                push::open_pending(_app, server);
+            }
+        });
 }
 
 #[cfg(test)]
