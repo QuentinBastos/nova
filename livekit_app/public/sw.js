@@ -49,6 +49,33 @@ if (navigator.serviceWorker) {
 }
 </script>`;
 
+// Nouvel essai tout seul : dès que la page revient à l'écran (retour depuis Tailscale), puis toutes les 2 secondes
+// tant qu'elle reste affichée. Une requête légère (HEAD, hors service worker) vérifie que Nova répond ; la page
+// ne se recharge qu'à ce moment-là. Rien n'est tenté quand l'appli est en arrière-plan.
+const AUTO_RETRY = `<script>
+(function () {
+  var timer = null, busy = false;
+  function probe() {
+    if (busy || document.visibilityState !== 'visible') return;
+    busy = true;
+    var ctrl = window.AbortController ? new AbortController() : null;
+    var limit = setTimeout(function () { if (ctrl) ctrl.abort(); }, 4000);
+    fetch(location.href, { method: 'HEAD', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined })
+      .then(function (r) { if (r.ok) location.reload(); })
+      .catch(function () {})
+      .then(function () { clearTimeout(limit); busy = false; });
+  }
+  function start() { if (!timer) timer = setInterval(probe, 2000); probe(); }
+  function stop() { clearInterval(timer); timer = null; }
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') start(); else stop();
+  });
+  window.addEventListener('online', probe);
+  window.addEventListener('pageshow', start);
+  start();
+})();
+</script>`;
+
 // kind : 'unreachable' (rien ne répond), 'down' (tailscale serve répond, Nova non), 'local' (machine maison).
 function offlinePage(kind) {
   const ua = (self.navigator && self.navigator.userAgent) || '';
@@ -93,14 +120,15 @@ function offlinePage(kind) {
   h1 { font-size: 1.5rem; margin: 1.25rem 0 .5rem; }
   p { margin: .5rem 0; color: #c7c7cc; }
   p.help { font-size: .9rem; color: #8e8e93; }
-  .actions { display: flex; flex-direction: column; gap: .75rem; margin-top: 1.5rem; }
+  .actions { display: flex; flex-direction: column; gap: .75rem; margin: 1.5rem 0 1rem; }
   .btn { display: block; padding: .85rem 1rem; border-radius: 999px; font-weight: 600; text-decoration: none;
     border: 0; font-size: 1rem; cursor: pointer; background: #2c2c2e; color: #0a84ff; }
   .btn.primary { background: #0a84ff; color: #fff; }
 </style></head><body><main>
 ${PLANET}<h1>${title}</h1><p>${lead}</p><p class="help">${help}</p>
 <div class="actions">${open}<button class="btn${open ? '' : ' primary'}" onclick="location.reload()">Réessayer</button></div>
-</main>${FOLLOW_NOTIFICATION}</body></html>`;
+<p class="help">La page se recharge toute seule dès que Nova répond.</p>
+</main>${FOLLOW_NOTIFICATION}${AUTO_RETRY}</body></html>`;
   return new Response(html, {
     status: 503,
     headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },

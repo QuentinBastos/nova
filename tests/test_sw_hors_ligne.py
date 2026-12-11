@@ -76,3 +76,13 @@ def test_page_normale_et_api_intactes(tmp_path):
     assert ok["status"] == 200 and ok["body"] == "page de Nova"
     assert _run(tmp_path, "cors", "network") == {"intercepted": False}   # appels à l'API : pas touchés
     assert _run(tmp_path, "navigate", "401")["status"] == 401             # appairage : réponse d'origine
+
+
+def test_nouvel_essai_automatique(tmp_path):
+    """Retour depuis Tailscale : la page vérifie tout de suite puis toutes les 2 secondes tant qu'elle est affichée,
+    par une requête légère, et ne se recharge que quand Nova répond."""
+    body = _run(tmp_path, "navigate", "network")["body"]
+    assert "La page se recharge toute seule dès que Nova répond." in body
+    assert "setInterval(probe, 2000)" in body and "method: 'HEAD'" in body
+    assert "if (r.ok) location.reload()" in body
+    assert "document.visibilityState !== 'visible'" in body and "'visibilitychange'" in body
