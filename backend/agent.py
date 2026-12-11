@@ -25,10 +25,11 @@ from mcp_servers import (  # noqa: F401 - enregistre les outils maison dans REGI
     macos_tools,
     work_tools,
 )
+from mcp_servers.claude_delegate import DATA_RULE
 from mcp_servers.registry import _OVERWRITE_TOOLS, REGISTRY, _is_destructive_shell, parse_args
 from mcp_servers.registry import call as call_tool
 
-from . import ai_sessions, llm, oskit
+from . import ai_sessions, awaiting, llm, oskit
 from .config import Settings, expand, settings
 from .events import Sender, current_conversation, progress_sink
 from .llm import EngineError
@@ -382,6 +383,7 @@ Règles :
 - Les confirmations et saisies (mot de passe maître…) sont gérées par l'interface : ne demande ni
   permission ni mot de passe en texte.
 - Mots de passe, fiches de paie, données bancaires : jamais vers Gemini ou Claude sans demande explicite.
+- {data_rule}
 """
 
 
@@ -401,7 +403,7 @@ def system_prompt(engine: str, perm_mode: str) -> str:
         of_user=f" de {s.user.name.strip()}" if s.user.name.strip() else "",
         machine=s.mac.label, engine=engine, perm_mode=perm_mode, memory_dir=s.memory_dir,
         projects=", ".join(s.work.projects) or "perso", tickets=tickets, mounts=mounts,
-        projects_dir=s.claude.default_project,
+        projects_dir=s.claude.default_project, data_rule=DATA_RULE,
     )
 
 
@@ -427,6 +429,10 @@ def trim_history(history: list[dict[str, Any]], budget_tokens: int) -> list[dict
 
 
 # ====================================================================== agent
+# Moteur d'une réponse (colonne engine des messages) -> IA de code, pour lui renvoyer la réponse à sa question.
+_AI_OF_ENGINE = {"Claude Code": "claude", "Codex": "codex", "Antigravity": "antigravity", "Gemini CLI": "gemini"}
+
+
 class Agent:
     def __init__(self, settings: Settings, router: Router, memory: MemoryStore, broker: ConfirmBroker):
         self.s = settings
@@ -471,12 +477,19 @@ class Agent:
         started = time.time()
         current_conversation.set(cid)   # demandes de validation de ce tour (et des sessions qu'il lance)
         meta = self.memory.get_meta(cid)
+        # Le tour d'avant a fini sur une question d'une IA de code : en Auto, la réponse lui revient (sinon une
+        # réponse courte, « oui, pousse », partirait au modèle local et la session ne la recevrait jamais).
+        asked = meta.get("awaiting_ai")
+        if mode == Mode.AUTO and asked in _AI_OF_ENGINE.values() and self._reply_goes_back(text, asked):
+            mode = Mode(asked)
+        # ai_ok : écrit par Claude, Gemini, Codex et Antigravity à la fin de leur tâche (False = échec).
+        self.memory.set_meta(cid, ai_ok=None)
         if ticket is None and isinstance(meta.get("ticket"), int):
             ticket = meta["ticket"]
         if ticket is not None:
             self.memory.set_meta(
                 cid, ticket=ticket, ticket_started=meta.get("ticket_started") or started, ticket_last=started,
-                ticket_state="running", ticket_ended=None, claude_ok=None,
+                ticket_state="running", ticket_ended=None,
             )
         await self._set_activity(
             cid, {"active": True, "since": started, "engine": "", "label": "Nova lit ta demande", "ticket": ticket}
@@ -496,16 +509,48 @@ class Agent:
             state = "failed"
             raise
         finally:
+            # Une IA de code qui échoue écrit « … a échoué : … » : c'est un échec, jamais une question.
+            if state == "done" and self.memory.get_meta(cid).get("ai_ok") is False:
+                state = "failed"
+            # Fini sur une question ou une demande d'accord : la session attend, elle n'est pas finie.
+            waiting = self._waiting_for_user(cid) if state == "done" else None
+            if waiting:
+                state = "awaiting"
+            # L'attente d'avant ne s'efface qu'une fois la réponse vraiment traitée : un tour arrêté, en échec ou
+            # coupé par un redémarrage la laisse en place (la réponse suivante repart vers la même IA).
+            if state in {"done", "awaiting"}:
+                self.memory.set_meta(cid, awaiting_ai=(waiting or {}).get("ai") or None)
             if ticket is not None:
-                if state == "done" and self.memory.get_meta(cid).get("claude_ok") is False:
-                    state = "failed"
                 self.memory.set_meta(cid, ticket_state=state, ticket_ended=time.time())
             await self._set_activity(cid, {"active": False})
             if self.on_turn_finished is not None:
                 try:
-                    self.on_turn_finished(cid, text, ticket, state, time.time() - started)
+                    self.on_turn_finished(cid, text, ticket, state, time.time() - started,
+                                          waiting["text"] if waiting else "")
                 except Exception:  # noqa: BLE001 - une alerte ratée ne touche pas au tour
                     log.exception("alerte de fin de tour")
+
+    def _reply_goes_back(self, text: str, asked: str) -> bool:
+        """En Auto, la réponse à une question d'IA lui revient, sauf : une IA nommée (« @codex … », routage Auto
+        normal), un texte privé gardé en local (privacy_keep_local), une IA coupée depuis."""
+        _, named = classify_cloud_intent(text, False, False)   # seulement les IA nommées
+        if named:
+            return False
+        if self.s.router.privacy_keep_local and is_private(text):
+            return False
+        return asked == "claude" or self._ai_enabled(asked)
+
+    def _waiting_for_user(self, cid: str) -> dict[str, str] | None:
+        """La dernière réponse du tour finit-elle en attendant l'utilisateur (backend/awaiting.py) ? `ai` : l'IA de
+        code qui a posé la question (vide pour le modèle local)."""
+        try:
+            last = self.memory.last_assistant(cid)
+        except Exception:  # noqa: BLE001 - base illisible : on garde « fini »
+            return None
+        found = awaiting.detect(last["content"]) if last else None
+        if found and last:
+            found["ai"] = _AI_OF_ENGINE.get(str(last.get("engine") or ""), "")
+        return found
 
     async def _set_activity(self, cid: str, fields: dict[str, Any]) -> None:
         current = self.activity.get(cid, {}) if fields.get("active", True) else {}
@@ -679,7 +724,7 @@ class Agent:
             project, task, session_id=meta.get("claude_session") if same_project else None, on_event=on_event,
             studio_mode=self.permission_mode,
         )
-        self.memory.set_meta(cid, claude_ok=bool(result.get("ok")))
+        self.memory.set_meta(cid, ai_ok=bool(result.get("ok")))
         if result.get("session_id"):
             self.memory.set_meta(cid, claude_session=result["session_id"], claude_project=project)
         if (limit := result.get("limit")):
@@ -746,12 +791,14 @@ class Agent:
         if result.get("session_id"):
             self.memory.set_meta(cid, gemini_session=result["session_id"], gemini_dir=workdir)
         if (limit := result.get("limit")):
+            self.memory.set_meta(cid, ai_ok=False)   # comme pour Claude : une limite atteinte n'est pas une fin
             body = self._limit_reached(cid, limit, task, workdir)
             await send({"type": "token", "message_id": msg_id, "text": body if not streamed else f"\n\n{body}"})
             await finish(body, "Gemini CLI", result.get("model", "gemini"), None, working_dir=workdir,
                          limit=self.memory.get_meta(cid)["limit"])
             return
         self.memory.set_meta(cid, limit=None)
+        self.memory.set_meta(cid, ai_ok=bool(result.get("ok")))
         body = result.get("result") or "Terminé." if result.get("ok") else f"Gemini a échoué : {result.get('error')}"
         if not streamed or not result.get("ok"):
             await send({"type": "token", "message_id": msg_id, "text": body if not streamed else f"\n\n{body}"})
@@ -799,11 +846,13 @@ class Agent:
         if result.get("session_id"):
             self.memory.set_meta(cid, **{skey: result["session_id"], dkey: workdir})
         if (limit := result.get("limit")):
+            self.memory.set_meta(cid, ai_ok=False)   # comme pour Claude : une limite atteinte n'est pas une fin
             body = self._limit_reached(cid, limit, task, workdir)
             await send({"type": "token", "message_id": msg_id, "text": body})
             await finish(body, name, workdir, None, working_dir=workdir, limit=self.memory.get_meta(cid)["limit"])
             return
         self.memory.set_meta(cid, limit=None)
+        self.memory.set_meta(cid, ai_ok=bool(result.get("ok")))
         body = result.get("result") or "Terminé." if result.get("ok") else f"{name} a échoué : {result.get('error')}"
         await send({"type": "token", "message_id": msg_id, "text": body})
         await finish(body, name, workdir, None, working_dir=workdir)

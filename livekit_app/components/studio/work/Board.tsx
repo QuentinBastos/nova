@@ -615,6 +615,9 @@ function CardMenu({
       if (agent.conversationId && onOpenConversation) onOpenConversation(agent.conversationId);
       else onOpen(t.number);
     } else if (agent.kind === 'external') onOpen(t.number);
+    else if (agent.kind === 'awaiting' && onOpenConversation)
+      onOpenConversation(agent.conversationId);
+    else if (agent.kind === 'awaiting') onOpen(t.number);
     else if (agent.kind === 'resume' && onResume) onResume(agent.conversationId, t.number);
     else onAsk?.(ticketPrompt(t.number, t.title), t.number);
   };

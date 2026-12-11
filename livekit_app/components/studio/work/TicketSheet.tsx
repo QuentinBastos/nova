@@ -1766,6 +1766,12 @@ export function TicketSheet({
                 {agent.activity.action} · {ago(agent.activity.at)}
               </p>
             )}
+            {agent.kind === 'awaiting' && (
+              <p className="text-footnote text-sys-orange mb-2 text-center">
+                Claude attend ta réponse
+                {agent.session.ended_at ? ` · ${ago(agent.session.ended_at)}` : ''}
+              </p>
+            )}
             {agent.kind === 'resume' && agent.session.ended_at && (
               <p className="text-footnote text-label-2 mb-2 text-center">
                 Dernière session Claude {ago(agent.session.ended_at)}
@@ -1782,6 +1788,8 @@ export function TicketSheet({
                   leaveHistoryThen(() => {
                     if (agent.kind === 'live' && agent.conversationId && onOpenConversation)
                       onOpenConversation(agent.conversationId);
+                    else if (agent.kind === 'awaiting' && onOpenConversation)
+                      onOpenConversation(agent.conversationId);
                     else if (agent.kind === 'resume' && onResume)
                       onResume(agent.conversationId, number);
                     else onAsk(ticketPrompt(number, t.title), number);
@@ -1792,7 +1800,9 @@ export function TicketSheet({
             >
               {agentActionLabel(agent)}
             </button>
-            {(agent.kind === 'external' || agent.kind === 'resume') && (
+            {(agent.kind === 'external' ||
+              agent.kind === 'resume' ||
+              agent.kind === 'awaiting') && (
               <button
                 type="button"
                 onClick={() =>

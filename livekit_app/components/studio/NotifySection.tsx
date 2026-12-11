@@ -1,6 +1,7 @@
 'use client';
 
-// Réglages > Notifications : alertes des agents (fin de session, ticket bloqué) et résumé du matin.
+// Réglages > Notifications : alertes des agents (fin de session, attente de ta réponse, ticket bloqué) et
+// résumé du matin.
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { SectionHeader, Switch } from './ui';
@@ -70,8 +71,9 @@ export function NotifySection({ open }: { open: boolean }) {
           <div className="min-w-0 flex-1">
             <p className="text-label text-subhead">Alertes des agents</p>
             <p className="text-label-2 text-footnote">
-              Session « Confier à Claude » finie ou en échec, tâche de plus de 3 min terminée,
-              ticket passé à « bloqué » par un agent.
+              Session « Confier à Claude » finie, en échec ou qui attend ta réponse, tâche de plus
+              de 3 min terminée, ticket passé à « bloqué » par un agent. Une nouvelle version de
+              Nova est signalée une fois, quel que soit ce réglage.
             </p>
           </div>
           <Switch

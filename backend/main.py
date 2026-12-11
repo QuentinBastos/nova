@@ -122,6 +122,7 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(alerts.morning_forever(), name="morning"),
         asyncio.create_task(ai_resume_forever(), name="ai-resume"),
         asyncio.create_task(maintenance.backup_forever(memory), name="backup"),
+        asyncio.create_task(updater.check_forever(alerts.update_available), name="update-check"),
         asyncio.create_task(mcp_hub.start(), name="mcp"),
     ]
     log.info("Nova prêt (mode léger) sur http://%s:%s", settings.server.host, settings.server.port)
@@ -150,7 +151,7 @@ app = FastAPI(title="Nova", lifespan=lifespan)
 _GUARDED_POST = (
     "/api/services/", "/api/desktop/", "/api/memory/reindex", "/api/voice/preload", "/v1/prime",
     "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices", "/api/notify/", "/api/backup", "/api/update",
-    "/api/ai-sessions/",
+    "/api/ai-sessions/", "/api/voice/stt",
 )
 
 
@@ -930,9 +931,11 @@ async def backup_now() -> dict[str, Any]:
 
 
 @app.get("/api/update")
-async def update_check() -> dict[str, Any]:
-    """Nouvelle version disponible ? (récupère le dépôt sans rien changer)."""
-    return {**await updater.check(), "status": updater.status()}
+async def update_check(cached: bool = False) -> dict[str, Any]:
+    """Nouvelle version disponible ? (récupère le dépôt sans rien changer). `cached` : dernière vérification
+    connue, sans accès réseau (badge du bouton Réglages). `previous` : version où « Revenir » ramènerait."""
+    info = updater.cached() if cached else await updater.check()
+    return {**info, "previous": await asyncio.to_thread(updater.previous), "status": updater.status()}
 
 
 @app.post("/api/update")
@@ -942,6 +945,16 @@ async def update_start() -> dict[str, Any]:
     busy = len(agent.activity) or sum(1 for t in _runs.values() if not t.done())
     try:
         return updater.start(busy=busy)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/update/rollback")
+async def update_rollback() -> dict[str, Any]:
+    """Défait la dernière mise à jour réussie (même script, détaché) : Nova redémarre à la fin."""
+    busy = len(agent.activity) or sum(1 for t in _runs.values() if not t.done())
+    try:
+        return await asyncio.to_thread(updater.rollback, busy)
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -1272,8 +1285,17 @@ def _launch_turn(text: str, cid: str, mode: Mode, label: str) -> None:
         started = time.time()
         try:
             await agent.handle(text, cid, mode, send)
-            if ((memory.get_meta(cid).get("limit") or {}).get("at") or 0) >= started:
+            meta = memory.get_meta(cid)
+            if ((meta.get("limit") or {}).get("at") or 0) >= started:
                 state = "a de nouveau atteint sa limite sur"
+            elif meta.get("ai_ok") is False:
+                state = "a échoué sur"
+            elif meta.get("awaiting_ai"):
+                # Fini sur une question : sur un ticket, alerts.turn_finished a déjà dit « attend ta réponse »
+                # (sauf alertes des agents coupées : cette relance-ci prévient quand même).
+                if meta.get("ticket") is not None and alerts.get_settings()["agents"]:
+                    return
+                state = "attend ta réponse sur"
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001

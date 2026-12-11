@@ -1,10 +1,16 @@
 'use client';
 
 // Sessions « Confier à Claude » d'un ticket, dans sa fiche : en cours (étape en direct, durée),
-// finie, échouée. Un tap ouvre la conversation. L'état en direct vient des événements « activity »
+// finie, en attente de ta réponse, échouée. Un tap ouvre la conversation. L'état en direct vient des événements « activity »
 // (passés par `live`), la liste du backend (/api/tickets/{n}/sessions) est relue à chaque bascule.
 import { useEffect, useState } from 'react';
-import { CheckCircle2, ChevronRight, CircleSlash, XCircle } from 'lucide-react';
+import {
+  CheckCircle2,
+  ChevronRight,
+  CircleSlash,
+  MessageCircleQuestionMark,
+  XCircle,
+} from 'lucide-react';
 import type { Activity } from '../ActivityBar';
 import { cx } from '../ui';
 
@@ -13,13 +19,15 @@ export type ClaudeSession = {
   title: string;
   started_at: number;
   ended_at: number | null;
-  state: 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted';
+  state: 'running' | 'done' | 'awaiting' | 'failed' | 'cancelled' | 'interrupted';
   label: string | null;
   excerpt: string | null;
 };
 
 const STATE: Record<Exclude<ClaudeSession['state'], 'running'>, { label: string; tone: string }> = {
   done: { label: 'Terminée', tone: 'text-sys-green' },
+  // Finie sur une question ou une demande d'accord : la réponse est à donner dans la conversation.
+  awaiting: { label: 'Attend ta réponse', tone: 'text-sys-orange' },
   failed: { label: 'Échouée', tone: 'text-sys-red' },
   cancelled: { label: 'Arrêtée', tone: 'text-label-2' },
   interrupted: { label: 'Interrompue', tone: 'text-label-2' },
@@ -131,6 +139,11 @@ export function ClaudeSessionList({
                   <Dots />
                 ) : s.state === 'done' ? (
                   <CheckCircle2 className="text-sys-green h-5 w-5 lg:h-4 lg:w-4" aria-hidden />
+                ) : s.state === 'awaiting' ? (
+                  <MessageCircleQuestionMark
+                    className="text-sys-orange h-5 w-5 lg:h-4 lg:w-4"
+                    aria-hidden
+                  />
                 ) : s.state === 'failed' ? (
                   <XCircle className="text-sys-red h-5 w-5 lg:h-4 lg:w-4" aria-hidden />
                 ) : (

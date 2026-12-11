@@ -116,6 +116,12 @@ class MemoryStore:
         rows = self._q("SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT ?", (cid, limit))
         return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
 
+    def last_assistant(self, cid: str) -> dict[str, Any] | None:
+        """Dernière réponse de la conversation, avec le moteur qui l'a écrite."""
+        rows = self._q("SELECT content, engine FROM messages WHERE conversation_id=? AND role='assistant' "
+                       "ORDER BY id DESC LIMIT 1", (cid,))
+        return dict(rows[0]) if rows else None
+
     def messages(self, cid: str) -> list[dict[str, Any]]:
         rows = self._q("SELECT role, content, engine, model, tokens_per_s, created_at FROM messages "
                        "WHERE conversation_id=? ORDER BY id", (cid,))

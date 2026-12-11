@@ -1,6 +1,7 @@
 // Qui travaille sur un ticket, pour choisir le bon geste au lieu de proposer « Confier à Claude » partout :
 // - une session lancée dans l'appli tourne : on la suit ;
 // - un agent hors de l'appli (Claude Code, Gemini CLI…) vient d'agir : on montre son activité, sans doublon ;
+// - une session de l'appli a fini sur une question ou une demande d'accord : on va lui répondre ;
 // - une session de l'appli est terminée : on la reprend, dans la même conversation ;
 // - personne : on confie le ticket à Claude.
 import type { TicketActivity, TicketCard, TicketSession } from './api';
@@ -11,6 +12,7 @@ export const RECENT_EXTERNAL_S = 30 * 60;
 export type AgentState =
   | { kind: 'live'; conversationId: string | null }
   | { kind: 'external'; activity: TicketActivity }
+  | { kind: 'awaiting'; conversationId: string; session: TicketSession }
   | { kind: 'resume'; conversationId: string; session: TicketSession }
   | { kind: 'none' };
 
@@ -27,6 +29,9 @@ export function agentState(
   }
   const a = t.last_activity;
   if (a && a.external && nowS - a.at < RECENT_EXTERNAL_S) return { kind: 'external', activity: a };
+  if (t.session?.state === 'awaiting' && t.status !== 'fait') {
+    return { kind: 'awaiting', conversationId: t.session.conversation_id, session: t.session };
+  }
   if (t.session && t.status !== 'fait') {
     return { kind: 'resume', conversationId: t.session.conversation_id, session: t.session };
   }
@@ -49,6 +54,8 @@ export function agentActionLabel(state: AgentState): string {
       return 'Suivre Claude au travail';
     case 'external':
       return 'Voir l’activité';
+    case 'awaiting':
+      return 'Répondre à Claude';
     case 'resume':
       return 'Reprendre avec Claude';
     default:

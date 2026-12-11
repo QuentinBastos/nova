@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Fichiers que l'appli peut confier à une autre (FileProvider, jamais exporté) : seulement la photo prise par
+     l'appareil photo pour un fichier joint (dossier Pictures propre à l'appli, voir RustWebChromeClient de wry)
+     et le cache de l'appli. Pas tout le stockage partagé du téléphone. -->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-  <external-path name="my_images" path="." />
-  <cache-path name="my_cache_images" path="." />
+  <external-files-path name="captures" path="Pictures/" />
+  <cache-path name="cache" path="." />
 </paths>

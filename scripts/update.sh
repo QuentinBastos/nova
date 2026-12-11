@@ -3,7 +3,11 @@
 #   ./scripts/update.sh
 # Récupère la dernière version (avance rapide seulement), met à jour les dépendances, reconstruit
 # l'interface, relance les services. Si une étape échoue, revient à la version d'avant et la reconstruit.
-# État dans <données>/update-status.json, journal dans <données>/logs/update.log.
+#   ./scripts/update.sh --rollback
+# Défait la dernière mise à jour réussie (Réglages > « Revenir à la version précédente ») : seulement si Nova
+# est toujours exactement sur la version qu'elle a installée. Même reconstruction, mêmes garde-fous.
+# État dans <données>/update-status.json, version d'avant dans <données>/update-previous.json, journal dans
+# <données>/logs/update.log.
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,6 +15,11 @@ DATA="${NOVA_DATA_DIR:-$HOME/.nova}"
 mkdir -p "$DATA/logs"
 LOG="$DATA/logs/update.log"
 STATUS="$DATA/update-status.json"
+PREVIOUS="$DATA/update-previous.json"
+MODE="update"
+[[ "${1:-}" == "--rollback" ]] && MODE="rollback"
+export GIT_TERMINAL_PROMPT=0   # jamais de demande d'identifiants : personne ne la verrait
+export GIT_OPTIONAL_LOCKS=0    # git status sans verrou : un commit lancé en même temps n'échoue pas
 PNPM="pnpm@9.15.9"
 export PATH="$HOME/.local/bin:$HOME/.local/share/nova/node/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 cd "$REPO" || exit 1
@@ -20,24 +29,43 @@ status() {  # état, message
     "$1" "${OLD:-}" "$(git rev-parse --short HEAD 2>/dev/null)" "$(date +%s)" "${2//\"/\'}" > "$STATUS"
 }
 exec >>"$LOG" 2>&1
-echo "=== $(date '+%F %T') mise à jour"
+echo "=== $(date '+%F %T') $([[ $MODE == rollback ]] && echo "retour à la version précédente" || echo "mise à jour")"
 
 OLD="$(git rev-parse --short HEAD)"
-status running "Récupération de la dernière version"
+status running "$([[ $MODE == rollback ]] && echo "Retour à la version précédente" || echo "Récupération de la dernière version")"
 
 if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
-  status failed "Modifications locales non commitées : mise à jour annulée"
+  status failed "Modifications locales non commitées : $([[ $MODE == rollback ]] && echo "retour" || echo "mise à jour") annulé$([[ $MODE == rollback ]] || echo "e")"
   exit 1
 fi
-# Adresse HTTPS d'un dépôt GitHub public : pas besoin de clé SSH (le service n'a pas ton agent SSH).
-URL="$(git remote get-url origin)"
-HTTPS="${URL/git@github.com:/https://github.com/}"
-BRANCH="$(git rev-parse --abbrev-ref HEAD)"
-git fetch -q "$HTTPS" "$BRANCH" 2>/dev/null || git fetch -q origin "$BRANCH" || {
-  status failed "Dépôt injoignable : mise à jour annulée"; exit 1; }
-if ! git merge --ff-only FETCH_HEAD; then
-  status failed "La version locale a divergé (commits locaux) : mise à jour annulée"
-  exit 1
+
+if [[ $MODE == rollback ]]; then
+  # Version d'avant la dernière mise à jour réussie, si Nova est toujours exactement sur celle qu'elle a installée.
+  TARGET="$(sed -n 's/.*"from": *"\([0-9a-f]*\)".*/\1/p' "$PREVIOUS" 2>/dev/null)"
+  INSTALLED="$(sed -n 's/.*"to": *"\([0-9a-f]*\)".*/\1/p' "$PREVIOUS" 2>/dev/null)"
+  if [[ -z "$TARGET" || -z "$INSTALLED" ]] || [[ "$(git rev-parse HEAD)" != "$(git rev-parse --verify -q "$INSTALLED^{commit}")" ]]; then
+    status failed "Pas de version précédente : Nova a changé depuis la dernière mise à jour, retour annulé"
+    exit 1
+  fi
+  if ! git merge-base --is-ancestor "$TARGET" HEAD; then
+    status failed "La version $TARGET n'est pas une version d'avant : retour annulé"
+    exit 1
+  fi
+  if ! git reset -q --hard "$TARGET" || [[ "$(git rev-parse HEAD)" != "$(git rev-parse --verify -q "$TARGET^{commit}")" ]]; then
+    status failed "Retour impossible : git reset a échoué (dépôt verrouillé ?), rien n'a changé (voir logs/update.log)"
+    exit 1
+  fi
+else
+  # Le service n'a pas ton agent SSH : adresse HTTPS d'abord (identifiants de gh, dépôt privé compris), puis origin.
+  URL="$(git remote get-url origin)"
+  HTTPS="${URL/git@github.com:/https://github.com/}"
+  BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+  git fetch -q "$HTTPS" "$BRANCH" || git fetch -q origin "$BRANCH" || {
+    status failed "Dépôt injoignable : mise à jour annulée (voir logs/update.log)"; exit 1; }
+  if ! git merge --ff-only FETCH_HEAD; then
+    status failed "La version locale a divergé (commits locaux) : mise à jour annulée"
+    exit 1
+  fi
 fi
 NEW="$(git rev-parse --short HEAD)"
 
@@ -87,9 +115,15 @@ if [[ "$OLD" == "$NEW" ]]; then
   exit 0
 fi
 
-status running "Mise à jour de $OLD vers $NEW : dépendances et interface"
+status running "$([[ $MODE == rollback ]] && echo "Retour de $OLD à $NEW" || echo "Mise à jour de $OLD vers $NEW") : dépendances et interface"
 if build; then
-  MSG="Nova est passée de $OLD à $NEW"
+  if [[ $MODE == rollback ]]; then
+    MSG="Nova est revenue de $OLD à $NEW"
+    rm -f "$PREVIOUS"   # un seul retour : la version d'avant celle-ci n'est pas connue
+  else
+    MSG="Nova est passée de $OLD à $NEW"
+    printf '{"from": "%s", "to": "%s", "at": %s}\n' "$OLD" "$NEW" "$(date +%s)" > "$PREVIOUS"
+  fi
   # Avant restart : relancer le backend peut arrêter ce script. Un échec ici ne fait pas revenir en arrière.
   app_rebuild
   status ok "$MSG"
@@ -98,23 +132,24 @@ if build; then
 fi
 
 echo "!!! échec, retour à $OLD"
-status running "Échec de la mise à jour : retour à $OLD"
+WHAT="$([[ $MODE == rollback ]] && echo "Le retour à $NEW a échoué" || echo "La mise à jour vers $NEW a échoué")"
+status running "Échec $([[ $MODE == rollback ]] && echo "du retour à $NEW" || echo "de la mise à jour") : retour à $OLD"
 KEPT=""
 # Des fichiers suivis ont pu changer pendant le build (session Claude, édition à la main) : reset --hard les
 # effacerait. On les met de côté dans git stash ; si c'est impossible, pas de retour arrière.
 if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
   if git stash push -q -m "nova-update $(date '+%F %T') : modifications apparues pendant la mise à jour"; then
-    KEPT=" ; modifications locales apparues pendant la mise à jour gardées dans git stash (git stash list)"
+    KEPT=" ; modifications locales apparues pendant l'opération gardées dans git stash (git stash list)"
   else
-    status failed "La mise à jour vers $NEW a échoué ; des modifications locales sont apparues, retour arrière non fait (voir logs/update.log)"
+    status failed "$WHAT ; des modifications locales sont apparues, retour arrière non fait (voir logs/update.log)"
     exit 1   # pas de restart : les services encore lancés sont ceux d'avant la mise à jour
   fi
 fi
 git reset --hard "$OLD"
 if build; then
-  status rolled_back "La mise à jour vers $NEW a échoué : Nova est restée en $OLD (voir logs/update.log)$KEPT"
+  status rolled_back "$WHAT : Nova est restée en $OLD (voir logs/update.log)$KEPT"
 else
-  status failed "La mise à jour a échoué et le retour à $OLD aussi : voir logs/update.log$KEPT"
+  status failed "$WHAT, et le retour à $OLD aussi : voir logs/update.log$KEPT"
 fi
 restart
 exit 1

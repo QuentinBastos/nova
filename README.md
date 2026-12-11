@@ -244,15 +244,24 @@ garde la PWA pour les rappels : l'appli ne reçoit pas encore les notifications.
 - **Todo et rappels** : par projet, avec échéance et rappel daté ; notification sur la machine maison, dans le
   Studio et sur le téléphone (Web Push).
 - **Tickets** (facultatif) : les issues d'un dépôt GitHub en kanban, avec étapes à cocher, sous-tickets, liens
-  « bloqué par », fichiers joints, PR liées, et « Confier à Claude ».
+  « bloqué par », fichiers joints, PR liées, et « Confier à Claude ». Une session qui finit sur une question ou
+  une demande d'accord (« Je pousse la branche ? ») est marquée « Attend ta réponse » : le bouton du ticket
+  devient « Répondre à Claude » et ouvre la conversation ; en mode Auto, ta réponse revient à l'IA qui a posé
+  la question.
+- **Texte lu = donnée** : Claude et le modèle local ont pour consigne de traiter ce qu'ils lisent (pages, mails,
+  journaux, fichiers) comme une donnée. Un ticket confié décrit la tâche, mais une demande écrite dedans qui en
+  sort (secrets, autres dépôts, envoi de messages, réglages) est signalée, pas suivie. C'est une consigne, pas un
+  verrou : les validations du Studio restent la vraie barrière. Codex, Antigravity et Gemini ne l'ont pas.
 - **Mémoire** : un dossier (`~/NovaMemory`) indexé, partagé avec Claude et Gemini.
 - **Partager vers Nova** (Android) : depuis n'importe quelle appli, « Partager » un lien ou un texte vers Nova
   pour en faire une tâche, une note dans la mémoire ou une demande. Réinstalle l'appli après une mise à jour
   pour qu'Android la propose.
 - **Dictée** : le bouton micro du chat transcrit ta voix sur la machine maison (Whisper, rien ne part ailleurs).
-- **Notifications** (Réglages > Notifications) : alertes quand une session « Confier à Claude » finit ou
-  échoue, quand une tâche longue se termine, quand un agent bloque un ticket ; résumé du matin à l'heure choisie
-  (rappels, tickets, ce que les agents ont fait la nuit). Sur la machine maison, elles portent le nom et la
+- **Notifications** (Réglages > Notifications) : alertes quand une session « Confier à Claude » finit, échoue
+  ou attend ta réponse, quand une tâche longue se termine, quand un agent bloque un ticket, quand une nouvelle
+  version de Nova est prête à installer (une fois par version) ; résumé du matin à l'heure choisie (rappels,
+  tickets, ce que les agents ont fait la nuit). L'alerte de nouvelle version part quel que soit le réglage des
+  alertes des agents. Sur la machine maison, elles portent le nom et la
   planète de Nova : sur macOS par [Nova.app](#novaapp-macos-facultative), à installer en plus (sans elle,
   notification de l'Éditeur de script), où un clic ouvre la bonne page ; sous Windows en vraies notifications
   du Centre de notifications (identité `Nova.Studio`, enregistrée sans droits administrateur), où un clic
@@ -428,7 +437,12 @@ Réglages > Entretien :
   `scripts/install_mac.sh --app-only`) ; si une étape échoue, Nova revient seule à la version d'avant
   (`scripts/update.sh`, journal dans `~/.nova/logs/update.log`). macOS et Linux ; sous Windows,
   relance `install.ps1` ; avec Docker, dans le dossier de Nova sur l'hôte : `git pull` puis
-  `docker compose up -d --build`.
+  `docker compose up -d --build`. Nova vérifie aussi seule chaque heure : une pastille sur Réglages compte les
+  nouveautés, et une notification part une fois par nouvelle version (seulement si la mise à jour en un clic
+  est possible : ni modifications locales ni commits non poussés).
+- **Revenir à la version précédente** : après une mise à jour réussie qui casse quelque chose, un bouton défait
+  la dernière (`scripts/update.sh --rollback`), avec les mêmes garde-fous. Un seul retour, et seulement si Nova
+  est toujours exactement sur la version installée par la mise à jour.
 - **État de santé** : services, erreurs récentes des journaux, quota GitHub, place sur le disque.
 - **Sauvegarde de nuit** à 3 h 30 (ou à la demande) : conversations, todo, appareils, abonnements aux
   notifications et configuration locale, dans `~/.nova/backups/` (7 jours gardés). Pour restaurer : arrête Nova,

@@ -1,9 +1,18 @@
 'use client';
 
-// Réglages > Entretien : version et mise à jour en un clic, état de santé (services, erreurs récentes,
-// quota GitHub, disque), sauvegardes de nuit.
+// Réglages > Entretien : version et mise à jour en un clic (le backend vérifie aussi seul chaque heure),
+// retour à la version précédente, état de santé (services, erreurs récentes, quota GitHub, disque),
+// sauvegardes de nuit.
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import { AlertTriangle, CheckCircle2, Download, Loader2, RefreshCw, Save } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  Loader2,
+  RefreshCw,
+  Save,
+  Undo2,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { SectionHeader, cx } from './ui';
 
@@ -28,6 +37,13 @@ type UpdateInfo = {
   commits?: string[];
   error?: string;
   status?: UpdateStatus;
+  /** Secondes depuis 1970 : dernière vérification (bouton ou vérification horaire du backend). */
+  checked_at?: number;
+  /** Vérification horaire ratée depuis la dernière réussie (dépôt injoignable, identifiants expirés). */
+  check_error?: string;
+  check_error_at?: number;
+  /** Version d'avant la dernière mise à jour, tant qu'on peut y revenir. */
+  previous?: { from: string; to: string; at?: number } | null;
 };
 type UpdateStatus = { state: string; message?: string; from?: string; to?: string; at?: number };
 
@@ -86,6 +102,15 @@ function followUpdate() {
   }, 3000);
 }
 
+/** « à 14:02 » aujourd'hui, « le 9 déc. à 14:02 » avant : une vérification ancienne ne passe pas pour récente. */
+function checkedWhen(at?: number): string {
+  if (!at) return '';
+  const d = new Date(at * 1000);
+  const time = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === new Date().toDateString()) return `à ${time}`;
+  return `le ${d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} à ${time}`;
+}
+
 const SERVICE_NAMES: Record<string, string> = {
   studio: 'Studio',
   ollama: 'IA locale',
@@ -103,6 +128,8 @@ export function MaintenanceSection({ open }: { open: boolean }) {
     () => null
   );
   const [backingUp, setBackingUp] = useState(false);
+  const [confirmRollback, setConfirmRollback] = useState(false);
+  const [previous, setPrevious] = useState<UpdateInfo['previous']>(null);
 
   const loadHealth = useCallback(async () => {
     try {
@@ -115,6 +142,27 @@ export function MaintenanceSection({ open }: { open: boolean }) {
   useEffect(() => {
     if (open) void loadHealth();
   }, [open, loadHealth]);
+  // Dernière vérification connue (la vérification horaire du backend), sans attendre un git fetch : les
+  // nouveautés et le retour possible s'affichent dès l'ouverture.
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const r = await fetch('/backend/api/update?cached=1', { cache: 'no-store' });
+        if (!r.ok || !alive) return;
+        const info = (await r.json()) as UpdateInfo;
+        // Sans vérification réussie depuis le démarrage, seule la version précédente est connue.
+        if (info.checked_at) setUpd((u) => u ?? info);
+        setPrevious(info.previous ?? null);
+      } catch {
+        /* hors connexion */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [open]);
   // À l'ouverture : une mise à jour lancée avant (feuille fermée, page rechargée, autre appareil) est
   // reprise en cours de route ; un échec récent est montré au lieu de laisser croire qu'il ne s'est rien passé.
   useEffect(() => {
@@ -150,7 +198,9 @@ export function MaintenanceSection({ open }: { open: boolean }) {
     setChecking(true);
     try {
       const r = await fetch('/backend/api/update', { cache: 'no-store' });
-      setUpd((await r.json()) as UpdateInfo);
+      const info = (await r.json()) as UpdateInfo;
+      setUpd(info);
+      setPrevious(info.previous ?? null);
       // Le résultat d'une mise à jour finie (échec, retour arrière) laisse place à la nouvelle vérification.
       if (followed && followed.state !== 'running') {
         dismissedAt = followed.at;
@@ -176,6 +226,23 @@ export function MaintenanceSection({ open }: { open: boolean }) {
       return;
     }
     setFollowed({ state: 'running', message: 'Mise à jour lancée' });
+    followUpdate();
+  };
+
+  const rollback = async () => {
+    setConfirmRollback(false);
+    try {
+      const r = await fetch('/backend/api/update/rollback', { method: 'POST' });
+      if (!r.ok) {
+        const body = (await r.json().catch(() => null)) as { detail?: string } | null;
+        toast.error(body?.detail ?? 'Retour impossible');
+        return;
+      }
+    } catch {
+      toast.error('Retour impossible : Nova est injoignable');
+      return;
+    }
+    setFollowed({ state: 'running', message: 'Retour à la version précédente lancé' });
     followUpdate();
   };
 
@@ -285,6 +352,53 @@ export function MaintenanceSection({ open }: { open: boolean }) {
                   Nova redémarre (1 à 3 min). Si une étape échoue, elle revient à la version
                   actuelle.
                 </p>
+              </>
+            )}
+            {upd.check_error && (
+              <p className="text-sys-orange">
+                Dernière vérification ratée ({checkedWhen(upd.check_error_at)}) : {upd.check_error}
+              </p>
+            )}
+            {upd.checked_at && (
+              <p className="text-label-3">
+                Vérifié {checkedWhen(upd.checked_at)} · Nova vérifie seule chaque heure.
+              </p>
+            )}
+          </div>
+        )}
+        {/* Une mise à jour qui s'installe bien mais casse quelque chose : retour en deux gestes. */}
+        {previous && !running && (
+          <div className="text-footnote border-separator space-y-1.5 border-t pt-2">
+            {!confirmRollback ? (
+              <button
+                type="button"
+                onClick={() => setConfirmRollback(true)}
+                className="text-sys-blue flex items-center gap-1.5 font-semibold"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                Revenir à la version précédente ({previous.from})
+              </button>
+            ) : (
+              <>
+                <p className="text-label">
+                  Revenir de {previous.to} à {previous.from} ? Nova redémarre (1 à 3 min).
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void rollback()}
+                    className="btn-tint text-subhead h-9 rounded-full px-4 font-semibold"
+                  >
+                    Revenir en arrière
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRollback(false)}
+                    className="text-label-2 text-subhead h-9 rounded-full px-3"
+                  >
+                    Annuler
+                  </button>
+                </div>
               </>
             )}
           </div>

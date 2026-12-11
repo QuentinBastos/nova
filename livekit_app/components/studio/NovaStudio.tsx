@@ -179,6 +179,32 @@ export function NovaStudio() {
   const ticketsOnRef = useRef(ticketsOn);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  // Nouveautés trouvées par la vérification horaire du backend (sans git fetch ici) : pastille sur Réglages,
+  // relue toutes les 10 min et à la fermeture des Réglages (après une mise à jour, elle disparaît).
+  const [updateCount, setUpdateCount] = useState(0);
+  useEffect(() => {
+    if (settingsOpen) return;
+    const read = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        const r = await fetch('/backend/api/update?cached=1', { cache: 'no-store' });
+        if (!r.ok) return;
+        const u = (await r.json()) as {
+          supported?: boolean;
+          error?: string;
+          dirty?: boolean;
+          ahead?: number;
+          behind?: number;
+        };
+        setUpdateCount(u.supported && !u.error && !u.dirty && !u.ahead ? (u.behind ?? 0) : 0);
+      } catch {
+        /* backend coupé */
+      }
+    };
+    void read();
+    const timer = window.setInterval(() => void read(), 10 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [settingsOpen]);
   ticketsOnRef.current = ticketsOn;
   const [status, setStatus] = useState<StatusPayload | null>(null);
   const [mode, setMode] = useState<Mode>('auto');
@@ -333,7 +359,8 @@ export function NovaStudio() {
   }, []);
 
   // Liens des notifications et des raccourcis de l'icône : /?ticket=12 ouvre la fiche,
-  // /?view=today|chat|tickets|todo une vue (work = ancien nom de la todo), /?new=chat une conversation.
+  // /?view=today|chat|tickets|todo une vue (work = ancien nom de la todo), /?new=chat une conversation,
+  // /?settings=maintenance les Réglages.
   // openConversation est défini plus bas ; les liens des notifications passent par ce relais stable.
   const openConversationRef = useRef<((cid: string) => Promise<void>) | null>(null);
   const openFromUrl = useCallback(
@@ -347,8 +374,31 @@ export function NovaStudio() {
         setOpenTicket(ticket);
       } else if (v === 'work') setView('todo');
       else if (isView(v)) setView(v);
-      // Notification d'une tâche longue finie : ouvre sa conversation.
-      if (conv) void openConversationRef.current?.(conv);
+      // Notification d'une tâche longue finie ou d'une session qui attend ta réponse : ouvre sa conversation,
+      // devant une fiche ou des Réglages restés ouverts.
+      if (conv) {
+        setOpenTicket(null);
+        setSettingsOpen(false);
+        void openConversationRef.current?.(conv);
+      }
+      // Notification « Mise à jour de Nova disponible » : ouvre les Réglages sur la section Entretien.
+      if (params.get('settings')) {
+        setOpenTicket(null); // une fiche ouverte passerait devant les Réglages
+        setSettingsOpen(true);
+        if (params.get('settings') === 'maintenance') {
+          // Deux fois : les sections du dessus (appareils, notifications) arrivent après leur chargement et
+          // repoussent Entretien vers le bas.
+          for (const delay of [400, 1500]) {
+            window.setTimeout(
+              () =>
+                document
+                  .getElementById('settings-maint')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+              delay
+            );
+          }
+        }
+      }
       if (params.get('new') === 'chat') {
         setView('chat');
         streamOwnerRef.current++;
@@ -1490,6 +1540,15 @@ export function NovaStudio() {
           >
             <Settings className="h-[18px] w-[18px]" />
             <span className="flex-1 text-left">Réglages</span>
+            {updateCount > 0 && (
+              <span
+                className="bg-sys-blue rounded-full px-1.5 text-[11px] leading-[18px] font-semibold text-white"
+                aria-label={`${updateCount} nouveauté${updateCount > 1 ? 's' : ''} de Nova à installer`}
+                title="Mise à jour de Nova disponible"
+              >
+                {updateCount}
+              </span>
+            )}
           </button>
           <button
             onClick={toggleMachines}

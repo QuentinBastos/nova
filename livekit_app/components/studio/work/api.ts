@@ -60,7 +60,7 @@ export type TicketActivity = {
 };
 export type TicketSession = {
   conversation_id: string;
-  state: 'running' | 'done' | 'failed' | 'interrupted' | string;
+  state: 'running' | 'done' | 'awaiting' | 'failed' | 'interrupted' | string;
   ended_at: number | null;
 };
 export type PullRequest = {

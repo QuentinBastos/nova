@@ -1,9 +1,11 @@
 """Alertes : ce qui mérite une notification sans que tu regardes le Studio.
 
-- Fin d'une session « Confier à Claude » (finie ou échouée), ou d'une tâche de plus de 3 minutes. Une session
-  arrêtée (bouton « Arrêter », relance du backend) ne notifie pas.
+- Fin d'une session « Confier à Claude » (finie, échouée, ou qui attend ta réponse : question ou demande d'accord
+  à la fin, voir awaiting.py), ou d'une tâche de plus de 3 minutes. Une session arrêtée (bouton « Arrêter »,
+  relance du backend) ne notifie pas.
 - Un agent (Claude, Gemini, outil) passe un ticket à « bloqué » ; quand c'est toi, pas d'alerte.
 - Résumé du matin à l'heure choisie : rappels du jour, tickets, ce que les agents ont fait cette nuit.
+- Nouvelle version de Nova (vérification horaire, une alerte par version, seulement si « Mettre à jour » marche).
 
 Les réglages vivent dans la base (Réglages > Notifications), sans redémarrage : `notify_agents` (vrai par
 défaut) et `morning_time` (« 08:00 », vide = pas de résumé).
@@ -63,16 +65,36 @@ async def notify_now(title: str, body: str, url: str, tag: str) -> None:
     await _notify(title, body, url, tag)
 
 
-async def turn_finished(cid: str, title: str, ticket: int | None, state: str, duration_s: float) -> None:
-    """Fin d'un tour : alerte pour une session de ticket, ou pour une tâche longue."""
+async def turn_finished(cid: str, title: str, ticket: int | None, state: str, duration_s: float,
+                        question: str = "") -> None:
+    """Fin d'un tour : alerte pour une session de ticket, ou pour une tâche longue. `state` « awaiting » : la
+    réponse finit sur une question ou une demande d'accord (`question`), la session attend ta réponse."""
     if not get_settings()["agents"] or state == "cancelled":
         return
     if ticket is not None:
+        if state == "awaiting":
+            # La conversation s'ouvre directement : c'est là qu'on répond.
+            await _notify(f"Claude attend ta réponse sur le ticket #{ticket}", _short(question or title, 140),
+                          f"/?c={cid}", f"ticket-{ticket}")
+            return
         what = {"done": "a fini", "failed": "a échoué sur", "interrupted": "s'est arrêté sur"}.get(state, "a fini")
         await _notify(f"Claude {what} le ticket #{ticket}", _short(title, 120), f"/?ticket={ticket}", f"ticket-{ticket}")
     elif duration_s >= LONG_TASK_S:
+        if state == "awaiting":
+            await _notify("Tâche en attente de ta réponse", _short(question or title, 140), f"/?c={cid}",
+                          f"conv-{cid}")
+            return
         verdict = "Tâche finie" if state == "done" else "Tâche en échec"
         await _notify(verdict, f"{_short(title, 100)} ({int(duration_s // 60)} min)", f"/?c={cid}", f"conv-{cid}")
+
+
+async def update_available(info: dict[str, Any]) -> None:
+    """Nouvelle version de Nova (vérification horaire de updater.py) : une seule alerte par version."""
+    n = int(info.get("behind") or 0)
+    commits = [c.split(" ", 1)[-1] for c in info.get("commits") or []]
+    first = f" : {_short(commits[0], 90)}" if commits else ""
+    await _notify("Mise à jour de Nova disponible", f"{n} nouveauté{'s' if n > 1 else ''}{first}",
+                  "/?settings=maintenance", "nova-update")
 
 
 async def ticket_status(number: int, status: str, actor: str) -> None:
