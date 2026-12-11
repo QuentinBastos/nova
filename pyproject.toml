@@ -14,6 +14,8 @@ dependencies = [
     "ddgs>=9.0",
     "python-multipart>=0.0.12",
     "pywebpush>=2.0",
+    # Fuseaux horaires (heure de retour d'une limite de Claude) : Windows n'en a pas de base à lui.
+    "tzdata>=2024.1; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

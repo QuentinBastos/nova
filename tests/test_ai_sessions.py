@@ -3,6 +3,7 @@ l'autre IA, relance à l'heure dite. Tout se passe dans des dossiers de test, ja
 
 import asyncio
 import json
+import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -38,7 +39,7 @@ def profiles(tmp_path, monkeypatch):
 
 
 def _claude_session(root: Path, project: Path, sid: str = SID, limited: bool = False) -> Path:
-    folder = str(project).replace("/", "-").replace(".", "-")
+    folder = re.sub(r"[^A-Za-z0-9]", "-", str(project))   # comme Claude Code, sous Windows aussi
     recs = [
         {"type": "user", "cwd": str(project), "sessionId": sid,
          "message": {"role": "user", "content": "<command-name>/clear</command-name>"}},
