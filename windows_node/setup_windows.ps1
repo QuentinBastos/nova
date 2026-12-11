@@ -198,6 +198,34 @@ if (-not (Test-Path $NssmSvc) -or (Get-FileHash $Nssm).Hash -ne (Get-FileHash $N
 $Nssm = $NssmSvc
 Ok "Ollama et NSSM des services : $SvcDir"
 
+# ------------------------------------------------------------------ ancienne installation (« Jarvis »)
+# Le PC installé avant le renommage garde le service JarvisPowerAgent sur le même port, son dossier et ses règles de
+# pare-feu. Le jeton est repris tel quel : celui de la machine maison (~/.nova/power_token) reste valable.
+$OldDataDir = Join-Path $env:ProgramData 'JarvisPowerAgent'
+if (Get-Service JarvisPowerAgent -ErrorAction SilentlyContinue) {
+    Step 'Ancien service JarvisPowerAgent'
+    $ErrorActionPreference = 'Continue'
+    & $Nssm stop JarvisPowerAgent confirm 2>$null | Out-Null
+    & $Nssm remove JarvisPowerAgent confirm 2>$null | Out-Null
+    if (Get-Service JarvisPowerAgent -ErrorAction SilentlyContinue) { sc.exe delete JarvisPowerAgent | Out-Null }
+    $ErrorActionPreference = 'Stop'
+    Ok 'JarvisPowerAgent arrêté et retiré'
+}
+$OldToken = Join-Path $OldDataDir 'power_token'
+if ((Test-Path $OldToken) -and -not (Test-Path $TokenFile) -and -not $RotateToken) {
+    Copy-Item -LiteralPath $OldToken -Destination $TokenFile -Force
+    Ok "Jeton repris de $OldDataDir"
+}
+foreach ($name in 'Jarvis Ollama (Tailscale)', 'Jarvis Power Agent (Tailscale)', 'Jarvis Présence (LAN)') {
+    Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+}
+if (Test-Path $OldDataDir) {
+    Get-Process python -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$OldDataDir*" } |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $OldDataDir -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path $OldDataDir) { Warn "$OldDataDir n'a pas pu être supprimé entièrement" } else { Ok "$OldDataDir supprimé" }
+}
+
 function Install-NssmService($name, $exe, $arguments, [hashtable]$envVars, $logDir, $displayName) {
     # PowerShell 5.1 : avec 'Stop', le stderr d'un exe redirigé devient une exception
     # (ex. « nssm stop » d'un service déjà arrêté). Portée locale à la fonction.
