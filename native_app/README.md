@@ -49,9 +49,13 @@ L'appli est dans `src-tauri/target/release/bundle/macos/Nova Studio.app`. Pour l
 cp -R "src-tauri/target/release/bundle/macos/Nova Studio.app" ~/Applications/
 ```
 
-Elle n'est pas signée par Apple : au premier lancement, clic droit sur l'appli > Ouvrir (ou Réglages Système >
-Confidentialité et sécurité > Ouvrir quand même). Pour revenir à la fenêtre Chrome, supprime l'appli
-d'Applications.
+Puis recompile Nova.app (barre des menus) pour que son icône et ⌥Espace ouvrent Nova Studio au lieu de la
+fenêtre Chrome : `./scripts/install_mac.sh --app-only` à la racine du dépôt (une mise à jour avec
+`scripts/update.sh` le fait aussi).
+
+L'appli porte une signature ad hoc (avec la déclaration du micro), pas une signature d'Apple : construite sur
+ce Mac, elle s'ouvre directement ; copiée depuis un autre Mac, il faut l'ouvrir la première fois par clic droit
+> Ouvrir. Pour revenir à la fenêtre Chrome, supprime l'appli d'Applications.
 
 ### Windows
 
