@@ -103,9 +103,14 @@ def test_readme_regles_ask_des_secrets():
     assert "motif de fichiers de Grep (`*.env`)" not in readme
 
 
-def test_readme_commandes_destructives_reconnues_par_le_code():
+def test_readme_commandes_destructives_reconnues_par_le_code(monkeypatch):
+    from backend import oskit
     from mcp_servers.registry import _is_destructive_shell, _prog_destructive
     from mcp_servers.macos_tools import classify_shell
+
+    # Règle POSIX (macOS, Linux) : sous Windows, toute commande est déjà validée, sans distinguer sort.
+    monkeypatch.setattr(oskit, "IS_WIN", False)
+    monkeypatch.setattr(oskit, "shell_sandbox", lambda: ("sandbox-exec", ""))
 
     readme = _text(README)
     reason = classify_shell("sort --compress-program=sh f")
