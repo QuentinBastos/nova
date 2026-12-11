@@ -424,3 +424,20 @@ def test_motif_hors_guillemets_juge_sur_les_fichiers_trouves(macos, projet):
                                  "grep -rn x --include=*.pem ~"])
 def test_motif_douteux_reste_un_secret(macos, projet, cmd):
     assert _secret_word_in(cmd, projet if "~" not in cmd else HOME) is not None, cmd
+
+
+# ---------------------------------------------------------------- jq et sed : du texte, pas des chemins
+@pytest.mark.parametrize("cmd", ["gh run list --json databaseId --jq '.[0].databaseId'", "sed 's/^.*Z //' a.log",
+                                 "jq '.[] | .name' a.json", "jq -r '.items[] | \"\\(.id) \\(.name)\"' a.json",
+                                 "gh api x -q '.a'", "gh pr view 3 --json state --jq=.state"])
+def test_filtres_jq_et_substitutions_sed_ne_sont_pas_des_secrets(macos, projet, cmd):
+    assert _secret_word_in(cmd, projet) is None, cmd
+    doubt = _bash_doubt(cmd, projet)
+    assert doubt is None or doubt[1], cmd   # « Toujours » peut les couvrir
+
+
+@pytest.mark.parametrize("cmd", ["jq . ~/.ssh/config", "sed -n '1r ~/.ssh/id_rsa' f",
+                                 "jq --rawfile k ~/.ssh/id_rsa -n '$k'", "jq -f ~/.ssh/id_rsa x.json",
+                                 "jq -n 'include \"~/.ssh/x\"; 1'"])
+def test_jq_et_sed_qui_lisent_un_secret(macos, cmd):
+    assert _secret_word_in(cmd, HOME) is not None, cmd

@@ -1582,6 +1582,54 @@ def _find_lists_names(words: list[str], at: int) -> bool:
     return True
 
 
+_JQ_VALUE_OPTS = {"--arg": 2, "--argjson": 2, "--slurpfile": 2, "--rawfile": 2, "--indent": 1, "-L": 1}
+_SED_SUBST = re.compile(r"s([^\w\s\\])(?:(?!\1).)*\1(?:(?!\1).)*\1[gIip0-9]*")
+
+
+def _inert_scripts(words: list[str]) -> set[int]:
+    """Index des programmes passés en texte qui ne lisent aucun fichier : filtre de jq (ou « gh … --jq ») sans
+    include ni import, script de sed fait d'une seule substitution sans les drapeaux w et e. « .[0].id » ou
+    « s/^.*Z // » ne sont pas des chemins : ni secret possible, ni « \\(…) » de jq à faire valider."""
+    inert: set[int] = set()
+    progs, at = _programs(words)
+    for i in sorted(at):
+        name = _prog_name(words[i])
+        j = i + 1
+        if name == "gh":
+            while j < len(words) and not _is_operator(words[j]):
+                w = words[j]
+                if w in {"--jq", "-q"} and j + 1 < len(words) and not _is_operator(words[j + 1]):
+                    if not re.search(r"\b(include|import)\b", words[j + 1]):
+                        inert.add(j + 1)
+                    j += 2
+                    continue
+                if w.startswith("--jq=") and not re.search(r"\b(include|import)\b", w):
+                    inert.add(j)
+                j += 1
+        elif name == "jq":
+            while j < len(words) and not _is_operator(words[j]):
+                w = words[j]
+                if w in {"-f", "--from-file"} or w.startswith("--from-file="):
+                    break   # le programme est un fichier, lu comme tel
+                if w in _JQ_VALUE_OPTS:
+                    j += 1 + _JQ_VALUE_OPTS[w]
+                    continue
+                if not w.startswith("-"):
+                    if not re.search(r"\b(include|import)\b", w):
+                        inert.add(j)
+                    break
+                j += 1
+        elif name == "sed":
+            options: list[str] = []
+            while j < len(words) and not _is_operator(words[j]) and words[j].startswith("-"):
+                options.append(words[j])
+                j += 1
+            if j < len(words) and not _is_operator(words[j]) and set(options) <= {"-n", "-E", "-r"} \
+                    and _SED_SUBST.fullmatch(words[j]):
+                inert.add(j)
+    return inert
+
+
 def _search_words(words: list[str]) -> tuple[set[int], list[tuple[int, str]], set[int]]:
     """(index des motifs de grep / rg, à ne pas lire comme des chemins ; dossiers parcourus récursivement, avec
     l'index du mot qui les donne, ou du programme pour le dossier courant « . » ; index des mots d'un find qui ne
@@ -1842,6 +1890,7 @@ def _secret_word_in(command: str, base: Path | None = None) -> str | None:
     parsed = strict or _loose_parse(command)
     words = parsed.words
     patterns, roots, listing = _search_words(words)
+    inert = _inert_scripts(words)
     bases = _cd_bases(words, base)
     progs, at = _programs(words)
     for index, word in enumerate(words):
@@ -1849,6 +1898,8 @@ def _secret_word_in(command: str, base: Path | None = None) -> str | None:
             continue
         if index in patterns and "/" not in word and word[:1] not in {"~", "$"}:
             continue   # « grep -rn power_token backend » cherche un mot, ne lit pas le fichier power_token
+        if index in inert:
+            continue   # filtre de jq, substitution de sed : du texte, pas un chemin
         if progs[index] in _FILTER_PROGS and index not in at and _SEARCH_FILTER.match(word) \
                 and not _is_secret_path(word.split("=", 1)[1], bases[index]):
             continue
@@ -1921,6 +1972,7 @@ def _bash_doubt(command: str, base: Path | None) -> tuple[str, bool] | None:
         return "Commentaire (#) dans la commande : Nova ne la lit pas entièrement", False
     words, tokens = parsed.words, parsed.tokens
     patterns, _roots, _listing = _search_words(words)
+    patterns = patterns | _inert_scripts(words)
     progs, at = _programs(words)
     targets = [t for _a, _op, t in parsed.redirects if t is not None]
     literal = [t for t in tokens if not t.op] + targets

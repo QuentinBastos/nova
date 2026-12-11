@@ -19,7 +19,7 @@ Code). Tout en français.
 - [Licence](#licence)
 
 Guides : [IA locale, PC à GPU ou cloud](docs/ia-locale.md) ·
-[PC Windows à GPU](windows_node/WINDOWS_SESSION.md)
+[PC Windows à GPU](windows_node/WINDOWS_SESSION.md) · [IA de code](docs/ia-de-code.md)
 
 ## Comment c'est fait
 
@@ -264,6 +264,7 @@ Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscal
   *Demander* le limite au plan (lecture seule), *Auto* accepte ses modifications de fichiers du projet et quelques
   commandes de lecture (`ls`, `git status`, `git diff`…), *Sans limite* lui laisse tout ; Nova dit ce qu'il a voulu
   faire et n'a pas pu. `antigravity.enabled: false` dans `config.local.yaml` le retire.
+  Fonctionnement et ajout d'une IA : [docs/ia-de-code.md](docs/ia-de-code.md).
 - **Sessions des IA** (barre latérale) : les sessions de Claude Code, de Codex, d'Antigravity et de Gemini CLI, celles lancées par Nova
   comme celles ouvertes à la main sur la machine maison, avec leur projet et leur dernier message. Un tap la
   reprend dans une conversation de Nova (une session de Claude Code ouverte à la main est copiée dans le profil
