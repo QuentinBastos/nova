@@ -10,7 +10,8 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { AppWindow, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
-import { SectionHeader, cx } from './ui';
+import { dictationSettled, onDictationChange, unsettled } from './DictateButton';
+import { ModalDialog, SectionHeader, cx } from './ui';
 
 type Platform = {
   build: string;
@@ -599,6 +600,159 @@ function pushText(p: PushState): { tone: string; text: string } | null {
   }
 }
 
+// Relance ou installation de l'appli demandée pendant une dictée (la seule voix du Studio), avec un message pas
+// encore envoyé ou pendant une réponse : elle couperait la dictée ou la réponse, et le texte du champ de saisie ne
+// survit pas à la relance. Trois choix, comme pour la mise à jour de Nova : annuler, attendre la fin ou y aller
+// quand même. Attendre ferme la fenêtre (la dictée doit pouvoir se finir) : un toast le rappelle, avec « Annuler »,
+// et la relance ou le téléchargement part seul une fois tout fini et envoyé (ou effacé), comme quand tout finit
+// avant le choix, fenêtre encore ouverte. `platform` : celle de l'appli (Shell.platform), pour les mots.
+type VoiceGate = { run: () => void; waiting: boolean; platform: string };
+
+/** Mots de la fenêtre : sur Android, l'appli s'appelle « Nova » (nom sous son icône) ; le Mac relance Nova Studio
+ *  reconstruite sur place, Android et Windows téléchargent une nouvelle version, dont l'installation demande
+ *  encore une confirmation (Android) ou ouvre l'installateur (Windows). */
+function gateWords(platform: string) {
+  const android = platform === 'android';
+  const relaunch = !android && platform !== 'windows';
+  return {
+    name: android ? 'l’appli' : 'Nova Studio',
+    verb: relaunch ? 'Relancer' : 'Mettre à jour',
+    then: relaunch
+      ? 'se relancer toute seule'
+      : android
+        ? 'télécharger la mise à jour (Android te demandera de confirmer)'
+        : 'télécharger la mise à jour (l’installateur de Windows s’ouvrira)',
+    later: relaunch ? 'se relancera' : 'téléchargera la mise à jour',
+  };
+}
+/** Mots de ce qu'une relance perdrait maintenant (unsettled). */
+function causeWords(cause: ReturnType<typeof unsettled>) {
+  if (cause === 'dictation')
+    return {
+      title: 'Dictée en cours',
+      lost: 'couperait la dictée',
+      wait: 'que la dictée soit finie et ton message envoyé',
+      done: 'une fois la dictée finie et ton message envoyé',
+    };
+  if (cause === 'reply')
+    return {
+      title: 'Réponse en cours',
+      lost: 'couperait la réponse en cours',
+      wait: 'que la réponse soit finie',
+      done: 'une fois la réponse finie',
+    };
+  return {
+    title: 'Message pas encore envoyé',
+    lost: 'effacerait le message pas encore envoyé',
+    wait: 'que ton message soit envoyé',
+    done: 'une fois ton message envoyé',
+  };
+}
+let gate: VoiceGate | null = null;
+let stopWaiting: (() => void) | null = null;
+const WAIT_TOAST = 'nova-shell-update-wait';
+const gateListeners = new Set<() => void>();
+function setGate(g: VoiceGate | null) {
+  stopWaiting?.();
+  stopWaiting = null;
+  gate = g;
+  gateListeners.forEach((l) => l());
+}
+function useVoiceGate(): VoiceGate | null {
+  return useSyncExternalStore(
+    (l) => {
+      gateListeners.add(l);
+      return () => {
+        gateListeners.delete(l);
+      };
+    },
+    () => gate,
+    () => null
+  );
+}
+/** Lance `run` tout de suite, ou demande d'abord si une relance perdrait quelque chose (unsettled). Une nouvelle
+ *  demande remplace une attente en cours (« Attendre la fin ») : elle ne repartirait pas une seconde fois. Tout
+ *  fini et envoyé, fenêtre ouverte ou non (une réponse arrive au bout, une dictée s'arrête seule), `run` part. */
+function guardVoice(run: () => void, platform: string) {
+  if (dictationSettled()) {
+    run();
+    return;
+  }
+  setGate({ run, waiting: false, platform });
+  const unsubscribe = onDictationChange(() => {
+    if (!dictationSettled()) return;
+    setGate(null);
+    run();
+  });
+  stopWaiting = () => {
+    unsubscribe();
+    toast.dismiss(WAIT_TOAST);
+  };
+}
+/** « Attendre la fin » : la fenêtre se ferme pour laisser finir, guardVoice relance à la fin ; un toast le rappelle. */
+function waitForDictation(g: VoiceGate) {
+  gate = { ...g, waiting: true };
+  gateListeners.forEach((l) => l());
+  const w = gateWords(g.platform);
+  const who = w.name.charAt(0).toUpperCase() + w.name.slice(1);
+  toast(`${who} ${w.later} ${causeWords(unsettled()).done}.`, {
+    id: WAIT_TOAST,
+    duration: Infinity,
+    dismissible: false,
+    action: { label: 'Annuler', onClick: () => setGate(null) },
+  });
+}
+
+function VoiceGateDialog({ g }: { g: VoiceGate }) {
+  const mainRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    mainRef.current?.focus();
+  }, []);
+  const c = causeWords(useSyncExternalStore(onDictationChange, unsettled, () => null));
+  const close = () => setGate(null);
+  const w = gateWords(g.platform);
+  return (
+    <ModalDialog labelledBy="voice-gate-title" onClose={close} closeLabel="Annuler">
+      <div className="flex items-center gap-3">
+        <AppWindow className="text-sys-blue h-5 w-5 shrink-0" />
+        <h2 id="voice-gate-title" className="text-headline text-label font-semibold">
+          {c.title}
+        </h2>
+      </div>
+      <p className="text-subhead text-label-2">
+        {w.verb} {w.name} maintenant {c.lost}. L’appli peut attendre {c.wait}, puis {w.then}.
+      </p>
+      <div className="flex flex-col gap-2 pt-1">
+        <button
+          ref={mainRef}
+          type="button"
+          onClick={() => waitForDictation(g)}
+          className="btn-tint text-headline flex h-[50px] items-center justify-center rounded-full font-semibold lg:h-10 lg:text-[15px]"
+        >
+          Attendre la fin
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setGate(null);
+            g.run();
+          }}
+          className="bg-fill-2 text-sys-red text-headline flex h-[50px] items-center justify-center rounded-full font-semibold lg:h-10 lg:text-[15px]"
+        >
+          {w.verb} quand même
+        </button>
+        <button
+          type="button"
+          onClick={close}
+          className="text-label-2 text-subhead hit-44 relative mx-auto"
+        >
+          Annuler
+        </button>
+      </div>
+    </ModalDialog>
+  );
+}
+
 // « Plus tard » : la fenêtre ne revient pas pour cette version avant le prochain lancement de l'appli.
 const LATER_KEY = 'nova-shell-update-later';
 const RECHECK_MS = 30 * 60 * 1000;
@@ -637,11 +791,15 @@ export function ShellUpdateDialog() {
     setMessage({ ok: d.ok, text: d.message });
   });
 
+  const voiceGate = useVoiceGate();
   const update = shellUpdate(m, shell);
   const open = Boolean(shell && update && later !== update.build);
   useEffect(() => {
-    if (open) actionRef.current?.focus();
-  }, [open]);
+    if (open && !voiceGate) actionRef.current?.focus();
+  }, [open, voiceGate]);
+  // En attente de la fin de la dictée : rien ne couvre la page (le toast le rappelle).
+  if (voiceGate?.waiting) return null;
+  if (voiceGate) return <VoiceGateDialog g={voiceGate} />;
   if (!open || !shell || !update) return null;
 
   const android = shell.platform === 'android';
@@ -669,73 +827,49 @@ export function ShellUpdateDialog() {
     }
   };
   return (
-    <div
-      className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="shell-update-title"
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') {
-          e.stopPropagation();
-          close();
-        }
-      }}
-    >
-      <button
-        type="button"
-        tabIndex={-1}
-        className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
-        onClick={close}
-        aria-label="Plus tard"
-      />
-      <div className="glass-thick animate-rise relative w-full max-w-md space-y-3 rounded-t-[28px] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-[28px]">
-        <div className="flex items-center gap-3">
-          <AppWindow className="text-sys-blue h-5 w-5 shrink-0" />
-          <h2 id="shell-update-title" className="text-headline text-label font-semibold">
-            {/* Sur Android, l'appli s'appelle « Nova » (nom sous son icône). */}
-            {android ? 'Mise à jour de l’appli Nova' : 'Mise à jour de Nova Studio'}
-          </h2>
-        </div>
-        <p className="text-subhead text-label-2">
-          {android
-            ? `Une nouvelle version de l’appli est prête (${updateLabel(update)} ; tu as le n° ${shell.version_code || 'de développement'}). Android te demandera de confirmer l’installation.`
-            : download
-              ? `Une nouvelle version de l’appli est prête (${updateLabel(update)}). L’installateur de Windows s’ouvrira et Nova Studio se fermera pendant l’installation.`
-              : `Nova Studio a été reconstruite sur ce Mac le ${when(update.at)}. Relance l’appli pour utiliser la nouvelle version.`}
-        </p>
-        {message && (
-          <p
-            role="status"
-            className={cx('text-footnote', message.ok ? 'text-label' : 'text-sys-red')}
-          >
-            {message.text}
-          </p>
-        )}
-        <div className="flex flex-col gap-2 pt-1">
-          <button
-            ref={actionRef}
-            type="button"
-            onClick={() => void act()}
-            disabled={busy}
-            className="btn-tint text-headline flex h-[50px] items-center justify-center gap-2 rounded-full font-semibold disabled:opacity-60 lg:h-10 lg:text-[15px]"
-          >
-            {busy && <Loader2 className="h-4 w-4 animate-spin" />}
-            {busy
-              ? 'Téléchargement…'
-              : download
-                ? 'Mettre à jour maintenant'
-                : 'Relancer maintenant'}
-          </button>
-          <button
-            type="button"
-            onClick={close}
-            className="text-label-2 text-subhead hit-44 relative mx-auto"
-          >
-            Plus tard
-          </button>
-        </div>
+    <ModalDialog labelledBy="shell-update-title" onClose={close} closeLabel="Plus tard">
+      <div className="flex items-center gap-3">
+        <AppWindow className="text-sys-blue h-5 w-5 shrink-0" />
+        <h2 id="shell-update-title" className="text-headline text-label font-semibold">
+          {/* Sur Android, l'appli s'appelle « Nova » (nom sous son icône). */}
+          {android ? 'Mise à jour de l’appli Nova' : 'Mise à jour de Nova Studio'}
+        </h2>
       </div>
-    </div>
+      <p className="text-subhead text-label-2">
+        {android
+          ? `Une nouvelle version de l’appli est prête (${updateLabel(update)} ; tu as le n° ${shell.version_code || 'de développement'}). Android te demandera de confirmer l’installation.`
+          : download
+            ? `Une nouvelle version de l’appli est prête (${updateLabel(update)}). L’installateur de Windows s’ouvrira et Nova Studio se fermera pendant l’installation.`
+            : `Nova Studio a été reconstruite sur ce Mac le ${when(update.at)}. Relance l’appli pour utiliser la nouvelle version.`}
+      </p>
+      {message && (
+        <p
+          role="status"
+          className={cx('text-footnote', message.ok ? 'text-label' : 'text-sys-red')}
+        >
+          {message.text}
+        </p>
+      )}
+      <div className="flex flex-col gap-2 pt-1">
+        <button
+          ref={actionRef}
+          type="button"
+          onClick={() => guardVoice(() => void act(), shell.platform)}
+          disabled={busy}
+          className="btn-tint text-headline flex h-[50px] items-center justify-center gap-2 rounded-full font-semibold disabled:opacity-60 lg:h-10 lg:text-[15px]"
+        >
+          {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+          {busy ? 'Téléchargement…' : download ? 'Mettre à jour maintenant' : 'Relancer maintenant'}
+        </button>
+        <button
+          type="button"
+          onClick={close}
+          className="text-label-2 text-subhead hit-44 relative mx-auto"
+        >
+          Plus tard
+        </button>
+      </div>
+    </ModalDialog>
   );
 }
 
@@ -861,7 +995,7 @@ export function NativeAppSection({ open }: { open: boolean }) {
         {update && (shell?.platform === 'android' || shell?.platform === 'windows') && (
           <button
             type="button"
-            onClick={() => void install()}
+            onClick={() => shell && guardVoice(() => void install(), shell.platform)}
             disabled={busy === 'install'}
             className="btn-tint text-subhead flex h-9 items-center gap-2 rounded-full px-4 font-semibold disabled:opacity-60"
           >
@@ -878,7 +1012,7 @@ export function NativeAppSection({ open }: { open: boolean }) {
             </p>
             <button
               type="button"
-              onClick={() => shell && restartShell(shell)}
+              onClick={() => shell && guardVoice(() => restartShell(shell), shell.platform)}
               className="btn-tint text-subhead h-9 rounded-full px-4 font-semibold"
             >
               Relancer Nova Studio

@@ -449,6 +449,9 @@ class Agent:
         )
         self._session_allowed: dict[str, set[str]] = {}
         self.activity: dict[str, dict[str, Any]] = {}  # conversation -> ce que Nova y fait en ce moment
+        # Tâche de chaque tour en cours, quel que soit le client (Studio, WebSocket, /v1, /ollama, voix) : une mise à
+        # jour « quand même » les arrête toutes (main._stop_all_turns), pas seulement celles du bouton « Arrêter ».
+        self.turns: set[asyncio.Task[Any]] = set()
 
     def tools(self) -> list[dict[str, Any]]:
         """Noyau d'outils maison + outils MCP locaux (Bitwarden…), pas plus : un petit modèle se perd au-delà."""
@@ -491,16 +494,21 @@ class Agent:
                 cid, ticket=ticket, ticket_started=meta.get("ticket_started") or started, ticket_last=started,
                 ticket_state="running", ticket_ended=None,
             )
-        await self._set_activity(
-            cid, {"active": True, "since": started, "engine": "", "label": "Nova lit ta demande", "ticket": ticket}
-        )
 
         async def tracked(ev: dict[str, Any]) -> None:
             await send(ev)
             await self._track(cid, ev, started)
 
+        # Compté avant la première attente (la diffusion peut traîner sur un téléphone lent) : « quand même » l'arrête
+        # aussi, et un arrêt pendant cette diffusion passe quand même par le finally, qui efface l'activité.
+        task = asyncio.current_task()
+        if task is not None:
+            self.turns.add(task)
         state = "done"
         try:
+            await self._set_activity(
+                cid, {"active": True, "since": started, "engine": "", "label": "Nova lit ta demande", "ticket": ticket}
+            )
             return await self._handle(text, cid, mode, tracked, history, spoken)
         except asyncio.CancelledError:
             state = "cancelled"
@@ -509,6 +517,7 @@ class Agent:
             state = "failed"
             raise
         finally:
+            self.turns.discard(task)
             # Une IA de code qui échoue écrit « … a échoué : … » : c'est un échec, jamais une question.
             if state == "done" and self.memory.get_meta(cid).get("ai_ok") is False:
                 state = "failed"

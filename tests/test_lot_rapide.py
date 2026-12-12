@@ -314,7 +314,7 @@ def test_retour_sans_version_precedente(monkeypatch, data_dir):
     _only_script(monkeypatch, launched)
     (data_dir / "update-previous.json").unlink(missing_ok=True)
     with pytest.raises(RuntimeError, match="Pas de version précédente"):
-        updater.rollback()
+        updater.launch("rollback")
     # Nova a changé depuis la dernière mise à jour : la version installée n'est plus celle-là.
     (data_dir / "update-previous.json").write_text(json.dumps({"from": "1111111", "to": "2222222"}),
                                                    encoding="utf-8")
@@ -328,14 +328,15 @@ def test_retour_lance_le_script(monkeypatch, data_dir):
     if not head:
         pytest.skip("dépôt git requis")
     monkeypatch.setattr(updater, "supported", lambda: (True, ""))
+    monkeypatch.setattr(updater, "dirty", lambda: False)
     launched = []
     _only_script(monkeypatch, launched)
     (data_dir / "update-previous.json").write_text(json.dumps({"from": "1111111", "to": head}), encoding="utf-8")
     try:
         assert updater.previous() == {"from": "1111111", "to": head, "at": None}
-        with pytest.raises(RuntimeError, match="en cours"):
-            updater.rollback(busy=1)
-        assert updater.rollback()["ok"] and launched[-1][-1] == "--rollback"
+        with pytest.raises(RuntimeError, match="travaille encore"):
+            updater.launch("rollback", lambda: "une conversation vocale")
+        assert updater.launch("rollback")["ok"] and launched[-1][-1] == "--rollback"
     finally:
         (data_dir / "update-previous.json").unlink(missing_ok=True)
         (data_dir / "update-status.json").unlink(missing_ok=True)

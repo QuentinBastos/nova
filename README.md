@@ -450,11 +450,54 @@ Réglages > Entretien :
   (`scripts/update.sh`, journal dans `~/.nova/logs/update.log`). macOS et Linux ; sous Windows,
   relance `install.ps1` ; avec Docker, dans le dossier de Nova sur l'hôte : `git pull` puis
   `docker compose up -d --build`. Nova vérifie aussi seule chaque heure : une pastille sur Réglages compte les
-  nouveautés, et une notification part une fois par nouvelle version (seulement si la mise à jour en un clic
-  est possible : ni modifications locales ni commits non poussés).
+  nouveautés, un bandeau « Mise à jour de Nova prête » s'affiche en bas de la barre latérale (au téléphone,
+  au-dessus de la barre d'onglets), et une notification part une fois par nouvelle version (seulement si la
+  mise à jour en un clic est possible : ni modifications locales ni commits non poussés).
+- **Pendant que Nova travaille** : Nova redémarre à la fin de la mise à jour, ce qui couperait les tâches en
+  cours (sessions « Confier à Claude » comprises) et une conversation vocale. Le bandeau et « Mettre à jour »
+  ouvrent alors « Nova travaille encore », qui dit ce qui tourne et propose trois choix. Une
+  reconstruction de Nova Studio en cours compte aussi : la mise à jour ne part pas pendant ce temps, elle peut
+  seulement l'attendre. **Attendre la fin** (par défaut) : la mise à jour est gardée en attente
+  (`~/.nova/update-pending.json`, elle survit à un redémarrage) : la fenêtre se ferme, le bandeau et Entretien
+  la montrent sur tous les appareils avec « Annuler » (touché juste après son départ, il n'annule rien et la
+  page suit la mise à jour), et elle part seule
+  dès que plus rien ne tourne, reconstruction comprise. Les garde-fous sont
+  revérifiés à ce moment, modifications non commitées du dépôt de Nova comprises (une session en cours les
+  commite souvent à la fin : elles ne refusent pas l'attente). Si l'un bloque, ou si la mise à jour partie
+  seule échoue ensuite (dépôt injoignable, étape cassée puis retour à la version d'avant), une notification
+  (« Mise à jour de Nova en échec », ou « Retour à la version précédente en échec ») et le bandeau (comme
+  Entretien) disent pourquoi, jusqu'à « Effacer » (pour tous les appareils ; une attente remplacée entre-temps
+  sur un autre appareil n'est ni annulée ni effacée). Après un redémarrage du backend,
+  l'attente laisse 3 minutes à une conversation vocale en cours pour se montrer avant de partir.
+  **Mettre à jour quand même** : Nova arrête d'abord les tâches comme le bouton « Arrêter » (toutes : Studio,
+  appareils appairés, clients de `/ws`, `/v1` et `/ollama`, tours de la voix), puis lance ; si l'une ne s'est
+  pas arrêtée au bout de 15 s, ou si le dépôt de Nova a des modifications non commitées (avant ou après
+  l'arrêt, une session qui y travaillait par exemple), rien n'est lancé, pour ne rien perdre. Ce bouton n'est pas proposé pendant une
+  reconstruction de Nova Studio, et la fenêtre ne se ferme pas pendant l'arrêt des tâches. **Annuler** ne fait
+  rien. La conversation vocale (agent LiveKit) est
+  déduite de ses demandes : elle compte tant que la dernière date de moins de 3 minutes.
+- **Pendant la mise à jour**, dès que son lancement commence (arrêt des tâches de « quand même »
+  compris) et jusqu'à la relance des services, Nova refuse le travail nouveau, que ce redémarrage couperait : un message du Studio
+  revient dans le champ (« Nova se met à jour… »), une réponse depuis une notification ou un appareil appairé
+  (WebSocket `/ws`, `/v1`, `/ollama`) est refusée, l'agent vocal le dit, une session à relancer après une
+  limite attend la nouvelle version, et « Reconstruire Nova Studio » est refusé (la mise à jour change ses
+  sources, et la reconstruit elle-même à la fin si besoin). `update.sh` écrit son pid dans `~/.nova/update-status.json` : tué en
+  route sans finir (redémarrage du service, manque de mémoire, coupure de courant : un état écrit avant le
+  démarrage de la machine ne compte plus, même si son pid a été repris), Nova reprend aussitôt le
+  travail et Entretien montre l'échec ; tant qu'il tourne, une étape longue (`git fetch` bloqué, build lent)
+  ne passe pas pour une fin, et aucune seconde mise à jour ne part à côté. Après 30 minutes sans nouvelle
+  étape, Nova accepte de nouveau le travail : une étape bloquée ne la coupe pas pendant des heures. Chaque page ouverte du Studio suit la mise à jour, même lancée ailleurs
+  ou partie seule, et se recharge à la fin ; une page restée en arrière-plan pendant toute la mise à jour se
+  recharge à son retour au premier plan. Si du texte s'y perdrait (dictée, message pas encore envoyé, champ
+  rempli : ticket, tâche, réglage), elle ne se recharge pas d'elle-même : le message de fin (« Nova est passée de … à … ») reste affiché avec
+  « Recharger », et le bandeau ne propose plus la mise à jour déjà faite. Une mise à jour suivie qui échoue
+  (dépôt injoignable, retour à la version d'avant, plus de nouvelles du backend pendant 15 min) le dit aussi dans le
+  bandeau, jusqu'à « Effacer » ; effacé, cet échec ne revient ni dans Entretien (sur aucun appareil) ni, partie de
+  l'attente, en notification.
 - **Revenir à la version précédente** : après une mise à jour réussie qui casse quelque chose, un bouton défait
-  la dernière (`scripts/update.sh --rollback`), avec les mêmes garde-fous. Un seul retour, et seulement si Nova
-  est toujours exactement sur la version installée par la mise à jour.
+  la dernière (`scripts/update.sh --rollback`), avec les mêmes garde-fous et les mêmes trois choix si Nova
+  travaille. Un seul retour, et seulement si Nova est toujours exactement sur la version installée par la
+  mise à jour.
 - **État de santé** : services, erreurs récentes des journaux, quota GitHub, place sur le disque.
 - **Sauvegarde de nuit** à 3 h 30 (ou à la demande) : conversations, todo, appareils, abonnements aux
   notifications et configuration locale, dans `~/.nova/backups/` (7 jours gardés). Pour restaurer : arrête Nova,

@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
-from . import devices
+from . import devices, updater
 from .router import Mode
 
 if TYPE_CHECKING:
@@ -210,6 +210,8 @@ def build_router(agent: Agent) -> APIRouter:
         last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
         if last_user is None or not str(last_user.get("content", "")).strip():
             return JSONResponse({"error": "aucun message utilisateur"}, status_code=400)
+        if updater.blocking():   # le redémarrage de la fin couperait ce tour
+            return JSONResponse({"error": updater.UPDATING}, status_code=503)
 
         mode = _mode_for(model)
         text = str(last_user["content"])

@@ -39,7 +39,7 @@ import { Streamdown } from 'streamdown';
 import { type Activity, ActivityBar } from './ActivityBar';
 import { AiGuideSection } from './AiGuideSection';
 import { DevicesSection } from './DevicesSection';
-import { DictateButton } from './DictateButton';
+import { DictateButton, setReplying, setUnsentMessage } from './DictateButton';
 import { DockerWarning } from './DockerWarning';
 import { MaintenanceSection } from './MaintenanceSection';
 import { MemoryPanel } from './MemoryPanel';
@@ -47,6 +47,7 @@ import { NativeAppSection, NativePushRegister, ShellUpdateDialog } from './Nativ
 import { NotifySection } from './NotifySection';
 import { SettingsSheet } from './SettingsSheet';
 import { ShortcutsDialog, useShortcuts } from './Shortcuts';
+import { UpdateBanner, UpdateDialog, refreshUpdate, useUpdateWatch } from './UpdateFlow';
 import { refreshProfile, useProfile } from './profile';
 import { chatRehypePlugins } from './safeMarkdown';
 import { installStreamdownFr } from './streamdownFr';
@@ -206,6 +207,8 @@ export function NovaStudio() {
     const timer = window.setInterval(() => void read(), 10 * 60 * 1000);
     return () => window.clearInterval(timer);
   }, [settingsOpen]);
+  // Mise à jour en attente ou lancée depuis un autre appareil : le bandeau la montre ici aussi.
+  useUpdateWatch();
   ticketsOnRef.current = ticketsOn;
   const [status, setStatus] = useState<StatusPayload | null>(null);
   const [mode, setMode] = useState<Mode>('auto');
@@ -239,6 +242,9 @@ export function NovaStudio() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
+  // Une relance de Nova Studio qui attend la fin d'une dictée attend aussi que son texte soit parti, et la réponse.
+  useEffect(() => setUnsentMessage(Boolean(input.trim())), [input]);
+  useEffect(() => setReplying(streaming), [streaming]);
   const [activity, setActivity] = useState<Record<string, Activity>>({});
   // Limite d'utilisation atteinte par l'IA de la conversation affichée (carte sous la dernière réponse).
   const [limitState, setLimitState] = useState<{
@@ -903,6 +909,12 @@ export function NovaStudio() {
       });
       if (resp.status === 409)
         throw new Error('une réponse est encore en cours dans cette conversation');
+      // Mise à jour de Nova en cours (refus du backend, avec sa raison) : son redémarrage couperait la réponse.
+      // Le message revient dans le champ, et le bandeau montre la mise à jour sans attendre sa relecture.
+      if (resp.status === 503 && (await resp.json().catch(() => null))?.detail) {
+        void refreshUpdate();
+        throw new Error('Nova se met à jour et redémarre dans quelques minutes');
+      }
       if (!resp.ok || !resp.body)
         throw new Error(
           resp.status >= 500
@@ -1738,6 +1750,7 @@ export function NovaStudio() {
               <MemoryPanel />
             </div>
           )}
+          <UpdateBanner available={updateCount > 0} className="mt-1.5" />
         </div>
       </aside>
 
@@ -1993,6 +2006,18 @@ export function NovaStudio() {
             </div>
           </>
         </div>
+
+        {/* Mise à jour de Nova prête (téléphone ; sur grand écran, en bas de la barre latérale). Une demande de
+            validation, plus pressée, passe devant. */}
+        {!pendingConfirm && (
+          <UpdateBanner
+            available={updateCount > 0}
+            className={cx(
+              'px-3 lg:hidden',
+              view === 'chat' ? 'pb-2' : 'pb-[calc(env(safe-area-inset-bottom)+5.5rem)]'
+            )}
+          />
+        )}
 
         {/* Demande de validation, visible sur toutes les vues (au-dessus de la barre d'onglets) */}
         {pendingConfirm && (
@@ -2332,6 +2357,8 @@ export function NovaStudio() {
       </SettingsSheet>
       {/* Nova Studio (appli native) : propose sa mise à jour dès qu'il y en a une. */}
       <ShellUpdateDialog />
+      {/* Mise à jour de Nova pendant que Nova travaille : attendre la fin ou mettre à jour quand même. */}
+      <UpdateDialog />
       <NativePushRegister onOfflineSent={() => setWorkRefresh((n) => n + 1)} />
 
       {/* Fiche d'un ticket, ouvrable depuis le tableau, l'accueil du chat ou un rappel */}

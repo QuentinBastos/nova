@@ -471,13 +471,15 @@ def test_websocket_local_sans_jeton_ne_change_pas_la_politique(native, monkeypat
 
 
 def test_mise_a_jour_refusee_pendant_un_tour(native, monkeypatch):
-    from backend import main, updater
+    from backend import main, openai_api, updater
 
     monkeypatch.setattr(updater, "supported", lambda: (True, ""))
+    monkeypatch.setattr(updater, "dirty", lambda: False)
     monkeypatch.setattr(updater.subprocess, "Popen", lambda *a, **k: pytest.fail("mise à jour lancée"))
+    monkeypatch.setattr(openai_api, "_voice_seen", 0.0)   # pas d'appel vocal laissé par un autre test
     monkeypatch.setitem(main.agent.activity, "conv-test", {"label": "Claude : je travaille"})
     r = native.post("/api/update", headers={"X-Nova": "1"})
-    assert r.status_code == 409 and "en cours" in r.json()["detail"]
+    assert r.status_code == 409 and "travaille encore : 1 tâche" in r.json()["detail"]
 
 
 def test_tableau_perime_signale(native, monkeypatch):

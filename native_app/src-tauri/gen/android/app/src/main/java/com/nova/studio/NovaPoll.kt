@@ -188,6 +188,8 @@ class NovaActionReceiver : BroadcastReceiver() {
       404 -> Triple("Réponse non envoyée", "La conversation n'existe plus.", false)
       409 -> Triple("Réponse non envoyée",
         "L'IA travaille encore sur cette conversation : réessaie dans un moment.\nTa réponse : $text", true)
+      503 -> Triple("Réponse non envoyée",
+        "Nova se met à jour et redémarre dans quelques minutes : réessaie ensuite.\nTa réponse : $text", true)
       else -> Triple("Réponse non envoyée", "Nova est injoignable, réessaie depuis l'appli.\nTa réponse : $text", true)
     }
 

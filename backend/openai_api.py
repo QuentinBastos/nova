@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from . import updater
 from .ollama_api import VIRTUAL_MODELS, _mode_for, caller_of, read_json, remember_shown, resolve_conversation
 from .voice import suffix_for
 from .spoken import MODE_NAMES, MODE_SWITCH, NO, approves, plain
@@ -49,6 +50,22 @@ class Turn:
 
 # Tours suspendus sur une question, par (appelant, session) : "" est le client natif de la machine maison.
 _suspended: dict[tuple[str, str], Turn] = {}
+
+# Conversation vocale (agent LiveKit) : le backend ne voit ni le début ni la fin de l'appel, seulement ses
+# demandes (préchauffage au début, puis un tour par phrase). Un appel est tenu pour en cours tant que la
+# dernière date de moins de VOICE_IDLE_S : un silence plus long passe pour un appel fini.
+VOICE_IDLE_S = 180
+_voice_seen = 0.0
+
+
+def voice_live(now: float | None = None) -> bool:
+    """Une conversation vocale semble en cours (mise à jour : son redémarrage couperait l'appel)."""
+    return ((time.time() if now is None else now) - _voice_seen) < VOICE_IDLE_S
+
+
+def _saw_voice() -> None:
+    global _voice_seen
+    _voice_seen = time.time()
 
 
 def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voice) -> APIRouter:
@@ -91,6 +108,7 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
         """Appelé au début d'un appel vocal : charge Whisper et Kokoro, et met en cache le préfixe
         du prompt sur le moteur du mode courant. Le premier tour ne paie ni chargement ni relecture."""
         started = time.perf_counter()
+        _saw_voice()
         body = await read_json(request) if int(request.headers.get("content-length") or 0) else {}
         results = await asyncio.gather(voice.preload(),
                                        agent.prime(router.mode, spoken=True, greeting=body.get("greeting")),
@@ -117,9 +135,15 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
         session = named or resolve_conversation(messages, agent.memory, caller)
         key = (caller, session)
         spoken = request.headers.get("x-nova-spoken", "0") == "1"
+        if spoken and not caller:
+            _saw_voice()
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
 
         async def pieces() -> AsyncIterator[str]:
+            if updater.blocking():
+                # Le redémarrage de la fin couperait ce tour : la raison est dite (à voix haute pendant un appel).
+                yield "Nova se met à jour et redémarre dans quelques minutes : réessaie ensuite."
+                return
             said = plain(text)
             pending = _suspended.pop(key, None)
             if pending is not None:
@@ -165,6 +189,8 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
                     log.exception("Tour vocal en échec")
                     await turn.queue.put({"type": "token", "text": f" Erreur : {exc}"})
                 finally:
+                    if spoken and not caller:
+                        _saw_voice()   # le silence de l'appel se compte depuis la fin de la réponse
                     if on_broker in broker.listeners:
                         broker.listeners.remove(on_broker)
                     # Demande expirée (refus) ou tour fini : plus rien à reprendre sous cette session.

@@ -65,11 +65,17 @@ class NovaPollTest {
 
   @Test
   fun echecPassagerGardeLeTexteEtRepondre() {
-    for (code in listOf(409, 500, null)) {
+    for (code in listOf(409, 503, 500, null)) {
       val (title, body, retry) = NovaActionReceiver.replyNotice(code, "oui")
       assertEquals("Réponse non envoyée", title)
       assertTrue(body.endsWith("\nTa réponse : oui"))
       assertTrue(retry)
     }
+  }
+
+  @Test
+  fun miseAJourDeNovaDiteCommeTelle() {
+    val (_, body, _) = NovaActionReceiver.replyNotice(503, "oui")
+    assertTrue(body.startsWith("Nova se met à jour"))
   }
 }

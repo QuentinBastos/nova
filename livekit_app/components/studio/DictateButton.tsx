@@ -9,6 +9,47 @@ import { cx } from './ui';
 
 const MAX_S = 120;
 
+// Dictée en cours dans cette page (enregistrement ou transcription), seule voix du Studio : une mise à jour de
+// Nova Studio (relance, installation) la couperait et la demande d'abord (NativeAppSection). Le texte dicté va
+// dans le champ de saisie, que la relance efface : `unsent` (tenu par NovaStudio) dit qu'il n'est pas encore
+// parti, et `replying` qu'une réponse arrive encore.
+let dictating = false;
+let unsent = false;
+let replying = false;
+const dictationListeners = new Set<() => void>();
+function notify() {
+  dictationListeners.forEach((l) => l());
+}
+function setDictating(on: boolean) {
+  if (on === dictating) return;
+  dictating = on;
+  notify();
+}
+export function setUnsentMessage(on: boolean) {
+  if (on === unsent) return;
+  unsent = on;
+  notify();
+}
+export function setReplying(on: boolean) {
+  if (on === replying) return;
+  replying = on;
+  notify();
+}
+/** Ce qu'une relance couperait ou effacerait dans cette page, null si rien. */
+export function unsettled(): 'dictation' | 'draft' | 'reply' | null {
+  return dictating ? 'dictation' : unsent ? 'draft' : replying ? 'reply' : null;
+}
+/** Dictée finie, son texte envoyé (ou effacé) et la réponse arrivée : une relance ne perd plus rien. */
+export function dictationSettled(): boolean {
+  return unsettled() === null;
+}
+export function onDictationChange(l: () => void): () => void {
+  dictationListeners.add(l);
+  return () => {
+    dictationListeners.delete(l);
+  };
+}
+
 export function DictateButton({
   onText,
   disabled,
@@ -31,9 +72,11 @@ export function DictateButton({
     () => () => {
       if (timer.current) window.clearInterval(timer.current);
       rec.current?.stream.getTracks().forEach((t) => t.stop());
+      setDictating(false);
     },
     []
   );
+  useEffect(() => setDictating(state !== 'idle'), [state]);
 
   const supported =
     typeof window !== 'undefined' &&
@@ -58,8 +101,12 @@ export function DictateButton({
         throw new Error('la transcription n’est pas installée sur la machine maison');
       if (!r.ok) throw new Error(`erreur ${r.status}`);
       const text = String(((await r.json()) as { text?: string }).text ?? '').trim();
-      if (text) onText(text);
-      else toast('Rien entendu');
+      if (text) {
+        onText(text);
+        // Pas encore envoyé, dès maintenant : la dictée se dit finie (effet ci-dessus) avant que NovaStudio
+        // voie le champ rempli, et une relance qui attendait partirait entre les deux.
+        setUnsentMessage(true);
+      } else toast('Rien entendu');
     } catch (e) {
       toast.error(`Dictée impossible : ${(e as Error).message}`);
     } finally {

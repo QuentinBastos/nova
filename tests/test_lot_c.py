@@ -222,10 +222,11 @@ def test_deux_sauvegardes_en_meme_temps(data_dir):
 # ---------------------------------------------------------------- mise à jour
 def test_mise_a_jour_refusee_pendant_une_session(monkeypatch):
     monkeypatch.setattr(updater, "supported", lambda: (True, ""))
+    monkeypatch.setattr(updater, "dirty", lambda: False)
     launched = []
     monkeypatch.setattr(updater.subprocess, "Popen", lambda *a, **kw: launched.append(a))
-    with pytest.raises(RuntimeError, match="en cours"):
-        updater.start(busy=1)
+    with pytest.raises(RuntimeError, match="travaille encore"):
+        updater.launch("update", lambda: "1 tâche (dont 1 session Claude Code)")
     assert launched == []
 
 

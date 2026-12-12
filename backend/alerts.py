@@ -103,6 +103,13 @@ async def update_available(info: dict[str, Any]) -> None:
                   "/?settings=maintenance", "nova-update")
 
 
+async def update_blocked(action: str, message: str) -> None:
+    """Mise à jour (ou retour) attendue (« Attendre la fin ») qui n'a pas pu partir, ou partie seule, qui a échoué :
+    la raison, Entretien la garde aussi."""
+    title = "Retour à la version précédente en échec" if action == "rollback" else "Mise à jour de Nova en échec"
+    await _notify(title, _short(message, 160), "/?settings=maintenance", "nova-update")
+
+
 async def ticket_status(number: int, status: str, actor: str) -> None:
     """Un agent a changé le statut d'un ticket : seul « bloqué » mérite une alerte."""
     if status != "bloqué" or actor == "studio" or not get_settings()["agents"]:

@@ -735,6 +735,131 @@ function MenuSheet({
   );
 }
 
+// Fenêtres ouvertes les unes sur les autres (Réglages, puis une fenêtre de choix par-dessus) : seule la dernière
+// ouverte répond au clavier. Sans cela, Échap fermait les Réglages sous la fenêtre de choix restée ouverte.
+const layers: symbol[] = [];
+/** Pose une couche au-dessus des autres jusqu'à `close` ; `top` dit si elle est toujours la dernière ouverte. */
+export function openLayer(): { top: () => boolean; close: () => void } {
+  const id = Symbol('couche');
+  layers.push(id);
+  return {
+    top: () => layers[layers.length - 1] === id,
+    close: () => {
+      const i = layers.indexOf(id);
+      if (i >= 0) layers.splice(i, 1);
+    },
+  };
+}
+
+const FOCUSABLE =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Rend le focus à ce qui a ouvert une fenêtre. Remplacé ou caché entre-temps (bouton du bandeau devenu la ligne
+ *  d'attente, bouton d'Entretien caché pendant l'attente), il va au plus proche de ses parents encore affichés :
+ *  à ce qui y est marqué data-focus-return (la ligne d'attente, pas son « Annuler »), sinon à son premier élément
+ *  focalisable, plutôt que nulle part. */
+function returnTo(opener: HTMLElement | null) {
+  if (!opener || opener === document.body) return () => {};
+  const around: HTMLElement[] = [];
+  for (let el = opener.parentElement; el && el !== document.body; el = el.parentElement)
+    around.push(el);
+  return () => {
+    if (opener.isConnected) {
+      opener.focus();
+      return;
+    }
+    for (const el of around) {
+      const target = el.isConnected
+        ? (el.querySelector<HTMLElement>('[data-focus-return]') ??
+          el.querySelector<HTMLElement>(FOCUSABLE))
+        : null;
+      if (target) {
+        target.focus();
+        return;
+      }
+    }
+  };
+}
+
+/** Fenêtre de choix au-dessus de tout (Réglages compris) : feuille du bas au téléphone, centrée ailleurs. Le voile
+ *  et Échap la ferment (onClose) ; Tab tourne dans la fenêtre, et le focus revient à ce qui l'a ouverte. */
+export function ModalDialog({
+  labelledBy,
+  onClose,
+  closeLabel,
+  opener,
+  children,
+}: {
+  labelledBy: string;
+  onClose: () => void;
+  /** Ce que fait le voile, pour les lecteurs d'écran (« Plus tard », « Fermer »). */
+  closeLabel: string;
+  /** Ce qui a ouvert la fenêtre, noté avant une demande qui le désactive (un bouton désactivé perd le focus, qui
+   *  part sur la page). Par défaut, l'élément qui a le focus au premier rendu. */
+  opener?: HTMLElement | null;
+  children: React.ReactNode;
+}) {
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+  // Lu au rendu, avant les effets des enfants (qui posent le focus sur leur bouton principal).
+  const [giveBack] = useState(() =>
+    typeof document === 'undefined'
+      ? () => {}
+      : returnTo(opener ?? (document.activeElement as HTMLElement | null))
+  );
+  useEffect(() => {
+    const layer = openLayer();
+    const onKey = (e: KeyboardEvent) => {
+      if (!layer.top()) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const items = Array.from(panelRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);
+      if (!items.length) return;
+      const i = items.indexOf(document.activeElement as HTMLElement);
+      const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i + 1) % items.length;
+      e.preventDefault();
+      items[next]?.focus();
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('keydown', onKey, true);
+      layer.close();
+      giveBack();
+    };
+  }, [giveBack]);
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby={labelledBy}
+    >
+      <button
+        type="button"
+        tabIndex={-1}
+        className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
+        onClick={onClose}
+        aria-label={closeLabel}
+      />
+      <div
+        ref={panelRef}
+        className="glass-thick animate-rise relative w-full max-w-md space-y-3 rounded-t-[28px] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-[28px]"
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 /** Groupe de choix courts (statuts, rappels) : en grille de deux dans la feuille du bas. */
 export function MenuGrid({ children }: { children: React.ReactNode }) {
   const sheet = useContext(MenuSheetContext);

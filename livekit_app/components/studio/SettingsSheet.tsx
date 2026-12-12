@@ -4,7 +4,7 @@
 // désactivée), les appareils appairés, le guide de l'IA locale, et l'assistant de configuration.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Minus, RotateCcw, X } from 'lucide-react';
-import { SectionHeader, cx } from './ui';
+import { SectionHeader, cx, openLayer } from './ui';
 
 export interface Capability {
   available: boolean;
@@ -116,8 +116,10 @@ export function SettingsSheet({
     if (!open) return;
     const prev = document.activeElement as HTMLElement | null;
     closeRef.current?.focus();
+    // Une fenêtre de choix ouverte par-dessus (mise à jour, dictée en cours) garde Échap pour elle.
+    const layer = openLayer();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && layer.top()) {
         e.stopPropagation();
         onClose();
       }
@@ -125,6 +127,7 @@ export function SettingsSheet({
     window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('keydown', onKey, true);
+      layer.close();
       prev?.focus?.();
     };
   }, [open, onClose]);

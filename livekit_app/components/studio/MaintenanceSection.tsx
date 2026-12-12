@@ -2,8 +2,8 @@
 
 // Réglages > Entretien : version et mise à jour en un clic (le backend vérifie aussi seul chaque heure),
 // retour à la version précédente, état de santé (services, erreurs récentes, quota GitHub, disque),
-// sauvegardes de nuit.
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+// sauvegardes de nuit. Lancer, attendre la fin du travail et suivre la mise à jour : UpdateFlow.tsx.
+import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -14,6 +14,18 @@ import {
   Undo2,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import {
+  type UpdateStatus,
+  cancelPending,
+  dismissFollowed,
+  followedNow,
+  following,
+  refreshUpdate,
+  requestUpdate,
+  setFollowed,
+  useUpdateFlow,
+  waitingText,
+} from './UpdateFlow';
 import { SectionHeader, cx } from './ui';
 
 type Health = {
@@ -45,62 +57,6 @@ type UpdateInfo = {
   /** Version d'avant la dernière mise à jour, tant qu'on peut y revenir. */
   previous?: { from: string; to: string; at?: number } | null;
 };
-type UpdateStatus = { state: string; message?: string; from?: string; to?: string; at?: number };
-
-// Suivi d'une mise à jour, tenu hors du composant : fermer les Réglages démonte la section, et le
-// suivi doit continuer (rechargement de la page à la fin, message d'échec) même feuille fermée.
-let followed: UpdateStatus | null = null;
-let followTimer: number | null = null;
-// Fin de mise à jour déjà vue puis écartée par « Rechercher une mise à jour » : pas remontrée.
-let dismissedAt: number | undefined;
-const followListeners = new Set<() => void>();
-function setFollowed(s: UpdateStatus | null) {
-  followed = s;
-  followListeners.forEach((l) => l());
-}
-function subscribeFollowed(l: () => void) {
-  followListeners.add(l);
-  return () => {
-    followListeners.delete(l);
-  };
-}
-function stopFollow() {
-  if (followTimer !== null) window.clearInterval(followTimer);
-  followTimer = null;
-}
-
-// Pendant la mise à jour, le backend redémarre : les erreurs de lecture sont normales un moment.
-function followUpdate() {
-  stopFollow();
-  const started = Date.now();
-  followTimer = window.setInterval(async () => {
-    try {
-      const r = await fetch('/backend/api/update/status', { cache: 'no-store' });
-      if (r.ok) {
-        const s = (await r.json()) as UpdateStatus;
-        setFollowed(s);
-        if (s.state !== 'running') {
-          stopFollow();
-          if (s.state === 'ok') {
-            toast.success(s.message ?? 'Nova est à jour', { description: 'Rechargement…' });
-            window.setTimeout(() => window.location.reload(), 2500);
-          } else toast.error(s.message ?? 'Mise à jour en échec');
-          return;
-        }
-      }
-    } catch {
-      /* backend en cours de redémarrage */
-    }
-    if (Date.now() - started > 15 * 60 * 1000) {
-      stopFollow();
-      setFollowed({
-        state: 'failed',
-        message:
-          'Pas de nouvelles de la mise à jour depuis 15 min : recharge la page, le détail est dans logs/update.log.',
-      });
-    }
-  }, 3000);
-}
 
 /** « à 14:02 » aujourd'hui, « le 9 déc. à 14:02 » avant : une vérification ancienne ne passe pas pour récente. */
 function checkedWhen(at?: number): string {
@@ -122,11 +78,8 @@ export function MaintenanceSection({ open }: { open: boolean }) {
   const [rereading, setRereading] = useState(false);
   const [upd, setUpd] = useState<UpdateInfo | null>(null);
   const [checking, setChecking] = useState(false);
-  const running = useSyncExternalStore(
-    subscribeFollowed,
-    () => followed,
-    () => null
-  );
+  const { followed: running, pending, sending } = useUpdateFlow();
+  const waiting = pending?.state === 'waiting' ? pending : null;
   const [backingUp, setBackingUp] = useState(false);
   const [confirmRollback, setConfirmRollback] = useState(false);
   const [previous, setPrevious] = useState<UpdateInfo['previous']>(null);
@@ -163,30 +116,24 @@ export function MaintenanceSection({ open }: { open: boolean }) {
       alive = false;
     };
   }, [open]);
-  // À l'ouverture : une mise à jour lancée avant (feuille fermée, page rechargée, autre appareil) est
-  // reprise en cours de route ; un échec récent est montré au lieu de laisser croire qu'il ne s'est rien passé.
+  // À l'ouverture : état partagé relu (mise à jour en cours reprise en route, attente lancée ailleurs,
+  // UpdateFlow.tsx) ; un échec récent est montré au lieu de laisser croire qu'il ne s'est rien passé.
   useEffect(() => {
-    if (!open || followTimer !== null) return;
+    if (!open || following()) return;
     let alive = true;
     void (async () => {
-      try {
-        const r = await fetch('/backend/api/update/status', { cache: 'no-store' });
-        if (!r.ok || !alive) return;
-        const s = (await r.json()) as UpdateStatus;
-        const age = Date.now() / 1000 - (s.at ?? 0);
-        if (s.state === 'running' && age < 1800) {
-          setFollowed(s);
-          followUpdate();
-        } else if (
-          (s.state === 'failed' || s.state === 'rolled_back') &&
-          age < 3600 &&
-          !followed &&
-          s.at !== dismissedAt
-        ) {
-          setFollowed(s);
-        }
-      } catch {
-        /* hors connexion */
+      const s = await refreshUpdate();
+      if (!s || !alive) return;
+      const age = Date.now() / 1000 - (s.at ?? 0);
+      // Une attente (ou son échec) a sa propre ligne : pas d'ancien résultat par-dessus.
+      if (
+        (s.state === 'failed' || s.state === 'rolled_back') &&
+        age < 3600 &&
+        !s.pending &&
+        !followedNow() &&
+        !s.dismissed
+      ) {
+        setFollowed(s);
       }
     })();
     return () => {
@@ -202,10 +149,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
       setUpd(info);
       setPrevious(info.previous ?? null);
       // Le résultat d'une mise à jour finie (échec, retour arrière) laisse place à la nouvelle vérification.
-      if (followed && followed.state !== 'running') {
-        dismissedAt = followed.at;
-        setFollowed(null);
-      }
+      dismissFollowed();
     } catch {
       toast.error('Vérification impossible');
     } finally {
@@ -213,37 +157,9 @@ export function MaintenanceSection({ open }: { open: boolean }) {
     }
   };
 
-  const startUpdate = async () => {
-    try {
-      const r = await fetch('/backend/api/update', { method: 'POST' });
-      if (!r.ok) {
-        const body = (await r.json().catch(() => null)) as { detail?: string } | null;
-        toast.error(body?.detail ?? 'Mise à jour impossible');
-        return;
-      }
-    } catch {
-      toast.error('Mise à jour impossible : Nova est injoignable');
-      return;
-    }
-    setFollowed({ state: 'running', message: 'Mise à jour lancée' });
-    followUpdate();
-  };
-
-  const rollback = async () => {
+  const rollback = () => {
     setConfirmRollback(false);
-    try {
-      const r = await fetch('/backend/api/update/rollback', { method: 'POST' });
-      if (!r.ok) {
-        const body = (await r.json().catch(() => null)) as { detail?: string } | null;
-        toast.error(body?.detail ?? 'Retour impossible');
-        return;
-      }
-    } catch {
-      toast.error('Retour impossible : Nova est injoignable');
-      return;
-    }
-    setFollowed({ state: 'running', message: 'Retour à la version précédente lancé' });
-    followUpdate();
+    void requestUpdate('rollback');
   };
 
   const backupNow = async () => {
@@ -319,7 +235,33 @@ export function MaintenanceSection({ open }: { open: boolean }) {
             {running.message}
           </p>
         )}
-        {upd && !running && (
+        {/* Mise à jour en attente de la fin du travail (lancée ici ou sur un autre appareil), ou qui n'a pas pu
+            partir : visible jusqu'à ce qu'on l'annule ou l'efface (seule une mise à jour qui tourne la cache). Le
+            focus y revient quand « Attendre la fin » ferme la fenêtre (ModalDialog), pas sur son « Annuler ». */}
+        {pending && running?.state !== 'running' && (
+          <div
+            role="status"
+            tabIndex={-1}
+            data-focus-return
+            className={cx(
+              'text-footnote flex items-start gap-2',
+              waiting ? 'text-label-2' : 'text-sys-red'
+            )}
+          >
+            {waiting && <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin" />}
+            <span className="min-w-0 flex-1">
+              {waiting ? waitingText(waiting.action) : pending.message}
+            </span>
+            <button
+              type="button"
+              onClick={() => void cancelPending()}
+              className="text-sys-blue shrink-0 font-semibold"
+            >
+              {waiting ? 'Annuler' : 'Effacer'}
+            </button>
+          </div>
+        )}
+        {upd && !running && !waiting && (
           <div className="text-footnote space-y-1.5">
             {!upd.supported ? (
               <p className="text-label-2">{upd.reason}</p>
@@ -343,8 +285,9 @@ export function MaintenanceSection({ open }: { open: boolean }) {
                 </ul>
                 <button
                   type="button"
-                  onClick={() => void startUpdate()}
-                  className="btn-tint text-subhead mt-1 h-9 rounded-full px-4 font-semibold"
+                  onClick={() => void requestUpdate('update')}
+                  disabled={sending}
+                  className="btn-tint text-subhead mt-1 h-9 rounded-full px-4 font-semibold disabled:opacity-60"
                 >
                   Mettre à jour
                 </button>
@@ -367,7 +310,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
           </div>
         )}
         {/* Une mise à jour qui s'installe bien mais casse quelque chose : retour en deux gestes. */}
-        {previous && !running && (
+        {previous && !running && !waiting && (
           <div className="text-footnote border-separator space-y-1.5 border-t pt-2">
             {!confirmRollback ? (
               <button
@@ -386,8 +329,9 @@ export function MaintenanceSection({ open }: { open: boolean }) {
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    onClick={() => void rollback()}
-                    className="btn-tint text-subhead h-9 rounded-full px-4 font-semibold"
+                    onClick={rollback}
+                    disabled={sending}
+                    className="btn-tint text-subhead h-9 rounded-full px-4 font-semibold disabled:opacity-60"
                   >
                     Revenir en arrière
                   </button>

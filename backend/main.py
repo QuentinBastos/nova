@@ -29,6 +29,7 @@ from .mcp_hub import mcp_hub, write_client_configs
 from .memory import get_store
 from .ollama_api import build_router as build_ollama_router
 from .openai_api import build_router as build_openai_router
+from .openai_api import VOICE_IDLE_S, voice_live
 from .router import Mode, Router
 from .spoken import MODE_NAMES
 from .voice import Voice, suffix_for
@@ -124,6 +125,10 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(ai_resume_forever(), name="ai-resume"),
         asyncio.create_task(maintenance.backup_forever(memory), name="backup"),
         asyncio.create_task(updater.check_forever(alerts.update_available), name="update-check"),
+        # Un appel vocal en cours au démarrage ne se voit qu'à sa phrase suivante : la mise à jour attendue lui
+        # laisse le temps d'être vu.
+        asyncio.create_task(updater.pending_forever(lambda: _busy()["text"], alerts.update_blocked,
+                                                    settle_s=VOICE_IDLE_S), name="update-pending"),
         asyncio.create_task(mcp_hub.start(), name="mcp"),
     ]
     log.info("Nova prêt (mode léger) sur http://%s:%s", settings.server.host, settings.server.port)
@@ -426,6 +431,9 @@ async def websocket(ws: WebSocket) -> None:
                 break
             kind = data.get("type")
             if kind == "chat" and (text := str(data.get("text", "")).strip()):
+                if updater.blocking():   # le redémarrage de la fin couperait ce tour
+                    await send({"type": "error", "text": updater.UPDATING})
+                    continue
                 try:
                     mode = Mode(data.get("mode") or router.mode)
                 except ValueError:
@@ -826,12 +834,20 @@ async def sse_events(request: Request) -> StreamingResponse:
     return StreamingResponse(gen(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
 
+def _refuse_while_updating() -> None:
+    """Une mise à jour tourne, ou part : son redémarrage couperait un tour qui commence maintenant (le message revient
+    dans le champ du Studio, à renvoyer après)."""
+    if updater.blocking():
+        raise HTTPException(503, updater.UPDATING)
+
+
 @app.post("/api/chat")
 async def chat_sse(body: ChatBody, request: Request) -> StreamingResponse:
     """Tour de chat en streaming SSE (fonctionne à travers le proxy Next.js sur machine maison et téléphone)."""
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "Message vide")
+    _refuse_while_updating()
     try:
         mode = Mode(body.mode or router.mode)
     except ValueError:
@@ -900,6 +916,7 @@ async def chat_reply(cid: str, body: ReplyBody) -> dict[str, Any]:
         raise HTTPException(400, "Message vide")
     if not memory.has_conversation(cid):
         raise HTTPException(404, "Conversation introuvable")
+    _refuse_while_updating()
     running = _runs.get(cid)
     if running is not None and not running.done():
         raise HTTPException(409, "Un tour est déjà en cours dans cette conversation")
@@ -987,6 +1004,95 @@ async def backup_now() -> dict[str, Any]:
     return await asyncio.to_thread(maintenance.backup_now)
 
 
+# Moteurs des IA de code (activité d'un tour) : une session y tourne, pas une simple réponse.
+_SESSION_ENGINES = {"Claude Code", "Codex", "Antigravity", "Gemini CLI"}
+
+
+def _busy(voice_counts: bool = True) -> dict[str, Any]:
+    """Travail que le redémarrage de fin de mise à jour couperait : tours en cours (sessions « Confier à Claude »
+    comprises) et conversation vocale (ses tours portent l'identifiant livekit-<salle>, et elle reste comptée
+    quelques minutes après sa dernière phrase, openai_api.voice_live). Une reconstruction de Nova Studio compte
+    aussi : la mise à jour ne part pas pendant ce temps (updater.guards), elle peut seulement l'attendre.
+    `voice_counts` : faux pour « quand même », qui coupe l'appel. Relu aussi depuis le fil qui lance update.sh :
+    copies d'abord (sans itérer sur des dictionnaires que la boucle modifie)."""
+    runs, activity = list(_runs.items()), dict(agent.activity)
+    live = {cid for cid, t in runs if not t.done()} | set(activity)
+    work_cids = {cid for cid in live if not cid.startswith("livekit-")}
+    voice = voice_counts and (len(live) > len(work_cids) or voice_live())
+    # Sessions d'IA de code seulement : un tour de ticket sur un autre moteur (routeur, modèle local) reste une
+    # tâche. « Confier à Claude » démarre avant que le moteur soit connu : Claude Code par défaut.
+    acts = [activity.get(cid, {}) for cid in work_cids]
+    engines = [a.get("engine") or "Claude Code" for a in acts
+               if a.get("engine") in _SESSION_ENGINES or (not a.get("engine") and a.get("ticket") is not None)]
+    tasks, sessions = len(work_cids), len(engines)
+    parts = []
+    if tasks:
+        text = f"{tasks} tâche{'s' if tasks > 1 else ''}"
+        if sessions:
+            names = set(engines)
+            name = names.pop() if len(names) == 1 else "d'IA de code"
+            text += f" (dont {sessions} session{'s' if sessions > 1 else ''} {name})"
+        parts.append(text)
+    if voice:
+        parts.append("une conversation vocale")
+    build = native.build_status().get("state") == "running"
+    if build:
+        parts.append("la reconstruction de Nova Studio")
+    # « 2 tâches (dont 1 session Claude Code), une conversation vocale et la reconstruction de Nova Studio ».
+    text = f"{', '.join(parts[:-1])} et {parts[-1]}" if len(parts) > 1 else "".join(parts)
+    return {"count": tasks + int(voice) + int(build), "tasks": tasks, "sessions": sessions, "voice": voice,
+            "build": build, "text": text}
+
+
+class UpdateBody(BaseModel):
+    # now : tout de suite (refusé si Nova travaille) ; idle : dès que plus rien ne tourne ; force : arrête d'abord
+    # les tours et les sessions en cours.
+    mode: Literal["now", "idle", "force"] = "now"
+
+
+async def _stop_all_turns(timeout: float = 15) -> None:
+    """« Mettre à jour quand même » : arrête chaque tour et chaque session comme le bouton « Arrêter » (annulation
+    de sa tâche), ceux du Studio comme ceux du WebSocket, de /v1, de /ollama et de la voix (agent.turns), et attend
+    qu'ils aient fini de s'arrêter (état des tickets, processus des IA de code). Un tour encore en route après le
+    délai pourrait écrire dans le dépôt de Nova pendant la mise à jour : rien ne part. Délai court : la demande
+    entière (git status compris) doit répondre avant les 30 s du proxy de Next.js, sans quoi le Studio annoncerait
+    un échec pendant que la mise à jour part."""
+    tasks = {t for t in _runs.values() if not t.done()} | {t for t in agent.turns if not t.done()}
+    for task in tasks:
+        task.cancel()
+    if not tasks:
+        return
+    _, still = await asyncio.wait(tasks, timeout=timeout)
+    if still:
+        raise RuntimeError("Des tâches sont encore en train de s'arrêter : réessaie dans un instant")
+
+
+async def _update(action: str, body: UpdateBody | None) -> dict[str, Any]:
+    mode = body.mode if body else "now"
+    try:
+        # Dès ici, Nova refuse le travail nouveau (updater.blocking) : ce qui est compté ne peut plus que finir, ou
+        # être arrêté. Le travail est relu juste avant de lancer update.sh.
+        with updater.starting():
+            busy = _busy()
+            if busy["count"] and mode == "idle":
+                return {"ok": True, "pending": await asyncio.to_thread(updater.wait, action)}
+            still = lambda: _busy()["text"]  # noqa: E731
+            if busy["count"] and mode == "force":
+                # Rien n'est arrêté pour une mise à jour qui ne partirait pas (garde-fous, dépôt modifié compris).
+                # Le dépôt est revu après l'arrêt : une session qui travaillait dans celui de Nova y laisse ses
+                # modifications, qui ne doivent pas se perdre.
+                await asyncio.to_thread(updater.guards, action)
+                await _stop_all_turns()
+                if await asyncio.to_thread(updater.dirty):
+                    what = "retour annulé" if action == "rollback" else "mise à jour annulée"
+                    raise RuntimeError("Tâches arrêtées, mais elles ont laissé des modifications non commitées dans "
+                                       f"le dépôt de Nova : {what} pour ne rien perdre")
+                still = lambda: _busy(voice_counts=False)["text"]  # noqa: E731 - l'appel vocal est coupé aussi
+            return await asyncio.to_thread(updater.launch, action, still)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @app.get("/api/update")
 async def update_check(cached: bool = False) -> dict[str, Any]:
     """Nouvelle version disponible ? (récupère le dépôt sans rien changer). `cached` : dernière vérification
@@ -996,29 +1102,36 @@ async def update_check(cached: bool = False) -> dict[str, Any]:
 
 
 @app.post("/api/update")
-async def update_start() -> dict[str, Any]:
+async def update_start(body: UpdateBody | None = None) -> dict[str, Any]:
     """Lance la mise à jour (détachée) : Nova redémarre à la fin, ou revient en arrière si ça casse."""
-    # Le redémarrage de la fin couperait les tours en cours, sessions « Confier à Claude » comprises.
-    busy = len(agent.activity) or sum(1 for t in _runs.values() if not t.done())
-    try:
-        return updater.start(busy=busy)
-    except RuntimeError as exc:
-        raise HTTPException(409, str(exc)) from exc
+    return await _update("update", body)
 
 
 @app.post("/api/update/rollback")
-async def update_rollback() -> dict[str, Any]:
+async def update_rollback(body: UpdateBody | None = None) -> dict[str, Any]:
     """Défait la dernière mise à jour réussie (même script, détaché) : Nova redémarre à la fin."""
-    busy = len(agent.activity) or sum(1 for t in _runs.values() if not t.done())
-    try:
-        return await asyncio.to_thread(updater.rollback, busy)
-    except RuntimeError as exc:
-        raise HTTPException(409, str(exc)) from exc
+    return await _update("rollback", body)
+
+
+class CancelBody(BaseModel):
+    # « Effacer » d'un échec déjà montré : seulement ce qui est fini (updater.cancel_pending).
+    finished_only: bool = False
+    # Date de l'attente (ou de son échec) montrée par la page : remplacée entre-temps, elle reste.
+    at: float | None = None
+
+
+@app.post("/api/update/cancel")
+async def update_cancel(body: CancelBody | None = None) -> dict[str, Any]:
+    """Annule la mise à jour en attente (ou efface l'échec d'une mise à jour qui n'a pas pu partir). `started` : elle
+    venait de partir, rien n'est annulé (le Studio la suit)."""
+    body = body or CancelBody()
+    return await asyncio.to_thread(updater.cancel_pending, body.finished_only, body.at)
 
 
 @app.get("/api/update/status")
 async def update_status() -> dict[str, Any]:
-    return updater.status()
+    """État du script (suivi pendant la mise à jour), avec la mise à jour en attente et ce qu'elle attend."""
+    return {**updater.status(), "pending": updater.pending(), "busy": _busy()}
 
 
 # ---------------------------------------------------------------- Nova Studio (appli native)
@@ -1060,6 +1173,10 @@ async def native_download(name: str, ticket: str | None = None) -> FileResponse:
 @app.post("/api/native/build")
 async def native_build(body: NativeBuildBody) -> dict[str, Any]:
     """Reconstruit Nova Studio (Android, et l'appli Mac si elle est installée), détaché : plusieurs minutes."""
+    # Pendant une mise à jour (ou son lancement), update.sh change les sources de native_app/ : l'appli publiée
+    # mélangerait deux versions. update.sh la reconstruit lui-même à la fin si besoin.
+    if updater.blocking():
+        raise HTTPException(409, updater.UPDATING)
     try:
         return native.start_build(force=body.force)
     except RuntimeError as exc:
@@ -1356,6 +1473,8 @@ async def ai_resume_forever() -> None:
 
 async def _resume_due(now: float | None = None) -> None:
     now = time.time() if now is None else now
+    if updater.blocking():
+        return   # le redémarrage de la fin couperait la relance : elle attend la nouvelle version
     queue = _resume_queue()
     due = [e for e in queue if e.get("at", 0) <= now]
     if not due:

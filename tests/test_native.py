@@ -157,10 +157,11 @@ def test_mise_a_jour_refusee_pendant_la_construction(monkeypatch):
 
     monkeypatch.setattr(updater, "supported", lambda: (True, ""))
     monkeypatch.setattr(updater, "running", lambda: False)
+    monkeypatch.setattr(updater, "dirty", lambda: False)
     monkeypatch.setattr(native, "build_status", lambda: {"state": "running"})
     monkeypatch.setattr(updater.subprocess, "Popen", lambda *a, **k: pytest.fail("mise à jour lancée"))
     with pytest.raises(RuntimeError, match="reconstruire"):
-        updater.start()
+        updater.launch("update")
 
 
 def test_sante_donne_la_version_de_nova_sans_appairage():

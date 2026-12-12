@@ -111,7 +111,7 @@ ainsi, sans rendre le dépôt public : la machine maison la construit et la dist
   conditions) : une vérification seulement, sans clé ni Firebase ; l'APK distribué reste celui de la machine
   maison. Une mise à jour de Nova qui touche `native_app/` la lance toute seule en arrière-plan, et
   Réglages > Nova Studio a un bouton
-  « Reconstruire Nova Studio ». Le résultat est décrit dans `~/.nova/native/manifest.json` (version, empreinte
+  « Reconstruire Nova Studio » (refusé pendant une mise à jour de Nova, qui change ses sources). Le résultat est décrit dans `~/.nova/native/manifest.json` (version, empreinte
   des sources, taille et sha256 de l'APK), le journal dans `~/.nova/logs/native.log`.
 - **Mac** : après une reconstruction, l'appli ouverte propose « Relancer Nova Studio » (Réglages > Nova Studio,
   et une notice au chargement). Seulement l'appli installée sur la machine maison, celle qui est reconstruite.
@@ -122,6 +122,17 @@ ainsi, sans rendre le dépôt public : la machine maison la construit et la dist
 - **Windows** : même chemin ; l'appli télécharge l'installateur, vérifie son sha256, l'ouvre et se ferme pendant
   l'installation (vraiment, icône près de l'horloge comprise ; la dernière page de l'installateur la relance).
   Première installation : Réglages > Nova Studio > « Télécharger » depuis le navigateur du PC.
+- **Pendant une dictée, un message ou une réponse** : relancer ou installer couperait la dictée en cours dans
+  la page ou la réponse qui arrive, et effacerait le message pas encore envoyé (tapé ou dicté : le champ de
+  saisie ne survit pas à la relance). L'appli le demande d'abord, en nommant ce qui serait perdu :
+  « Annuler », « Attendre la fin » ou « Relancer quand même » (Mac) / « Mettre à jour quand même » (Android,
+  Windows). « Attendre la fin » ferme la fenêtre pour laisser finir ; un message avec « Annuler » le
+  rappelle, et la relance (Mac) ou le téléchargement (Android, Windows) part seul une fois la dictée finie, le
+  message envoyé (réponse comprise) ou effacé du champ, comme quand tout finit avant le choix, fenêtre encore
+  ouverte ; l'installation demande ensuite confirmation
+  (Android) ou ouvre l'installateur (Windows), comme d'habitude. « Installer la mise à jour » ou « Relancer
+  Nova Studio » (Réglages > Nova Studio) touché entre-temps repose la question et remplace l'attente (rien ne
+  repart une seconde fois).
 - **Signature Android** : une mise à jour ne s'installe que signée par la même clé que l'appli en place. Par
   défaut, la clé de développement de la machine maison (`~/.android/debug.keystore`, créée au besoin comme le
   ferait Android Studio) ; pour une autre clé,
@@ -156,7 +167,8 @@ ses notifications elle-même (voir plus bas).
   Elles attendent 12 heures au plus (30 par appareil). Réglages > Nova Studio dit quel mode est actif et pourquoi.
 - **Rappels** : boutons « Fait » et « Reporter 1 h », comme dans la PWA, sans ouvrir l'appli.
 - **Une IA attend ta réponse** : « Répondre » dans la notification, sans ouvrir l'appli. La réponse repart vers
-  l'IA qui a posé la question ; la notification dit si elle est partie.
+  l'IA qui a posé la question ; la notification dit si elle est partie, ou pourquoi elle ne l'est pas (Nova en
+  pleine mise à jour, par exemple : réessaie ensuite, la réponse est rappelée avec « Répondre »).
 - **Un canal par type** dans les réglages d'Android (Rappels, Sessions des IA, Tickets, Autres) : chacun se
   coupe ou change de son à part.
 - **Groupées** : à partir de deux, les notifications de Nova sont rangées sous un résumé (« 3 notifications de
