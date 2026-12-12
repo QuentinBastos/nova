@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from collections.abc import AsyncIterator
@@ -154,7 +155,8 @@ async def _stream_once(
 ) -> AsyncIterator[ChatChunk]:
     timeout = httpx.Timeout(connect=3.0, read=None, write=10.0, pool=5.0)
     try:
-        async with client().stream("POST", f"{engine.base_url}/api/chat", json=payload, timeout=timeout) as resp:
+        async with _within(client().stream("POST", f"{engine.base_url}/api/chat", json=payload, timeout=timeout),
+                           first_timeout, engine.label) as resp:
             if resp.status_code >= 400:
                 body = (await resp.aread()).decode("utf-8", "replace")
                 message = _error_message(body)
@@ -193,6 +195,21 @@ async def _stream_once(
                 )
     except (httpx.TransportError, httpx.TimeoutException) as exc:
         raise EngineError(f"{engine.label} injoignable ({type(exc).__name__})") from exc
+
+
+@contextlib.asynccontextmanager
+async def _within(stream: Any, seconds: float, label: str) -> AsyncIterator[httpx.Response]:
+    """Ouvre le flux en attendant ses en-têtes `seconds` au plus. Ollama ne les envoie qu'une fois le modèle chargé :
+    sans limite (read=None), un chargement bloqué sur le nœud laissait le tour « réfléchir » sans fin, sans bascule ni
+    message."""
+    try:
+        resp = await asyncio.wait_for(stream.__aenter__(), seconds)
+    except TimeoutError as exc:
+        raise EngineError(f"{label} ne répond pas (pas de réponse en {int(seconds)} s)") from exc
+    try:
+        yield resp
+    finally:
+        await stream.__aexit__(None, None, None)
 
 
 def _error_message(body: str) -> str:
