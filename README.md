@@ -250,7 +250,8 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
 - **Chat** : l'assistante agit avec des outils (fichiers, mémoire, shell, mails, navigateur, coffre Bitwarden),
   délègue le code et les longues tâches à Claude Code, et demande ta validation pour ce qui modifie quelque chose.
   Pendant que Claude Code (ou Gemini CLI) travaille, le chat montre ce qu'il fait, comme dans son terminal : sa
-  liste de tâches épinglée sous la réponse (faite, en cours, à faire), ses actions groupées en une ligne dépliable (« Exécuté
+  liste de tâches épinglée sous la réponse (faite, en cours, à faire ; Nova lui active ses outils de tâches, absents par
+  défaut en mode non interactif), ses actions groupées en une ligne dépliable (« Exécuté
   3 commandes, lu 2 fichiers »), ses sous-agents et tâches de fond avec leur état, les fichiers modifiés, et sa
   limite d'utilisation (« Reprendre à … », « Continuer avec … »). Quand il pose une question à choix, une carte la
   montre avec ses options et « Autre » : ta réponse lui revient en direct, ou, s'il ne l'attend plus, comme

@@ -525,3 +525,27 @@ def test_gemini_orphelin_reconnu(monkeypatch):
     finally:
         leader.kill()
         leader.wait()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="faux claude en script exécutable")
+def test_claude_a_ses_outils_de_liste_de_taches(tmp_path, monkeypatch):
+    """En -p, Claude Code n'offre TaskCreate/TaskUpdate qu'avec CLAUDE_CODE_ENABLE_TODO_TOOLS : sans eux, le chat
+    n'aurait pas de liste de tâches à suivre."""
+    from backend.config import settings
+    from mcp_servers import claude_delegate
+
+    env_file = tmp_path / "env.json"
+    fake = tmp_path / "claude"
+    fake.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os\n"
+        f"open({str(env_file)!r}, 'w').write(json.dumps(dict(os.environ)))\n"
+        "print(json.dumps({'type': 'result', 'result': 'ok', 'session_id': 's'}))\n",
+        encoding="utf-8",
+    )
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(claude_delegate, "_claude_binary", lambda: str(fake))
+    monkeypatch.setattr(settings.claude, "config_dir", "")
+    monkeypatch.delenv("CLAUDE_CODE_ENABLE_TODO_TOOLS", raising=False)
+    asyncio.run(claude_delegate.run_claude(str(tmp_path), "tâche"))
+    assert json.loads(env_file.read_text(encoding="utf-8"))["CLAUDE_CODE_ENABLE_TODO_TOOLS"] == "1"
