@@ -116,6 +116,8 @@ dependencies {
     // Relève des notifications sans Firebase (NovaPoll.kt).
     implementation("androidx.work:work-runtime:2.12.0")
     testImplementation("junit:junit:4.13.2")
+    // Tests sur la JVM (src/test, ./gradlew :app:testArm64DebugUnitTest) : l'org.json d'Android n'y est qu'une coquille.
+    testImplementation("org.json:json:20250517")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
 }
