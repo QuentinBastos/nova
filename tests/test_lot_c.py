@@ -378,8 +378,13 @@ def _desktop(monkeypatch, tmp_path, enabled=True):
     class Router:
         s = type("S", (), {"desktop": cfg})()
 
+        desktop_woken_by_nova = False
+
         async def check(self, *_a, **_kw):
             return type("H", (), {"online": False})()
+
+        async def power_agent_alive(self, force=False):
+            return False
 
         async def broadcast(self, event):
             if event.get("type") == "wake_progress":

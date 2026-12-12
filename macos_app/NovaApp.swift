@@ -434,6 +434,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuToggleVoice() { setGroup(voiceLabels, on: !groupOn(voiceLabels)) }
 
     @objc private func menuToggleDesktop() {
+        // Le PC sert aussi à jouer, souvent sans le modèle : la veille se confirme, comme dans le Studio.
+        if desktopOnline {
+            let alert = NSAlert()
+            alert.messageText = "Mettre le PC en veille ?"
+            alert.informativeText = "Quelqu'un l'utilise peut-être."
+            alert.addButton(withTitle: "Annuler")
+            alert.addButton(withTitle: "Mettre en veille")
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
         let path = desktopOnline ? "/api/desktop/sleep" : "/api/desktop/wake"
         guard var req = backendRequest(path) else { return }
         req.httpMethod = "POST"

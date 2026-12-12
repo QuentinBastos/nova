@@ -87,6 +87,31 @@ async def ping(base_url: str, timeout_s: float) -> tuple[bool, float | None, lis
         return False, None, [], type(exc).__name__
 
 
+def same_model(a: str, b: str) -> bool:
+    """« gemma4 » et « gemma4:latest » désignent le même modèle pour Ollama."""
+    def norm(name: str) -> str:
+        return name if ":" in name else f"{name}:latest"
+    return norm(a) == norm(b)
+
+
+async def loaded_models(base_url: str, timeout_s: float) -> list[dict[str, Any]] | None:
+    """GET /api/ps : modèles chargés en mémoire et leur place en mémoire vidéo (octets). None : Ollama muet."""
+    try:
+        resp = await client().get(f"{base_url}/api/ps", timeout=timeout_s)
+        resp.raise_for_status()
+        return [{"name": m.get("name") or m.get("model", ""), "vram_bytes": int(m.get("size_vram") or 0)}
+                for m in resp.json().get("models", [])]
+    except Exception:  # noqa: BLE001 - tout échec = inconnu
+        return None
+
+
+async def unload(base_url: str, model: str) -> None:
+    """Décharge le modèle de la mémoire (keep_alive 0) : Ollama et le PC restent allumés."""
+    resp = await client().post(f"{base_url}/api/generate", json={"model": model, "keep_alive": 0},
+                               timeout=httpx.Timeout(30.0, connect=3.0))
+    resp.raise_for_status()
+
+
 async def stream_chat(
     engine: Engine,
     messages: list[dict[str, Any]],

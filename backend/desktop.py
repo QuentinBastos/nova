@@ -166,6 +166,9 @@ class DesktopPower:
         await report_progress({"type": "tool_progress", "text": stage})
 
     async def wake(self, warmup: bool = True) -> dict[str, Any]:
+        """Réveille le PC. warmup : charge aussi le modèle en mémoire vidéo (réveil pour une tâche qui en a
+        besoin) ; l'interrupteur du Studio et « allume le PC » réveillent seulement le PC.
+        Le PC n'est noté « allumé par Nova » (veille automatique permise) que s'il dormait vraiment."""
         self.awake_offline_at = None
         if not self.s.enabled:
             return {"ok": False, "error": f"{self.s.label} non configuré (desktop.tailscale_ip vide)"}
@@ -180,6 +183,8 @@ class DesktopPower:
             self.waking = True
             started = time.monotonic()
             try:
+                # Windows répond déjà (Ollama coupé ou en train de démarrer) : le PC ne dormait pas.
+                was_on = await self.router.power_agent_alive(force=True)
                 channels = []
                 sent = await asyncio.to_thread(send_local, self.s.wol.mac_address,
                                                self.s.wol.broadcast_addresses, self.s.wol.port)
@@ -206,6 +211,10 @@ class DesktopPower:
                                          f"Attente du PC et d'Ollama… {int(elapsed)} s")
                     await asyncio.sleep(self.s.wol.poll_interval_s)
                 else:
+                    if was_on:
+                        await self._progress(0, "")
+                        return {"ok": False, "error": f"{self.s.label} est allumé mais Ollama n'y répond pas : lance "
+                                                     "Ollama sur le PC (ou windows_node\\setup_windows.ps1)"}
                     present = False
                     if self.s.wol.ssh_relay and shutil.which("ssh"):
                         await self._progress(88, "Vérification sur le réseau de la maison…")
@@ -225,12 +234,15 @@ class DesktopPower:
                                                "(à couper) et le câble Ethernet"}
 
                 result: dict[str, Any] = {"ok": True, "boot_s": round(time.monotonic() - started, 1)}
+                if not was_on:
+                    self.router.desktop_woken_by_nova = True
                 if warmup:
-                    await self._progress(90, f"Warm-up de {self.router.desktop_model} en VRAM…")
+                    await self._progress(90, f"Chargement de {self.router.desktop_model} en mémoire vidéo…")
                     try:
                         result["warmup_s"] = await llm.warmup(self.router.desktop_engine())
                     except Exception as exc:  # noqa: BLE001
                         result["warmup_error"] = str(exc)
+                    self.router.forget_desktop_loaded()
                 await self._progress(100, f"{self.s.label} prêt")
                 await self.router.broadcast(await self.router.status_payload(force=True))
                 return result
@@ -260,14 +272,47 @@ class DesktopPower:
             return {"ok": False, "busy": True, "error": resp.json().get("detail", "Ollama est en train de générer")}
         if resp.status_code >= 400:
             return {"ok": False, "error": f"HTTP {resp.status_code} : {resp.text[:200]}"}
-        self.router.mark_offline("desktop", "mise en veille demandée")
+        self.router.mark_desktop_asleep()
         await self.router.broadcast(await self.router.status_payload())
         return {"ok": True, **resp.json()}
 
     async def warmup(self, model: str | None = None) -> dict[str, Any]:
+        """« Charger le modèle » : en mémoire vidéo, sans rien changer à l'alimentation du PC."""
         if not (await self.router.check("desktop", force=True)).online:
             return {"ok": False, "error": f"{self.s.label} hors ligne"}
         try:
-            return {"ok": True, "seconds": await llm.warmup(self.router.desktop_engine(model))}
+            result = {"ok": True, "seconds": await llm.warmup(self.router.desktop_engine(model))}
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": str(exc)}
+            result = {"ok": False, "error": str(exc)}
+        self.router.forget_desktop_loaded()
+        await self.router.broadcast(await self.router.status_payload())
+        return result
+
+    async def unload(self, model: str | None = None) -> dict[str, Any]:
+        """« Libérer la mémoire vidéo » : décharge le modèle (tous ceux en mémoire sans précision), Ollama et le
+        PC restent allumés. Refusé pendant qu'une réponse s'écrit sur le PC."""
+        if not self.s.enabled:
+            return {"ok": False, "error": f"{self.s.label} non configuré"}
+        if not (await self.router.check("desktop", force=True)).online:
+            return {"ok": False, "error": f"{self.s.label} : Ollama ne répond pas"}
+        if self.router.desktop_busy:
+            return {"ok": False, "busy": True, "error": f"Nova répond en ce moment avec {self.s.label}"}
+        loaded = await self.router.desktop_loaded(force=True)
+        if model:
+            names = [model]
+        elif loaded is None:
+            names = [self.router.desktop_model]
+        else:
+            names = [m["name"] for m in loaded]
+        unloaded = []
+        try:
+            for name in names:
+                await llm.unload(self.s.base_url, name)
+                unloaded.append(name)
+        except httpx.HTTPError as exc:
+            return {"ok": False, "unloaded": unloaded,
+                    "error": f"Ollama a refusé le déchargement ({type(exc).__name__})"}
+        finally:
+            self.router.forget_desktop_loaded()
+            await self.router.broadcast(await self.router.status_payload())
+        return {"ok": True, "unloaded": unloaded}

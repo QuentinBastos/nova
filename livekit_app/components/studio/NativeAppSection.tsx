@@ -722,7 +722,7 @@ function VoiceGateDialog({ g }: { g: VoiceGate }) {
       <p className="text-subhead text-label-2">
         {w.verb} {w.name} maintenant {c.lost}. L’appli peut attendre {c.wait}, puis {w.then}.
       </p>
-      <div className="flex flex-col gap-2 pt-1">
+      <div className="flex flex-col gap-2.5 pt-2">
         <button
           ref={mainRef}
           type="button"
@@ -744,7 +744,7 @@ function VoiceGateDialog({ g }: { g: VoiceGate }) {
         <button
           type="button"
           onClick={close}
-          className="text-label-2 text-subhead hit-44 relative mx-auto"
+          className="text-label-2 text-subhead hover:text-label hit-44 relative mx-auto mt-0.5 min-h-9 px-4 transition-colors"
         >
           Annuler
         </button>
@@ -850,7 +850,7 @@ export function ShellUpdateDialog() {
           {message.text}
         </p>
       )}
-      <div className="flex flex-col gap-2 pt-1">
+      <div className="flex flex-col gap-2.5 pt-2">
         <button
           ref={actionRef}
           type="button"
@@ -864,7 +864,7 @@ export function ShellUpdateDialog() {
         <button
           type="button"
           onClick={close}
-          className="text-label-2 text-subhead hit-44 relative mx-auto"
+          className="text-label-2 text-subhead hover:text-label hit-44 relative mx-auto mt-0.5 min-h-9 px-4 transition-colors"
         >
           Plus tard
         </button>
@@ -961,11 +961,11 @@ export function NativeAppSection({ open }: { open: boolean }) {
           Nova Studio
         </span>
       </SectionHeader>
-      <div className="cell rounded-card space-y-2 px-4 py-3">
+      <div className="cell rounded-card space-y-3.5 px-4 py-4">
         <div className="flex items-start gap-3">
           <AppWindow className="text-sys-blue mt-0.5 h-4 w-4 shrink-0" />
-          <div className="text-subhead min-w-0 flex-1">
-            <p className="text-label">
+          <div className="text-subhead min-w-0 flex-1 space-y-1">
+            <p className="text-label [overflow-wrap:anywhere]">
               {shell
                 ? `Cette appli : ${NAMES[shell.platform] ?? shell.platform}, version ${shell.version}${shell.version_code ? `, n° ${shell.version_code}` : ''}`
                 : 'Appli native (Mac, Android, Windows)'}
@@ -984,7 +984,7 @@ export function NativeAppSection({ open }: { open: boolean }) {
               <button
                 type="button"
                 onClick={() => openDiagnostic(shell)}
-                className="text-sys-blue text-footnote font-semibold"
+                className="text-sys-blue text-subhead lg:text-footnote hover:text-sys-blue/80 flex min-h-11 items-center font-semibold transition-colors lg:min-h-8"
               >
                 Diagnostic de l’appli
               </button>
@@ -997,7 +997,7 @@ export function NativeAppSection({ open }: { open: boolean }) {
             type="button"
             onClick={() => shell && guardVoice(() => void install(), shell.platform)}
             disabled={busy === 'install'}
-            className="btn-tint text-subhead flex h-9 items-center gap-2 rounded-full px-4 font-semibold disabled:opacity-60"
+            className="btn-tint text-subhead flex min-h-11 items-center gap-2 rounded-full px-5 py-2 text-left font-semibold disabled:opacity-60 lg:min-h-9 lg:px-4 lg:py-1.5"
           >
             {busy === 'install' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {busy === 'install'
@@ -1006,14 +1006,14 @@ export function NativeAppSection({ open }: { open: boolean }) {
           </button>
         )}
         {update && shell?.platform === 'macos' && (
-          <div className="space-y-1.5">
+          <div className="space-y-2.5">
             <p className="text-footnote text-label">
               Nova Studio a été reconstruite le {when(update.at)}.
             </p>
             <button
               type="button"
               onClick={() => shell && guardVoice(() => restartShell(shell), shell.platform)}
-              className="btn-tint text-subhead h-9 rounded-full px-4 font-semibold"
+              className="btn-tint text-subhead min-h-11 rounded-full px-5 py-2 font-semibold lg:min-h-9 lg:px-4 lg:py-1.5"
             >
               Relancer Nova Studio
             </button>
@@ -1022,7 +1022,7 @@ export function NativeAppSection({ open }: { open: boolean }) {
 
         {builds && (
           <>
-            <ul className="text-footnote text-label-2 space-y-0.5">
+            <ul className="text-footnote text-label-2 border-separator space-y-1.5 border-t pt-3.5 [overflow-wrap:anywhere]">
               {Object.entries(builds.platforms).map(([key, p]) => (
                 <li key={key}>
                   {NAMES[key] ?? key} : version {p.version}
@@ -1054,17 +1054,17 @@ export function NativeAppSection({ open }: { open: boolean }) {
               <p
                 role="status"
                 className={cx(
-                  'text-footnote flex items-center gap-2',
+                  'text-footnote flex items-start gap-2 [overflow-wrap:anywhere]',
                   running ? 'text-label-2' : failed ? 'text-sys-red' : 'text-label-3'
                 )}
               >
-                {running && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                {builds.status.message}
+                {running && <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin" />}
+                <span className="min-w-0 flex-1">{builds.status.message}</span>
               </p>
             )}
 
             {builds.supported && !running && (
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 {outdated && (
                   <p className="text-footnote text-sys-orange">
                     Les sources de l’appli ont changé depuis la dernière construction.
@@ -1074,7 +1074,7 @@ export function NativeAppSection({ open }: { open: boolean }) {
                   type="button"
                   onClick={() => void build()}
                   disabled={busy === 'build'}
-                  className="text-sys-blue text-subhead font-semibold disabled:opacity-50"
+                  className="text-sys-blue text-subhead hover:text-sys-blue/80 flex min-h-11 items-center font-semibold transition-colors disabled:opacity-50 lg:min-h-8"
                 >
                   {busy === 'build' ? 'Lancement…' : 'Reconstruire Nova Studio'}
                 </button>

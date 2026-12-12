@@ -852,7 +852,7 @@ export function ModalDialog({
       />
       <div
         ref={panelRef}
-        className="glass-thick animate-rise relative w-full max-w-md space-y-3 rounded-t-[28px] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-[28px]"
+        className="glass-thick animate-sheet-up sm:animate-rise relative max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto overscroll-contain rounded-t-[28px] px-6 pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:rounded-[28px]"
       >
         {children}
       </div>

@@ -91,21 +91,21 @@ export function MemoryPanel() {
   const tight = pct >= 85 || (data.swap_gb ?? 0) >= 4;
 
   return (
-    <div ref={rootRef} className="cell rounded-card px-3.5 py-3">
+    <div ref={rootRef} className="cell rounded-card px-3.5 py-3.5">
       <div className="flex items-baseline justify-between gap-2">
         <span className="text-label text-subhead lg:text-footnote font-semibold">
           Mémoire de la machine
         </span>
         <span
           className={cx(
-            'text-footnote lg:text-caption tabular-nums',
+            'text-footnote lg:text-caption shrink-0 whitespace-nowrap tabular-nums',
             tight ? 'text-sys-orange font-semibold' : 'text-label-2'
           )}
         >
           {used} / {data.total_gb} Go
         </span>
       </div>
-      <div className="bg-fill-2 mt-2 h-1.5 overflow-hidden rounded-full">
+      <div className="bg-fill-2 mt-2.5 h-1.5 overflow-hidden rounded-full">
         <div
           className={cx(
             'h-full rounded-full transition-[width] duration-500',
@@ -120,14 +120,16 @@ export function MemoryPanel() {
         </p>
       )}
 
-      <ul className="divide-separator mt-2 divide-y">
+      <ul className="divide-separator mt-2.5 divide-y">
         {data.apps.slice(0, SHOWN).map((app) => (
           <li
             key={app.name}
-            className="text-subhead lg:text-footnote flex min-h-11 items-center gap-2 lg:min-h-8"
+            className="text-subhead lg:text-footnote flex min-h-11 items-center gap-2.5 py-1 lg:min-h-9"
           >
-            <span className="text-label min-w-0 flex-1 truncate">{app.name}</span>
-            <span className="text-label-2 text-footnote lg:text-caption tabular-nums">
+            <span className="text-label min-w-0 flex-1 leading-snug [overflow-wrap:anywhere]">
+              {app.name}
+            </span>
+            <span className="text-label-2 text-footnote lg:text-caption shrink-0 tabular-nums">
               {app.gb.toFixed(1)} Go
             </span>
             {app.protected ? (

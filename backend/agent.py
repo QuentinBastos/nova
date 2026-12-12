@@ -165,8 +165,9 @@ def _seconds(text: str) -> int | None:
 
 
 async def _wake_and_report(power: Any) -> None:
-    """Réveil lancé par la règle locale : l'issue s'affiche en avis, comme pour le bouton de la carte."""
-    result = await power.wake(warmup=True)
+    """Réveil lancé par la règle locale : l'issue s'affiche en avis, comme pour le bouton de la carte. Comme lui,
+    il allume le PC sans charger le modèle (« allume le PC » ne dit pas qu'une tâche l'attend)."""
+    result = await power.wake(warmup=False)
     label = power.s.label
     if result.get("ok"):
         if not result.get("already_online"):

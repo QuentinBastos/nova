@@ -57,14 +57,14 @@ const STATE_LABEL: Record<AgentState, string> = {
 function ToolRow({ tool, live }: { tool: ToolEvent; live: boolean }) {
   const state = stateOf(tool.state, live);
   return (
-    <li className="flex min-w-0 items-start gap-2 py-0.5">
+    <li className="flex min-w-0 items-start gap-2.5 py-1">
       <span className="mt-[3px]">
         <StateIcon state={state} />
       </span>
       <span
         className={cx(
-          'min-w-0 [overflow-wrap:anywhere]',
-          tool.category === 'command' ? 'font-mono text-[12px]' : 'text-footnote',
+          'min-w-0 flex-1 [overflow-wrap:anywhere]',
+          tool.category === 'command' ? 'font-mono text-[12px] leading-[18px]' : 'text-footnote',
           state === 'error' ? 'text-sys-red' : 'text-label-2'
         )}
       >
@@ -82,28 +82,30 @@ function ToolGroup({ tools, live }: { tools: ToolEvent[]; live: boolean }) {
   const stopped = !live && tools.some((t) => t.state === 'running');
   const state: AgentState = running ? 'running' : errors ? 'error' : stopped ? 'stopped' : 'done';
   return (
-    <div className="cell rounded-[12px] px-3 py-1.5">
+    <div className="cell rounded-[14px] px-3.5">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="flex min-h-9 w-full items-center gap-2 text-left lg:min-h-8"
+        className="flex min-h-11 w-full items-start gap-2.5 py-2.5 text-left lg:min-h-9 lg:py-2"
       >
-        <StateIcon state={state} />
-        <span className="text-label text-footnote min-w-0 flex-1 truncate">
+        <span className="mt-[2px]">
+          <StateIcon state={state} />
+        </span>
+        <span className="text-label text-footnote min-w-0 flex-1 [overflow-wrap:anywhere]">
           {running ? running.summary : groupSummary(tools)}
           {errors > 0 && !running && <span className="text-sys-red"> · {errors} en échec</span>}
         </span>
         <ChevronRight
           className={cx(
-            'text-label-3 h-3.5 w-3.5 shrink-0 transition-transform',
+            'text-label-3 mt-[2px] h-3.5 w-3.5 shrink-0 transition-transform',
             open && 'rotate-90'
           )}
           aria-hidden
         />
       </button>
       {open && (
-        <ul className="border-separator mt-1 mb-1 border-t pt-1.5">
+        <ul className="border-separator border-t pt-1.5 pb-2">
           {tools.map((t) => (
             <ToolRow key={t.id} tool={t} live={live} />
           ))}
@@ -125,19 +127,16 @@ function TaskCard({ task, steps, live }: { task: TaskEvent; steps: ToolEvent[]; 
         ? `${count} action${count > 1 ? 's' : ''}`
         : undefined;
   return (
-    <div className="cell rounded-[12px] px-3 py-2">
+    <div className="cell rounded-[14px] px-3.5 py-3">
       <button
         type="button"
         onClick={() => steps.length && setOpen((o) => !o)}
         aria-expanded={steps.length ? open : undefined}
-        className={cx(
-          'flex w-full items-start gap-2.5 text-left',
-          !steps.length && 'cursor-default'
-        )}
+        className={cx('flex w-full items-start gap-3 text-left', !steps.length && 'cursor-default')}
       >
         <span
           className={cx(
-            'mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full',
+            'flex h-8 w-8 shrink-0 items-center justify-center rounded-full',
             task.task_type === 'subagent'
               ? 'bg-sys-purple/15 text-sys-purple'
               : 'bg-sys-indigo/15 text-sys-indigo'
@@ -146,19 +145,23 @@ function TaskCard({ task, steps, live }: { task: TaskEvent; steps: ToolEvent[]; 
           <Icon className="h-3.5 w-3.5" aria-hidden />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="text-label-2 text-caption block">
+          <span className="text-label-2 text-caption block [overflow-wrap:anywhere]">
             {task.task_type === 'subagent'
               ? `Sous-agent${task.agent_type ? ` · ${task.agent_type}` : ''}`
               : 'Tâche de fond'}
           </span>
-          <span className="text-label text-footnote block [overflow-wrap:anywhere]">
+          <span className="text-label text-footnote mt-0.5 block font-medium [overflow-wrap:anywhere]">
             {task.label}
           </span>
-          {detail && <span className="text-label-2 text-caption block truncate">{detail}</span>}
+          {detail && (
+            <span className="text-label-2 text-caption mt-0.5 block [overflow-wrap:anywhere]">
+              {detail}
+            </span>
+          )}
         </span>
         <span
           className={cx(
-            'text-caption mt-0.5 flex shrink-0 items-center gap-1',
+            'text-caption flex shrink-0 items-center gap-1 pt-px',
             state === 'error' ? 'text-sys-red' : 'text-label-2'
           )}
         >
@@ -167,7 +170,7 @@ function TaskCard({ task, steps, live }: { task: TaskEvent; steps: ToolEvent[]; 
         </span>
       </button>
       {open && (
-        <ul className="border-separator mt-2 border-t pt-1.5">
+        <ul className="border-separator mt-3 ml-11 border-t pt-1.5">
           {steps.map((t) => (
             <ToolRow key={t.id} tool={t} live={live} />
           ))}
@@ -226,19 +229,19 @@ function QuestionCard({
     <div
       role="group"
       aria-label="Question de l’IA"
-      className="glass-thin rounded-card border-sys-blue/30 border px-4 py-3"
+      className="glass-thin rounded-card border-sys-blue/30 border px-4 py-3.5"
     >
-      <p className="text-sys-blue text-caption mb-2 flex items-center gap-1.5 font-semibold">
+      <p className="text-sys-blue text-caption mb-2.5 flex items-center gap-1.5 font-semibold">
         <MessageCircleQuestion className="h-3.5 w-3.5" aria-hidden />
         {answers ? 'Question' : 'Question pour toi'}
       </p>
-      <div className="space-y-3">
+      <div className="space-y-4">
         {questions.map((q) => {
           const chosen = picked[q.question] ?? [];
           return (
             <div key={q.question}>
               {q.header && (
-                <span className="bg-fill-3 text-label-2 text-caption mb-1 inline-block rounded-full px-2 py-0.5">
+                <span className="bg-fill-3 text-label-2 text-caption mb-1.5 inline-block max-w-full rounded-full px-2 py-0.5 [overflow-wrap:anywhere]">
                   {q.header}
                 </span>
               )}
@@ -254,7 +257,7 @@ function QuestionCard({
                 </p>
               ) : (
                 <>
-                  <div className="mt-2 flex flex-wrap gap-2">
+                  <div className="mt-2.5 flex flex-wrap gap-2">
                     {[...q.options, { label: OTHER, description: undefined }].map((opt) => {
                       const on = chosen.includes(opt.label);
                       return (
@@ -304,7 +307,7 @@ function QuestionCard({
                           );
                         }
                       }}
-                      className="bg-fill-3 text-label placeholder:text-label-3 mt-2 h-11 w-full rounded-[12px] px-3 text-[15px] outline-none lg:h-9 lg:text-[14px]"
+                      className="bg-fill-3 text-label placeholder:text-label-3 focus-visible:ring-sys-blue/60 mt-2.5 h-11 w-full rounded-[12px] px-3 text-[16px] outline-none focus-visible:ring-2 lg:h-9 lg:text-[14px]"
                     />
                   )}
                 </>
@@ -314,8 +317,8 @@ function QuestionCard({
         })}
       </div>
       {!answers && (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          <p className="text-label-2 text-caption">
+        <div className="border-separator mt-3.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-2.5 border-t pt-3">
+          <p className="text-label-2 text-caption min-w-0 flex-1 basis-48">
             {waiting
               ? 'L’IA attend ta réponse.'
               : 'L’IA n’attend plus en direct : ta réponse partira comme message suivant.'}
@@ -332,7 +335,7 @@ function QuestionCard({
                   Object.fromEntries(questions.map((q) => [q.question, answerOf(q.question)]))
                 )
               }
-              className="bg-sys-blue flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[14px] font-semibold text-white disabled:opacity-40 lg:h-8 lg:text-[13px]"
+              className="btn-tint ml-auto flex h-11 shrink-0 items-center gap-1.5 rounded-full px-5 text-[15px] font-semibold disabled:opacity-40 lg:h-8 lg:px-3.5 lg:text-[13px]"
             >
               {sending && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />}
               Répondre
@@ -352,7 +355,7 @@ function FilesLine({ files }: { files: { path: string; action: string }[] }) {
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="hover:text-label flex min-h-8 items-center gap-1.5"
+        className="hover:text-label flex min-h-11 items-center gap-1.5 lg:min-h-8"
       >
         <FilePen className="h-3.5 w-3.5" aria-hidden />
         {files.length} fichier{files.length > 1 ? 's' : ''} modifié{files.length > 1 ? 's' : ''}
@@ -362,11 +365,25 @@ function FilesLine({ files }: { files: { path: string; action: string }[] }) {
         />
       </button>
       {open && (
-        <ul className="mt-1 space-y-0.5 pl-5">
+        <ul className="cell divide-separator mt-1 divide-y overflow-hidden rounded-[14px]">
           {files.map((f) => (
-            <li key={f.path} className="font-mono text-[12px] [overflow-wrap:anywhere]">
-              {f.action === 'create' ? '+ ' : ''}
-              {f.path}
+            <li
+              key={f.path}
+              className="flex items-start gap-2 px-3.5 py-2 font-mono text-[12px] leading-[18px]"
+            >
+              <span
+                className={cx(
+                  'w-3 shrink-0 text-center',
+                  f.action === 'create' ? 'text-sys-green' : 'text-label-3'
+                )}
+                aria-hidden
+              >
+                {f.action === 'create' ? '+' : '·'}
+              </span>
+              <span className="text-label min-w-0 flex-1 [overflow-wrap:anywhere]">
+                {f.path}
+                {f.action === 'create' && <span className="sr-only"> (créé)</span>}
+              </span>
             </li>
           ))}
         </ul>
@@ -394,7 +411,7 @@ export function AgentTimeline({
   const files = events.find((e) => e.kind === 'files');
   if (!items.length && !files) return null;
   return (
-    <div className="space-y-2">
+    <div className="space-y-2.5">
       {items.map((it) => {
         if (it.type === 'note')
           return (
@@ -413,7 +430,7 @@ export function AgentTimeline({
         return limitCard ? (
           <div key={it.id}>{limitCard}</div>
         ) : (
-          <p key={it.id} className="text-sys-orange text-footnote">
+          <p key={it.id} className="text-sys-orange text-footnote px-1">
             Limite d’utilisation atteinte
             {it.event.resets_at
               ? `, retour prévu vers ${new Date(it.event.resets_at * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`
@@ -435,12 +452,12 @@ export function AgentTodos({ events, live }: { events: AgentEvent[]; live: boole
   const done = todos.items.filter((t) => t.status === 'completed').length;
   const shown = open ?? live;
   return (
-    <div className="cell rounded-[14px] px-3 py-2">
+    <div className="cell rounded-[14px] px-3.5">
       <button
         type="button"
         onClick={() => setOpen(!shown)}
         aria-expanded={shown}
-        className="text-label-2 text-caption flex min-h-8 w-full items-center gap-1.5 text-left font-semibold"
+        className="text-label-2 text-caption flex min-h-11 w-full items-center gap-1.5 text-left font-semibold lg:min-h-9"
       >
         Tâches
         <span className="tabular-nums">
@@ -452,11 +469,11 @@ export function AgentTodos({ events, live }: { events: AgentEvent[]; live: boole
         />
       </button>
       {shown && (
-        <ul className="space-y-1 pb-1">
+        <ul className="border-separator space-y-2 border-t pt-2.5 pb-3">
           {todos.items.map((t, i) => {
             const active = t.status === 'in_progress';
             return (
-              <li key={`${i}-${t.text}`} className="text-footnote flex items-start gap-2">
+              <li key={`${i}-${t.text}`} className="text-footnote flex items-start gap-2.5">
                 {t.status === 'completed' ? (
                   <CircleCheck className="text-sys-green mt-[2px] h-4 w-4 shrink-0" aria-hidden />
                 ) : active && live ? (
@@ -475,7 +492,7 @@ export function AgentTodos({ events, live }: { events: AgentEvent[]; live: boole
                 )}
                 <span
                   className={cx(
-                    '[overflow-wrap:anywhere]',
+                    'min-w-0 flex-1 [overflow-wrap:anywhere]',
                     t.status === 'completed'
                       ? 'text-label-3 line-through'
                       : active

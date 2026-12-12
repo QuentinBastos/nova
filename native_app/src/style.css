@@ -1,213 +1,361 @@
-/* Mêmes couleurs que la page « Nova injoignable » du service worker (livekit_app/public/sw.js). */
+/* Mêmes couleurs que la page « Nova injoignable » du service worker (livekit_app/public/sw.js), et mêmes
+   matières que Nova Studio : fond noir, cellules groupées #1c1c1e, textes secondaires du système. */
 :root {
   color-scheme: dark;
+  --label: rgb(255 255 255 / 0.94);
+  --label-2: rgb(235 235 245 / 0.64);
+  --label-3: rgb(235 235 245 / 0.46);
+  --fill: rgb(120 120 128 / 0.24);
+  --cell: #1c1c1e;
+  --cell-2: #2c2c2e;
+  --separator: rgb(255 255 255 / 0.1);
+  --blue: #0a84ff;
+  --tint: #0071e3;
 }
-/* « hidden » l'emporte sur les display des boutons (.btn est en display: block). */
+/* « hidden » l'emporte sur les display des boutons (.btn est en display: flex). */
 [hidden] {
   display: none !important;
 }
 body {
   margin: 0;
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
   background: #000;
-  color: #f5f5f7;
-  font: 16px/1.45 -apple-system, system-ui, 'Segoe UI', Roboto, sans-serif;
+  color: var(--label);
+  font:
+    17px/1.35 -apple-system,
+    BlinkMacSystemFont,
+    system-ui,
+    'Segoe UI',
+    Roboto,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
   -webkit-user-select: none;
   user-select: none;
 }
 main {
   width: 100%;
-  max-width: 26rem;
-  padding: 2rem 1.5rem;
+  max-width: 27rem;
+  padding: max(2.5rem, calc(env(safe-area-inset-top) + 1.5rem)) 1.25rem
+    max(2.5rem, calc(env(safe-area-inset-bottom) + 1.5rem));
   text-align: center;
   box-sizing: border-box;
 }
+.planet {
+  display: block;
+  margin: 0 auto;
+  border-radius: 50%;
+  box-shadow: 0 16px 40px -12px rgb(10 132 255 / 0.35);
+}
 h1 {
-  font-size: 1.5rem;
-  margin: 1.25rem 0 0.5rem;
+  font-size: 28px;
+  line-height: 34px;
+  font-weight: 700;
+  letter-spacing: 0.005em;
+  margin: 1.5rem 0 0.625rem;
 }
 p {
   margin: 0.5rem 0;
-  color: #c7c7cc;
+  color: var(--label-2);
+  overflow-wrap: anywhere;
 }
 p.help {
-  font-size: 0.9rem;
-  color: #8e8e93;
+  font-size: 15px;
+  line-height: 20px;
+  color: var(--label-3);
 }
 p.address {
-  word-break: break-all;
   -webkit-user-select: text;
   user-select: text;
 }
 p.error {
   color: #ff6961;
-  font-size: 0.9rem;
+  font-size: 15px;
+  line-height: 20px;
 }
 input {
   width: 100%;
   box-sizing: border-box;
-  margin-top: 1rem;
-  padding: 0.85rem 1rem;
-  border-radius: 12px;
-  border: 1px solid #3a3a3c;
-  background: #1c1c1e;
-  color: #f5f5f7;
-  font-size: 1rem;
+  margin-top: 1.25rem;
+  min-height: 50px;
+  padding: 0.75rem 1rem;
+  border-radius: 14px;
+  border: 1px solid rgb(255 255 255 / 0.08);
+  background: var(--cell);
+  color: var(--label);
+  font: inherit;
   -webkit-user-select: text;
   user-select: text;
 }
+input::placeholder {
+  color: var(--label-3);
+}
 input:focus {
-  outline: 2px solid #0a84ff;
+  outline: 2px solid var(--blue);
   outline-offset: 1px;
 }
 .actions {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
-  margin: 1.5rem 0 1rem;
+  gap: 0.625rem;
+  margin: 1.75rem 0 1.25rem;
 }
 .btn {
-  display: block;
-  padding: 0.85rem 1rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 50px;
+  padding: 0.75rem 1.25rem;
   border-radius: 999px;
-  font-weight: 600;
   border: 0;
-  font-size: 1rem;
+  font: inherit;
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: center;
   cursor: pointer;
-  background: #2c2c2e;
-  color: #0a84ff;
+  background: var(--cell-2);
+  color: var(--blue);
+  transition:
+    filter 160ms ease,
+    transform 160ms ease;
 }
 .btn.primary {
-  background: #0a84ff;
+  /* Bleu foncé du bouton principal de Nova Studio (btn-tint) : le blanc s'y lit en petit. */
+  background: var(--tint);
   color: #fff;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.25),
+    0 4px 12px -6px rgb(10 132 255 / 0.6);
+}
+.btn:hover {
+  filter: brightness(1.12);
+}
+.btn:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
 }
 .btn:disabled {
-  opacity: 0.6;
+  opacity: 0.5;
   cursor: default;
+  filter: none;
 }
 .btn:active {
   transform: scale(0.98);
 }
 
-/* Dernière copie d'Aujourd'hui, sur l'écran « Nova injoignable ». */
+/* Bouton discret (« Diagnostic ») : texte seul, zone de toucher de 44 px. */
+.btn.link {
+  width: auto;
+  min-height: 44px;
+  margin: 0.25rem auto 0;
+  padding: 0.5rem 1rem;
+  background: none;
+  box-shadow: none;
+  color: var(--label-2);
+  font-size: 15px;
+  font-weight: 500;
+}
+.btn.link:hover {
+  color: var(--label);
+  filter: none;
+}
+#scan-block {
+  margin: 0 0 1.25rem;
+}
+#scan-block .help {
+  margin-top: 0.625rem;
+}
+
+/* En-tête de section d'une liste groupée, comme les Réglages de Nova Studio. */
+.snapshot h2,
+.diag h2 {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  color: var(--label-2);
+  padding: 0 1rem;
+}
+
+/* Dernière copie d'Aujourd'hui, sur l'écran « Nova injoignable » : liste groupée. */
 .snapshot {
-  margin: 20px 0 8px;
+  margin: 2.25rem 0 1.5rem;
   text-align: left;
 }
 .snapshot h2 {
-  font-size: 15px;
-  margin: 0 0 2px;
+  margin: 0;
+}
+.snapshot #snapshot-at {
+  font-size: 13px;
+  line-height: 18px;
+  padding: 0 1rem;
+  margin: 0.125rem 0 0.5rem;
+}
+.snapshot > p.help {
+  font-size: 13px;
+  line-height: 18px;
+  padding: 0 1rem;
 }
 .snapshot ul {
   list-style: none;
-  margin: 8px 0 0;
+  margin: 0;
   padding: 0;
   max-height: 40vh;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--cell);
+  border-radius: 16px;
 }
 .snapshot li {
+  position: relative;
   display: flex;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 15px;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 11px 1rem;
+  font-size: 17px;
+  line-height: 22px;
 }
-.snapshot li span {
-  color: rgba(255, 255, 255, 0.5);
+/* Séparateur en retrait, comme une liste d'iOS. */
+.snapshot li + li::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 1rem;
+  height: 1px;
+  background: var(--separator);
+}
+.snapshot li > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   flex-shrink: 0;
+  color: var(--label-3);
+  font-size: 15px;
+  white-space: nowrap;
 }
 /* Hors connexion : tâche cochée (barrée) ou ajoutée (en attente), envoyée à Nova au prochain chargement de sa page. */
 .snapshot label {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .snapshot input[type='checkbox'] {
-  width: 18px;
-  height: 18px;
-  margin: 2px 0 0;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  margin: 1px 0 0;
   padding: 0;
   flex-shrink: 0;
-  accent-color: #0a84ff;
+  accent-color: var(--blue);
 }
 .snapshot li.done label {
   text-decoration: line-through;
-  color: #8e8e93;
+  color: var(--label-3);
 }
 .snapshot li.pending label {
   font-style: italic;
+  color: var(--label-2);
+}
+/* Tâche ajoutée ici (sans case) : alignée sur le texte des tâches cochables. */
+.snapshot ul:has(input) li.pending label {
+  padding-left: 32px;
 }
 .snapshot .drop {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
   border: 0;
-  background: none;
-  color: #8e8e93;
-  font-size: 18px;
+  border-radius: 50%;
+  background: var(--fill);
+  color: var(--label-2);
+  font-size: 17px;
   line-height: 1;
-  padding: 0 0 0 6px;
+  padding: 0;
   cursor: pointer;
+}
+/* Zone de toucher de 44 px autour de la petite croix. */
+.snapshot .drop::before {
+  content: '';
+  position: absolute;
+  inset: -9px;
 }
 .snapshot .add {
   display: flex;
   gap: 8px;
-  margin-top: 12px;
+  margin-top: 0.75rem;
 }
 .snapshot .add input {
   margin-top: 0;
+  min-height: 44px;
+  padding: 0.5rem 1rem;
   flex: 1;
   min-width: 0;
 }
 .snapshot .add .btn {
+  width: auto;
+  min-height: 44px;
+  padding: 0.5rem 1.125rem;
   flex-shrink: 0;
-}
-
-/* Bouton discret (« Diagnostic »). */
-.btn.link {
-  background: none;
-  color: #8e8e93;
-  font-weight: 500;
-  margin: 0.5rem auto 0;
-}
-#scan-block {
-  margin: 0 0 1rem;
-}
-#scan-block .btn {
-  width: 100%;
+  font-size: 15px;
 }
 
 /* Diagnostic : sections de lignes « libellé : valeur », lisibles sur une capture d'écran. */
 .diag {
   text-align: left;
-  margin: 1rem 0;
+  margin: 1.5rem 0;
+  color: var(--label-2);
+  font-size: 15px;
   -webkit-user-select: text;
   user-select: text;
 }
 .diag h2 {
-  font-size: 15px;
-  margin: 1.25rem 0 0.25rem;
+  margin: 1.5rem 0 0.375rem;
+}
+.diag h2:first-child {
+  margin-top: 0;
 }
 .diag dl {
   margin: 0;
+  padding: 0 1rem;
   display: grid;
-  grid-template-columns: 40% 1fr;
-  gap: 0;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  background: var(--cell);
+  border-radius: 16px;
 }
 .diag dt,
 .diag dd {
   margin: 0;
-  padding: 6px 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 14px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--separator);
+  font-size: 15px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.diag dl > :nth-last-child(-n + 2) {
+  border-bottom: 0;
 }
 .diag dt {
-  color: #8e8e93;
+  color: var(--label-2);
   padding-right: 12px;
 }
 .diag dd {
-  word-break: break-word;
+  color: var(--label);
 }
 .diag dd.ok {
   color: #30d158;
@@ -239,7 +387,7 @@ html.scanning main {
   align-items: center;
   justify-content: flex-end;
   gap: 1rem;
-  padding: 2rem 1.5rem;
+  padding: 2rem 1.5rem max(2rem, calc(env(safe-area-inset-bottom) + 1.5rem));
   box-sizing: border-box;
   text-align: center;
 }
@@ -250,16 +398,20 @@ html.scanning main {
   width: 16rem;
   height: 16rem;
   transform: translate(-50%, -60%);
-  border: 3px solid rgba(255, 255, 255, 0.9);
-  border-radius: 24px;
-  box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.45);
+  border: 3px solid rgb(255 255 255 / 0.9);
+  border-radius: 28px;
+  box-shadow: 0 0 0 100vmax rgb(0 0 0 / 0.5);
 }
 #scanning p {
   position: relative;
+  max-width: 20rem;
   color: #fff;
+  font-weight: 600;
   text-shadow: 0 1px 3px #000;
 }
 #scanning .btn {
   position: relative;
+  width: auto;
   min-width: 12rem;
+  background: rgb(44 44 46 / 0.92);
 }

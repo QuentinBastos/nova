@@ -318,7 +318,13 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   prévient au départ et à la fin) ou de **continuer avec une autre IA** (Claude, Codex, Antigravity), à qui il passe la demande
   de départ, les fichiers déjà modifiés et les derniers échanges.
 - **Machines** : interrupteurs de l'IA locale et de la voix (serveur LiveKit et agent vocal, si installée),
-  réveil et mise en veille du PC à GPU, RAM de la machine et applications qui la tiennent.
+  réveil et mise en veille du PC à GPU, RAM de la machine et applications qui la tiennent. La ligne du PC
+  distingue « En veille », « Allumé · IA coupée » (Windows répond, pas Ollama), « Allumé · modèle pas chargé »
+  et « Allumé · gemma4:26b chargé (18 Go) ». Son interrupteur ne règle que l'alimentation (un allumage à la
+  main ne charge pas le modèle) ; à côté, « Charger le modèle » ou « Libérer la mémoire vidéo » (le PC reste
+  allumé, pour jouer). Éteindre un PC que Nova n'a pas allumé, ou sans modèle chargé, demande confirmation, et
+  la veille automatique après une grosse tâche (réglage `router.auto_sleep_after_heavy_task`) ne vise que le PC
+  que Nova a lui-même sorti de veille : jamais un PC déjà allumé avant (quelqu'un joue peut-être dessus).
 - **Modes de permission** : *Demander* (tout est validé), *Auto* (lecture et rangement libres, le reste validé),
   *Sans limite* (avec confirmation des actions critiques externes, réglable). Mots de passe, fiches de paie et
   banque ne partent jamais dans le cloud sans demande explicite (`@claude`, `@gemini`, mode Claude ou Gemini).

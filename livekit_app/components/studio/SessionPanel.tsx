@@ -234,8 +234,8 @@ function Section({
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <li className="flex min-h-10 items-start gap-3 px-3 py-2">
-      <span className="text-label-2 text-footnote w-20 shrink-0 pt-px">{label}</span>
+    <li className="flex min-h-11 items-start gap-3 px-4 py-2.5">
+      <span className="text-label-2 text-footnote w-20 shrink-0">{label}</span>
       <span className="text-label text-footnote min-w-0 flex-1 [overflow-wrap:anywhere]">
         {children}
       </span>
@@ -248,12 +248,12 @@ const LIST = 'cell rounded-card divide-separator divide-y overflow-hidden';
 // ---------------------------------------------------------------- sections
 function DiffLines({ text }: { text: string }) {
   return (
-    <pre className="bg-fill-3 max-h-80 overflow-auto rounded-[10px] p-2 font-mono text-[11px] leading-[1.45]">
+    <pre className="bg-fill-3 max-h-96 overflow-auto rounded-[12px] px-3 py-2.5 font-mono text-[11px] leading-[1.5]">
       {text.split('\n').map((line, i) => (
         <span
           key={i}
           className={cx(
-            'block whitespace-pre',
+            'block [overflow-wrap:anywhere] whitespace-pre-wrap',
             line.startsWith('+') && !line.startsWith('+++')
               ? 'text-sys-green'
               : line.startsWith('-') && !line.startsWith('---')
@@ -299,30 +299,30 @@ function ChangeRow({ cid, file }: { cid: string; file: ChangedFile }) {
         type="button"
         onClick={() => void toggle()}
         aria-expanded={open}
-        className="hover:bg-cell-hover flex min-h-10 w-full items-center gap-2 px-3 py-2 text-left"
+        className="hover:bg-cell-hover flex min-h-11 w-full items-start gap-2.5 px-4 py-2.5 text-left transition-colors"
       >
         <ChevronRight
           className={cx(
-            'text-label-3 h-3.5 w-3.5 shrink-0 transition-transform',
+            'text-label-3 mt-[2px] h-3.5 w-3.5 shrink-0 transition-transform',
             open && 'rotate-90'
           )}
           aria-hidden
         />
-        <span className="text-label min-w-0 flex-1 font-mono text-[12px] [overflow-wrap:anywhere]">
+        <span className="text-label min-w-0 flex-1 font-mono text-[12px] leading-[18px] [overflow-wrap:anywhere]">
           {file.path}
-          {status && <span className="text-label-3 ml-1.5 font-sans">{status}</span>}
+          {status && <span className="text-label-3 text-caption ml-1.5 font-sans">{status}</span>}
         </span>
         {file.binary ? (
-          <span className="text-label-3 text-caption shrink-0">binaire</span>
+          <span className="text-label-3 text-caption shrink-0 leading-[18px]">binaire</span>
         ) : (
-          <span className="text-caption shrink-0 font-mono tabular-nums">
+          <span className="text-caption shrink-0 font-mono leading-[18px] tabular-nums">
             {file.added !== null && <span className="text-sys-green">+{file.added}</span>}
             {file.removed ? <span className="text-sys-red ml-1">−{file.removed}</span> : null}
           </span>
         )}
       </button>
       {open && (
-        <div className="px-3 pb-2">
+        <div className="px-4 pb-3">
           {error ? (
             <p className="text-sys-red text-footnote">{error}</p>
           ) : !diff ? (
@@ -340,7 +340,9 @@ function ChangeRow({ cid, file }: { cid: string; file: ChangedFile }) {
                 <p className="text-label-2 text-footnote">Diff vide.</p>
               )}
               {diff.truncated && (
-                <p className="text-label-3 text-caption mt-1">Diff tronqué : fichier trop long.</p>
+                <p className="text-label-3 text-caption mt-1.5">
+                  Diff tronqué : fichier trop long.
+                </p>
               )}
             </>
           )}
@@ -387,9 +389,9 @@ function SessionBody({
   const todosDone = facts.todos.filter((t) => t.status === 'completed').length;
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       {error && !info && (
-        <p className="cell rounded-card text-label-2 text-footnote px-3 py-2.5">{error}</p>
+        <p className="cell rounded-card text-label-2 text-footnote px-4 py-3">{error}</p>
       )}
 
       {(env || engine) && (
@@ -404,9 +406,9 @@ function SessionBody({
               </Row>
             )}
             {env?.project && projectPath && (
-              <li className="flex min-h-10 items-start gap-3 py-2 pr-1.5 pl-3">
-                <span className="text-label-2 text-footnote w-20 shrink-0 pt-px">Dossier</span>
-                <span className="text-label min-w-0 flex-1 font-mono text-[12px] [overflow-wrap:anywhere]">
+              <li className="flex min-h-11 items-start gap-3 py-2.5 pr-2 pl-4">
+                <span className="text-label-2 text-footnote w-20 shrink-0">Dossier</span>
+                <span className="text-label min-w-0 flex-1 font-mono text-[12px] leading-[18px] [overflow-wrap:anywhere]">
                   {env.project}
                 </span>
                 <CopyButton path={projectPath} label="dossier du projet" />
@@ -440,8 +442,8 @@ function SessionBody({
 
       {facts.context && (
         <Section id="context" title="Contexte">
-          <div className="cell rounded-card space-y-2 px-3 py-2.5">
-            <p className="text-label text-footnote flex items-baseline gap-2">
+          <div className="cell rounded-card space-y-2.5 px-4 py-3">
+            <p className="text-label text-footnote flex flex-wrap items-baseline gap-x-2">
               <span className="font-semibold tabular-nums">{percent} %</span>
               <span className="text-label-2 tabular-nums">
                 {kTokens(facts.context.used)} sur {kTokens(facts.context.window)} jetons
@@ -472,10 +474,12 @@ function SessionBody({
         <Section id="memory" title="Mémoire">
           <ul className={LIST}>
             {info.memory.map((m) => (
-              <li key={m.path} className="flex min-h-10 items-center gap-2 py-2 pr-1.5 pl-3">
+              <li key={m.path} className="flex min-h-11 items-center gap-2 py-2.5 pr-2 pl-4">
                 <span className="min-w-0 flex-1">
-                  <span className="text-label text-footnote block">{m.label}</span>
-                  <span className="text-label-2 block font-mono text-[11.5px] [overflow-wrap:anywhere]">
+                  <span className="text-label text-footnote block [overflow-wrap:anywhere]">
+                    {m.label}
+                  </span>
+                  <span className="text-label-2 mt-0.5 block font-mono text-[11.5px] leading-4 [overflow-wrap:anywhere]">
                     {m.short}
                   </span>
                 </span>
@@ -496,11 +500,11 @@ function SessionBody({
             </span>
           }
         >
-          <ul className="cell rounded-card space-y-1 px-3 py-2.5">
+          <ul className="cell rounded-card space-y-2 px-4 py-3">
             {facts.todos.map((t, i) => {
               const active = t.status === 'in_progress';
               return (
-                <li key={`${i}-${t.text}`} className="text-footnote flex items-start gap-2">
+                <li key={`${i}-${t.text}`} className="text-footnote flex items-start gap-2.5">
                   {t.status === 'completed' ? (
                     <CircleCheck className="text-sys-green mt-[2px] h-4 w-4 shrink-0" aria-hidden />
                   ) : active && live ? (
@@ -519,7 +523,7 @@ function SessionBody({
                   )}
                   <span
                     className={cx(
-                      '[overflow-wrap:anywhere]',
+                      'min-w-0 flex-1 [overflow-wrap:anywhere]',
                       t.status === 'completed'
                         ? 'text-label-3 line-through'
                         : active
@@ -553,7 +557,7 @@ function SessionBody({
                   await onStop();
                 }}
                 title="Arrête le tour en cours et ses tâches"
-                className="bg-fill-2 text-label hover:bg-fill-3 text-caption flex h-7 items-center gap-1 rounded-full px-2.5 font-semibold disabled:opacity-50"
+                className="bg-fill-2 text-label hover:bg-fill-3 text-caption hit-44 relative flex h-7 items-center gap-1 rounded-full px-3 font-semibold transition-colors disabled:opacity-50"
               >
                 <Square className="h-3 w-3 fill-current" aria-hidden />
                 {stopping ? 'Arrêt…' : 'Arrêter'}
@@ -563,7 +567,7 @@ function SessionBody({
         >
           <ul className={LIST}>
             {facts.tasks.map((t) => (
-              <li key={t.id} className="flex items-start gap-2 px-3 py-2">
+              <li key={t.id} className="flex min-h-11 items-start gap-2.5 px-4 py-2.5">
                 <Loader2
                   className="text-sys-blue mt-[2px] h-3.5 w-3.5 shrink-0 animate-spin"
                   aria-hidden
@@ -572,7 +576,7 @@ function SessionBody({
                   <span className="text-label text-footnote block [overflow-wrap:anywhere]">
                     {t.label}
                   </span>
-                  <span className="text-label-2 text-caption block [overflow-wrap:anywhere]">
+                  <span className="text-label-2 text-caption mt-0.5 block [overflow-wrap:anywhere]">
                     {t.task_type === 'subagent' ? 'Sous-agent' : 'Tâche de fond'}
                     {t.detail ? ` · ${t.detail}` : ''}
                     {typeof t.tool_uses === 'number'
@@ -590,9 +594,9 @@ function SessionBody({
         <Section id="results" title="Résultats">
           <ul className={LIST}>
             {facts.created.map((p) => (
-              <li key={p} className="flex min-h-10 items-center gap-2 py-1.5 pr-1.5 pl-3">
+              <li key={p} className="flex min-h-11 items-center gap-2.5 py-2 pr-2 pl-4">
                 <Check className="text-sys-green h-3.5 w-3.5 shrink-0" aria-hidden />
-                <span className="text-label min-w-0 flex-1 font-mono text-[12px] [overflow-wrap:anywhere]">
+                <span className="text-label min-w-0 flex-1 font-mono text-[12px] leading-[18px] [overflow-wrap:anywhere]">
                   {p}
                 </span>
                 {projectPath && (
@@ -627,7 +631,7 @@ function SessionBody({
             ))}
           </ul>
           {changes.total > changes.files.length && (
-            <p className="text-label-3 text-caption mt-1 px-3">
+            <p className="text-label-3 text-caption mt-2 px-4">
               Et {changes.total - changes.files.length} autres fichiers.
             </p>
           )}
@@ -712,7 +716,7 @@ export function SessionPanel({
   if (!shown || !cid) return null;
 
   const header = (
-    <div className="flex items-center gap-2 px-4 pt-4 pb-3">
+    <div className="flex items-center gap-2 px-5 pt-5 pb-3">
       <h2 id="session-title" className="text-label text-headline flex-1 font-semibold">
         Session
       </h2>
@@ -757,7 +761,7 @@ export function SessionPanel({
         className="glass-thick m-2.5 ml-0 flex w-[20rem] shrink-0 flex-col overflow-hidden rounded-[26px]"
       >
         {header}
-        <div className="flex-1 overflow-y-auto px-3 pb-4">{body}</div>
+        <div className="flex-1 overflow-y-auto px-3 pb-5">{body}</div>
       </aside>
     );
 
@@ -775,10 +779,10 @@ export function SessionPanel({
         role="dialog"
         aria-modal="true"
         aria-labelledby="session-title"
-        className="glass-thick animate-rise relative flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-[28px]"
+        className="glass-thick animate-sheet-up relative flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-[28px]"
       >
         {header}
-        <div className="overflow-y-auto px-3 pb-[max(env(safe-area-inset-bottom),20px)]">
+        <div className="overflow-y-auto overscroll-contain px-4 pb-[max(env(safe-area-inset-bottom),24px)]">
           {body}
         </div>
       </div>

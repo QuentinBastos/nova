@@ -67,6 +67,12 @@ class Router:
         self._status: dict[str, NodeStatus] = {"mac": NodeStatus(), "desktop": NodeStatus()}
         self._locks = {"mac": asyncio.Lock(), "desktop": asyncio.Lock()}
         self._desktop_active = 0
+        # PC allumé par Nova (réveil réussi depuis la veille) : seule condition pour qu'il le rendorme tout seul.
+        # Faux quand le PC tournait déjà (quelqu'un joue dessus, peut-être) ; remis à faux à chaque veille.
+        self.desktop_woken_by_nova = False
+        # Sondages du PC hors routage, mis en cache comme check() : (valeur, heure du sondage)
+        self._power_alive: tuple[bool, float] = (False, 0.0)
+        self._desktop_loaded: tuple[list[dict[str, Any]] | None, float] = (None, 0.0)
         self._sleep_task: asyncio.Task[None] | None = None
         self.sleep_callback: Callable[[], Awaitable[Any]] | None = None
         self.extra_status: Callable[[], dict[str, Any]] | None = None
@@ -102,6 +108,65 @@ class Router:
     def mark_offline(self, node: str, reason: str) -> None:
         self._status[node] = NodeStatus(online=False, error=reason, checked_at=time.time())
 
+    def mark_desktop_asleep(self) -> None:
+        """Veille demandée : « En veille » tout de suite, sans attendre que les sondages en cache expirent."""
+        now = time.time()
+        self.mark_offline("desktop", "mise en veille demandée")
+        self._power_alive = (False, now)
+        self._desktop_loaded = ([], now)
+        self.desktop_woken_by_nova = False
+
+    def forget_desktop_loaded(self) -> None:
+        """Modèle chargé ou déchargé : le prochain état relit /api/ps."""
+        self._desktop_loaded = (None, 0.0)
+
+    async def power_agent_alive(self, force: bool = False) -> bool:
+        """L'agent d'alimentation du PC répond-il (GET /health, sans jeton) ? Il n'écoute que sur l'IP Tailscale
+        du PC : vrai = Windows tourne et Tailscale aussi, même si Ollama est coupé."""
+        alive, at = self._power_alive
+        if not force and time.time() - at < self.s.router.health_cache_s:
+            return alive
+        try:
+            resp = await llm.client().get(f"{self.s.desktop.power_url}/health",
+                                          timeout=self.s.router.healthcheck_timeout_ms / 1000)
+            alive = resp.status_code == 200
+        except Exception:  # noqa: BLE001 - tout échec = muet
+            alive = False
+        self._power_alive = (alive, time.time())
+        return alive
+
+    async def desktop_loaded(self, force: bool = False) -> list[dict[str, Any]] | None:
+        """Modèles en mémoire vidéo sur le PC (GET /api/ps), en cache. None : inconnu."""
+        loaded, at = self._desktop_loaded
+        if not force and time.time() - at < self.s.router.health_cache_s:
+            return loaded
+        loaded = await llm.loaded_models(self.s.desktop.base_url, self.s.router.healthcheck_timeout_ms / 1000)
+        self._desktop_loaded = (loaded, time.time())
+        return loaded
+
+    async def desktop_state(self, desk: NodeStatus, force: bool = False) -> dict[str, Any]:
+        """État du PC pour l'affichage, sans toucher au routage (qui ne regarde qu'Ollama, check()) :
+        asleep (rien ne répond), no_ollama (Windows répond, pas Ollama), ready (Ollama prêt, modèle choisi pas
+        en mémoire), loaded (modèle choisi en mémoire vidéo)."""
+        if not self.s.desktop.enabled:
+            return {"state": "unconfigured", "power_on": False, "loaded_models": [], "model_loaded": False,
+                    "woken_by_nova": False}
+        loaded: list[dict[str, Any]] = []
+        if desk.online:
+            power_on = True
+            loaded = await self.desktop_loaded(force) or []
+            model_loaded = any(llm.same_model(m["name"], self.desktop_model) for m in loaded)
+            state = "loaded" if model_loaded else "ready"
+        else:
+            power_on = await self.power_agent_alive(force)
+            model_loaded = False
+            state = "no_ollama" if power_on else "asleep"
+            if not power_on:
+                # Le PC dort (ou a été éteint à la main) : le prochain allumage n'est plus celui de Nova.
+                self.desktop_woken_by_nova = False
+        return {"state": state, "power_on": power_on, "loaded_models": loaded, "model_loaded": model_loaded,
+                "woken_by_nova": self.desktop_woken_by_nova}
+
     def _cli_available(self, name: str) -> bool:
         from .oskit import tool_path
 
@@ -130,6 +195,7 @@ class Router:
                     "models": [m for m in [self.s.desktop.model, *self.s.desktop.alt_models]],
                     "busy": self._desktop_active > 0,
                     "auto_sleep_pending": bool(self._sleep_task and not self._sleep_task.done()),
+                    **await self.desktop_state(desk, force),
                 },
                 "claude": {
                     "label": "Claude Code",
@@ -226,6 +292,10 @@ class Router:
             previous = engine
         raise EngineError(str(last_error) if last_error else "Aucun moteur disponible (allume Ollama Mac ou choisis Claude/Gemini)")
 
+    @property
+    def desktop_busy(self) -> bool:
+        return self._desktop_active > 0
+
     def cancel_auto_sleep(self) -> None:
         """Réveil ou préchargement à la main : la veille automatique prévue n'a plus lieu d'être."""
         if self._sleep_task and not self._sleep_task.done():
@@ -238,8 +308,9 @@ class Router:
 
     def _desktop_end(self, duration_s: float) -> None:
         self._desktop_active = max(0, self._desktop_active - 1)
-        if (self.auto_sleep and self._desktop_active == 0 and duration_s >= self.s.router.heavy_task_min_s
-                and self.sleep_callback):
+        # Jamais quand le PC tournait déjà avant que Nova s'en serve : quelqu'un joue peut-être dessus.
+        if (self.auto_sleep and self.desktop_woken_by_nova and self._desktop_active == 0
+                and duration_s >= self.s.router.heavy_task_min_s and self.sleep_callback):
             self._sleep_task = asyncio.create_task(self._sleep_after_idle())
 
     async def _sleep_after_idle(self) -> None:
@@ -249,5 +320,5 @@ class Router:
             "text": f"Veille automatique du PC dans {delay // 60 or delay} {'min' if delay >= 60 else 's'} sans nouvelle tâche.",
         })
         await asyncio.sleep(delay)
-        if self._desktop_active == 0 and self.auto_sleep and self.sleep_callback:
+        if self._desktop_active == 0 and self.auto_sleep and self.desktop_woken_by_nova and self.sleep_callback:
             await self.sleep_callback()

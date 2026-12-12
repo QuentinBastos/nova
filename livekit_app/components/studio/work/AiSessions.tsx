@@ -161,7 +161,9 @@ function LimitActions({
   const { busy, run } = useBusy();
   const future = limit.resets_at && limit.resets_at * 1000 > Date.now() ? limit.resets_at : null;
   const others = AI_PROVIDERS.filter((p) => p !== provider && available[p]);
-  const size = small ? 'h-8 px-3 text-[13px]' : 'h-9 px-3.5 text-[14px] lg:h-8 lg:text-[13px]';
+  const size = small
+    ? 'h-8 px-3 text-[13px]'
+    : 'min-h-11 px-4 py-2 text-[15px] lg:min-h-8 lg:px-3.5 lg:py-1 lg:text-[13px]';
   return (
     <div className="flex flex-wrap gap-2">
       {resumeAt ? (
@@ -251,11 +253,11 @@ export function LimitCard({
 } & Pick<SessionActions, 'onHandoff' | 'available'>) {
   const future = limit.resets_at && limit.resets_at * 1000 > Date.now() ? limit.resets_at : null;
   return (
-    <div className="glass-thin rounded-card mb-2 px-4 py-3" role="status">
+    <div className="glass-thin rounded-card mb-2 px-4 py-3.5" role="status">
       <p className="text-subhead lg:text-footnote text-label font-semibold">
         {AI_NAMES[limit.provider] ?? 'L’IA'} a atteint sa limite d&apos;utilisation
       </p>
-      <p className="text-footnote text-label-2 mt-0.5 mb-2.5">
+      <p className="text-footnote text-label-2 mt-1 mb-3">
         {resumeAt
           ? `Nova relancera la session vers ${hourLabel(resumeAt)}, et te préviendra.`
           : future

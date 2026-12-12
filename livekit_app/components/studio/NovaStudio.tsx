@@ -64,7 +64,16 @@ import type {
   StatusPayload,
   ToolInvocation,
 } from './types';
-import { CountBadge, GlassMenu, IconButton, MenuItem, MenuLabel, Switch, cx } from './ui';
+import {
+  CountBadge,
+  GlassMenu,
+  IconButton,
+  MenuItem,
+  MenuLabel,
+  ModalDialog,
+  Switch,
+  cx,
+} from './ui';
 import { type AiLimit, type AiProvider, AiSessionsView, LimitCard } from './work/AiSessions';
 import { TicketSheet } from './work/TicketSheet';
 import { TodayView } from './work/TodayView';
@@ -164,6 +173,30 @@ const QUICK_PROMPTS = [
       '@claude Fais une veille rapide des concurrents de mon projet et propose 5 idées de posts.',
   },
 ];
+
+type DesktopNode = StatusPayload['nodes']['desktop'];
+
+/** Un modèle (celui choisi ou un autre) occupe-t-il la mémoire vidéo du PC ? */
+function hasDesktopModel(d: DesktopNode): boolean {
+  return Boolean(d.model_loaded || d.loaded_models?.length);
+}
+
+function gigabytes(bytes: number): string {
+  const go = bytes / 2 ** 30;
+  return go >= 10 ? `${Math.round(go)} Go` : `${go.toFixed(1).replace('.', ',')} Go`;
+}
+
+/** Ce qui suit « Allumé » : IA coupée (Ollama muet), modèle pas chargé, ou modèles en mémoire vidéo. */
+function desktopDetail(d: DesktopNode): string {
+  if (!d.online) return 'IA coupée';
+  const loaded = d.loaded_models ?? [];
+  // Backend d'avant les états : le nom du modèle, comme avant.
+  if (!d.state) return d.model;
+  if (!loaded.length) return 'modèle pas chargé';
+  return loaded
+    .map((m) => `${m.name} chargé${m.vram_bytes ? ` (${gigabytes(m.vram_bytes)})` : ''}`)
+    .join(', ');
+}
 
 /** Groupe de date d'une conversation (liste de gauche) : Aujourd'hui, Hier, 7 derniers jours, Plus ancien. */
 function dayGroup(updatedAtS: number): string {
@@ -770,11 +803,25 @@ export function NovaStudio() {
     }
   };
 
-  const toggleDesktop = async () => {
-    const online = Boolean(status?.nodes.desktop.online);
-    const endpoint = online ? '/backend/api/desktop/sleep' : '/backend/api/desktop/wake';
+  // Interrupteur du PC : son alimentation seulement (le modèle a son propre bouton). L'éteindre quand Nova ne l'a
+  // pas réveillé, ou sans modèle chargé, demande confirmation : quelqu'un joue peut-être dessus.
+  const [askDesktopSleep, setAskDesktopSleep] = useState(false);
+  const [desktopModelBusy, setDesktopModelBusy] = useState(false);
+  const toggleDesktop = () => {
+    const d = status?.nodes.desktop;
+    const on = Boolean(d?.power_on ?? d?.online);
+    if (on && (!d?.woken_by_nova || !d?.model_loaded)) {
+      setAskDesktopSleep(true);
+      return;
+    }
+    void setDesktopPower(!on);
+  };
+
+  const setDesktopPower = async (turnOn: boolean) => {
+    const endpoint = turnOn ? '/backend/api/desktop/wake' : '/backend/api/desktop/sleep';
+    const online = !turnOn;
     setBusyService('desktop');
-    want('desktop', !online);
+    want('desktop', turnOn);
     try {
       const r = await fetch(endpoint, {
         method: 'POST',
@@ -796,6 +843,27 @@ export function NovaStudio() {
       toast.error('Impossible de joindre le backend');
     } finally {
       setBusyService(null);
+    }
+  };
+
+  // « Charger le modèle » / « Libérer la mémoire vidéo » : le PC reste allumé dans les deux cas.
+  const desktopModelAction = async (load: boolean) => {
+    const d = status?.nodes.desktop;
+    if (!d) return;
+    setDesktopModelBusy(true);
+    try {
+      const r = await fetch(load ? '/backend/api/desktop/warmup' : '/backend/api/desktop/unload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(load ? { model: d.model } : {}),
+      });
+      const data = await r.json();
+      if (data.ok === false) toast.error(data.error || 'Action refusée');
+      else toast.success(load ? `${d.model} chargé` : 'Mémoire vidéo libérée');
+    } catch {
+      toast.error('Impossible de joindre le backend');
+    } finally {
+      setDesktopModelBusy(false);
     }
   };
 
@@ -1124,7 +1192,10 @@ export function NovaStudio() {
   const realOn = {
     ollama: ollamaOn,
     voice: Boolean(status?.services?.voice?.running),
-    desktop: Boolean(status?.nodes.desktop?.online || status?.nodes.desktop?.waking),
+    desktop: Boolean(
+      (status?.nodes.desktop?.power_on ?? status?.nodes.desktop?.online) ||
+        status?.nodes.desktop?.waking
+    ),
   };
   useEffect(() => {
     for (const g of ['ollama', 'voice', 'desktop'] as const) {
@@ -1682,7 +1753,11 @@ export function NovaStudio() {
                 title={profile.desktop_label}
                 className={cx(
                   'h-1.5 w-1.5 rounded-full',
-                  desk?.online ? 'bg-sys-green' : desk?.waking ? 'bg-sys-orange' : 'bg-label-4'
+                  desk?.online
+                    ? 'bg-sys-green'
+                    : desk?.waking || desk?.power_on
+                      ? 'bg-sys-orange'
+                      : 'bg-label-4'
                 )}
               />
               <span
@@ -1696,18 +1771,16 @@ export function NovaStudio() {
           </button>
 
           {machinesOpen && (
-            <div className="mt-1.5 max-h-[40dvh] space-y-2 overflow-y-auto px-0.5">
+            <div className="mt-2 max-h-[40dvh] space-y-2.5 overflow-y-auto overscroll-contain px-0.5">
               <div className="glass-thin divide-separator rounded-card divide-y overflow-hidden">
                 {/* IA du Mac */}
-                <div className="flex items-center gap-3 px-3 py-2.5">
+                <div className="flex min-h-14 items-center gap-3 px-3.5 py-3">
                   <span className="bg-sys-green/15 text-sys-green flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
                     <Cpu className="h-4 w-4" />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <p className="text-label truncate text-[14px] font-medium lg:text-[13px]">
-                      IA locale
-                    </p>
-                    <p className="text-label-2 truncate text-[12px]">
+                    <p className="text-label text-[14px] font-medium lg:text-[13px]">IA locale</p>
+                    <p className="text-label-2 mt-0.5 text-[12px] leading-snug [overflow-wrap:anywhere]">
                       {macOnline
                         ? `${status?.nodes.mac.model || 'gemma'} · ${status?.nodes.mac.latency_ms ?? '?'} ms`
                         : ollamaOn
@@ -1728,24 +1801,25 @@ export function NovaStudio() {
                 </div>
 
                 {/* PC fixe */}
-                <div className="px-3 py-2.5">
+                <div className="px-3.5 py-3">
                   <div className="flex items-center gap-3">
                     <span className="bg-sys-indigo/20 text-sys-indigo flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
                       <Monitor className="h-4 w-4" />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <p className="text-label truncate text-[14px] font-medium lg:text-[13px]">
+                      <p className="text-label text-[14px] font-medium [overflow-wrap:anywhere] lg:text-[13px]">
                         {profile.desktop_label}
                       </p>
-                      <p className="text-label-2 truncate text-[12px]">
+                      {/* Peut tenir sur deux lignes : l'état se lit en entier (« Allumé · gemma4:26b chargé (18 Go) »). */}
+                      <p className="text-label-2 mt-0.5 text-[12px] leading-snug [overflow-wrap:anywhere]">
                         {!desk?.configured ? (
                           'Non configuré'
-                        ) : desk.online ? (
-                          <>
-                            <span className="text-sys-green">Allumé</span> · {desk.model}
-                          </>
                         ) : desk.waking ? (
                           <span className="text-sys-orange">Réveil en cours</span>
+                        ) : desk.online || desk.power_on ? (
+                          <>
+                            <span className="text-sys-green">Allumé</span> · {desktopDetail(desk)}
+                          </>
                         ) : desk.awake_offline ? (
                           <span className="text-sys-orange">Allumé, hors Tailscale</span>
                         ) : (
@@ -1755,17 +1829,36 @@ export function NovaStudio() {
                     </div>
                     {desk?.configured && (
                       <Switch
-                        on={wanted.desktop ?? Boolean(desk.online || desk.waking)}
+                        on={
+                          wanted.desktop ?? Boolean(desk.power_on ?? (desk.online || desk.waking))
+                        }
                         disabled={busyService === 'desktop' || desk.waking}
-                        onChange={() => void toggleDesktop()}
+                        onChange={toggleDesktop}
                         label={profile.desktop_label}
                       />
                     )}
                   </div>
+                  {desk?.configured && desk.online && !desk.waking && (
+                    <button
+                      type="button"
+                      disabled={desktopModelBusy || (desk.busy && hasDesktopModel(desk))}
+                      onClick={() => void desktopModelAction(!hasDesktopModel(desk))}
+                      className="bg-fill-3 text-label hover:bg-fill-2 mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-full px-4 py-2 text-[14px] font-medium transition-colors disabled:opacity-50 lg:min-h-8 lg:py-1.5 lg:text-[12px]"
+                    >
+                      {desktopModelBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      {hasDesktopModel(desk)
+                        ? desktopModelBusy
+                          ? 'Libération…'
+                          : 'Libérer la mémoire vidéo'
+                        : desktopModelBusy
+                          ? 'Chargement…'
+                          : 'Charger le modèle'}
+                    </button>
+                  )}
                   {desk?.waking && (
                     // L'étape a toute la largeur, sous la barre : « Attente du PC et d'Ollama… 42 s »
                     // se lit en entier, avec l'avancement en clair.
-                    <div className="mt-2.5" role="status">
+                    <div className="mt-3" role="status">
                       <div
                         className="bg-fill-2 h-1 w-full overflow-hidden rounded-full"
                         role="progressbar"
@@ -1779,8 +1872,10 @@ export function NovaStudio() {
                           style={{ width: `${Math.max(desk.wake_progress ?? 0, 3)}%` }}
                         />
                       </div>
-                      <p className="text-label-2 mt-1.5 flex items-start justify-between gap-2 text-[12px] leading-snug">
-                        <span>{desk.wake_stage || 'Envoi du paquet de réveil…'}</span>
+                      <p className="text-label-2 mt-2 flex items-start justify-between gap-3 text-[12px] leading-snug">
+                        <span className="min-w-0 [overflow-wrap:anywhere]">
+                          {desk.wake_stage || 'Envoi du paquet de réveil…'}
+                        </span>
                         <span className="shrink-0 tabular-nums">{desk.wake_progress ?? 0} %</span>
                       </p>
                     </div>
@@ -1790,7 +1885,7 @@ export function NovaStudio() {
                       value={desk.model}
                       onChange={(e) => void changeDesktopModel(e.target.value)}
                       aria-label={`Modèle de ${profile.desktop_label}`}
-                      className="bg-fill-3 text-label-2 mt-2.5 h-9 w-full rounded-full px-3 text-[16px] outline-none lg:h-8 lg:text-[12px]"
+                      className="bg-fill-3 text-label-2 focus-visible:ring-sys-blue/60 mt-2.5 h-11 w-full rounded-full px-4 text-[16px] outline-none focus-visible:ring-2 lg:h-8 lg:px-3 lg:text-[12px]"
                     >
                       {desk.models.map((m) => (
                         <option key={m} value={m}>
@@ -1805,13 +1900,13 @@ export function NovaStudio() {
                     install.sh --voice. La ligne est là dès qu'elle est installée (ou qu'elle tourne),
                     l'interrupteur l'allume et la coupe : ses serveurs tiennent de la RAM. */}
                 {(status?.services?.voice?.installed || status?.services?.voice?.running) && (
-                  <div className="flex items-center gap-3 px-3 py-2.5">
+                  <div className="flex min-h-14 items-center gap-3 px-3.5 py-3">
                     <span className="bg-sys-teal/15 text-sys-teal flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
                       <AudioLines className="h-4 w-4" />
                     </span>
                     <div className="min-w-0 flex-1">
                       <p className="text-label text-[14px] font-medium lg:text-[13px]">Voix</p>
-                      <p className="text-label-2 text-caption">
+                      <p className="text-label-2 mt-0.5 text-[12px] leading-snug">
                         {status.services.voice.running
                           ? 'Allumée, tient de la RAM'
                           : 'Éteinte (serveur LiveKit et agent vocal)'}
@@ -1829,7 +1924,7 @@ export function NovaStudio() {
                 )}
 
                 {/* Agents en ligne de commande */}
-                <div className="flex items-center gap-3 px-3 py-2.5">
+                <div className="flex min-h-14 items-center gap-3 px-3.5 py-3">
                   <span className="bg-sys-purple/15 text-sys-purple flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
                     <Globe className="h-4 w-4" />
                   </span>
@@ -1837,7 +1932,12 @@ export function NovaStudio() {
                     <p className="text-label text-[14px] font-medium lg:text-[13px]">
                       Claude Code{geminiOn ? ' et Gemini' : ''}
                     </p>
-                    <p className={cx('text-[12px]', claudeOn ? 'text-sys-green' : 'text-label-2')}>
+                    <p
+                      className={cx(
+                        'mt-0.5 text-[12px] leading-snug',
+                        claudeOn ? 'text-sys-green' : 'text-label-2'
+                      )}
+                    >
                       {claudeOn ? 'Prêt' : 'Hors ligne'}
                     </p>
                   </div>
@@ -2502,6 +2602,21 @@ export function NovaStudio() {
         <AiGuideSection open={settingsOpen} />
       </SettingsSheet>
       {/* Nova Studio (appli native) : propose sa mise à jour dès qu'il y en a une. */}
+      {askDesktopSleep && desk && (
+        <DesktopSleepDialog
+          desk={desk}
+          label={profile.desktop_label}
+          onClose={() => setAskDesktopSleep(false)}
+          onUnload={() => {
+            setAskDesktopSleep(false);
+            void desktopModelAction(false);
+          }}
+          onSleep={() => {
+            setAskDesktopSleep(false);
+            void setDesktopPower(false);
+          }}
+        />
+      )}
       <ShellUpdateDialog />
       {/* Mise à jour de Nova pendant que Nova travaille : attendre la fin ou mettre à jour quand même. */}
       <UpdateDialog />
@@ -2594,5 +2709,68 @@ function ToolCard({ tool }: { tool: ToolInvocation }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** « Mettre le PC en veille ? » : le PC n'a pas été allumé par Nova, ou aucun modèle n'y est chargé (jeu). */
+function DesktopSleepDialog({
+  desk,
+  label,
+  onClose,
+  onUnload,
+  onSleep,
+}: {
+  desk: DesktopNode;
+  label: string;
+  onClose: () => void;
+  onUnload: () => void;
+  onSleep: () => void;
+}) {
+  const canUnload = desk.online && hasDesktopModel(desk);
+  const mainRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    mainRef.current?.focus();
+  }, []);
+  return (
+    <ModalDialog labelledBy="desktop-sleep-title" onClose={onClose} closeLabel="Annuler">
+      <div className="flex items-center gap-3">
+        <Monitor className="text-sys-indigo h-5 w-5 shrink-0" />
+        <h2 id="desktop-sleep-title" className="text-headline text-label font-semibold">
+          Mettre le PC en veille ?
+        </h2>
+      </div>
+      <p className="text-subhead text-label-2">
+        Quelqu&apos;un l&apos;utilise peut-être.
+        {!desk.woken_by_nova && ` ${label} n'a pas été allumé par Nova.`}
+        {canUnload && ' Libérer la mémoire vidéo suffit pour jouer.'}
+      </p>
+      <div className="flex flex-col gap-2.5 pt-2">
+        {canUnload && (
+          <button
+            ref={mainRef}
+            type="button"
+            onClick={onUnload}
+            className="btn-tint text-headline flex h-[50px] items-center justify-center rounded-full font-semibold lg:h-10 lg:text-[15px]"
+          >
+            Libérer la mémoire vidéo
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onSleep}
+          className="bg-fill-2 text-sys-red text-headline flex h-[50px] items-center justify-center rounded-full font-semibold lg:h-10 lg:text-[15px]"
+        >
+          Mettre en veille
+        </button>
+        <button
+          ref={canUnload ? undefined : mainRef}
+          type="button"
+          onClick={onClose}
+          className="text-label-2 text-subhead hover:text-label hit-44 relative mx-auto mt-0.5 min-h-9 px-4 transition-colors"
+        >
+          Annuler
+        </button>
+      </div>
+    </ModalDialog>
   );
 }

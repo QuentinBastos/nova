@@ -443,7 +443,7 @@ export function UpdateDialog() {
           Arrêt des tâches en cours, puis {rollback ? 'le retour part' : 'la mise à jour part'}…
         </p>
       )}
-      <div className="flex flex-col gap-2 pt-1">
+      <div className="flex flex-col gap-2.5 pt-2">
         <button
           ref={mainRef}
           type="button"
@@ -467,7 +467,7 @@ export function UpdateDialog() {
           type="button"
           onClick={close}
           disabled={sending}
-          className="text-label-2 text-subhead hit-44 relative mx-auto disabled:opacity-60"
+          className="text-label-2 text-subhead hover:text-label hit-44 relative mx-auto mt-0.5 min-h-9 px-4 transition-colors disabled:opacity-60"
         >
           Annuler
         </button>
@@ -501,9 +501,9 @@ export function UpdateBanner({ available, className }: { available: boolean; cla
       {failed ? (
         <div
           role="status"
-          className="bg-sys-red/12 text-sys-red flex items-start gap-2.5 rounded-[13px] px-3 py-2 text-[12px] leading-snug"
+          className="bg-sys-red/12 text-sys-red flex items-start gap-3 rounded-[14px] px-3.5 py-2.5 text-[13px] leading-[18px] lg:text-[12px] lg:leading-4"
         >
-          <span className="min-w-0 flex-1">{failed.message}</span>
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{failed.message}</span>
           <button
             type="button"
             onClick={() => void failed.clear()}
@@ -519,10 +519,10 @@ export function UpdateBanner({ available, className }: { available: boolean; cla
           role="status"
           tabIndex={-1}
           data-focus-return
-          className="bg-sys-blue/12 text-label-2 flex items-start gap-2.5 rounded-[13px] px-3 py-2 text-[12px] leading-snug"
+          className="bg-sys-blue/12 text-label-2 flex items-start gap-3 rounded-[14px] px-3.5 py-2.5 text-[13px] leading-[18px] lg:text-[12px] lg:leading-4"
         >
-          <Loader2 className="text-sys-blue mt-px h-3.5 w-3.5 shrink-0 animate-spin" />
-          <span className="min-w-0 flex-1">
+          <Loader2 className="text-sys-blue mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin lg:mt-px" />
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
             {waiting ? waitingText(waiting.action) : (followed?.message ?? 'Mise à jour en cours…')}
           </span>
           {waiting && (
@@ -541,7 +541,7 @@ export function UpdateBanner({ available, className }: { available: boolean; cla
           onClick={() => void requestUpdate('update')}
           disabled={sending}
           aria-busy={sending}
-          className="bg-sys-blue/12 text-sys-blue hover:bg-sys-blue/20 flex h-10 w-full items-center gap-2 rounded-[13px] px-3 text-[14px] font-semibold transition-colors disabled:opacity-60 lg:h-9 lg:text-[13px]"
+          className="bg-sys-blue/12 text-sys-blue hover:bg-sys-blue/20 flex min-h-11 w-full items-center gap-2 rounded-[14px] px-3.5 py-2 text-[15px] font-semibold transition-colors disabled:opacity-60 lg:min-h-9 lg:px-3 lg:py-1.5 lg:text-[13px]"
         >
           <span className="flex-1 text-left">Mise à jour de Nova prête</span>
           {sending ? (

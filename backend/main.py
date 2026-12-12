@@ -1320,7 +1320,9 @@ async def wake_desktop() -> dict[str, Any]:
 
 
 async def _wake_and_report() -> None:
-    result = await desktop.wake(warmup=True)
+    # Interrupteur du Studio, menu du Mac : allumer le PC seulement. Le modèle se charge à la première question
+    # (ou avec « Charger le modèle »), pas d'office : le PC peut être allumé pour jouer.
+    result = await desktop.wake(warmup=False)
     if result.get("ok"):
         label = settings.desktop.label
         text = (f"{label} déjà en ligne." if result.get("already_online")
@@ -1344,6 +1346,14 @@ async def sleep_desktop(body: SleepBody) -> dict[str, Any]:
 async def warmup_desktop(body: ModelBody) -> dict[str, Any]:
     router.cancel_auto_sleep()
     return await desktop.warmup(body.model)
+
+
+@app.post("/api/desktop/unload")
+async def unload_desktop(body: ModelBody) -> dict[str, Any]:
+    """« Libérer la mémoire vidéo » : le modèle quitte la carte graphique, le PC reste allumé. Annule une veille
+    automatique prévue : quelqu'un va sans doute se servir du PC."""
+    router.cancel_auto_sleep()
+    return await desktop.unload(body.model)
 
 
 @app.get("/api/conversations")

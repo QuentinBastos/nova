@@ -639,7 +639,7 @@ def create_timer(
 # ---------------------------------------------------------------- PC fixe
 @tool(group=GROUP)
 async def wake_desktop_pc(warmup: Annotated[bool, Field(description="Charger le modèle en VRAM après le réveil")] = True) -> dict[str, Any]:
-    """Réveille le PC à GPU par Wake-on-LAN, attend qu'Ollama réponde puis préchauffe le modèle."""
+    """Réveille le PC à GPU par Wake-on-LAN, attend qu'Ollama réponde puis préchauffe le modèle (warmup)."""
     return await runtime.desktop_power().wake(warmup=warmup)
 
 
@@ -651,11 +651,13 @@ async def sleep_desktop_pc(force: Annotated[bool, Field(description="Forcer mêm
 
 @tool(group=GROUP)
 async def desktop_status() -> dict[str, Any]:
-    """État du PC fixe : en ligne, latence Tailscale, modèle."""
+    """État du PC fixe : en ligne (Ollama), allumé ou en veille, modèles en mémoire vidéo, latence Tailscale."""
     power = runtime.desktop_power()
     status = await power.router.check("desktop", force=True)
+    state = await power.router.desktop_state(status, force=True)
     return {"online": status.online, "latency_ms": status.latency_ms, "model": power.router.desktop_model,
-            "models_installed": status.models, "error": status.error}
+            "models_installed": status.models, "error": status.error, "state": state["state"],
+            "power_on": state["power_on"], "loaded_models": state["loaded_models"]}
 
 
 if __name__ == "__main__":
