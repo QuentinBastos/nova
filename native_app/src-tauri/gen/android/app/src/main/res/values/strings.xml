@@ -5,4 +5,16 @@
     <string name="shortcut_chat">"Nouvelle conversation"</string>
     <string name="shortcut_tickets">"Tickets"</string>
     <string name="shortcut_todo">"Todo"</string>
+    <string name="shortcut_voice">"Parler à Nova"</string>
+    <string name="widget_today_label">"Aujourd\'hui"</string>
+    <string name="widget_today_description">"Tes tâches du jour, d\'un coup d\'œil"</string>
+    <string name="widget_today_no_copy">"Ouvre Nova pour voir Aujourd\'hui."</string>
+    <string name="widget_today_empty">"Rien à faire."</string>
+    <string name="widget_today_late">"en retard"</string>
+    <string name="widget_today_copy_time">"Copie de %1$s"</string>
+    <string name="widget_today_copy_day">"Copie du %1$s"</string>
+    <plurals name="widget_today_more">
+        <item quantity="one">"et %1$d autre"</item>
+        <item quantity="other">"et %1$d autres"</item>
+    </plurals>
 </resources>

@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Widget « Aujourd'hui » de l'écran d'accueil (NovaWidget.kt, layout/widget_today.xml). -->
+<resources>
+    <dimen name="widget_radius">20dp</dimen>
+
+    <!-- Base des textes (les styles « NovaWidget.… » en héritent par leur nom). -->
+    <style name="NovaWidget">
+        <item name="android:maxLines">1</item>
+    </style>
+
+    <style name="NovaWidget.Root">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">match_parent</item>
+        <item name="android:orientation">vertical</item>
+        <item name="android:padding">14dp</item>
+        <item name="android:background">@drawable/widget_background</item>
+    </style>
+
+    <style name="NovaWidget.Title">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/widget_text</item>
+    </style>
+
+    <style name="NovaWidget.At">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_marginStart">8dp</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:textColor">@color/widget_text_2</item>
+    </style>
+
+    <style name="NovaWidget.Item">
+        <item name="android:layout_width">0dp</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:layout_weight">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:textColor">@color/widget_text</item>
+    </style>
+
+    <style name="NovaWidget.When" parent="NovaWidget.At" />
+
+    <!-- « en retard » en rouge, lisible sur fond clair comme sur fond sombre. -->
+    <style name="NovaWidget.Late" parent="NovaWidget.At">
+        <item name="android:textColor">@color/widget_late</item>
+    </style>
+
+    <style name="NovaWidget.Empty">
+        <item name="android:maxLines">3</item>
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:textColor">@color/widget_text_2</item>
+    </style>
+
+    <style name="NovaWidget.More">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">25dp</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:textColor">@color/widget_text_2</item>
+    </style>
+</resources>

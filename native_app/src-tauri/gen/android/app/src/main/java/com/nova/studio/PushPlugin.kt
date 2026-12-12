@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.app.NotificationManager
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -20,10 +22,15 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** Appli Tailscale, pour la page Diagnostic (voir aussi les <queries> d'AndroidManifest.xml). */
+private const val TAILSCALE = "com.tailscale.ipn"
+
 @InvokeArg
 class RegisterArgs {
   var server: String = ""
   var fcm: Boolean = true
+  /** Sans Firebase côté machine maison (fcm faux) : « server » (pas de projet) ou « mismatch » (projets différents). */
+  var why: String = ""
 }
 
 /**
@@ -42,7 +49,7 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
   fun register(invoke: Invoke) {
     val args = invoke.parseArgs(RegisterArgs::class.java)
     // Adresse de Nova : pour la relève et les boutons « Fait » / « Reporter 1 h » des rappels.
-    if (args.server.startsWith("https://") || args.server.startsWith("http://")) {
+    if (NovaPush.isServerAddress(args.server)) {
       NovaPush.setServer(activity, args.server)
     }
     NovaPush.ensureChannel(activity)
@@ -54,18 +61,11 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
       ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4242)
     }
     val result = JSObject()
-    // Ce que l'utilisateur verra vraiment : notifications de l'appli et canaux non coupés (Android 7 à 12
-    // compris, où il n'y a pas de permission à demander).
-    // Au moins un canal (Rappels, Sessions des IA, Tickets, Autres) non coupé.
-    val someChannel = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-      activity.getSystemService(NotificationManager::class.java).notificationChannels
-        .filter { c -> NovaPush.CHANNELS.any { it.first == c.id } }
-        .any { it.importance != NotificationManager.IMPORTANCE_NONE }
-    result.put("permission", NotificationManagerCompat.from(activity).areNotificationsEnabled() && someChannel)
-    result.put("device", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+    result.put("permission", notificationsShown())
+    result.put("device", deviceName())
 
     if (!args.fcm || FirebaseApp.getApps(activity).isEmpty()) {
-      poll(invoke, result, if (args.fcm) "no-firebase" else "server")
+      poll(invoke, result, if (args.fcm) "no-firebase" else args.why.ifEmpty { "server" })
       return
     }
     // Projet Firebase de cette construction : la machine maison refuse un jeton d'un autre projet.
@@ -85,6 +85,7 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
         return@addOnCompleteListener
       }
       NovaPoll.stop(activity)
+      NovaPush.setMode(activity, "fcm", "")
       result.put("available", true)
       result.put("mode", "fcm")
       result.put("token", task.result)
@@ -97,16 +98,72 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
   /** Relève : possible dès que l'appli connaît l'adresse de Nova. `why` dit pourquoi pas Firebase. */
   private fun poll(invoke: Invoke, result: JSObject, why: String) {
     if (NovaPush.server(activity) == null) {
+      NovaPush.setMode(activity, "off", why)
       result.put("available", false)
       result.put("reason", why)
     } else {
       NovaPoll.start(activity)
+      NovaPush.setMode(activity, "poll", why)
       result.put("available", true)
       result.put("mode", "poll")
       result.put("why", why)
       result.put("install", NovaPush.installId(activity))
     }
     invoke.resolve(result)
+  }
+
+  /** Ce que l'utilisateur verra vraiment : notifications de l'appli et au moins un canal (Rappels, Sessions des
+   * IA, Tickets, Autres) non coupé (Android 7 à 12 compris, où il n'y a pas de permission à demander). */
+  private fun notificationsShown(): Boolean {
+    val someChannel = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+      activity.getSystemService(NotificationManager::class.java).notificationChannels
+        .filter { c -> NovaPush.CHANNELS.any { it.first == c.id } }
+        .any { it.importance != NotificationManager.IMPORTANCE_NONE }
+    return NotificationManagerCompat.from(activity).areNotificationsEnabled() && someChannel
+  }
+
+  private fun deviceName() = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+
+  /** Page « Diagnostic » de l'appli (src/diagnostic.rs) : appareil, réseau, notifications. Ni jeton ni clé. */
+  @Command
+  fun status(invoke: Invoke) {
+    val result = JSObject()
+    result.put("device", deviceName())
+    result.put("android", Build.VERSION.RELEASE)
+    // Canaux créés ici aussi : avant le premier chargement de Nova, il n'y en a pas encore (Android 8 à 12 :
+    // autorisation sinon lue « non accordée » alors que rien ne l'empêche).
+    NovaPush.ensureChannel(activity)
+    result.put("permission", notificationsShown())
+    // Android 13 et plus : l'autorisation se demande, au premier chargement de Nova (register).
+    result.put("asks", Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+    result.put("firebase", FirebaseApp.getApps(activity).isNotEmpty())
+    NovaPush.diagnostic(activity, result)
+    // VPN actif : Tailscale (ou un autre VPN) porte le trafic de l'appareil.
+    val connectivity = activity.getSystemService(ConnectivityManager::class.java)
+    val vpn = connectivity?.activeNetwork?.let { connectivity.getNetworkCapabilities(it) }
+      ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+    result.put("vpn", vpn)
+    // Appli Tailscale installée (visible grâce à <queries> dans AndroidManifest.xml).
+    val tailscale = try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        activity.packageManager.getPackageInfo(TAILSCALE, PackageManager.PackageInfoFlags.of(0))
+      } else {
+        @Suppress("DEPRECATION")
+        activity.packageManager.getPackageInfo(TAILSCALE, 0)
+      }
+      true
+    } catch (_: PackageManager.NameNotFoundException) {
+      false
+    }
+    result.put("tailscale", tailscale)
+    invoke.resolve(result)
+  }
+
+  /** Nouvelle copie d'Aujourd'hui (src/update.rs, action « snapshot ») : le widget de l'écran d'accueil se redessine. */
+  @Command
+  fun todayChanged(invoke: Invoke) {
+    NovaTodayWidget.refresh(activity)
+    invoke.resolve()
   }
 
   /** Lien de la dernière notification touchée ou du dernier partage (une seule fois). */

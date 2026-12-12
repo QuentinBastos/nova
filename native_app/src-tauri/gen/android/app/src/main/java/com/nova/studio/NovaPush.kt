@@ -5,10 +5,15 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Typeface
 import android.os.Build
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.StyleSpan
 import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import app.tauri.plugin.JSObject
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import org.json.JSONObject
@@ -40,9 +45,43 @@ object NovaPush {
 
   /** Adresse de Nova (« https://…:8430/ »), donnée par l'appli à l'enregistrement (PushPlugin.register). */
   fun setServer(context: Context, server: String) {
-    val url = if (server.endsWith("/")) server else "$server/"
-    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("server", url).apply()
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("server", withSlash(server)).apply()
   }
+
+  /** Adresse de Nova acceptée à l'enregistrement : http ou https seulement. */
+  fun isServerAddress(server: String): Boolean = server.startsWith("https://") || server.startsWith("http://")
+
+  /** Adresse terminée par « / » : les chemins (« backend/api/… ») s'y ajoutent tels quels. */
+  fun withSlash(server: String): String = if (server.endsWith("/")) server else "$server/"
+
+  /** Chemin d'une page de Nova (« /todo »), pas l'adresse d'un autre site (« //exemple.fr », « https://… »). */
+  fun isAppPath(url: String): Boolean = url.startsWith("/") && !url.startsWith("//")
+
+  /**
+   * Lien reçu par MainActivity (exportée : n'importe quelle appli peut la lancer avec un « nova_url ») : sans
+   * « voice », qui lance la dictée sans appui (/?new=chat&voice=1, NovaStudio.tsx). Seules la tuile et les
+   * raccourcis de l'appli le donnent, par ShortcutActivity (non exportée). Le lien est d'abord lu comme le lira
+   * l'analyse d'adresse (push.rs, Url::join) : sans tabulation ni saut de ligne, qu'elle retire partout
+   * (« vo\tice=1 » y redevient « voice=1 »), ni caractère de contrôle ou espace aux bouts, qu'elle enlève aussi.
+   */
+  fun withoutVoice(link: String): String {
+    val url = link.filterNot { it == '\t' || it == '\n' || it == '\r' }.trim { it <= ' ' }
+    val end = url.indexOf('#').takeIf { it >= 0 } ?: url.length
+    val start = url.indexOf('?').takeIf { it in 0 until end } ?: return url
+    val pairs = url.substring(start + 1, end).split('&')
+    val kept = pairs.filter { paramName(it.substringBefore('=')) != "voice" }
+    if (kept.size == pairs.size) return url
+    val query = kept.filter { it.isNotEmpty() }.joinToString("&")
+    return url.substring(0, start) + (if (query.isEmpty()) "" else "?$query") + url.substring(end)
+  }
+
+  /** Nom d'un paramètre tel que la page le lit (URLSearchParams : « + » et %xx décodés). */
+  private fun paramName(raw: String): String =
+    try {
+      java.net.URLDecoder.decode(raw, "UTF-8")
+    } catch (e: IllegalArgumentException) {
+      raw
+    }
 
   fun server(context: Context): String? =
     context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("server", null)
@@ -62,6 +101,27 @@ object NovaPush {
 
   fun setLastPolled(context: Context, id: Long) {
     context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong("polled", id).apply()
+  }
+
+  /** Dernière relève (heure, code HTTP ou -1 : Nova injoignable), pour la page « Diagnostic » de l'appli. */
+  fun setPollResult(context: Context, code: Int) {
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+      .putLong("pollAt", System.currentTimeMillis()).putInt("pollCode", code).apply()
+  }
+
+  /** Mode au dernier enregistrement (« fcm », « poll » ou « off ») et pourquoi pas Firebase, pour le diagnostic. */
+  fun setMode(context: Context, mode: String, why: String) {
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+      .putString("mode", mode).putString("why", why).apply()
+  }
+
+  /** Ce que la page « Diagnostic » montre des notifications : mode, raison, dernière relève. Ni clé ni jeton. */
+  fun diagnostic(context: Context, into: JSObject) {
+    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    into.put("mode", prefs.getString("mode", "") ?: "")
+    into.put("why", prefs.getString("why", "") ?: "")
+    into.put("polledAt", prefs.getLong("pollAt", 0))
+    into.put("pollCode", prefs.getInt("pollCode", 0))
   }
 
   /** Clé de chiffrement de cet appareil (créée une fois, gardée dans les préférences privées de l'appli). */
@@ -104,10 +164,10 @@ object NovaPush {
   }
 
   /** Canal d'un message selon son type (« kind » posé par Nova, backend/push.py). */
-  fun channelOf(message: JSONObject): String {
-    val kind = message.optString("kind", "")
-    return if (CHANNELS.any { it.first == kind }) kind else CHANNEL
-  }
+  fun channelOf(message: JSONObject): String = channelFor(message.optString("kind", ""))
+
+  /** Canal d'un type : le sien s'il en a un, sinon « nova » (type absent, inconnu ou d'un Nova plus récent). */
+  fun channelFor(kind: String): String = if (CHANNELS.any { it.first == kind }) kind else CHANNEL
 
   fun show(context: Context, message: JSONObject) {
     ensureChannel(context)
@@ -131,6 +191,7 @@ object NovaPush {
       .setContentIntent(pending)
       // Mise à jour d'une notification déjà là (réponse envoyée, rappel non mis à jour) : sans nouvelle alerte.
       .setOnlyAlertOnce(message.optBoolean("quiet", false))
+      .setGroup(GROUP)
     // Rappel d'une todo : « Fait » et « Reporter 1 h », comme dans la PWA (NovaActionReceiver).
     if (message.has("todo_id")) {
       val todo = message.optInt("todo_id", -1)
@@ -156,6 +217,83 @@ object NovaPush {
       NotificationManagerCompat.from(context).notify(tag.ifEmpty { null }, id, builder.build())
     } catch (_: SecurityException) {
       // Notifications refusées par l'utilisateur : rien à afficher.
+      return
+    }
+    summarize(context, tag.ifEmpty { null }, id,
+      Triple(channelOf(message), message.optString("title", "Nova"), message.optString("body", "")))
+  }
+
+  /** Groupe des notifications de Nova et son résumé (NovaPush.summarize). */
+  private const val GROUP = "com.nova.studio.NOVA"
+  private const val SUMMARY_TAG = "nova-summary"
+  private const val SUMMARY_ID = 0x5E55A6E
+
+  /** Retire une notification de Nova (bouton d'un rappel, réponse vide) et met le résumé du groupe à jour. */
+  fun cancel(context: Context, tag: String?, id: Int) {
+    NotificationManagerCompat.from(context).cancel(tag, id)
+    summarize(context, tag, id, null)
+  }
+
+  /**
+   * Résumé du groupe dès que deux notifications de Nova sont à l'écran (une ligne par notification, la plus récente
+   * d'abord), retiré quand il n'en reste aucune. Avec une seule, il reste : Android montre alors la notification
+   * seule, et retirer le résumé l'emporterait avec lui. Silencieux (GROUP_ALERT_CHILDREN) : seule la notification
+   * qui arrive sonne ou vibre, selon son canal ; une mise à jour discrète (« quiet ») le reste. `tag` et `id` : la
+   * notification qu'on vient d'afficher (`shown` : son canal, son titre et son texte) ou de retirer (`shown` null),
+   * qu'Android ne compte pas forcément encore.
+   */
+  private fun summarize(context: Context, tag: String?, id: Int, shown: Triple<String, String, String>?) {
+    val manager = context.getSystemService(NotificationManager::class.java) ?: return
+    val others = try {
+      manager.activeNotifications.toList()
+    } catch (_: Exception) {
+      emptyList()
+    }.filter { it.notification.group == GROUP && it.tag != SUMMARY_TAG && !(it.tag == tag && it.id == id) }
+      .sortedByDescending { it.postTime }
+      .map {
+        val extras = it.notification.extras
+        Triple(
+          NotificationCompat.getChannelId(it.notification) ?: CHANNEL,
+          extras.getCharSequence(NotificationCompat.EXTRA_TITLE)?.toString().orEmpty(),
+          extras.getCharSequence(NotificationCompat.EXTRA_TEXT)?.toString().orEmpty(),
+        )
+      }
+    val lines = listOfNotNull(shown) + others
+    val compat = NotificationManagerCompat.from(context)
+    if (lines.isEmpty()) compat.cancel(SUMMARY_TAG, SUMMARY_ID)
+    if (lines.size < 2) return
+    val style = NotificationCompat.InboxStyle()
+    for ((_, title, body) in lines.take(6)) {
+      val line = SpannableStringBuilder(title)
+      line.setSpan(StyleSpan(Typeface.BOLD), 0, title.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+      if (body.isNotEmpty()) line.append("  ").append(body)
+      style.addLine(line)
+    }
+    if (lines.size > 6) style.setSummaryText("et ${lines.size - 6} de plus")
+    // Touché : l'appli, sans page particulière (chaque notification du groupe garde la sienne).
+    val open = PendingIntent.getActivity(
+      context, SUMMARY_ID,
+      Intent(context, MainActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+    val summary = NotificationCompat.Builder(context, lines.first().first)
+      .setSmallIcon(R.drawable.ic_stat_nova)
+      .setColor(0xFF16205C.toInt())
+      .setContentTitle("${lines.size} notifications de Nova")
+      .setContentText(lines.first().second)
+      .setStyle(style)
+      .setNumber(lines.size)
+      .setGroup(GROUP)
+      .setGroupSummary(true)
+      .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+      .setAutoCancel(true)
+      .setContentIntent(open)
+      .build()
+    try {
+      compat.notify(SUMMARY_TAG, SUMMARY_ID, summary)
+    } catch (_: SecurityException) {
+      // Notifications refusées entre-temps : rien à résumer.
     }
   }
 }

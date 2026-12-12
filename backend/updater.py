@@ -12,6 +12,7 @@ réussie, « Revenir à la version précédente » (rollback) défait la derniè
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -98,6 +99,20 @@ async def check() -> dict[str, Any]:
     _last.update(out)
     _failure.clear()
     return out
+
+
+@functools.cache
+def version() -> str | None:
+    """Version de Nova en service (commit court), lue une fois : une mise à jour relance le backend. Donnée par
+    /api/health, route ouverte, pour la page « Diagnostic » de Nova Studio. None sans dépôt git (Docker)."""
+    if not (ROOT / ".git").exists():
+        return None
+    try:
+        out = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True,
+                             text=True, timeout=10, env={**os.environ, **_GIT_ENV})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (out.stdout.strip() or None) if out.returncode == 0 else None
 
 
 def cached() -> dict[str, Any]:

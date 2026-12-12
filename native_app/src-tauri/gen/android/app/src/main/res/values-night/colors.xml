@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Widget « Aujourd'hui » en mode sombre. -->
+<resources>
+    <color name="widget_background">#FF1C1C1E</color>
+    <color name="widget_text">#FFFFFFFF</color>
+    <color name="widget_text_2">#FF98989D</color>
+</resources>

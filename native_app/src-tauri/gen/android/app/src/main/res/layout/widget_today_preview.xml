@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Aperçu du widget « Aujourd'hui » dans la liste des widgets (Android 12 et plus) : des tâches d'exemple. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    style="@style/NovaWidget.Root">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="22dp"
+        android:layout_marginBottom="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            style="@style/NovaWidget.Title"
+            android:text="@string/widget_today_label" />
+
+        <TextView
+            style="@style/NovaWidget.At"
+            android:text="Copie de 08:30" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="25dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            style="@style/NovaWidget.Item"
+            android:text="Appeler le garage" />
+
+        <TextView
+            style="@style/NovaWidget.Late"
+            android:text="@string/widget_today_late" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="25dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            style="@style/NovaWidget.Item"
+            android:text="Payer le loyer" />
+
+        <TextView
+            style="@style/NovaWidget.When"
+            android:text="aujourd’hui" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="25dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            style="@style/NovaWidget.Item"
+            android:text="Réserver le train" />
+
+        <TextView
+            style="@style/NovaWidget.When"
+            android:text="aujourd’hui" />
+    </LinearLayout>
+</LinearLayout>

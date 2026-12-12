@@ -568,7 +568,9 @@ class TtsBody(BaseModel):
 
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
-    return {"ok": True, "clients": hub.count + len(_sse_subscribers)}
+    # `version` : commit de Nova en service, montré par la page « Diagnostic » de Nova Studio.
+    return {"ok": True, "clients": hub.count + len(_sse_subscribers),
+            "version": await asyncio.to_thread(updater.version)}
 
 
 def _slug(text: str) -> str:
@@ -1518,6 +1520,8 @@ class TodoBody(BaseModel):
     # « Reporter 1 h » d'une notification : l'heure est calculée ici, à l'heure du Mac, et non sur
     # le téléphone (qui peut être réglé sur un autre fuseau).
     snooze_minutes: int | None = Field(default=None, gt=0, le=7 * 24 * 60)
+    # Ajout fait hors connexion dans Nova Studio : son identifiant, pour ne le créer qu'une fois (work.todo_add).
+    client_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{16}$")
 
 
 class TicketBody(BaseModel):
@@ -1611,7 +1615,7 @@ async def list_todos(include_done: bool = False, project: str = "") -> list[dict
 async def add_todo(body: TodoBody) -> dict[str, Any]:
     try:
         item = work.todo_add(body.title or "", body.notes or "", body.project or "perso", body.priority or "normale",
-                             body.due or "", body.remind_at or "", body.ticket)
+                             body.due or "", body.remind_at or "", body.ticket, body.client_id or "")
     except ValueError as exc:
         raise _work_error(exc) from exc
     await _work_changed("todo")
@@ -1620,7 +1624,7 @@ async def add_todo(body: TodoBody) -> dict[str, Any]:
 
 @app.patch("/api/todos/{todo_id}")
 async def patch_todo(todo_id: int, body: TodoBody) -> dict[str, Any]:
-    fields = body.model_dump(exclude={"snooze_minutes"})
+    fields = body.model_dump(exclude={"snooze_minutes", "client_id"})
     if body.snooze_minutes:
         later = datetime.now() + timedelta(minutes=body.snooze_minutes)
         fields["remind_at"] = later.strftime("%Y-%m-%dT%H:%M")

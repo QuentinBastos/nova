@@ -23,9 +23,17 @@ getrandom = "0.3"
 url = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 
-# Notifications de Nova sur Windows (centre de notifications), relevées par la page (src/update.rs).
+# « Scanner le QR code » de l'écran de démarrage (téléphone seulement ; permission : capabilities/mobile.json).
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-barcode-scanner = "2"
+
+# Windows (src/tray.rs) : notifications de Nova (centre de notifications), relevées par la page (src/update.rs) ;
+# icône près de l'horloge (fermer la fenêtre la cache), lancement à l'ouverture de session, une seule instance.
 [target.'cfg(windows)'.dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-notification = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
 
 [profile.release]
 codegen-units = 1

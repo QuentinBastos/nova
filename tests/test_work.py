@@ -31,3 +31,22 @@ def test_journal_des_actions(monkeypatch):
     assert acts[0]["actor_label"] == "Gemini CLI" and acts[0]["action"] == "étape 2 cochée"
     assert all("statut" not in a["action"] for a in acts)            # une écriture échouée n'est pas notée
     assert work.last_activity_map()[42]["external"] is True
+
+
+def test_ajout_hors_connexion_cree_une_seule_tache():
+    """Nova Studio renvoie un ajout fait hors connexion dont la réponse s'est perdue : la même tâche, pas un doublon."""
+    from starlette.testclient import TestClient
+
+    from backend.main import app
+
+    client = TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420")
+    body = {"title": "Acheter du pain", "client_id": "0123456789abcdef"}
+    first = client.post("/api/todos", json=body).json()
+    again = client.post("/api/todos", json=body).json()
+    assert again["id"] == first["id"] and "client_id" not in first
+    assert [t["title"] for t in work.todo_list()].count("Acheter du pain") == 1
+    # Sans identifiant, deux ajouts font deux tâches ; un identifiant mal formé est refusé.
+    a, b = work.todo_add("Sans identifiant"), work.todo_add("Sans identifiant")
+    assert a["id"] != b["id"]
+    assert client.post("/api/todos", json={"title": "x", "client_id": "pas-un-id"}).status_code == 422
+    assert client.patch(f"/api/todos/{first['id']}", json={"done": True, "client_id": "fedcba9876543210"}).json()["done"]

@@ -5,7 +5,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.webkit.CookieManager
-import androidx.core.app.NotificationManagerCompat
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
@@ -63,25 +62,35 @@ object NovaPoll {
   fun stop(context: Context) {
     WorkManager.getInstance(context).cancelUniqueWork(WORK)
   }
+
+  /** Chemin de la relève : « after », la dernière reçue. Une relève perdue en route est simplement refaite. */
+  fun path(after: Long, install: String): String = "backend/api/push/poll?after=$after&install=$install"
+
+  /** Réponse de la relève : ses messages et la nouvelle dernière reçue (`after` si Nova n'en dit rien). Null si
+   * illisible : la dernière reçue ne bouge pas. */
+  fun read(body: String, after: Long): Pair<List<JSONObject>, Long>? {
+    val reply = try {
+      JSONObject(body)
+    } catch (_: Exception) {
+      return null
+    }
+    val messages = reply.optJSONArray("messages") ?: return null
+    return (0 until messages.length()).mapNotNull { messages.optJSONObject(it) } to reply.optLong("last", after)
+  }
 }
 
 class NovaPollWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
   override fun doWork(): Result {
     val context = applicationContext
-    // « after » : la dernière reçue. Une relève perdue en route (réseau coupé) est simplement refaite.
-    val path = "backend/api/push/poll?after=${NovaPush.lastPolled(context)}&install=${NovaPush.installId(context)}"
-    val (code, body) = NovaHttp.call(context, "GET", path) ?: return Result.success()
+    val after = NovaPush.lastPolled(context)
+    val path = NovaPoll.path(after, NovaPush.installId(context))
+    val answer = NovaHttp.call(context, "GET", path)
+    NovaPush.setPollResult(context, answer?.first ?: -1)
+    val (code, body) = answer ?: return Result.success()
     if (code != 200) return Result.success()
-    val reply = try {
-      JSONObject(body)
-    } catch (_: Exception) {
-      return Result.success()
-    }
-    val messages = reply.optJSONArray("messages") ?: return Result.success()
-    for (i in 0 until messages.length()) {
-      messages.optJSONObject(i)?.let { NovaPush.show(context, it) }
-    }
-    NovaPush.setLastPolled(context, reply.optLong("last", NovaPush.lastPolled(context)))
+    val (messages, last) = NovaPoll.read(body, after) ?: return Result.success()
+    messages.forEach { NovaPush.show(context, it) }
+    NovaPush.setLastPolled(context, last)
     return Result.success()
   }
 }
@@ -106,19 +115,14 @@ class NovaActionReceiver : BroadcastReceiver() {
       try {
         val reply = NovaHttp.call(context, "POST", "backend/api/todos/$todo/reminder", JSONObject().put("action", action).toString())
         if (reply != null && reply.first in 200..299) {
-          NotificationManagerCompat.from(context).cancel(tag, id)
+          NovaPush.cancel(context, tag, id)
         } else {
           // Ne pas laisser croire que c'est fait : la notification le dit, à la place du rappel.
-          val why = when (reply?.first) {
-            401 -> "cet appareil n'est plus appairé à Nova. Ouvre l'appli et entre un code d'appairage."
-            404 -> "la tâche n'existe plus."
-            else -> "Nova est injoignable, réessaie depuis l'appli."
-          }
           NovaPush.show(context, JSONObject()
             .put("quiet", true)
             .put("kind", "reminder")
             .put("title", "Rappel non mis à jour")
-            .put("body", "${title.ifEmpty { "La tâche" }} : $why")
+            .put("body", reminderFailure(reply?.first, title))
             .put("url", url)
             .put("tag", tag ?: ""))
         }
@@ -136,7 +140,7 @@ class NovaActionReceiver : BroadcastReceiver() {
       ?.getCharSequence(EXTRA_REPLY)?.toString()?.trim().orEmpty()
     if (conversation == null || text.isEmpty()) {
       // Android attend une notification mise à jour après une saisie : sans elle, l'envoi tourne sans fin.
-      NotificationManagerCompat.from(context).cancel(tag, id)
+      NovaPush.cancel(context, tag, id)
       return
     }
     val url = intent.getStringExtra(NovaPush.EXTRA_URL) ?: "/"
@@ -146,22 +150,10 @@ class NovaActionReceiver : BroadcastReceiver() {
         val reply = NovaHttp.call(context, "POST", "backend/api/chat/$conversation/reply",
           JSONObject().put("text", text).toString())
         // Android attend une notification mise à jour après une réponse saisie : elle dit ce qui s'est passé.
-        val code = reply?.first
-        val (title, body) = when (code) {
-          in 200..299 -> "Réponse envoyée" to text
-          409 -> "Réponse non envoyée" to "L'IA travaille encore sur cette conversation : réessaie dans un moment."
-          401 -> "Réponse non envoyée" to "Cet appareil n'est plus appairé à Nova."
-          404 -> "Réponse non envoyée" to "La conversation n'existe plus."
-          else -> "Réponse non envoyée" to "Nova est injoignable, réessaie depuis l'appli."
-        }
-        val message = JSONObject().put("title", title).put("url", url).put("tag", tag ?: "")
+        val (title, body, retry) = replyNotice(reply?.first, text)
+        val message = JSONObject().put("title", title).put("body", body).put("url", url).put("tag", tag ?: "")
           .put("kind", "session").put("quiet", true)
-        if (code != null && code in 200..299 || code == 401 || code == 404) {
-          message.put("body", body)
-        } else {
-          // Nouvel essai possible depuis la notification, avec le texte tapé sous les yeux.
-          message.put("body", "$body\nTa réponse : $text").put("reply", conversation)
-        }
+        if (retry) message.put("reply", conversation)
         NovaPush.show(context, message)
       } finally {
         pending.finish()
@@ -177,6 +169,27 @@ class NovaActionReceiver : BroadcastReceiver() {
     const val EXTRA_TAG = "nova_tag"
     const val EXTRA_ID = "nova_id"
     const val EXTRA_TITLE = "nova_title"
+
+    /** Texte d'un rappel resté en place (« Fait » ou « Reporter 1 h » refusé), selon la réponse de Nova. */
+    fun reminderFailure(code: Int?, title: String): String {
+      val why = when (code) {
+        401 -> "cet appareil n'est plus appairé à Nova. Ouvre l'appli et entre un code d'appairage."
+        404 -> "la tâche n'existe plus."
+        else -> "Nova est injoignable, réessaie depuis l'appli."
+      }
+      return "${title.ifEmpty { "La tâche" }} : $why"
+    }
+
+    /** Notification après « Répondre » : titre, texte, et si « Répondre » y reste pour un nouvel essai (avec le
+     * texte tapé sous les yeux). */
+    fun replyNotice(code: Int?, text: String): Triple<String, String, Boolean> = when (code) {
+      in 200..299 -> Triple("Réponse envoyée", text, false)
+      401 -> Triple("Réponse non envoyée", "Cet appareil n'est plus appairé à Nova.", false)
+      404 -> Triple("Réponse non envoyée", "La conversation n'existe plus.", false)
+      409 -> Triple("Réponse non envoyée",
+        "L'IA travaille encore sur cette conversation : réessaie dans un moment.\nTa réponse : $text", true)
+      else -> Triple("Réponse non envoyée", "Nova est injoignable, réessaie depuis l'appli.\nTa réponse : $text", true)
+    }
 
     fun intent(context: Context, action: String, todo: Int, tag: String?, id: Int, title: String, url: String,
                request: Int): PendingIntent {

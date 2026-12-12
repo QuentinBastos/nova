@@ -6,7 +6,12 @@
 //! charger (lib.rs, allow_navigation) :
 //! - `/__nova_shell__/restart` : relance l'appli (Mac, après sa reconstruction par la machine maison) ;
 //! - `/__nova_shell__/install?file=…&sha256=…&ticket=…` (Android) : télécharge l'APK avec le ticket à usage unique
-//!   donné par le backend, vérifie son sha256, puis ouvre l'installateur d'Android (InstallerPlugin.kt).
+//!   donné par le backend, vérifie son sha256, puis ouvre l'installateur d'Android (InstallerPlugin.kt) ;
+//! - `/__nova_shell__/diagnostic` : ouvre la page « Diagnostic » de l'appli (src/diagnostic.rs), qui ramène à Nova ;
+//! - `/__nova_shell__/notify?n=…` (Windows) : affiche les notifications relevées par la page ; touchée, chacune
+//!   ouvre sa page (src/tray.rs) ;
+//! - `/__nova_shell__/queue` : rend à la page les changements faits hors connexion (src/offline.rs), qu'elle
+//!   applique puis acquitte par `/__nova_shell__/queue-done?ids=…`.
 //!
 //! L'appli répond à la page par un évènement `nova-shell` (window), et dit qui elle est à chaque page par
 //! `window.__novaShell` = {version, build, platform}.
@@ -63,8 +68,15 @@ pub fn identity_script(platform: &str) -> String {
         "install": cfg!(any(target_os = "android", windows)),
         // Windows : la page relève les notifications et l'appli les affiche (action « notify »).
         "notify": cfg!(windows),
+        // Windows : l'appli reste près de l'horloge fenêtre fermée et réveille la page chaque minute (évènement
+        // `nova-shell-tick`) ; une notification touchée ouvre sa page (src/tray.rs).
+        "tray": cfg!(windows),
         // Dernière copie d'Aujourd'hui pour l'écran « Nova injoignable » (action « snapshot »).
         "snapshot": true,
+        // Page « Diagnostic » de l'appli (action « diagnostic »).
+        "diagnostic": true,
+        // Changements faits hors connexion, envoyés par la page (actions « queue » et « queue-done »).
+        "queue": true,
         "key": key(),
     });
     format!("window.__novaShell = Object.freeze({info});")
@@ -88,27 +100,47 @@ pub fn valid_sha256(hex: &str) -> bool {
 pub enum Action {
     Restart,
     /// Notifications : jeton FCM et clé de l'appareil, ou relève sans Firebase, rendus à la page (push.rs).
-    /// `fcm` faux : la machine maison n'a pas de projet Firebase utilisable, l'appli relève ses notifications.
+    /// `no_fcm` : pourquoi la machine maison n'a pas de projet Firebase utilisable (`fcm=0` ; « server » : aucun,
+    /// « mismatch » : ses deux fichiers viennent de projets différents, `why=mismatch`) ; l'appli relève alors ses
+    /// notifications. None : Firebase utilisable.
     Push {
-        fcm: bool,
+        no_fcm: Option<&'static str>,
     },
     Install {
         file: String,
         sha256: String,
         ticket: String,
     },
-    /// Windows : notifications relevées par la page (GET /api/push/poll), affichées par Windows. Titre et texte.
+    /// Windows : notifications relevées par la page (GET /api/push/poll), affichées par Windows.
     Notify {
-        items: Vec<(String, String)>,
+        items: Vec<Notice>,
     },
-    /// Dernière copie des tâches d'Aujourd'hui (titre, échéance), montrée quand Nova est injoignable.
+    /// Dernière copie des tâches d'Aujourd'hui, montrée quand Nova est injoignable.
     Snapshot {
-        items: Vec<(String, String)>,
+        items: Vec<TodayItem>,
+    },
+    /// Page « Diagnostic » de l'appli, à la place de celle de Nova.
+    Diagnostic,
+    /// Changements faits hors connexion, rendus à la page (src/offline.rs).
+    Queue,
+    /// Changements appliqués par la page : retirés de la file.
+    QueueDone {
+        ids: Vec<String>,
     },
 }
 
-/// `d` : liste JSON de tâches `{"title", "when"}`, 40 au plus. Une liste vide est valable (plus rien à faire).
-fn snapshot_items(raw: &str) -> Option<Vec<(String, String)>> {
+/// Tâche de la copie d'Aujourd'hui : son numéro chez Nova (absent avec une page de Nova d'avant les changements
+/// hors connexion : la tâche ne se coche pas), son titre et son échéance.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct TodayItem {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
+    pub title: String,
+    pub when: String,
+}
+
+/// `d` : liste JSON de tâches `{"id", "title", "when"}`, 40 au plus. Une liste vide est valable (plus rien à faire).
+fn snapshot_items(raw: &str) -> Option<Vec<TodayItem>> {
     if raw.len() > 30_000 {
         return None;
     }
@@ -124,19 +156,57 @@ fn snapshot_items(raw: &str) -> Option<Vec<(String, String)>> {
     Some(
         list.iter()
             .take(40)
-            .map(|v| (cut(v, "title", 200), cut(v, "when", 40)))
-            .filter(|(title, _)| !title.is_empty())
+            .map(|v| TodayItem {
+                id: v.get("id").and_then(|n| n.as_u64()).filter(|&n| n > 0),
+                title: cut(v, "title", 200),
+                when: cut(v, "when", 40),
+            })
+            .filter(|item| !item.title.is_empty())
             .collect(),
     )
 }
 
-/// Fichier de la dernière copie d'Aujourd'hui, dans les réglages de l'appli.
+/// Fichier de la dernière copie d'Aujourd'hui, dans les réglages de l'appli. Sur Android, app_config_dir est le
+/// dossier de données de l'appli (Context.dataDir) : le widget « Aujourd'hui » y lit le même fichier (NovaWidget.kt).
 pub fn snapshot_file(app: &AppHandle) -> Option<std::path::PathBuf> {
     app.path().app_config_dir().ok().map(|dir| dir.join("today.json"))
 }
 
-/// `n` : liste JSON de notifications `{"title", "body"}`, 10 au plus, textes raccourcis.
-fn notify_items(raw: &str) -> Option<Vec<(String, String)>> {
+/// Contenu de today.json : `server` (l'adresse du Nova qui a posé la copie, comme server.txt), `at` et `items`.
+fn snapshot_text(server: &Url, at: u64, items: &[TodayItem]) -> String {
+    serde_json::json!({ "server": server.as_str(), "at": at, "items": items }).to_string()
+}
+
+/// Copie lue dans today.json, seulement si elle vient du Nova enregistré : celle d'un autre (adresse changée depuis)
+/// n'est pas montrée, et ses tâches ne se cochent pas (leurs numéros sont ceux d'une autre base).
+pub fn snapshot_for(text: &str, server: &Url) -> Option<serde_json::Value> {
+    let copy: serde_json::Value = serde_json::from_str(text).ok()?;
+    (copy.get("server").and_then(|s| s.as_str()) == Some(server.as_str())).then_some(copy)
+}
+
+/// Écrit le fichier à côté puis le renomme : le widget d'Android ne lit jamais une copie à moitié écrite, et une
+/// file de changements hors connexion n'est jamais perdue à moitié.
+pub fn write_atomic(file: &std::path::Path, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let part = file.with_extension("json.part");
+    std::fs::write(&part, text)?;
+    std::fs::rename(&part, file)
+}
+
+/// Notification à afficher sur Windows : titre, texte et page de Nova à ouvrir quand elle est touchée (« /?view=todo »,
+/// vide sinon ; vérifiée de nouveau contre l'origine de Nova au clic, push::target).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub body: String,
+    pub link: String,
+}
+
+/// `n` : liste JSON de notifications `{"title", "body", "url"}`, 10 au plus, textes raccourcis. Un lien qui n'est pas
+/// un chemin de Nova (« /… ») est ignoré.
+fn notify_items(raw: &str) -> Option<Vec<Notice>> {
     if raw.len() > 20_000 {
         return None;
     }
@@ -149,11 +219,23 @@ fn notify_items(raw: &str) -> Option<Vec<(String, String)>> {
             .take(n)
             .collect()
     };
-    let items: Vec<(String, String)> = list
+    let items: Vec<Notice> = list
         .iter()
         .take(10)
-        .map(|v| (cut(v, "title", 120), cut(v, "body", 600)))
-        .filter(|(title, body)| !title.is_empty() || !body.is_empty())
+        .map(|v| {
+            let link = v.get("url").and_then(|s| s.as_str()).unwrap_or_default();
+            let link = if link.len() <= 500 && link.starts_with('/') && !link.starts_with("//") {
+                link.to_string()
+            } else {
+                String::new()
+            };
+            Notice {
+                title: cut(v, "title", 120),
+                body: cut(v, "body", 600),
+                link,
+            }
+        })
+        .filter(|n| !n.title.is_empty() || !n.body.is_empty())
         .collect();
     (!items.is_empty()).then_some(items)
 }
@@ -171,9 +253,24 @@ fn parse_with_key(url: &Url, expected: &str) -> Option<Action> {
     }
     match action {
         "restart" => Some(Action::Restart),
-        "push" => Some(Action::Push {
-            fcm: url.query_pairs().all(|(k, v)| k != "fcm" || v != "0"),
-        }),
+        "diagnostic" => Some(Action::Diagnostic),
+        "queue" => Some(Action::Queue),
+        "queue-done" => {
+            let raw = url
+                .query_pairs()
+                .find(|(k, _)| k == "ids")
+                .map(|(_, v)| v.into_owned())?;
+            let ids: Vec<String> = raw.split(',').map(str::to_string).collect();
+            (ids.len() <= 50 && ids.iter().all(|id| crate::offline::valid_id(id))).then_some(Action::QueueDone { ids })
+        }
+        "push" => {
+            let param = |name: &str| url.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned());
+            let no_fcm = (param("fcm").as_deref() == Some("0")).then(|| match param("why").as_deref() {
+                Some("mismatch") => "mismatch",
+                _ => "server",
+            });
+            Some(Action::Push { no_fcm })
+        }
         "snapshot" => {
             let raw = url.query_pairs().find(|(k, _)| k == "d").map(|(_, v)| v.into_owned())?;
             snapshot_items(&raw).map(|items| Action::Snapshot { items })
@@ -247,26 +344,36 @@ pub fn run(app: &AppHandle, server: &Url, action: Action) {
                 );
             }
             Action::Snapshot { items } => {
-                // Rien à répondre à la page : la copie sert seulement à l'écran « Nova injoignable ».
+                // Rien à répondre à la page : la copie sert à l'écran « Nova injoignable » et au widget
+                // « Aujourd'hui » d'Android.
                 let at = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                let items: Vec<_> = items
-                    .iter()
-                    .map(|(title, when)| serde_json::json!({ "title": title, "when": when }))
-                    .collect();
-                if let Some(file) = snapshot_file(&app) {
-                    let _ = file.parent().map(std::fs::create_dir_all);
-                    let _ = std::fs::write(file, serde_json::json!({ "at": at, "items": items }).to_string());
+                let text = snapshot_text(&server, at, &items);
+                if snapshot_file(&app).is_some_and(|file| write_atomic(&file, &text).is_ok()) {
+                    crate::push::today_changed(&app);
                 }
+            }
+            Action::Diagnostic => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.navigate(crate::local_page("?diagnostic=1"));
+                }
+            }
+            Action::Queue => {
+                let items = crate::offline::pending(&app, &server);
+                reply_with(&app, "queue", true, "", Some(serde_json::json!({ "items": items })));
+            }
+            Action::QueueDone { ids } => {
+                let ok = crate::offline::acknowledge(&app, &server, &ids);
+                reply(&app, "queue-done", ok, "");
             }
             Action::Notify { items } => {
                 let shown = show_notifications(&app, &items);
                 reply(&app, "notify", shown, "");
             }
-            Action::Push { fcm } => {
-                let data = crate::push::register(&app, &server, fcm);
+            Action::Push { no_fcm } => {
+                let data = crate::push::register(&app, &server, no_fcm);
                 let ok = data.get("available").and_then(|v| v.as_bool()) == Some(true);
                 reply_with(&app, "push", ok, "", Some(data));
             }
@@ -332,7 +439,8 @@ async fn install(app: &AppHandle, server: &Url, file: &str, sha256: &str, ticket
         .run_mobile_plugin("install", serde_json::json!({ "path": apk.to_string_lossy() }))
         .map_err(|e| format!("Installateur d'Android indisponible : {e}"))?;
     if res.get("permission").and_then(|v| v.as_bool()) == Some(true) {
-        return Ok("Autorise Nova Studio à installer des applis (écran ouvert), puis relance la mise à jour.".into());
+        // Nom de l'appli sous son icône et dans les réglages d'Android : « Nova » (res/values/strings.xml).
+        return Ok("Autorise Nova à installer des applis (écran ouvert), puis relance la mise à jour.".into());
     }
     Ok("Installateur ouvert : confirme la mise à jour.".into())
 }
@@ -371,22 +479,21 @@ async fn install(_app: &AppHandle, server: &Url, file: &str, sha256: &str, ticke
     Err("Mise à jour par téléchargement prévue pour Android et Windows seulement".into())
 }
 
-/// Notifications de Windows (centre de notifications), une par élément.
+/// Notifications de Windows (centre de notifications), une par élément ; touchée, sa page s'ouvre (src/tray.rs).
 #[cfg(windows)]
-fn show_notifications(app: &AppHandle, items: &[(String, String)]) -> bool {
-    use tauri_plugin_notification::NotificationExt;
-    items.iter().all(|(title, body)| {
-        app.notification()
-            .builder()
-            .title(if title.is_empty() { "Nova" } else { title })
-            .body(body)
-            .show()
-            .is_ok()
+fn show_notifications(app: &AppHandle, items: &[Notice]) -> bool {
+    items.iter().all(|n| {
+        crate::tray::notify(
+            app,
+            if n.title.is_empty() { "Nova" } else { &n.title },
+            &n.body,
+            &n.link,
+        )
     })
 }
 
 #[cfg(not(windows))]
-fn show_notifications(_app: &AppHandle, _items: &[(String, String)]) -> bool {
+fn show_notifications(_app: &AppHandle, _items: &[Notice]) -> bool {
     false // Mac : Nova.app ; Android : Firebase ou relève par l'appli
 }
 
@@ -420,14 +527,57 @@ mod tests {
     }
 
     #[test]
-    fn today_snapshot_keeps_titles_only_and_is_bounded() {
+    fn today_snapshot_replaces_the_previous_copy_whole() {
+        let dir = std::env::temp_dir().join(format!("nova-snapshot-{}", std::process::id()));
+        let file = dir.join("config").join("today.json");
+        write_atomic(&file, r#"{"at":1,"items":[]}"#).unwrap();
+        write_atomic(&file, r#"{"at":2,"items":[]}"#).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"at":2,"items":[]}"#);
+        assert!(!file.with_extension("json.part").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn today_snapshot_is_only_shown_for_its_nova() {
+        let server = url("https://nova.ts.net:8430/");
+        let item = TodayItem {
+            id: Some(12),
+            title: "Payer le loyer".into(),
+            when: String::new(),
+        };
+        let text = snapshot_text(&server, 7, &[item]);
+        let copy = snapshot_for(&text, &server).unwrap();
+        assert_eq!(copy["at"], 7);
+        assert_eq!(copy["items"][0]["id"], 12);
+        // Autre Nova (adresse changée), même machine sur un autre port, copie sans adresse ou illisible : rien.
+        assert_eq!(snapshot_for(&text, &url("https://autre.ts.net:8430/")), None);
+        assert_eq!(snapshot_for(&text, &url("https://nova.ts.net/")), None);
+        assert_eq!(snapshot_for(r#"{"at":1,"items":[]}"#, &server), None);
+        assert_eq!(snapshot_for("pas du json", &server), None);
+    }
+
+    #[test]
+    fn today_snapshot_keeps_ids_and_titles_and_is_bounded() {
         let mut u = url("https://nova.ts.net:8430/__nova_shell__/snapshot?k=cle");
-        u.query_pairs_mut()
-            .append_pair("d", r#"[{"title":"Payer le loyer","when":"aujourd'hui"},{"when":"x"}]"#);
+        u.query_pairs_mut().append_pair(
+            "d",
+            r#"[{"id":12,"title":"Payer le loyer","when":"aujourd'hui"},{"when":"x"},{"id":"3","title":"Sans numéro"}]"#,
+        );
         assert_eq!(
             parse(&u),
             Some(Action::Snapshot {
-                items: vec![("Payer le loyer".into(), "aujourd'hui".into())]
+                items: vec![
+                    TodayItem {
+                        id: Some(12),
+                        title: "Payer le loyer".into(),
+                        when: "aujourd'hui".into()
+                    },
+                    TodayItem {
+                        id: None,
+                        title: "Sans numéro".into(),
+                        when: String::new()
+                    },
+                ]
             })
         );
         let mut empty = url("https://nova.ts.net:8430/__nova_shell__/snapshot?k=cle");
@@ -440,13 +590,26 @@ mod tests {
 
     #[test]
     fn notifications_from_the_page_are_bounded() {
+        let notice = |title: &str, body: &str, link: &str| Notice {
+            title: title.into(),
+            body: body.into(),
+            link: link.into(),
+        };
         let mut u = url("https://nova.ts.net:8430/__nova_shell__/notify?k=cle");
-        u.query_pairs_mut()
-            .append_pair("n", r#"[{"title":"Rappel","body":"Payer"},{"x":1},{"title":"B"}]"#);
+        u.query_pairs_mut().append_pair(
+            "n",
+            r#"[{"title":"Rappel","body":"Payer","url":"/?view=todo&todo=4"},{"x":1},{"title":"B"},
+                {"title":"C","url":"https://ailleurs.example/"},{"title":"D","url":"//ailleurs.example/"}]"#,
+        );
         assert_eq!(
             parse(&u),
             Some(Action::Notify {
-                items: vec![("Rappel".into(), "Payer".into()), ("B".into(), String::new())]
+                items: vec![
+                    notice("Rappel", "Payer", "/?view=todo&todo=4"),
+                    notice("B", "", ""),
+                    notice("C", "", ""),
+                    notice("D", "", ""),
+                ]
             })
         );
         let mut empty = url("https://nova.ts.net:8430/__nova_shell__/notify?k=cle");
@@ -456,6 +619,40 @@ mod tests {
         let many = format!("[{}]", vec![r#"{"title":"x"}"#; 30].join(","));
         long.query_pairs_mut().append_pair("n", &many);
         assert!(matches!(parse(&long), Some(Action::Notify { items }) if items.len() == 10));
+    }
+
+    #[test]
+    fn offline_queue_addresses() {
+        assert_eq!(
+            parse(&url("https://nova.ts.net:8430/__nova_shell__/queue?k=cle")),
+            Some(Action::Queue)
+        );
+        assert_eq!(
+            parse(&url(
+                "https://nova.ts.net:8430/__nova_shell__/queue-done?k=cle&ids=0123456789abcdef,fedcba9876543210"
+            )),
+            Some(Action::QueueDone {
+                ids: vec!["0123456789abcdef".into(), "fedcba9876543210".into()]
+            })
+        );
+        for bad in [
+            "",
+            "ids=",
+            "ids=0123456789abcdef,",
+            "ids=../offline.json",
+            "ids=0123456789ABCDEF",
+        ] {
+            assert_eq!(
+                parse(&url(&format!("https://n/__nova_shell__/queue-done?k=cle&{bad}"))),
+                None,
+                "{bad}"
+            );
+        }
+        let many = vec!["0123456789abcdef"; 51].join(",");
+        assert_eq!(
+            parse(&url(&format!("https://n/__nova_shell__/queue-done?k=cle&ids={many}"))),
+            None
+        );
     }
 
     #[test]
@@ -483,11 +680,28 @@ mod tests {
             Some(Action::Restart)
         );
         assert_eq!(
+            parse(&url("https://nova.ts.net:8430/__nova_shell__/diagnostic?k=cle")),
+            Some(Action::Diagnostic)
+        );
+        assert_eq!(parse(&url("https://nova.ts.net:8430/__nova_shell__/diagnostic")), None);
+        assert_eq!(
             parse(&url(&format!(
                 "https://nova.ts.net:8430/__nova_shell__/install?file=nova-studio-android.apk&sha256={sha}&ticket=abc_D-1&k=cle"
             ))),
             Some(Action::Install { file: "nova-studio-android.apk".into(), sha256: sha.clone(), ticket: "abc_D-1".into() })
         );
+        let push = |q: &str| parse(&url(&format!("https://nova.ts.net:8430/__nova_shell__/push?k=cle{q}")));
+        assert_eq!(push("&fcm=1"), Some(Action::Push { no_fcm: None }));
+        assert_eq!(push(""), Some(Action::Push { no_fcm: None }));
+        assert_eq!(push("&fcm=0"), Some(Action::Push { no_fcm: Some("server") }));
+        assert_eq!(
+            push("&fcm=0&why=mismatch"),
+            Some(Action::Push {
+                no_fcm: Some("mismatch")
+            })
+        );
+        assert_eq!(push("&fcm=0&why=autre"), Some(Action::Push { no_fcm: Some("server") }));
+        assert_eq!(push("&fcm=1&why=mismatch"), Some(Action::Push { no_fcm: None }));
         assert_eq!(parse(&url("https://nova.ts.net:8430/?view=today")), None);
         assert_eq!(parse(&url("https://nova.ts.net:8430/__nova_shell__/rm?k=cle")), None);
     }
@@ -515,5 +729,7 @@ mod tests {
     fn identity_is_frozen_json() {
         let s = identity_script("android");
         assert!(s.starts_with("window.__novaShell = Object.freeze({") && s.contains("\"platform\":\"android\""));
+        assert!(s.contains("\"diagnostic\":true") && s.contains("\"queue\":true"));
+        assert_eq!(s.contains("\"tray\":true"), cfg!(windows));
     }
 }

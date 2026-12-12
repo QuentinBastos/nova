@@ -21,11 +21,18 @@ export default function manifest(): MetadataRoute.Manifest {
       method: 'GET',
       params: { title: 'title', text: 'text', url: 'url' },
     },
-    // Menu de l'icône (clic droit dans le Dock, appui long sur Android).
+    // Menu de l'icône (clic droit dans le Dock, appui long sur Android). Les mêmes dans l'appli Android
+    // (native_app/src-tauri/gen/android/app/src/main/res/xml/shortcuts.xml).
     shortcuts: [
       {
         name: "Aujourd'hui",
         url: '/?view=today',
+        icons: [{ src: '/icons/nova-192.png', sizes: '192x192' }],
+      },
+      {
+        // Nouvelle conversation, dictée lancée (NovaStudio.tsx, openFromUrl).
+        name: 'Parler à Nova',
+        url: '/?new=chat&voice=1',
         icons: [{ src: '/icons/nova-192.png', sizes: '192x192' }],
       },
       {

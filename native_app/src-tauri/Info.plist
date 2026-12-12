@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Nova utilise le micro pour la conversation vocale.</string>
+  <string>Nova utilise le micro pour la dictée.</string>
   <!-- nova-studio://open?path=/… : Nova.app ouvre ici la page d'une notification touchée (src/push.rs). -->
   <key>CFBundleURLTypes</key>
   <array>

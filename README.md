@@ -233,12 +233,17 @@ dit « Nova ne répond pas » (interface arrêtée, redémarrage ou mise à jour
 Un autre ordinateur se connecte de la même façon (navigateur, adresse Tailscale, code).
 
 **Appli native (prototype)** : [Nova Studio](native_app/README.md) ouvre la même interface dans une vraie
-fenêtre d'appli sur Mac, Windows et Android (Tauri), avec son propre écran « Nova injoignable ». Elle se met
+fenêtre d'appli sur Mac, Windows et Android (Tauri ; « Nova » sous son icône sur Android), avec son propre écran « Nova injoignable » (on y coche et ajoute des tâches, envoyées à Nova à sa prochaine
+ouverture dans l'appli) et une page
+« Diagnostic » à envoyer en capture quand quelque chose coince. Sur Android, elle scanne le QR code de
+Réglages > Appareils à son premier lancement (adresse et code d'appairage d'un coup). Elle se met
 à jour depuis la machine maison sous macOS (Réglages > Nova Studio) : reconstruite sur le Mac, APK servi au
 téléphone, installateur Windows construit par la CI GitHub. Ses notifications sur Android passent par Firebase,
 avec le projet Firebase de ta propre installation (contenu chiffré,
 [mise en place](native_app/README.md#notifications-sur-android)) ; sans lui, l'appli les relève toutes les
-15 minutes environ.
+15 minutes environ. Sur Windows, elle reste près de l'horloge fenêtre fermée : ses notifications arrivent
+chaque minute et, touchées tant qu'elles sont à l'écran, ouvrent leur page. Sur Android, un widget « Aujourd'hui » montre la dernière copie
+des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ouvre une conversation, dictée lancée.
 
 ## Ce que fait Nova
 
@@ -261,6 +266,8 @@ avec le projet Firebase de ta propre installation (contenu chiffré,
   pour en faire une tâche, une note dans la mémoire ou une demande. Réinstalle l'appli après une mise à jour
   pour qu'Android la propose.
 - **Dictée** : le bouton micro du chat transcrit ta voix sur la machine maison (Whisper, rien ne part ailleurs).
+  « Parler à Nova » (raccourci de l'icône, tuile d'Android, lien `/?new=chat&voice=1`) ouvre une nouvelle
+  conversation, dictée lancée ; le texte attend dans le champ, à relire avant envoi.
 - **Notifications** (Réglages > Notifications) : alertes quand une session « Confier à Claude » finit, échoue
   ou attend ta réponse, quand une tâche longue se termine, quand un agent bloque un ticket, quand une nouvelle
   version de Nova est prête à installer (une fois par version) ; résumé du matin à l'heure choisie (rappels,
@@ -436,7 +443,8 @@ Tes données sont dans `~/.nova` et `~/NovaMemory`.
 Réglages > Entretien :
 
 - **Mise à jour en un clic** : récupère la dernière version, met à jour les dépendances, reconstruit et relance
-  (sur Mac, recompile aussi Nova.app quand ses sources, `macos_app/`, diffèrent de celles de l'app installée :
+  (sur Mac, recompile aussi Nova.app quand ses sources, `macos_app/`, ou son identité de signature (voir
+  [Nova Studio](native_app/README.md#mac)) diffèrent de celles de l'app installée :
   une app restée en arrière est rattrapée à la mise à jour suivante, ou tout de suite par
   `scripts/install_mac.sh --app-only`) ; si une étape échoue, Nova revient seule à la version d'avant
   (`scripts/update.sh`, journal dans `~/.nova/logs/update.log`). macOS et Linux ; sous Windows,

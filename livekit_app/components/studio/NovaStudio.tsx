@@ -360,10 +360,11 @@ export function NovaStudio() {
   }, []);
 
   // Liens des notifications et des raccourcis de l'icône : /?ticket=12 ouvre la fiche,
-  // /?view=today|chat|tickets|todo une vue (work = ancien nom de la todo), /?new=chat une conversation,
-  // /?settings=maintenance les Réglages.
+  // /?view=today|chat|tickets|todo une vue (work = ancien nom de la todo), /?new=chat une conversation
+  // (&voice=1 : « Parler à Nova », dictée lancée), /?settings=maintenance les Réglages.
   // openConversation est défini plus bas ; les liens des notifications passent par ce relais stable.
   const openConversationRef = useRef<((cid: string) => Promise<void>) | null>(null);
+  const [dictateNow, setDictateNow] = useState(false);
   const openFromUrl = useCallback(
     (href: string) => {
       const params = new URL(href, window.location.origin).searchParams;
@@ -409,6 +410,9 @@ export function NovaStudio() {
         // « Demander à Nova » depuis un partage : la demande attend dans le champ, à relire avant envoi.
         const prompt = params.get('prompt');
         if (prompt) setInput(prompt.slice(0, 4000));
+        // « Parler à Nova » (tuile et raccourci de l'appli Android, raccourci de la PWA) : la dictée démarre
+        // aussitôt ; le texte attend dans le champ, à relire avant envoi.
+        if (params.get('voice') === '1') setDictateNow(true);
       }
     },
     [setView]
@@ -2253,6 +2257,8 @@ export function NovaStudio() {
                   <span className="flex-1" />
                   <DictateButton
                     disabled={streaming}
+                    autoStart={dictateNow}
+                    onAutoStart={() => setDictateNow(false)}
                     onText={(t) => {
                       setInput((cur) => (cur.trim() ? `${cur.trimEnd()} ${t}` : t));
                       requestAnimationFrame(() => textareaRef.current?.focus());
@@ -2326,7 +2332,7 @@ export function NovaStudio() {
       </SettingsSheet>
       {/* Nova Studio (appli native) : propose sa mise à jour dès qu'il y en a une. */}
       <ShellUpdateDialog />
-      <NativePushRegister />
+      <NativePushRegister onOfflineSent={() => setWorkRefresh((n) => n + 1)} />
 
       {/* Fiche d'un ticket, ouvrable depuis le tableau, l'accueil du chat ou un rappel */}
       {openTicket !== null && ticketsOn && (

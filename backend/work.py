@@ -55,15 +55,18 @@ def _db() -> sqlite3.Connection:
         ("remind_at", "TEXT NOT NULL DEFAULT ''"),  # AAAA-MM-JJTHH:MM, heure locale du Mac
         ("reminded", "INTEGER NOT NULL DEFAULT 0"),
         ("ticket", "INTEGER"),  # ticket lié, facultatif
+        ("client_id", "TEXT"),  # identifiant donné par le client à l'ajout (todo_add), facultatif
     ):
         if name not in cols:
             con.execute(f"ALTER TABLE todo ADD COLUMN {name} {ddl}")
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS todo_client_id ON todo (client_id) WHERE client_id IS NOT NULL")
     return con
 
 
 def _row(r: sqlite3.Row) -> dict[str, Any]:
     d = dict(r)
     d["done"] = d.pop("done_at") is not None
+    d.pop("client_id", None)
     return d
 
 
@@ -103,7 +106,9 @@ def _norm_remind(value: str) -> str:
 
 
 def todo_add(title: str, notes: str = "", project: str = "perso", priority: str = "normale", due: str = "",
-             remind_at: str = "", ticket: int | None = None) -> dict[str, Any]:
+             remind_at: str = "", ticket: int | None = None, client_id: str = "") -> dict[str, Any]:
+    """Ajoute une tâche. Avec `client_id` (changement fait hors connexion dans Nova Studio), l'ajout ne se fait
+    qu'une fois : renvoyé après une réponse perdue, il rend la tâche déjà créée au lieu d'un doublon."""
     title = title.strip()
     if not title:
         raise ValueError("Titre vide")
@@ -111,12 +116,16 @@ def todo_add(title: str, notes: str = "", project: str = "perso", priority: str 
     remind = _norm_remind(remind_at)
     with _db() as con:
         cur = con.execute(
-            "INSERT INTO todo (title, notes, project, priority, due, remind_at, ticket, created_at, updated_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO todo (title, notes, project, priority, due, remind_at, ticket, client_id, created_at,"
+            " updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)"
+            " ON CONFLICT (client_id) WHERE client_id IS NOT NULL DO NOTHING",
             (title, notes, (project or "perso").lower(), priority if priority in _PRIO else "normale", due,
-             remind, ticket or None, now, now),
+             remind, ticket or None, client_id or None, now, now),
         )
-        row = con.execute("SELECT * FROM todo WHERE id = ?", (cur.lastrowid,)).fetchone()
+        if cur.rowcount:
+            row = con.execute("SELECT * FROM todo WHERE id = ?", (cur.lastrowid,)).fetchone()
+        else:
+            row = con.execute("SELECT * FROM todo WHERE client_id = ?", (client_id,)).fetchone()
     return _row(row)
 
 

@@ -12,9 +12,14 @@ const MAX_S = 120;
 export function DictateButton({
   onText,
   disabled,
+  autoStart,
+  onAutoStart,
 }: {
   onText: (text: string) => void;
   disabled?: boolean;
+  /** « Parler à Nova » (/?new=chat&voice=1) : démarre l'enregistrement sans appui, une fois (onAutoStart). */
+  autoStart?: boolean;
+  onAutoStart?: () => void;
 }) {
   const [state, setState] = useState<'idle' | 'recording' | 'transcribing'>('idle');
   const [seconds, setSeconds] = useState(0);
@@ -92,6 +97,17 @@ export function DictateButton({
       setState('idle');
     }
   };
+
+  // Dernière version de start pour le démarrage sans appui (l'effet ne dépend que de la demande).
+  const startRef = useRef(start);
+  useEffect(() => {
+    startRef.current = start;
+  });
+  useEffect(() => {
+    if (!autoStart) return;
+    onAutoStart?.();
+    if (supported && rec.current?.state !== 'recording') void startRef.current();
+  }, [autoStart, onAutoStart, supported]);
 
   if (!supported) return null;
   const label =

@@ -47,7 +47,9 @@ class MainActivity : TauriActivity() {
 
   private fun rememberUrl(intent: Intent?) {
     intent ?: return
-    intent.getStringExtra(NovaPush.EXTRA_URL)?.let { NovaPush.pendingUrl = it }
+    // Cette activité est ouverte aux autres applis : leur lien ne lance pas la dictée (voice=1). La tuile et les
+    // raccourcis passent par ShortcutActivity, qui pose leur lien elle-même.
+    intent.getStringExtra(NovaPush.EXTRA_URL)?.let { NovaPush.pendingUrl = NovaPush.withoutVoice(it) }
     if (!shareFiles(intent)) shareLink(intent)?.let { NovaPush.pendingUrl = it }
   }
 

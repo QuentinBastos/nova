@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Widget « Aujourd'hui » (NovaWidget.kt) : en-tête, 5 tâches au plus (lignes cachées selon la hauteur), « et N
+     autres », ou un message quand il n'y a rien à montrer. Couleurs de res/values(-night)/colors.xml. Chaque ligne a
+     deux échéances, grise (today_whenN) et rouge « en retard » (today_lateN), dont une seule est montrée : le lanceur
+     réapplique chaque mise à jour sur la vue déjà là, une couleur posée par le code resterait d'une copie à l'autre. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    style="@style/NovaWidget.Root">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="22dp"
+        android:layout_marginBottom="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            style="@style/NovaWidget.Title"
+            android:text="@string/widget_today_label" />
+
+        <TextView
+            android:id="@+id/today_at"
+            style="@style/NovaWidget.At"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/today_empty"
+        style="@style/NovaWidget.Empty"
+        android:text="@string/widget_today_no_copy" />
+
+    <LinearLayout
+        android:id="@+id/today_row1"
+        android:layout_width="match_parent"
+        android:layout_height="25dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/today_title1"
+            style="@style/NovaWidget.Item" />
+
+        <TextView
+            android:id="@+id/today_when1"
+            style="@style/NovaWidget.When" />
+
+        <TextView
+            android:id="@+id/today_late1"
+            style="@style/NovaWidget.Late"
+            android:text="@string/widget_today_late"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/today_row2"
+        android:layout_width="match_parent"
+        android:layout_height="25dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/today_title2"
+            style="@style/NovaWidget.Item" />
+
+        <TextView
+            android:id="@+id/today_when2"
+            style="@style/NovaWidget.When" />
+
+        <TextView
+            android:id="@+id/today_late2"
+            style="@style/NovaWidget.Late"
+            android:text="@string/widget_today_late"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/today_row3"
+        android:layout_width="match_parent"
+        android:layout_height="25dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/today_title3"
+            style="@style/NovaWidget.Item" />
+
+        <TextView
+            android:id="@+id/today_when3"
+            style="@style/NovaWidget.When" />
+
+        <TextView
+            android:id="@+id/today_late3"
+            style="@style/NovaWidget.Late"
+            android:text="@string/widget_today_late"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/today_row4"
+        android:layout_width="match_parent"
+        android:layout_height="25dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/today_title4"
+            style="@style/NovaWidget.Item" />
+
+        <TextView
+            android:id="@+id/today_when4"
+            style="@style/NovaWidget.When" />
+
+        <TextView
+            android:id="@+id/today_late4"
+            style="@style/NovaWidget.Late"
+            android:text="@string/widget_today_late"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/today_row5"
+        android:layout_width="match_parent"
+        android:layout_height="25dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/today_title5"
+            style="@style/NovaWidget.Item" />
+
+        <TextView
+            android:id="@+id/today_when5"
+            style="@style/NovaWidget.When" />
+
+        <TextView
+            android:id="@+id/today_late5"
+            style="@style/NovaWidget.Late"
+            android:text="@string/widget_today_late"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/today_more"
+        style="@style/NovaWidget.More"
+        android:visibility="gone" />
+</LinearLayout>

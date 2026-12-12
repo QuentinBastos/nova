@@ -214,7 +214,8 @@ export function DevicesSection({ open }: { open: boolean }) {
                 Sur le nouvel appareil, ouvre{' '}
                 <span className="text-label break-all select-all">{openUrl}</span>
                 {code.urls.length === 0 && ' (ou l’adresse Tailscale de la machine maison)'} et
-                entre ce code, ou scanne le QR code avec l’appareil photo du téléphone. Usage
+                entre ce code, ou scanne le QR code avec l’appareil photo du téléphone. L’appli Nova
+                d’Android le scanne aussi à son premier lancement (« Scanner le QR code »). Usage
                 unique.
               </p>
             ) : (

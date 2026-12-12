@@ -39,7 +39,13 @@
             <button id="setup-cancel" class="btn" type="button" hidden>Annuler</button>
           </div>
         </form>
+        <div id="scan-block" hidden>
+          <button id="scan" class="btn" type="button">Scanner le QR code</button>
+          <p class="help">Celui de Réglages &gt; Appareils, sur un appareil déjà connecté à Nova : adresse et code
+            d'appairage d'un coup.</p>
+        </div>
         <p class="help">Sur la machine maison elle-même : http://127.0.0.1:8430</p>
+        <button class="btn link diagnostic-open" type="button">Diagnostic</button>
       </section>
 
       <section id="offline" hidden>
@@ -50,16 +56,47 @@
           <button id="open-tailscale" class="btn primary" type="button" hidden>Ouvrir Tailscale</button>
           <button id="retry" class="btn" type="button">Réessayer</button>
           <button id="change" class="btn" type="button">Changer d'adresse</button>
+          <button class="btn link diagnostic-open" type="button">Diagnostic</button>
         </div>
+        <!-- Cochées ou ajoutées ici, les tâches attendent dans l'appli (src-tauri/src/offline.rs) ; la page de Nova
+             les envoie à son prochain chargement. -->
         <section id="snapshot" class="snapshot" hidden>
           <h2>Aujourd'hui, la dernière fois</h2>
           <p id="snapshot-at" class="help"></p>
           <ul id="snapshot-list"></ul>
+          <form id="add-form" class="add">
+            <input id="add-title" type="text" placeholder="Ajouter une tâche" maxlength="200" autocomplete="off"
+              enterkeyhint="done" />
+            <button class="btn" type="submit">Ajouter</button>
+          </form>
+          <p id="today-error" class="error" role="alert" hidden></p>
+          <p class="help">Ce que tu coches ou ajoutes ici part vers Nova quand l'appli l'ouvre de nouveau.</p>
         </section>
         <p class="help">La page se recharge toute seule dès que Nova répond.</p>
         <p class="help address"></p>
       </section>
+
+      <!-- Diagnostic : sections préparées par l'appli (src-tauri/src/diagnostic.rs), rapport texte sans secret. -->
+      <section id="diagnostic" hidden>
+        <h1>Diagnostic</h1>
+        <p class="help">Pour qu'on t'aide à distance : envoie une capture de cette page, ou copie le rapport.</p>
+        <p id="diag-at" class="help"></p>
+        <div id="diag-list" class="diag"></div>
+        <p id="diag-copied" class="help" role="status" hidden></p>
+        <div class="actions">
+          <button id="diag-copy" class="btn primary" type="button" disabled>Copier le rapport</button>
+          <button id="diag-refresh" class="btn" type="button">Actualiser</button>
+          <button id="diag-back" class="btn" type="button">Revenir à Nova</button>
+        </div>
+      </section>
     </main>
+
+    <!-- Pendant le scan, la caméra est sous la page (rendue transparente) : de quoi viser et annuler. -->
+    <div id="scanning" hidden>
+      <div class="frame"></div>
+      <p>Vise le QR code de Réglages &gt; Appareils.</p>
+      <button id="scan-cancel" class="btn" type="button">Annuler</button>
+    </div>
     <script src="main.js"></script>
   </body>
 </html>

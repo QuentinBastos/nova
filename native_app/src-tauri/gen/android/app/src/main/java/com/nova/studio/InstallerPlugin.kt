@@ -22,7 +22,8 @@ class InstallArgs {
 /**
  * Mise à jour de Nova Studio sur Android : ouvre l'installateur d'Android sur l'APK téléchargé (et vérifié) par
  * l'appli (src/update.rs). Android demande toujours la confirmation de l'utilisateur ; la première fois, il faut
- * aussi autoriser Nova Studio à installer des applis : l'écran de ce réglage s'ouvre, puis on recommence.
+ * aussi autoriser l'appli (« Nova » sur le téléphone) à installer des applis : l'écran de ce réglage s'ouvre,
+ * puis on recommence.
  */
 @TauriPlugin
 class InstallerPlugin(private val activity: Activity) : Plugin(activity) {
@@ -31,7 +32,7 @@ class InstallerPlugin(private val activity: Activity) : Plugin(activity) {
     val args = invoke.parseArgs(InstallArgs::class.java)
     val apk = File(args.path)
     // Seulement un fichier du cache de l'appli (le seul dossier partagé par le FileProvider, xml/file_paths.xml).
-    if (!apk.isFile || !apk.canonicalPath.startsWith(activity.cacheDir.canonicalPath + File.separator)) {
+    if (!apk.isFile || !isInside(apk, activity.cacheDir)) {
       invoke.reject("APK introuvable dans le cache de l'appli")
       return
     }
@@ -53,5 +54,10 @@ class InstallerPlugin(private val activity: Activity) : Plugin(activity) {
     activity.startActivity(intent)
     result.put("permission", false)
     invoke.resolve(result)
+  }
+
+  companion object {
+    /** `file` est dans `dir` ou l'un de ses sous-dossiers, une fois liens et « .. » résolus. */
+    fun isInside(file: File, dir: File): Boolean = file.canonicalPath.startsWith(dir.canonicalPath + File.separator)
   }
 }

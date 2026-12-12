@@ -3,17 +3,27 @@
 //!
 //! L'appli ne contient pas l'interface : elle ouvre celle que sert la machine maison (Next.js, port 8430). Une
 //! mise à jour de Nova arrive donc partout sans réinstaller l'appli. Ce que l'appli ajoute :
-//! - un écran de démarrage local (src/index.html) : adresse de Nova, puis « Nova injoignable » avec un nouvel
-//!   essai toutes les 2 secondes et un bouton qui ouvre Tailscale, au lieu de l'erreur du navigateur ;
+//! - un écran de démarrage local (src/index.html) : adresse de Nova (saisie, ou QR code scanné sur Android),
+//!   puis « Nova injoignable » avec un nouvel essai toutes les 2 secondes et un bouton qui ouvre Tailscale, au
+//!   lieu de l'erreur du navigateur ;
+//! - une page « Diagnostic » (src/diagnostic.rs) pour aider à distance ;
+//! - sur « Nova injoignable », la dernière copie d'Aujourd'hui, à cocher et compléter hors connexion
+//!   (src/offline.rs) ;
 //! - les liens vers d'autres sites s'ouvrent dans le navigateur, jamais dans la fenêtre de Nova ;
-//! - sur Mac, un menu (Recharger, Changer l'adresse de Nova).
+//! - sur Mac, un menu (Recharger, Changer l'adresse de Nova, Diagnostic) ;
+//! - sur Windows, une icône près de l'horloge : fermée, la fenêtre se cache et les notifications arrivent
+//!   (src/tray.rs).
 //!
 //! Les pages de Nova n'ont aucun accès natif : seules les pages locales de l'appli appellent les commandes
 //! ci-dessous (capabilities/default.json).
 
 use std::{fs, path::PathBuf, sync::Mutex, sync::OnceLock, time::Duration};
 
+mod diagnostic;
+mod offline;
 mod push;
+#[cfg(windows)]
+mod tray;
 mod update;
 
 use serde::Serialize;
@@ -130,10 +140,161 @@ fn set_server(app: AppHandle, state: State<'_, Server>, address: String) -> Resu
         }
         fs::write(&file, url.as_str()).map_err(|e| format!("Adresse non enregistrée : {e}"))?;
     }
-    *state.0.lock().unwrap() = Some(url.clone());
+    let before = state.0.lock().unwrap().replace(url.clone());
+    // Autre Nova : le widget « Aujourd'hui » d'Android ne montre plus la copie de l'ancien (NovaWidget.kt compare
+    // l'adresse de la copie à server.txt). La copie et la file hors connexion restent liées à leur adresse
+    // (update::snapshot_for, offline.rs).
+    if before.as_ref() != Some(&url) {
+        // Hors du fil principal, où tourne cette commande : l'appel au plugin Kotlin attend sa réponse.
+        tauri::async_runtime::spawn(async move { push::today_changed(&app) });
+    }
     Ok(Saved {
         home: is_home(&url),
         server: url.into(),
+    })
+}
+
+/// QR code scanné (écran de démarrage, Android) : celui de Réglages > Appareils (« <adresse de Nova>/#pair=123456 »)
+/// ou une simple adresse de Nova, vérifiée avant d'être gardée (read_qr).
+#[derive(Serialize, Debug, PartialEq, Eq)]
+struct Scanned {
+    server: String,
+    /// Code d'appairage à 6 chiffres, à donner une seule fois à la page de Nova (jamais enregistré).
+    code: Option<String>,
+}
+
+const WRONG_QR: &str =
+    "Ce QR code n'est pas celui de Nova : scanne celui de Réglages > Appareils, sur un appareil déjà connecté.";
+const SILENT_QR: &str = "Nova ne répond pas à l'adresse de ce QR code : vérifie que Tailscale est actif et Nova \
+                         allumée, puis scanne-le de nouveau.";
+
+/// Texte du QR code -> origine de Nova et code d'appairage. Seulement http(s) ; sans « :// », une adresse seule
+/// (un nom avec un point, ou un port), pas un texte quelconque (« mailto:… », coordonnées Wi-Fi).
+fn parse_scan(text: &str) -> Result<Scanned, String> {
+    let text = text.trim();
+    if text.is_empty() || text.len() > 2000 || text.chars().any(char::is_whitespace) {
+        return Err(WRONG_QR.into());
+    }
+    let with_scheme = text.contains("://");
+    if !with_scheme && text.contains('@') {
+        return Err(WRONG_QR.into());
+    }
+    let full = if with_scheme {
+        text.to_string()
+    } else {
+        format!("https://{text}")
+    };
+    let url = Url::parse(&full).map_err(|_| WRONG_QR.to_string())?;
+    let named = url.port().is_some() || url.host_str().is_some_and(|h| h.contains('.') || h.contains(':'));
+    if !matches!(url.scheme(), "http" | "https") || !(with_scheme || named) {
+        return Err(WRONG_QR.into());
+    }
+    let code = url
+        .fragment()
+        .unwrap_or_default()
+        .split('&')
+        .filter_map(|pair| pair.strip_prefix("pair="))
+        .find(|c| c.len() == 6 && c.chars().all(|ch| ch.is_ascii_digit()))
+        .map(str::to_string);
+    let server = normalize(url.as_str()).map_err(|_| WRONG_QR.to_string())?;
+    Ok(Scanned {
+        server: server.into(),
+        code,
+    })
+}
+
+/// Nova est publiée sur le port 8430 (tailscale serve --https=8430) : une adresse sans port y est essayée aussi,
+/// comme une adresse saisie (main.js).
+fn with_nova_port(url: &Url) -> Option<Url> {
+    if url.port().is_some() {
+        return None;
+    }
+    let mut other = url.clone();
+    other.set_port(Some(8430)).ok()?;
+    Some(other)
+}
+
+/// Ce qui répond à une adresse : Nova, autre chose (un site, une affiche…) ou rien (Tailscale coupé, Nova arrêtée).
+#[derive(Debug, PartialEq, Eq)]
+enum Answer {
+    Nova,
+    Other,
+    Silent,
+}
+
+/// Réponse de la route ouverte de Nova /api/health (sans appairage) : {"ok": true, …}.
+fn is_nova_health(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v| v.get("ok") == Some(&serde_json::Value::Bool(true)))
+}
+
+async fn answer(server: &Url) -> Answer {
+    let Ok(url) = server.join("backend/api/health") else {
+        return Answer::Other;
+    };
+    match http().get(url).send().await {
+        Ok(reply) => {
+            let status = reply.status().as_u16();
+            answer_of(status, &reply.bytes().await.unwrap_or_default())
+        }
+        Err(_) => Answer::Silent,
+    }
+}
+
+/// Une réponse ne dit « autre site » que si elle le prouve : un 2xx qui n'est pas la santé de Nova, une redirection,
+/// un 4xx. Une erreur 5xx ne prouve rien : Tailscale sans interface derrière (502, 504), ou l'interface de Nova dont
+/// le serveur est arrêté ou redémarre (mise à jour), sa réécriture /backend répondant alors 500.
+fn answer_of(status: u16, body: &[u8]) -> Answer {
+    match status {
+        500..=599 => Answer::Silent,
+        200..=299 if is_nova_health(body) => Answer::Nova,
+        _ => Answer::Other,
+    }
+}
+
+/// Verdict sur un QR code scanné, d'après ce qui répond à son adresse (puis à son port 8430) : Nova, gardée à
+/// l'adresse où elle répond. Autre chose : refusé, pour qu'un QR code d'affiche ou de site ne devienne pas l'adresse
+/// de Nova (ouverte dans l'appli, avec window.__novaShell). Rien (ou une erreur 5xx) : le QR code d'appairage est
+/// gardé (Nova sera jointe plus tard, son format est propre à Nova), une simple adresse est refusée.
+fn checked(mut scanned: Scanned, answers: &[(Url, Answer)]) -> Result<Scanned, String> {
+    if let Some((url, _)) = answers.iter().find(|(_, a)| *a == Answer::Nova) {
+        scanned.server = url.to_string();
+        return Ok(scanned);
+    }
+    if answers.iter().any(|(_, a)| *a == Answer::Other) {
+        return Err(WRONG_QR.into());
+    }
+    if scanned.code.is_some() {
+        Ok(scanned)
+    } else {
+        Err(SILENT_QR.into())
+    }
+}
+
+#[tauri::command]
+async fn read_qr(text: String) -> Result<Scanned, String> {
+    let scanned = parse_scan(&text)?;
+    let url = normalize(&scanned.server)?;
+    let mut answers = Vec::new();
+    for candidate in std::iter::once(url.clone()).chain(with_nova_port(&url)) {
+        let got = answer(&candidate).await;
+        let found = got == Answer::Nova;
+        answers.push((candidate, got));
+        if found {
+            break;
+        }
+    }
+    checked(scanned, &answers)
+}
+
+/// Client HTTP de l'appli vers Nova : réponse en 4 secondes au plus, sans suivre de redirection.
+fn http() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(4))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("client HTTP")
     })
 }
 
@@ -141,22 +302,25 @@ fn set_server(app: AppHandle, state: State<'_, Server>, address: String) -> Resu
 /// renvoie 502 ou 504). « unreachable » : rien ne répond (Tailscale coupé, machine éteinte, mauvaise adresse).
 #[tauri::command]
 async fn probe(address: String) -> &'static str {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    let Ok(url) = normalize(&address) else {
-        return "unreachable";
-    };
-    let client = CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(4))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("client HTTP")
-    });
-    match client.head(url).send().await {
+    match normalize(&address) {
+        Ok(url) => probe_url(&url).await,
+        Err(_) => "unreachable",
+    }
+}
+
+async fn probe_url(url: &Url) -> &'static str {
+    match http().head(url.clone()).send().await {
         Ok(r) if matches!(r.status().as_u16(), 502 | 504) => "down",
         Ok(_) => "ok",
         Err(_) => "unreachable",
     }
+}
+
+/// Page « Diagnostic » : sections de lignes prêtes à afficher (src/diagnostic.rs).
+#[tauri::command]
+async fn diagnostic(app: AppHandle) -> Vec<diagnostic::Section> {
+    let server = app.state::<Server>().0.lock().unwrap().clone();
+    diagnostic::collect(&app, server).await
 }
 
 #[tauri::command]
@@ -238,10 +402,15 @@ fn is_local(url: &Url) -> bool {
     }
 }
 
-/// Écran de démarrage, rouvert par le menu « Changer l'adresse de Nova » (Mac seulement).
-#[cfg(target_os = "macos")]
-fn launcher_url(query: &str) -> Url {
-    Url::parse(&format!("tauri://localhost/index.html{query}")).expect("adresse locale")
+/// Écran de démarrage, rouvert par le menu (Mac) ou par la page de Nova (diagnostic) : « ?change=1 »,
+/// « ?diagnostic=1 ». Windows et Android servent les pages locales en http://tauri.localhost.
+fn local_page(query: &str) -> Url {
+    let base = if cfg!(any(windows, target_os = "android")) {
+        "http://tauri.localhost"
+    } else {
+        "tauri://localhost"
+    };
+    Url::parse(&format!("{base}/index.html{query}")).expect("adresse locale")
 }
 
 /// Tout ce qui sort de Nova (GitHub, documentation…) part dans le navigateur ou l'appli concernée.
@@ -283,6 +452,7 @@ fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
 fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
     let change = MenuItemBuilder::with_id("change-server", "Changer l'adresse de Nova…").build(app)?;
+    let diagnostic = MenuItemBuilder::with_id("diagnostic", "Diagnostic…").build(app)?;
     let reload = MenuItemBuilder::with_id("reload", "Recharger")
         .accelerator("CmdOrCtrl+R")
         .build(app)?;
@@ -291,6 +461,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
         .about_with_text("À propos de Nova Studio", None)
         .separator()
         .item(&change)
+        .item(&diagnostic)
         .separator()
         .services_with_text("Services")
         .separator()
@@ -323,21 +494,35 @@ fn build_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     MenuBuilder::new(app).items(&[&nova, &edit, &view, &window]).build()
 }
 
-/// Dernière copie des tâches d'Aujourd'hui (posée par la page de Nova), pour l'écran « Nova injoignable ».
+/// Dernière copie des tâches d'Aujourd'hui (posée par la page de Nova), pour l'écran « Nova injoignable » : celle
+/// du Nova enregistré seulement.
 #[tauri::command]
-fn snapshot(app: AppHandle) -> Option<serde_json::Value> {
+fn snapshot(app: AppHandle, state: State<'_, Server>) -> Option<serde_json::Value> {
+    let server = state.0.lock().unwrap().clone()?;
     let text = fs::read_to_string(update::snapshot_file(&app)?).ok()?;
-    serde_json::from_str(&text).ok()
+    update::snapshot_for(&text, &server)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    let builder = tauri::Builder::default();
+    // Windows : l'appli reste près de l'horloge (src/tray.rs) ; la relancer (menu Démarrer, ouverture de session)
+    // ramène la fenêtre de celle qui tourne déjà au lieu d'en ouvrir une seconde. En premier : rien d'autre ne
+    // démarre dans la seconde.
     #[cfg(windows)]
-    let builder = builder.plugin(tauri_plugin_notification::init());
+    let builder = builder
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main(app)
+        }))
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_autostart::Builder::new().build());
+    let builder = builder.plugin(tauri_plugin_opener::init());
     // Installateur d'Android (InstallerPlugin.kt) pour la mise à jour de l'appli.
     #[cfg(target_os = "android")]
     let builder = builder.plugin(update::plugin()).plugin(push::plugin());
+    // « Scanner le QR code » de l'écran de démarrage (permission : capabilities/mobile.json, pages locales).
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     builder
         .setup(|app| {
             let handle = app.handle().clone();
@@ -382,6 +567,8 @@ pub fn run() {
                 .inner_size(1360.0, 860.0)
                 .min_inner_size(420.0, 560.0);
             builder.build()?;
+            #[cfg(windows)]
+            tray::setup(&handle)?;
 
             #[cfg(target_os = "macos")]
             {
@@ -395,7 +582,10 @@ pub fn run() {
                             let _ = window.eval("location.reload()");
                         }
                         "change-server" => {
-                            let _ = window.navigate(launcher_url("?change=1"));
+                            let _ = window.navigate(local_page("?change=1"));
+                        }
+                        "diagnostic" => {
+                            let _ = window.navigate(local_page("?diagnostic=1"));
                         }
                         _ => {}
                     }
@@ -408,7 +598,13 @@ pub fn run() {
             set_server,
             probe,
             open_tailscale,
-            snapshot
+            snapshot,
+            read_qr,
+            diagnostic,
+            offline::queue_list,
+            offline::queue_add,
+            offline::queue_done,
+            offline::queue_remove
         ])
         .build(tauri::generate_context!())
         .expect("Nova Studio n'a pas pu démarrer")
@@ -468,6 +664,131 @@ mod tests {
         assert!(normalize("").is_err());
         assert!(normalize("file:///etc/passwd").is_err());
         assert!(normalize("javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn scanned_pairing_qr_gives_origin_and_code() {
+        assert_eq!(
+            parse_scan(" https://ma-machine.mon-reseau.ts.net:8430/#pair=123456 ").unwrap(),
+            Scanned {
+                server: "https://ma-machine.mon-reseau.ts.net:8430/".into(),
+                code: Some("123456".into())
+            }
+        );
+        assert_eq!(
+            parse_scan("http://127.0.0.1:8430/chemin?x=1#a=b&pair=000042").unwrap(),
+            Scanned {
+                server: "http://127.0.0.1:8430/".into(),
+                code: Some("000042".into())
+            }
+        );
+        // Code qui n'a pas 6 chiffres : l'adresse sert quand même, sans code.
+        assert_eq!(parse_scan("https://nova.example/#pair=12345").unwrap().code, None);
+        assert_eq!(parse_scan("https://nova.example/#pair=1234567").unwrap().code, None);
+        assert_eq!(parse_scan("https://nova.example/?pair=123456").unwrap().code, None);
+    }
+
+    #[test]
+    fn scanned_plain_address_is_accepted() {
+        assert_eq!(
+            parse_scan("ma-machine.mon-reseau.ts.net:8430").unwrap(),
+            Scanned {
+                server: "https://ma-machine.mon-reseau.ts.net:8430/".into(),
+                code: None
+            }
+        );
+        assert_eq!(parse_scan("nova.example").unwrap().server, "https://nova.example/");
+    }
+
+    #[test]
+    fn scanned_other_qr_is_refused() {
+        for bad in [
+            "",
+            "Bonjour tout le monde",
+            "4006381333931",
+            "WIFI:S:maison;T:WPA;P:secret;;",
+            "mailto:quelqu-un@example.org",
+            "ftp://nova.example/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "nova",
+        ] {
+            assert_eq!(parse_scan(bad), Err(WRONG_QR.to_string()), "{bad}");
+        }
+    }
+
+    #[test]
+    fn scanned_address_is_kept_only_where_nova_answers() {
+        let scanned = |code: Option<&str>| Scanned {
+            server: "https://nova.example/".into(),
+            code: code.map(str::to_string),
+        };
+        let here = Url::parse("https://nova.example/").unwrap();
+        let port = with_nova_port(&here).unwrap();
+        assert_eq!(port.as_str(), "https://nova.example:8430/");
+        assert_eq!(with_nova_port(&port), None);
+        // Nova répond sur son port : c'est l'adresse gardée.
+        assert_eq!(
+            checked(
+                scanned(None),
+                &[(here.clone(), Answer::Silent), (port.clone(), Answer::Nova)]
+            )
+            .unwrap()
+            .server,
+            "https://nova.example:8430/"
+        );
+        // Un autre site (affiche, menu, lien) : refusé, code d'appairage ou pas.
+        for code in [None, Some("123456")] {
+            assert_eq!(
+                checked(
+                    scanned(code),
+                    &[(here.clone(), Answer::Other), (port.clone(), Answer::Silent)]
+                ),
+                Err(WRONG_QR.to_string())
+            );
+        }
+        // Rien ne répond : le QR code d'appairage est gardé, une simple adresse non.
+        let silent = [(here.clone(), Answer::Silent), (port.clone(), Answer::Silent)];
+        assert_eq!(
+            checked(scanned(Some("123456")), &silent).unwrap(),
+            scanned(Some("123456"))
+        );
+        assert_eq!(checked(scanned(None), &silent), Err(SILENT_QR.to_string()));
+        // Serveur de Nova en train de redémarrer : l'interface répond 500, le QR code d'appairage est gardé.
+        let restarting = [(here.clone(), answer_of(500, b"Internal Server Error"))];
+        assert_eq!(
+            checked(scanned(Some("123456")), &restarting).unwrap(),
+            scanned(Some("123456"))
+        );
+        assert_eq!(checked(scanned(None), &restarting), Err(SILENT_QR.to_string()));
+    }
+
+    #[test]
+    fn only_a_real_answer_proves_another_site() {
+        assert_eq!(answer_of(200, br#"{"ok": true}"#), Answer::Nova);
+        assert_eq!(answer_of(200, b"<html>Bienvenue</html>"), Answer::Other);
+        for status in [301, 302, 401, 403, 404] {
+            assert_eq!(answer_of(status, b""), Answer::Other, "{status}");
+        }
+        for status in [500, 502, 503, 504] {
+            assert_eq!(answer_of(status, br#"{"ok": true}"#), Answer::Silent, "{status}");
+        }
+    }
+
+    #[test]
+    fn nova_health_is_recognized() {
+        assert!(is_nova_health(br#"{"ok": true, "clients": 2, "version": "abc"}"#));
+        assert!(is_nova_health(br#"{"ok":true}"#));
+        assert!(!is_nova_health(br#"{"ok": false}"#));
+        assert!(!is_nova_health(br#"{"ok": "true"}"#));
+        assert!(!is_nova_health(b"<html>Bienvenue</html>"));
+        assert!(!is_nova_health(b""));
+    }
+
+    #[test]
+    fn local_page_is_local() {
+        assert!(is_local(&local_page("?diagnostic=1")));
+        assert_eq!(local_page("?change=1").query(), Some("change=1"));
     }
 
     #[test]

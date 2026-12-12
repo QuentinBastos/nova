@@ -161,3 +161,17 @@ def test_mise_a_jour_refusee_pendant_la_construction(monkeypatch):
     monkeypatch.setattr(updater.subprocess, "Popen", lambda *a, **k: pytest.fail("mise à jour lancée"))
     with pytest.raises(RuntimeError, match="reconstruire"):
         updater.start()
+
+
+def test_sante_donne_la_version_de_nova_sans_appairage():
+    """Page « Diagnostic » de Nova Studio : version de Nova par la route ouverte /api/health, même sans jeton."""
+    from backend import updater
+
+    phone = TestClient(app, client=("100.64.1.2", 50000), base_url="http://127.0.0.1:8420")
+    body = phone.get("/api/health", headers=BROWSER).json()
+    assert body["ok"] is True
+    assert body["version"] == updater.version()
+    if (ROOT / ".git").exists():
+        head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True,
+                              text=True).stdout.strip()
+        assert body["version"] == head

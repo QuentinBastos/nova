@@ -16,6 +16,8 @@ import androidx.work.Worker
 import androidx.work.WorkerParameters
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.net.URL
@@ -30,7 +32,7 @@ import java.net.URLEncoder
  */
 object NovaShare {
   const val MAX_BYTES = 50L * 1024 * 1024
-  private const val MAX_FILES = 5
+  const val MAX_FILES = 5
 
   /** Vue web de l'appli (PushPlugin.load), pour ouvrir la page de partage une fois l'envoi fini. */
   @Volatile var webView: WeakReference<WebView>? = null
@@ -46,23 +48,10 @@ object NovaShare {
     var tooBig = 0
     var unreadable = 0
     for ((i, uri) in uris.take(MAX_FILES).withIndex()) {
-      val name = displayName(context, uri).replace('/', '_')
-      val target = File(dir, "${System.currentTimeMillis()}-$i-$name")
+      val target = File(dir, copyName(System.currentTimeMillis(), i, displayName(context, uri)))
       try {
         val input = context.contentResolver.openInputStream(uri) ?: throw SecurityException()
-        var size = 0L
-        input.use { inp ->
-          target.outputStream().use { out ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-              val n = inp.read(buffer)
-              if (n < 0) break
-              size += n
-              if (size > MAX_BYTES) throw IllegalStateException("trop gros")
-              out.write(buffer, 0, n)
-            }
-          }
-        }
+        input.use { inp -> target.outputStream().use { out -> copyAtMost(inp, out, MAX_BYTES) } }
         copies.add(target.absolutePath)
       } catch (e: IllegalStateException) {
         target.delete()
@@ -72,12 +61,7 @@ object NovaShare {
         unreadable++
       }
     }
-    val skipped = (uris.size - MAX_FILES).coerceAtLeast(0)
-    val notes = listOfNotNull(
-      if (skipped > 0) "seuls les $MAX_FILES premiers fichiers partent" else null,
-      if (tooBig > 0) "$tooBig de plus de 50 Mo laissé(s) de côté" else null,
-      if (unreadable > 0) "$unreadable illisible(s)" else null,
-    )
+    val notes = notes(uris.size, tooBig, unreadable)
     if (copies.isEmpty()) {
       toast(context, "Rien à envoyer à Nova" + if (notes.isEmpty()) "." else " : " + notes.joinToString(", ") + ".")
       return
@@ -89,6 +73,39 @@ object NovaShare {
       .build()
     WorkManager.getInstance(context).enqueue(request)
   }
+
+  /** Ce qui n'est pas parti, sur `shared` fichiers partagés. */
+  fun notes(shared: Int, tooBig: Int, unreadable: Int): List<String> = listOfNotNull(
+    if (shared > MAX_FILES) "seuls les $MAX_FILES premiers fichiers partent" else null,
+    if (tooBig > 0) "$tooBig de plus de 50 Mo laissé(s) de côté" else null,
+    if (unreadable > 0) "$unreadable illisible(s)" else null,
+  )
+
+  /** Copie de `input` dans `output`, arrêtée (IllegalStateException) au-delà de `max` octets. */
+  fun copyAtMost(input: InputStream, output: OutputStream, max: Long) {
+    val buffer = ByteArray(64 * 1024)
+    var size = 0L
+    while (true) {
+      val n = input.read(buffer)
+      if (n < 0) break
+      size += n
+      if (size > max) throw IllegalStateException("trop gros")
+      output.write(buffer, 0, n)
+    }
+  }
+
+  /** Nom de la copie dans le cache : « horodatage-rang-nom », sans « / ». originalName le retrouve. */
+  fun copyName(at: Long, rank: Int, name: String): String = "$at-$rank-${name.replace('/', '_')}"
+
+  /** Nom d'origine d'une copie : le préfixe « horodatage-rang- » retiré. */
+  fun originalName(copy: String): String = copy.split('-', limit = 3).getOrElse(2) { copy }
+
+  /** Nom de fichier sûr dans l'en-tête du formulaire : ni guillemet ni retour à la ligne. */
+  fun formName(name: String): String = name.replace("\"", "'").replace("\r", " ").replace("\n", " ")
+
+  /** Page de partage du Studio pour les fichiers reçus par Nova, avec le sujet du partage s'il y en a un. */
+  fun sharePath(ids: List<String>, title: String): String = "/share?files=" + ids.joinToString(",") +
+    if (title.isNotBlank()) "&title=" + URLEncoder.encode(title.take(300), "UTF-8") else ""
 
   private fun displayName(context: Context, uri: Uri): String = try {
     context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -112,7 +129,7 @@ object NovaShare {
     android.webkit.CookieManager.getInstance().getCookie(server)?.let { connection.setRequestProperty("Cookie", it) }
     val type = android.webkit.MimeTypeMap.getSingleton()
       .getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
-    val safe = name.replace("\"", "'").replace("\r", " ").replace("\n", " ")
+    val safe = formName(name)
     connection.outputStream.use { out ->
       out.write(("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$safe\"\r\n" +
         "Content-Type: $type\r\n\r\n").toByteArray(Charsets.UTF_8))
@@ -155,9 +172,7 @@ class NovaShareWorker(context: Context, params: WorkerParameters) : Worker(conte
     val ids = mutableListOf<String>()
     var unreachable = false
     for (file in files) {
-      // Nom d'origine : le préfixe « horodatage-rang- » de la copie est retiré.
-      val name = file.name.split('-', limit = 3).getOrElse(2) { file.name }
-      when (val id = NovaShare.send(context, server, file, name)) {
+      when (val id = NovaShare.send(context, server, file, NovaShare.originalName(file.name))) {
         null -> unreachable = true
         "" -> {}
         else -> ids.add(id)
@@ -168,9 +183,7 @@ class NovaShareWorker(context: Context, params: WorkerParameters) : Worker(conte
       NovaShare.toast(context, "Envoi impossible : Nova est injoignable, ou a refusé le fichier.")
       return done(files, Result.failure())
     }
-    val path = "/share?files=" + ids.joinToString(",") +
-      if (title.isNotBlank()) "&title=" + URLEncoder.encode(title.take(300), "UTF-8") else ""
-    NovaShare.open(server, path)
+    NovaShare.open(server, NovaShare.sharePath(ids, title))
     return done(files, Result.success())
   }
 

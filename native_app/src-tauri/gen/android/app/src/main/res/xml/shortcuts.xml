@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Appui long sur l'icône : les mêmes raccourcis que la PWA (livekit_app/app/manifest.ts). ShortcutActivity
-     passe le lien à l'appli ouverte comme une notification touchée (MainActivity.onNewIntent, src/push.rs). -->
+     passe le lien à l'appli ouverte comme une notification touchée (MainActivity.onNewIntent, src/push.rs).
+     « Parler à Nova » : même lien que la tuile des réglages rapides (NovaTile.kt). -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
     <shortcut
         android:shortcutId="today"
@@ -12,6 +13,18 @@
             android:targetPackage="com.nova.studio"
             android:targetClass="com.nova.studio.ShortcutActivity">
             <extra android:name="nova_url" android:value="/?view=today" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="voice"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_voice"
+        android:shortcutShortLabel="@string/shortcut_voice">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.nova.studio"
+            android:targetClass="com.nova.studio.ShortcutActivity">
+            <extra android:name="nova_url" android:value="/?new=chat&amp;voice=1" />
         </intent>
     </shortcut>
     <shortcut

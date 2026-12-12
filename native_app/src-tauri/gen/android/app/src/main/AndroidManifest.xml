@@ -8,9 +8,14 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Notifications de Nova (Android 13 et plus : demandée au premier enregistrement). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Page « Diagnostic » : un VPN (Tailscale) est-il actif ? -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Caméra de « Scanner le QR code » (écran de démarrage) : déclarée par tauri-plugin-barcode-scanner. -->
 
-    <!-- Bouton « Ouvrir Tailscale » : lien tailscale:// vers l'appli Tailscale, sinon sa fiche Play Store. -->
+    <!-- Bouton « Ouvrir Tailscale » : lien tailscale:// vers l'appli Tailscale, sinon sa fiche Play Store. Page
+         « Diagnostic » : l'appli Tailscale est-elle installée ? -->
     <queries>
+        <package android:name="com.tailscale.ipn" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="tailscale" />
@@ -41,7 +46,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Appui long sur l'icône : Aujourd'hui, Nouvelle conversation, Tickets, Todo. -->
+            <!-- Appui long sur l'icône : Aujourd'hui, Parler à Nova, Nouvelle conversation, Tickets, Todo. -->
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
@@ -72,6 +77,31 @@
             android:noHistory="true"
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Widget « Aujourd'hui » de l'écran d'accueil : dernière copie des tâches à faire (NovaWidget.kt). -->
+        <receiver
+            android:name=".NovaTodayWidget"
+            android:exported="false"
+            android:label="@string/widget_today_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_today" />
+        </receiver>
+
+        <!-- Tuile « Parler à Nova » des réglages rapides (NovaTile.kt). -->
+        <service
+            android:name=".NovaTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_voice"
+            android:label="@string/shortcut_voice"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <!-- Notifications de Nova par Firebase Cloud Messaging : contenu chiffré, déchiffré ici. -->
         <service

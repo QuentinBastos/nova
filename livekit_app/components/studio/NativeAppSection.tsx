@@ -43,8 +43,16 @@ type Shell = {
   install?: boolean;
   /** Windows : l'appli affiche les notifications que la page relève (adresse réservée « notify »). */
   notify?: boolean;
+  /** Windows : l'appli reste près de l'horloge fenêtre fermée, réveille la page chaque minute (évènement
+   *  « nova-shell-tick ») et ouvre la page d'une notification touchée. Absent : version plus ancienne. */
+  tray?: boolean;
   /** L'appli garde une copie d'Aujourd'hui pour l'écran « Nova injoignable » (adresse réservée « snapshot »). */
   snapshot?: boolean;
+  /** L'appli a une page « Diagnostic » (adresse réservée « diagnostic »). Absent : version plus ancienne. */
+  diagnostic?: boolean;
+  /** L'appli garde les changements faits hors connexion (adresses réservées « queue » et « queue-done »). Absent :
+   *  version plus ancienne. */
+  queue?: boolean;
 };
 
 /** L'appli qui affiche cette page (posé par Nova Studio, src/update.rs), sinon null (navigateur, PWA). */
@@ -168,6 +176,11 @@ function restartShell(shell: Shell) {
   shellGo(`/__nova_shell__/restart?k=${encodeURIComponent(shell.key ?? '')}`);
 }
 
+/** Page « Diagnostic » de l'appli, à la place de cette page ; son bouton « Revenir à Nova » y ramène. */
+function openDiagnostic(shell: Shell) {
+  shellGo(`/__nova_shell__/diagnostic?k=${encodeURIComponent(shell.key ?? '')}`);
+}
+
 type ShellReply = { action: string; ok: boolean; message: string };
 
 /** Réponses de l'appli (évènement posé par src/update.rs). */
@@ -215,8 +228,9 @@ export function usePushState(): PushState {
 // Pourquoi la machine maison ne propose pas Firebase (null : elle le propose), pour le texte de Réglages.
 let pushWhy: string | null = null;
 
-/** Enregistrement des notifications de l'appli Android : au lancement et au retour dans l'appli. Ne rend rien. */
-export function NativePushRegister() {
+/** Enregistrement des notifications de l'appli Android : au lancement et au retour dans l'appli. Envoie aussi les
+ *  changements faits hors connexion dans l'appli, puis `onOfflineSent` (recharger la todo). Ne rend rien. */
+export function NativePushRegister({ onOfflineSent }: { onOfflineSent?: () => void }) {
   const [shell] = useState(novaShell);
   useShellReply((d) => {
     if (d.action !== 'push') return;
@@ -270,9 +284,10 @@ export function NativePushRegister() {
         const st = (await r.json()) as { configured: boolean; mismatch?: boolean };
         // Sans projet Firebase utilisable sur la machine maison, l'appli relève ses notifications.
         pushWhy = !st.configured ? 'server' : st.mismatch ? 'mismatch' : null;
-        const fcm = pushWhy === null ? '1' : '0';
+        // La raison (why) va aussi à l'appli, pour sa page « Diagnostic » ; une appli d'avant l'ignore.
+        const fcm = pushWhy === null ? 'fcm=1' : `fcm=0&why=${pushWhy}`;
         // Adresse réservée : l'appli répond par l'évènement « nova-shell » (action « push »).
-        shellGo(`/__nova_shell__/push?k=${encodeURIComponent(shell.key ?? '')}&fcm=${fcm}`);
+        shellGo(`/__nova_shell__/push?k=${encodeURIComponent(shell.key ?? '')}&${fcm}`);
       } catch {
         /* hors connexion : nouvel essai au prochain retour dans l'appli */
       }
@@ -282,6 +297,7 @@ export function NativePushRegister() {
     return () => document.removeEventListener('visibilitychange', register);
   }, [shell]);
   useWindowsNotifications(shell);
+  useOfflineQueue(shell, onOfflineSent);
   return null;
 }
 
@@ -296,7 +312,7 @@ let lastSnapshotAt = 0;
 /** Nova Studio : garde une copie des tâches à faire (titre, échéance) pour l'écran « Nova injoignable » de
  *  l'appli. Envoyée quand elle change, au plus toutes les 30 minutes sinon. Rien hors de l'appli. */
 export function shellSnapshot(
-  todos: { title: string; due: string; done: boolean }[],
+  todos: { id: number; title: string; due: string; done: boolean }[],
   today: string
 ) {
   const shell = novaShell();
@@ -313,7 +329,7 @@ export function shellSnapshot(
     .filter((t) => !t.done)
     .sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'))
     .slice(0, 40)
-    .map((t) => ({ title: cut(t.title, 200), when: when(t.due.slice(0, 10)) }));
+    .map((t) => ({ id: t.id, title: cut(t.title, 200), when: when(t.due.slice(0, 10)) }));
   const d = JSON.stringify(items);
   if (d === lastSnapshot && Date.now() - lastSnapshotAt < 30 * 60000) return;
   lastSnapshot = d;
@@ -322,11 +338,134 @@ export function shellSnapshot(
   shellGo(`/__nova_shell__/snapshot?k=${encodeURIComponent(shell.key)}&d=${encodeURIComponent(d)}`);
 }
 
+// ------------------------------------------------------------ changements faits hors connexion
+// Sur l'écran « Nova injoignable », l'appli laisse cocher une tâche de la copie d'Aujourd'hui et en ajouter une. Elle
+// n'a pas de jeton de Nova : elle les garde (src/offline.rs) et la page les envoie à son chargement.
+type OfflineChange =
+  | { id: string; kind: 'done'; todo: number; title: string }
+  | { id: string; kind: 'add'; title: string };
+
+// Changements déjà appliqués, notés avant leur acquittement par l'appli.
+const OFFLINE_SENT_KEY = 'nova-shell-offline-sent';
+let offlineAsked = false;
+let offlineBusy = false;
+let offlineLeft = false;
+
+function offlineSent(): string[] {
+  try {
+    const v: unknown = JSON.parse(window.localStorage.getItem(OFFLINE_SENT_KEY) ?? '[]');
+    return Array.isArray(v) ? v.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Applique les changements avec les requêtes habituelles de la page ; rend les identifiants réglés, à acquitter.
+ *  Doublons : chaque changement appliqué est noté sur l'appareil avant l'acquittement, et un changement noté n'est
+ *  pas rejoué : une page fermée entre l'envoi et l'acquittement ne refait rien au chargement suivant. Un ajout
+ *  porte l'identifiant du changement (client_id) : renvoyé après une réponse perdue (connexion coupée, page tuée
+ *  avant la note), Nova rend la tâche déjà créée au lieu d'un doublon. Une tâche cochée deux fois ne change rien. */
+async function applyOffline(changes: OfflineChange[]): Promise<string[]> {
+  const live = new Set(changes.map((c) => c.id));
+  // Ce qui n'est plus dans la file de l'appli a été acquitté : oublié.
+  const sent = new Set(offlineSent().filter((id) => live.has(id)));
+  const handled: string[] = [];
+  for (const c of changes) {
+    if (!sent.has(c.id)) {
+      try {
+        const r =
+          c.kind === 'add'
+            ? await fetch('/backend/api/todos', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title: c.title, client_id: c.id }),
+              })
+            : await fetch(`/backend/api/todos/${c.todo}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ done: true }),
+              });
+        // 404 sur une tâche cochée : supprimée entre-temps, rien de plus à faire. Toute autre erreur : réessayé
+        // au prochain chargement.
+        if (!r.ok && !(c.kind === 'done' && r.status === 404)) continue;
+      } catch {
+        continue; // Nova injoignable : ce changement attend
+      }
+      sent.add(c.id);
+      try {
+        window.localStorage.setItem(OFFLINE_SENT_KEY, JSON.stringify([...sent]));
+      } catch {
+        /* stockage plein : l'acquittement suit de près */
+      }
+    }
+    handled.push(c.id);
+  }
+  return handled;
+}
+
+/** Au chargement de la page : l'appli rend ses changements faits hors connexion (évènement « nova-shell », action
+ *  « queue »), la page les applique, les acquitte, recharge la todo et le dit. */
+function useOfflineQueue(shell: Shell | null, onSent?: () => void) {
+  const sentRef = useRef(onSent);
+  sentRef.current = onSent;
+  useShellReply((d) => {
+    if (d.action !== 'queue' || !d.ok || !shell?.key || offlineBusy) return;
+    const key = shell.key;
+    const changes = (d as ShellReply & { data?: { items?: OfflineChange[] } }).data?.items ?? [];
+    if (!changes.length) {
+      window.localStorage.removeItem(OFFLINE_SENT_KEY);
+      return;
+    }
+    offlineBusy = true;
+    void applyOffline(changes)
+      .then((done) => {
+        offlineLeft = done.length < changes.length;
+        if (!done.length) return;
+        // Adresse réservée : l'appli retire ces changements de sa file (src/update.rs, action « queue-done »).
+        shellGo(`/__nova_shell__/queue-done?k=${encodeURIComponent(key)}&ids=${done.join(',')}`);
+        const s = done.length > 1 ? 's' : '';
+        toast.success(`${done.length} changement${s} fait${s} hors connexion envoyé${s} à Nova`);
+        sentRef.current?.();
+      })
+      .finally(() => {
+        offlineBusy = false;
+      });
+  });
+  useEffect(() => {
+    if (!shell?.key || !shell.queue) return;
+    const key = shell.key;
+    // Adresse réservée : l'appli répond par l'évènement « nova-shell » (action « queue »).
+    const ask = () => shellGo(`/__nova_shell__/queue?k=${encodeURIComponent(key)}`);
+    if (!offlineAsked) {
+      offlineAsked = true;
+      ask();
+    }
+    // Un changement resté en attente (Nova injoignable ou refusant pendant l'envoi) : nouvel essai au retour dans
+    // l'appli, et sur Windows (`tray`) au réveil de chaque minute, fenêtre cachée comprise.
+    const retry = () => {
+      if (!offlineLeft || offlineBusy) return;
+      offlineLeft = false;
+      ask();
+    };
+    const again = () => {
+      if (document.visibilityState === 'visible') retry();
+    };
+    document.addEventListener('visibilitychange', again);
+    if (shell.tray) window.addEventListener('nova-shell-tick', retry);
+    return () => {
+      document.removeEventListener('visibilitychange', again);
+      window.removeEventListener('nova-shell-tick', retry);
+    };
+  }, [shell]);
+}
+
 const POLL_LAST_KEY = 'nova-shell-polled';
 const INSTALL_KEY = 'nova-shell-install';
 
-/** Windows : tant que l'appli est ouverte (même réduite), la page relève les notifications de cet appareil chaque
- *  minute (file de relève de Nova, comme l'appli Android sans Firebase) et l'appli les affiche par Windows. */
+/** Windows : la page relève les notifications de cet appareil chaque minute (file de relève de Nova, comme l'appli
+ *  Android sans Firebase) et l'appli les affiche par Windows. Avec `tray`, l'appli reste près de l'horloge fenêtre
+ *  fermée et réveille elle-même la page chaque minute (fenêtre cachée, WebView2 peut espacer les minuteries de la
+ *  page) ; sans, la page n'a que sa minuterie, tant que la fenêtre est ouverte. */
 function useWindowsNotifications(shell: Shell | null) {
   useEffect(() => {
     if (shell?.platform !== 'windows' || !shell.notify || !shell.key) return;
@@ -352,7 +491,11 @@ function useWindowsNotifications(shell: Shell | null) {
             return;
           }
           registered = true;
-          setPushState({ state: 'on', permission: true, poll: 'windows' });
+          setPushState({
+            state: 'on',
+            permission: true,
+            poll: shell.tray ? 'windows-tray' : 'windows',
+          });
         }
         const after = window.localStorage.getItem(POLL_LAST_KEY) ?? '0';
         const r = await fetch(
@@ -361,14 +504,17 @@ function useWindowsNotifications(shell: Shell | null) {
         );
         if (!r.ok || stopped) return;
         const got = (await r.json()) as {
-          messages: { title?: string; body?: string }[];
+          messages: { title?: string; body?: string; url?: string }[];
           last: number;
         };
         // Par lots de 10 (ce que l'appli accepte par adresse, src/update.rs), textes coupés à ce qu'elle garde :
-        // après une nuit l'appli fermée, rien de ce qui attendait n'est perdu.
+        // après une nuit l'appli fermée, rien de ce qui attendait n'est perdu. `url` : page ouverte quand la
+        // notification est touchée (un chemin de Nova seulement ; une appli plus ancienne l'ignore).
         const all = got.messages.map((m) => ({
           title: cut(m.title ?? '', 120),
           body: cut(m.body ?? '', 300),
+          url:
+            m.url?.startsWith('/') && !m.url.startsWith('//') && m.url.length <= 500 ? m.url : '',
         }));
         for (let i = 0; i < all.length; i += 10) {
           const n = JSON.stringify(all.slice(i, i + 10));
@@ -381,7 +527,15 @@ function useWindowsNotifications(shell: Shell | null) {
       }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 60000);
+    const tick = () => void poll();
+    if (shell.tray) {
+      window.addEventListener('nova-shell-tick', tick);
+      return () => {
+        stopped = true;
+        window.removeEventListener('nova-shell-tick', tick);
+      };
+    }
+    const timer = window.setInterval(tick, 60000);
     return () => {
       stopped = true;
       window.clearInterval(timer);
@@ -414,10 +568,16 @@ function pushText(p: PushState): { tone: string; text: string } | null {
       }
       const twice =
         ' Si la PWA est aussi installée sur ce téléphone, coupe ses notifications (Todo > Notifs dans la PWA) pour ne pas les recevoir en double.';
+      if (p.poll === 'windows-tray') {
+        return {
+          tone: 'text-sys-green',
+          text: 'Notifications de Windows actives, relevées chaque minute, même fenêtre fermée : Nova Studio reste près de l’horloge (clic droit sur son icône > Quitter pour la fermer). Touchée pendant qu’elle est à l’écran, une notification ouvre sa page.',
+        };
+      }
       if (p.poll === 'windows') {
         return {
           tone: 'text-sys-green',
-          text: 'Notifications de Windows actives tant que l’appli est ouverte (même réduite), relevées chaque minute.',
+          text: 'Notifications de Windows actives tant que l’appli est ouverte (même réduite), relevées chaque minute. Mets l’appli à jour pour les recevoir fenêtre fermée.',
         };
       }
       return p.poll === null
@@ -532,7 +692,8 @@ export function ShellUpdateDialog() {
         <div className="flex items-center gap-3">
           <AppWindow className="text-sys-blue h-5 w-5 shrink-0" />
           <h2 id="shell-update-title" className="text-headline text-label font-semibold">
-            Mise à jour de Nova Studio
+            {/* Sur Android, l'appli s'appelle « Nova » (nom sous son icône). */}
+            {android ? 'Mise à jour de l’appli Nova' : 'Mise à jour de Nova Studio'}
           </h2>
         </div>
         <p className="text-subhead text-label-2">
@@ -649,12 +810,16 @@ export function NativeAppSection({ open }: { open: boolean }) {
     }
   };
 
-  if (!m || (!m.supported && Object.keys(m.platforms).length === 0)) return null;
+  // Constructions de la machine maison : rien à montrer sans manifeste, ou sans versions quand elle ne sait pas
+  // construire (machine maison sous Linux ou Windows, Docker). Dans l'appli, la section reste : sa version, ses
+  // notifications et son « Diagnostic ».
+  const builds = m && (m.supported || Object.keys(m.platforms).length > 0) ? m : null;
+  if (!builds && !shell) return null;
   // L'empreinte publiée peut porter un suffixe (« +fcm-… » : projet Firebase de la construction).
-  const outdated = Object.values(m.platforms).some(
-    (p) => p.build && p.build.split('+')[0] !== m.source_build
+  const outdated = Object.values(builds?.platforms ?? {}).some(
+    (p) => p.build && p.build.split('+')[0] !== builds?.source_build
   );
-  const failed = m.status.state === 'failed';
+  const failed = builds?.status.state === 'failed';
   return (
     <section aria-labelledby="settings-native" className="space-y-2">
       <SectionHeader>
@@ -680,6 +845,15 @@ export function NativeAppSection({ open }: { open: boolean }) {
                 Construite à la main : la mise à jour automatique s’applique à la prochaine
                 installation par la machine maison.
               </p>
+            )}
+            {shell?.key && shell.diagnostic && (
+              <button
+                type="button"
+                onClick={() => openDiagnostic(shell)}
+                className="text-sys-blue text-footnote font-semibold"
+              >
+                Diagnostic de l’appli
+              </button>
             )}
           </div>
         </div>
@@ -712,70 +886,74 @@ export function NativeAppSection({ open }: { open: boolean }) {
           </div>
         )}
 
-        <ul className="text-footnote text-label-2 space-y-0.5">
-          {Object.entries(m.platforms).map(([key, p]) => (
-            <li key={key}>
-              {NAMES[key] ?? key} : version {p.version}
-              {p.version_code ? ` (${p.version_code})` : ''}, construite le {when(p.at)}
-              {p.size ? `, ${Math.round(p.size / 1e6)} Mo` : ''}
-              {/* Première installation, depuis le navigateur ou la PWA de l'appareil. */}
-              {!shell && p.file && (
-                <>
-                  {' · '}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void downloadFile(p.file ?? '').catch(() =>
-                        toast.error('Téléchargement impossible : Nova est injoignable')
-                      )
-                    }
-                    className="text-sys-blue font-semibold"
-                  >
-                    Télécharger
-                  </button>
-                </>
-              )}
-            </li>
-          ))}
-          {Object.keys(m.platforms).length === 0 && <li>Pas encore construite.</li>}
-        </ul>
+        {builds && (
+          <>
+            <ul className="text-footnote text-label-2 space-y-0.5">
+              {Object.entries(builds.platforms).map(([key, p]) => (
+                <li key={key}>
+                  {NAMES[key] ?? key} : version {p.version}
+                  {p.version_code ? ` (${p.version_code})` : ''}, construite le {when(p.at)}
+                  {p.size ? `, ${Math.round(p.size / 1e6)} Mo` : ''}
+                  {/* Première installation, depuis le navigateur ou la PWA de l'appareil. */}
+                  {!shell && p.file && (
+                    <>
+                      {' · '}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void downloadFile(p.file ?? '').catch(() =>
+                            toast.error('Téléchargement impossible : Nova est injoignable')
+                          )
+                        }
+                        className="text-sys-blue font-semibold"
+                      >
+                        Télécharger
+                      </button>
+                    </>
+                  )}
+                </li>
+              ))}
+              {Object.keys(builds.platforms).length === 0 && <li>Pas encore construite.</li>}
+            </ul>
 
-        {m.status.message && m.status.state !== 'none' && (
-          <p
-            role="status"
-            className={cx(
-              'text-footnote flex items-center gap-2',
-              running ? 'text-label-2' : failed ? 'text-sys-red' : 'text-label-3'
-            )}
-          >
-            {running && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            {m.status.message}
-          </p>
-        )}
-
-        {m.supported && !running && (
-          <div className="space-y-1">
-            {outdated && (
-              <p className="text-footnote text-sys-orange">
-                Les sources de l’appli ont changé depuis la dernière construction.
+            {builds.status.message && builds.status.state !== 'none' && (
+              <p
+                role="status"
+                className={cx(
+                  'text-footnote flex items-center gap-2',
+                  running ? 'text-label-2' : failed ? 'text-sys-red' : 'text-label-3'
+                )}
+              >
+                {running && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {builds.status.message}
               </p>
             )}
-            <button
-              type="button"
-              onClick={() => void build()}
-              disabled={busy === 'build'}
-              className="text-sys-blue text-subhead font-semibold disabled:opacity-50"
-            >
-              {busy === 'build' ? 'Lancement…' : 'Reconstruire Nova Studio'}
-            </button>
-            <p className="text-label-3 text-footnote">
-              Sur la machine maison : APK Android, l’appli Mac si elle est installée, et
-              l’installateur Windows construit par la CI GitHub (avec gh connecté). Une mise à jour
-              de Nova qui touche l’appli la reconstruit aussi.
-            </p>
-          </div>
+
+            {builds.supported && !running && (
+              <div className="space-y-1">
+                {outdated && (
+                  <p className="text-footnote text-sys-orange">
+                    Les sources de l’appli ont changé depuis la dernière construction.
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void build()}
+                  disabled={busy === 'build'}
+                  className="text-sys-blue text-subhead font-semibold disabled:opacity-50"
+                >
+                  {busy === 'build' ? 'Lancement…' : 'Reconstruire Nova Studio'}
+                </button>
+                <p className="text-label-3 text-footnote">
+                  Sur la machine maison : APK Android, l’appli Mac si elle est installée, et
+                  l’installateur Windows construit par la CI GitHub (avec gh connecté). Une mise à
+                  jour de Nova qui touche l’appli la reconstruit aussi.
+                </p>
+              </div>
+            )}
+            {!builds.supported && <p className="text-footnote text-label-2">{builds.reason}</p>}
+          </>
         )}
-        {!m.supported && <p className="text-footnote text-label-2">{m.reason}</p>}
       </div>
     </section>
   );
