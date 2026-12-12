@@ -32,7 +32,7 @@ def repo(tmp_path):
     _git(root, "add", ".")
     _git(root, "commit", "-q", "-m", "départ")
     (root / "app.py").write_text("a = 1\nb = 3\nc = 4\n", encoding="utf-8")
-    (root / "nouveau.txt").write_text("un\ndeux\n", encoding="utf-8")
+    (root / "nouveau.txt").write_bytes(b"un\ndeux\n")   # fins de ligne identiques sous Windows
     (tmp_path / "secret.txt").write_text("hors du projet\n", encoding="utf-8")
     session_info.clear_cache()
     return root
