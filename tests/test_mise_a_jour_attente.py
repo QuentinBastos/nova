@@ -659,6 +659,7 @@ def test_annuler_une_attente_deja_partie(client, launched, data_dir):
     assert failed["state"] == "failed" and "injoignable" in failed["message"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="os.kill(pid, 0) termine le processus sous Windows")
 def test_script_tue_en_route_ne_bloque_pas_nova(client, launched, data_dir, monkeypatch):
     """update.sh tué sans écrire son issue (redémarrage du service, manque de mémoire, coupure) : son pid ne
     tourne plus, ou, après un redémarrage de la machine, est repris par un autre processus. Nova reprend le travail
@@ -710,11 +711,13 @@ def test_update_sh_qui_ne_demarre_pas(launched, monkeypatch, data_dir):
     assert updater.status()["state"] == "none" and not updater.blocking()
 
 
-def test_etape_longue_d_un_update_sh_vivant_reste_en_cours(launched, data_dir):
+def test_etape_longue_d_un_update_sh_vivant_reste_en_cours(launched, data_dir, monkeypatch):
     """git fetch bloqué, build lent : l'état n'est pas réécrit pendant plus de 30 min, mais update.sh tourne. Aucune
     seconde mise à jour ne part à côté (une attente attend encore), mais Nova ne refuse plus le travail."""
     status = data_dir / "update-status.json"
     old = time.time() - updater.RUNNING_STALE_S - 60
+    # Machine démarrée bien avant (une machine de CI peut avoir démarré il y a moins de 30 min).
+    monkeypatch.setattr(updater, "_booted_at", lambda: 0.0)
     status.write_text(json.dumps({"state": "running", "pid": LIVE, "at": old}), encoding="utf-8")
     assert updater.running() and not updater.blocking()
     with pytest.raises(RuntimeError, match="déjà en cours"):

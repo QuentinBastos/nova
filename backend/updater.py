@@ -178,6 +178,8 @@ def _alive(pid: int, at: float) -> bool:
         return _proc.poll() is None
     if at < _booted_at():
         return False
+    if os.name == "nt":   # os.kill(pid, 0) y termine le processus : seuls les plafonds d'âge en décident
+        return True
     try:
         os.kill(pid, 0)
     except (ProcessLookupError, PermissionError):   # fini, ou numéro repris par le processus d'un autre
