@@ -48,6 +48,18 @@ build_app() {
   local build; build="$(mktemp -d)"
   swiftc -parse-as-library -O "$REPO/macos_app/NovaApp.swift" \
     -framework Cocoa -framework Carbon -framework UserNotifications -o "$build/Nova" 2> >(grep -v DVTFilePath >&2)
+  # Signature : sans elle, macOS refuse la demande d'accès au micro (TCC). Identité stable si elle est là
+  # (scripts/mac_signing_identity.sh), sinon ad hoc : celle-ci change à chaque compilation et le micro est redemandé.
+  # Identité présente mais inutilisable : arrêt avant de toucher à l'app en place.
+  local sign rc=0
+  sign="$(bash "$REPO/scripts/mac_signing_identity.sh" --hash)" || rc=$?
+  case $rc in
+    0) ;;
+    2) rm -rf "$build"
+       echo "Identité de signature inutilisable : $REPO/scripts/mac_signing_identity.sh --check" >&2
+       return 1 ;;
+    *) sign="-" ;;
+  esac
   # Nova.app relancée juste après (login_item) : elle ne ferme pas la fenêtre du Studio ouverte, celle qui suit
   # peut-être une mise à jour (update.sh). Au démarrage de session, sans ce marqueur, elle ferme les orphelines.
   touch "$DATA/app-relaunch"
@@ -68,8 +80,9 @@ build_app() {
     tree="$(git -C "$REPO" rev-parse HEAD:macos_app 2>/dev/null || true)"
   fi
   if [[ -n "$tree" ]]; then printf '%s\n' "$tree" > "$APP_DIR/Contents/Resources/source-tree"; fi
-  # Signature ad hoc : sans elle, macOS refuse la demande d'accès au micro (TCC).
-  codesign --force --deep --sign - "$APP_DIR"
+  # Identité de signature (« - » : ad hoc) : update.sh recompile l'app quand elle change.
+  printf '%s\n' "$sign" > "$APP_DIR/Contents/Resources/signature"
+  codesign --force --deep --sign "$sign" "$APP_DIR"
   rm -rf "$build"
   ok "$APP_DIR"
 }

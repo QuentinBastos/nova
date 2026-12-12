@@ -7,7 +7,8 @@
 #   L'appli le télécharge et l'installe depuis Réglages > Entretien (backend/native.py, src/update.rs). Avec
 #   <données>/firebase/google-services.json (ou NOVA_GOOGLE_SERVICES), l'APK reçoit les notifications (fcm.py).
 # - Mac : si Nova Studio est installée dans Applications, elle est reconstruite puis mise à sa place (l'ancienne
-#   gardée en « .old ») ; l'appli ouverte propose de se relancer.
+#   gardée en « .old ») ; l'appli ouverte propose de se relancer. Signée par l'identité de NOVA_MAC_SIGN_IDENTITY
+#   ou par « Nova Studio (local) » (scripts/mac_signing_identity.sh), sinon ad hoc.
 # - Windows : l'installateur se construit dans la CI GitHub (.github/workflows/native-windows.yml) ; avec gh
 #   connecté, il est récupéré ici pour les mêmes sources (en attendant la CI au besoin), puis servi comme l'APK.
 # Manifeste dans <données>/native/manifest.json, état dans build-status.json, journal dans logs/native.log.
@@ -94,6 +95,25 @@ MAC_DEST=""
 for d in "$HOME/Applications/Nova Studio.app" "/Applications/Nova Studio.app"; do
   [[ -d "$d" ]] && { MAC_DEST="$d"; break; }
 done
+# Signature de l'appli Mac : identité stable si elle est là, sinon ad hoc. macOS lie l'accès au micro à la signature :
+# changer d'identité reconstruit l'appli Mac, même sans changement des sources. Identité présente mais inutilisable
+# (trousseau verrouillé, accès à la clé à confirmer) : l'appli en place garde sa signature si ses sources n'ont pas
+# changé ; sinon (ou avec --force), construction Mac en échec plutôt qu'une signature ad hoc qui ferait redemander
+# le micro.
+MAC_SIGN="-"
+BUILD_MAC="$BUILD"
+if [[ -n "$MAC_DEST" ]]; then
+  MAC_SIGN="$(bash scripts/mac_signing_identity.sh --hash)"
+  case $? in
+    0) BUILD_MAC="$BUILD+sign-$(printf '%s' "$MAC_SIGN" | cut -c 1-8 | tr '[:upper:]' '[:lower:]')" ;;
+    2)
+      MAC_SIGN=""
+      mac_built="$(built_for macos)"
+      [[ "$mac_built" == "$BUILD" || "$mac_built" == "$BUILD+sign-"* ]] && BUILD_MAC="$mac_built"
+      ;;
+    *) MAC_SIGN="-" ;;
+  esac
+fi
 
 # Windows : gh connecté à GitHub, dépôt « origin » sur GitHub (celui-là, même avec d'autres remotes), sources
 # commitées (la CI ne construit que des commits).
@@ -111,7 +131,7 @@ NEED_ANDROID=""
 NEED_MAC=""
 NEED_WINDOWS=""
 [[ -n "$ANDROID_READY" && ( -n "$FORCE" || "$(built_for android)" != "$BUILD_ANDROID" ) ]] && NEED_ANDROID=1
-[[ -n "$MAC_DEST" && ( -n "$FORCE" || "$(built_for macos)" != "$BUILD" ) ]] && NEED_MAC=1
+[[ -n "$MAC_DEST" && ( -n "$FORCE" || "$(built_for macos)" != "$BUILD_MAC" ) ]] && NEED_MAC=1
 [[ -n "$WINDOWS_READY" && "$(built_for windows)" != "$BUILD" ]] && NEED_WINDOWS=1
 if [[ -z "$NEED_ANDROID" && -z "$NEED_MAC" && -z "$NEED_WINDOWS" ]]; then
   rm -f "$OUT/windows-pending"
@@ -176,7 +196,13 @@ mac() {
   local dest="$MAC_DEST" built
   [[ -n "$dest" ]] || { SKIPPED+=("Mac (Nova Studio n'est pas installée dans Applications)"); return 0; }
   [[ -n "$NEED_MAC" ]] || return 0
-  (cd native_app && NOVA_STUDIO_BUILD="$BUILD" npx tauri build --bundles app) || return 1
+  if [[ -z "$MAC_SIGN" ]]; then
+    echo "identité de signature inutilisable : voir ./scripts/mac_signing_identity.sh --check"
+    return 1
+  fi
+  echo "signature Mac : ${MAC_SIGN/#-/ad hoc}"
+  (cd native_app && NOVA_STUDIO_BUILD="$BUILD_MAC" npx tauri build --bundles app \
+    --config "{\"bundle\":{\"macOS\":{\"signingIdentity\":\"$MAC_SIGN\"}}}") || return 1
   built="native_app/src-tauri/target/release/bundle/macos/Nova Studio.app"
   [[ -d "$built" ]] || { echo "appli construite introuvable : $built"; return 1; }
   # Préparée à côté puis échangée : l'appli en place n'est jamais à moitié copiée ; l'ancienne reste en « .old ».
@@ -186,7 +212,7 @@ mac() {
     [[ -d "$dest" ]] || mv "$dest.old" "$dest"
     return 1
   fi
-  MAC_JSON="{\"build\": \"$BUILD\", \"version\": \"$VERSION\", \"installed\": \"$dest\", \"at\": $(date +%s)}"
+  MAC_JSON="{\"build\": \"$BUILD_MAC\", \"version\": \"$VERSION\", \"installed\": \"$dest\", \"at\": $(date +%s)}"
   DONE+=("Mac")
 }
 

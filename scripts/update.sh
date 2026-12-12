@@ -94,11 +94,19 @@ app_rebuild() {  # Nova.app (barre des menus, macOS) : recompilée seulement si 
   [[ "$(uname -s)" == Darwin && -d "$HOME/Applications/Nova.app" ]] || return 0
   # Empreinte des sources de l'app installée (écrite par install_mac.sh) comparée à l'arbre courant, et non l'écart
   # OLD..NEW : une mise à jour faite par un ancien update.sh (sans recompilation) est rattrapée à la suivante.
-  # Sans empreinte (app construite avant), l'app est recompilée une fois.
-  local want have
+  # Sans empreinte (app construite avant), l'app est recompilée une fois. Recompilée aussi quand l'identité de
+  # signature change (scripts/mac_signing_identity.sh) : macOS lie l'accès au micro à la signature.
+  local want have sign signed
   want="$(git rev-parse HEAD:macos_app 2>/dev/null)"
   have="$(cat "$HOME/Applications/Nova.app/Contents/Resources/source-tree" 2>/dev/null)"
-  [[ -n "$want" && "$want" == "$have" ]] && return 0
+  signed="$(cat "$HOME/Applications/Nova.app/Contents/Resources/signature" 2>/dev/null || echo -)"
+  sign="$(bash scripts/mac_signing_identity.sh --hash 2>/dev/null)"
+  case $? in
+    0) ;;
+    2) sign="$signed" ;;   # identité inutilisable : install_mac.sh échouerait, rien à rattraper pour elle seule
+    *) sign="-" ;;
+  esac
+  [[ -n "$want" && "$want" == "$have" && "$sign" == "$signed" ]] && return 0
   status running "Recompilation de Nova.app"
   # swiftc passe avant toute suppression (set -e dans install_mac.sh) : un échec laisse l'ancienne app en place.
   if bash scripts/install_mac.sh --app-only; then
