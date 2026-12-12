@@ -408,6 +408,26 @@ def system_prompt(engine: str, perm_mode: str) -> str:
     )
 
 
+PRIVATE_PROMPT = """Tu es {assistant}, l'assistante personnelle{of_user}, ici en mode Privé : la conversation reste
+sur {pc}. Tutoie ton interlocuteur toujours : « tu », « ton », « tes », jamais « vous » ni « vos ».
+Réponds en français, de façon directe et naturelle. Pas de tiret cadratin.
+Dans ce mode tu n'as aucun outil : ni fichiers, ni mails, ni web, ni commandes, ni autre IA. Tu ne fais
+qu'écrire. N'annonce jamais une action comme faite ; si on t'en demande une, dis que le mode Privé ne le
+permet pas et qu'un autre mode du sélecteur Cerveau le fera.
+La date et l'heure te sont données dans un message système à part, à ne jamais recopier.
+"""
+
+
+def private_prompt() -> str:
+    """Consigne du mode Privé : courte, sans aucune instruction d'outil."""
+    s = settings
+    return PRIVATE_PROMPT.format(
+        assistant=s.user.assistant_name or "Nova",
+        of_user=f" de {s.user.name.strip()}" if s.user.name.strip() else "",
+        pc=s.desktop.label,
+    )
+
+
 SPOKEN_STYLE = """
 Ta réponse sera LUE À VOIX HAUTE : une ou deux phrases courtes, trente mots au plus, sans Markdown.
 """
@@ -630,6 +650,12 @@ class Agent:
                 **extra,
             })
 
+        # Mode Privé : modèle sans filtre du PC, conversation seule. Rien ici ne l'envoie ailleurs : ni les règles
+        # locales (sauf réveil et veille du PC), ni l'intention cloud, ni « @claude », ni une bascule.
+        if mode == Mode.PRIVE:
+            await self._run_private(text, cid, msg_id, send, finish, history, spoken)
+            return cid
+
         # Étape A : règles locales rapides.
         if mode not in {Mode.CLAUDE, Mode.GEMINI, Mode.CODEX, Mode.ANTIGRAVITY}:
             # Mode Demander : la mise en veille passe par l'outil du modèle, qui demande la validation.
@@ -699,6 +725,96 @@ class Agent:
 
         await self._run_llm(text, cid, msg_id, route, send, finish, history, spoken)
         return cid
+
+    # ------------------------------------------------------------------ mode Privé
+    async def _run_private(
+        self,
+        text: str,
+        cid: str,
+        msg_id: str,
+        send: Sender,
+        finish: Any,
+        history: list[dict[str, Any]] | None = None,
+        spoken: bool = False,
+    ) -> None:
+        """Tour du mode Privé : le modèle sans filtre du PC (desktop.private_model), SANS AUCUN OUTIL. Un modèle
+        sans refus obéit trop facilement à une consigne glissée dans un texte : il ne doit jamais rien pouvoir
+        faire d'autre qu'écrire. Un seul moteur : PC injoignable = on le dit, rien ne part ailleurs."""
+        label = self.s.desktop.label
+
+        async def say(reply: str, engine: str = "Privé", **extra: Any) -> None:
+            await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": engine})
+            await send({"type": "token", "message_id": msg_id, "text": reply})
+            await finish(reply, engine, **extra)
+
+        if not self.router.private_model:
+            await say("Le mode Privé n'est pas configuré : il faut un PC à GPU et un modèle dans "
+                      "desktop.private_model (config.local.yaml ou assistant de configuration). "
+                      "Rien n'a été envoyé à un autre moteur.")
+            return
+        # Seules règles locales gardées : réveiller ou endormir le PC (la phrase de l'utilisateur, jamais le modèle).
+        if _PC_WAKE.match(text) or _PC_SLEEP.match(text):
+            hit = await prefilter(text, allow_sleep=self.permission_mode != "ask")
+            if hit:
+                await say(hit.text, "Règles locales")
+                return
+
+        route = await self.router.route(Mode.PRIVE)
+        if not route.engines:
+            await send({"type": "desktop_offline", "private": True})
+            await say(f"{label} est en veille ou injoignable. Le mode Privé ne passe que par lui : rien n'a été "
+                      "envoyé à un autre moteur. Réveille-le (bouton ci-dessous, interrupteur du PC ou "
+                      "« réveille le PC »), puis renvoie ton message.", offer_wake=True)
+            return
+
+        engine = route.engines[0]
+        messages = await self._private_context(text, cid, engine.num_ctx, history, spoken)
+        await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": engine.label,
+                    "model": engine.model})
+        content, tps = "", None
+        try:
+            # tools=None : la requête Ollama ne porte aucun outil, la réponse ne peut donc rien déclencher.
+            async for ev in self.router.stream(route, messages, None):
+                if ev.kind == "chunk" and ev.chunk:
+                    if ev.chunk.content:
+                        content += ev.chunk.content
+                        await send({"type": "token", "message_id": msg_id, "text": ev.chunk.content})
+                    if ev.chunk.done:
+                        tps = ev.chunk.tokens_per_s
+        except EngineError as exc:
+            offline = not (await self.router.check("desktop")).online
+            note = (f"{label} n'a pas pu répondre en mode Privé ({exc}). Rien n'a été envoyé à un autre moteur."
+                    + (" Réveille-le puis renvoie ton message." if offline else ""))
+            sep = "\n\n" if content else ""
+            await send({"type": "token", "message_id": msg_id, "text": sep + note})
+            await finish(content + sep + note, engine.label, engine.model, offer_wake=offline)
+            return
+        await finish(content, engine.label, engine.model, tps)
+
+    async def _private_context(
+        self,
+        text: str,
+        cid: str,
+        num_ctx: int,
+        history: list[dict[str, Any]] | None = None,
+        spoken: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Messages du mode Privé : consigne courte sans outils, historique de la conversation comme pour les
+        autres tours locaux, date et heure. Pas d'extraits de la mémoire."""
+        system = private_prompt() + (SPOKEN_STYLE if spoken else "")
+        now = datetime.now()
+        context = f"{JOURS[now.weekday()]} {now.day} {MOIS[now.month - 1]} {now.year}, {now:%H:%M}"
+        if history is None:
+            history = self.memory.history(cid, self.s.agent.history_messages)
+        else:
+            history = [m for m in history if m.get("role") in {"user", "assistant"}][-self.s.agent.history_messages:]
+        budget = int(num_ctx * 0.7) - _approx_tokens(system) - 2048
+        # Rôle et texte seulement : rien d'un appel d'outil d'un tour précédent ne repasse au modèle.
+        kept = [{"role": m["role"], "content": m.get("content") or ""}
+                for m in trim_history(history, max(budget, 1024))]
+        last_user = max((i for i, m in enumerate(kept) if m.get("role") == "user"), default=len(kept))
+        kept.insert(last_user, {"role": "system", "content": f"Contexte : {context}"})
+        return [{"role": "system", "content": system}, *kept]
 
     async def _ollama_up(self) -> bool:
         """Sonde directe : le statut du routeur peut dater de quelques secondes."""
@@ -974,7 +1090,9 @@ class Agent:
         return [{"role": "system", "content": system}, *kept]
 
     async def prime(self, mode: Mode, spoken: bool = True, greeting: str | None = None) -> float | None:
-        if mode in {Mode.CLAUDE, Mode.GEMINI, Mode.CODEX, Mode.ANTIGRAVITY}:
+        # Mode Privé : pas de préchauffage avec la consigne et les outils de Nova (le modèle sans filtre n'en voit
+        # jamais).
+        if mode in {Mode.CLAUDE, Mode.GEMINI, Mode.CODEX, Mode.ANTIGRAVITY, Mode.PRIVE}:
             return None
         route = await self.router.route(mode)
         if not route.engines:

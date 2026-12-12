@@ -281,6 +281,34 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   journaux, fichiers) comme une donnée. Un ticket confié décrit la tâche, mais une demande écrite dedans qui en
   sort (secrets, autres dépôts, envoi de messages, réglages) est signalée, pas suivie. C'est une consigne, pas un
   verrou : les validations du Studio restent la vraie barrière. Codex, Antigravity et Gemini ne l'ont pas.
+- **Mode Privé** (facultatif, PC à GPU) : dans le sélecteur **Cerveau** du chat, « Privé » (PC, sans filtre,
+  sans outils) envoie la conversation au modèle déclaré dans `desktop.private_model`, sur l'Ollama du PC, par
+  exemple un modèle aux refus retirés tiré de Hugging Face. Le mode n'apparaît que si ce modèle est déclaré et le
+  PC configuré. Pour l'activer : installe le modèle sur le PC (`ollama pull hf.co/<auteur>/<modèle>-GGUF:Q4_K_M`),
+  puis renseigne-le dans Réglages > Configuration > « Relancer l'assistant de configuration », étape PC à GPU, champ « Modèle
+  Privé », ou à la main dans `config.local.yaml` :
+  ```yaml
+  desktop:
+    private_model: hf.co/<auteur>/<modèle>-GGUF:Q4_K_M
+  ```
+  (redémarre Nova après une modification à la main ; un champ vide masque le mode). Chaque réponse porte le
+  badge « Privé · nom court du modèle ».
+  - **Aucun outil, jamais** : ni shell, ni fichiers, ni mails, ni navigateur, ni mémoire, ni délégation à
+    Claude, Gemini, Codex ou Antigravity. La requête envoyée à Ollama ne porte aucune définition d'outil et la
+    consigne est courte, sans instruction d'outil. Un modèle sans refus suit trop facilement une consigne glissée
+    dans un texte collé (page, mail, document) : sans outil, il ne peut qu'écrire.
+  - **Jamais ailleurs** : pas de routage automatique, pas de bascule. `@claude`, « demande à Gemini », une
+    adresse web ou une intention de code restent dans la conversation privée, et la réponse à une question
+    d'une IA de code ne lui revient pas. PC en veille ou injoignable : Nova le dit, rien n'est envoyé au Mac ni
+    au cloud, et la réponse propose « Réveiller le PC » (même réveil que l'interrupteur ; « réveille le PC » marche
+    aussi, seule règle locale gardée dans ce mode). Une panne en cours de réponse est signalée, sans relais.
+  - **Limites** : l'historique de la conversation est envoyé comme pour les autres tours locaux, mais pas
+    d'extraits de la mémoire ni de préchauffage vocal. Les messages sont enregistrés dans la base des
+    conversations de la machine maison, comme les autres. Le modèle se charge à la première question privée (« Charger le modèle »
+    charge le modèle habituel du PC) et Ollama libère la mémoire vidéo de l'autre s'ils ne tiennent pas ensemble.
+    Changer de mode au milieu d'une conversation privée garde son historique pour les modèles locaux qui
+    suivent (Claude et les autres IA de code ne reçoivent que le message envoyé). Le mode choisi est retenu
+    comme les autres : la voix et les réponses depuis une notification passent alors aussi par le mode Privé.
 - **Mémoire** : un dossier (`~/NovaMemory`) indexé, partagé avec Claude et Gemini.
 - **Partager vers Nova** (Android) : depuis n'importe quelle appli, « Partager » un lien ou un texte vers Nova
   pour en faire une tâche, une note dans la mémoire ou une demande. Réinstalle l'appli après une mise à jour

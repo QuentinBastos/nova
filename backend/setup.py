@@ -28,6 +28,8 @@ log = logging.getLogger("nova.setup")
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _MAC = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
 _MODEL = re.compile(r"^[A-Za-z0-9_.:/-]{1,80}$")
+# Modèle du mode Privé : souvent tiré de Hugging Face (« hf.co/auteur/nom-GGUF:Q4_K_M »), donc plus long.
+_PRIVATE_MODEL = re.compile(r"^[A-Za-z0-9_.:/-]{1,120}$")
 # Adresse du PC à GPU : une IPv4 ou un nom (MagicDNS), sans http://, port, chemin ni espace (l'URL est
 # construite autour : http://<adresse>:11434).
 _HOST = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})(?:\.[A-Za-z0-9-]{1,63})*$")
@@ -39,6 +41,8 @@ class SetupDesktop(BaseModel):
     tailscale_ip: str = Field(default="", max_length=64)
     mac_address: str = Field(default="", max_length=17)
     model: str = Field(default="", max_length=80)
+    # Mode « Privé » : modèle sans filtre servi sans aucun outil. Vide = mode masqué ; absent = inchangé.
+    private_model: str | None = Field(default=None, max_length=120)
 
 
 class SetupBody(BaseModel):
@@ -136,6 +140,7 @@ def state() -> dict[str, Any]:
                 "tailscale_ip": settings.desktop.tailscale_ip,
                 "mac_address": settings.desktop.wol.mac_address,
                 "model": settings.desktop.model,
+                "private_model": settings.desktop.private_model,
             },
             "tickets_repo": settings.work.github_repo,
             "tickets_label": settings.work.label,
@@ -165,9 +170,11 @@ def build_local(body: SetupBody, current_mode: str = "") -> dict[str, Any]:
     # relancer l'assistant sans rien changer ne change pas de mode. Le PC à GPU désactivé ne peut plus
     # servir de mode. Toujours écrit : le backend le reprend aussi comme mode mémorisé.
     current = current_mode or settings.router.default_mode
-    same = {"local": {"mac_only", "pc_fixe"}, "cloud": {"claude", "gemini"},
-            "both": {"auto", "pc_fixe", "gemini"}}[body.ai]
-    if current not in same or (current == "pc_fixe" and not body.desktop.enabled):
+    private_after = settings.desktop.private_model if body.desktop.private_model is None else body.desktop.private_model
+    same = {"local": {"mac_only", "pc_fixe", "prive"}, "cloud": {"claude", "gemini"},
+            "both": {"auto", "pc_fixe", "gemini", "prive"}}[body.ai]
+    if current not in same or (current in {"pc_fixe", "prive"} and not body.desktop.enabled) or (
+            current == "prive" and not private_after.strip()):
         current = {"local": "mac_only", "cloud": "claude", "both": "auto"}[body.ai]
     out["router"] = {"default_mode": current}
 
@@ -187,6 +194,11 @@ def build_local(body: SetupBody, current_mode: str = "") -> dict[str, Any]:
             if not _MODEL.match(d.model.strip()):
                 raise ValueError("Nom de modèle du PC invalide")
             desk["model"] = d.model.strip()
+        if d.private_model is not None:   # vide le retire (mode masqué)
+            private = d.private_model.strip()
+            if private and not _PRIVATE_MODEL.match(private):
+                raise ValueError("Nom du modèle Privé invalide")
+            desk["private_model"] = private
         out["desktop"] = desk
     else:
         out["desktop"] = {"tailscale_ip": ""}

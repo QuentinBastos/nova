@@ -52,7 +52,8 @@ voice = Voice(settings.voice)
 router.extra_status = desktop.status_extra
 router.auto_sleep = bool(memory.kv_get("auto_sleep", settings.router.auto_sleep_after_heavy_task))
 saved_mode = memory.kv_get("mode")
-if saved_mode in {m.value for m in Mode}:
+# Mode Privé mémorisé alors que son modèle a été retiré de la config : retour en Auto.
+if saved_mode in {m.value for m in Mode} and router.mode_available(Mode(saved_mode)):
     router.mode = Mode(saved_mode)
 saved_model = memory.kv_get("desktop_model")
 # Un modèle retiré de config.yaml (donc souvent du PC) ne doit pas revenir par la mémoire.
@@ -506,9 +507,12 @@ async def _chat(text: str, cid: str | None, mode: Mode, send: Any) -> None:
 
 async def _set_mode(value: str) -> None:
     try:
-        router.mode = Mode(value)
+        mode = Mode(value)
     except ValueError:
         raise HTTPException(400, f"Mode inconnu : {value}") from None
+    if not router.mode_available(mode):
+        raise HTTPException(400, "Mode Privé indisponible : pas de PC à GPU ou pas de desktop.private_model")
+    router.mode = mode
     memory.kv_set("mode", router.mode.value)
     await _broadcast_all(await router.status_payload())
 

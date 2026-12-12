@@ -33,6 +33,9 @@ desktop:                          # PC à GPU facultatif, réveillé à la deman
   power_port: 8421
   model: gemma4:26b               # MoE : rapide et tient dans 20 Go de VRAM
   alt_models: []                  # autres modèles proposés dans le sélecteur
+  # Mode « Privé » du sélecteur Cerveau : modèle sans filtre (refus retirés) du même Ollama, servi SANS AUCUN
+  # outil ni délégation, jamais envoyé ailleurs. Vide = mode masqué. À poser dans config.local.yaml.
+  private_model: ""
   num_ctx: 32768
   think: false
   keep_alive: 30m
@@ -46,7 +49,7 @@ desktop:                          # PC à GPU facultatif, réveillé à la deman
     poll_interval_s: 2
 
 router:
-  default_mode: auto              # auto | mac_only (machine maison) | pc_fixe (PC à GPU) | claude | gemini
+  default_mode: auto              # auto | mac_only (machine maison) | pc_fixe (PC à GPU) | claude | gemini | prive (PC, sans outils)
   healthcheck_timeout_ms: 500
   health_cache_s: 10
   status_poll_s: 10

@@ -65,6 +65,8 @@ class DesktopNodeCfg(BaseModel):
     power_port: int = 8421
     model: str = "gemma4:26b"
     alt_models: list[str] = Field(default_factory=list)
+    # Mode « Privé » : modèle sans filtre (refus retirés) servi SANS AUCUN OUTIL ni délégation. Vide = mode masqué.
+    private_model: str = ""
     num_ctx: int = 32768
     think: bool | None = False
     keep_alive: str = "30m"

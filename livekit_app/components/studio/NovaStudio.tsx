@@ -17,6 +17,7 @@ import {
   LayoutGrid,
   ListTodo,
   Loader2,
+  Lock,
   Mail,
   Menu,
   MessageSquare,
@@ -107,6 +108,8 @@ const MODE_OPTIONS: { id: Mode; label: string; hint: string; icon: typeof Cpu }[
   { id: 'codex', label: 'Codex', hint: 'Code avec le compte OpenAI', icon: Globe },
   { id: 'antigravity', label: 'Antigravity', hint: 'Code avec le compte Google', icon: Globe },
   { id: 'gemini', label: 'Gemini', hint: 'Veille, marketing et gros documents', icon: Globe },
+  // Modèle sans filtre du PC (desktop.private_model) : montré seulement quand il est déclaré.
+  { id: 'prive', label: 'Privé', hint: 'PC, sans filtre, sans outils', icon: Lock },
 ];
 
 const PERM_OPTIONS: {
@@ -1134,6 +1137,7 @@ export function NovaStudio() {
                       model: ev.model,
                       tokens_per_s: ev.tokens_per_s,
                       duration_ms: ev.duration_ms,
+                      offerWake: Boolean(ev.offer_wake),
                       // La réponse est finie : une étape restée « en cours » (progression de Claude,
                       // qui n'envoie jamais d'état final) l'est aussi.
                       tools: (m.tools || []).map((t) =>
@@ -1189,6 +1193,10 @@ export function NovaStudio() {
   const claudeOn = Boolean(status?.nodes.claude?.online);
   const codexOn = Boolean(status?.nodes.codex?.online);
   const antigravityOn = Boolean(status?.nodes.antigravity?.online);
+  // Mode Privé : seulement avec un PC configuré et un modèle Privé déclaré (desktop.private_model).
+  const privateOn = Boolean(
+    status?.nodes.desktop?.configured && status?.nodes.desktop?.private_model
+  );
   const realOn = {
     ollama: ollamaOn,
     voice: Boolean(status?.services?.voice?.running),
@@ -2116,6 +2124,8 @@ export function NovaStudio() {
                               msg.engine === 'Codex' ||
                               msg.engine === 'Antigravity' ? (
                                 <Globe className="text-sys-purple h-3 w-3" />
+                              ) : msg.engine.startsWith('Privé') ? (
+                                <Lock className="text-sys-orange h-3 w-3" />
                               ) : msg.engine.includes('PC') ? (
                                 <Monitor className="text-sys-indigo h-3 w-3" />
                               ) : (
@@ -2124,7 +2134,9 @@ export function NovaStudio() {
                               {msg.engine}
                             </span>
                             {msg.model && (
-                              <span className="font-mono text-[11px]">{msg.model}</span>
+                              <span className="min-w-0 font-mono text-[11px] [overflow-wrap:anywhere]">
+                                {msg.model}
+                              </span>
                             )}
                             {msg.tokens_per_s && <span>{msg.tokens_per_s} tok/s</span>}
                             {msg.duration_ms && (
@@ -2195,6 +2207,35 @@ export function NovaStudio() {
                         )}
 
                         {msg.agent && <AgentTodos events={msg.agent} live={isLive(msg)} />}
+
+                        {/* Mode Privé, PC en veille : rien n'est parti ailleurs, on propose de le réveiller. */}
+                        {msg.offerWake && desk?.configured && !desk.online && (
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                            {desk.waking ? (
+                              <span
+                                role="status"
+                                className="text-label-2 text-footnote flex items-center gap-2"
+                              >
+                                <Loader2
+                                  className="text-sys-blue h-4 w-4 animate-spin"
+                                  aria-hidden
+                                />
+                                Réveil de {desk.label} en cours
+                                {desk.wake_progress ? ` (${desk.wake_progress} %)` : ''}
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void setDesktopPower(true)}
+                                disabled={busyService === 'desktop'}
+                                className="bg-fill-3 text-sys-blue hit-44 relative inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 py-1 text-[13px] font-medium disabled:opacity-50"
+                              >
+                                <Monitor className="h-3.5 w-3.5" aria-hidden />
+                                Réveiller {desk.label}
+                              </button>
+                            )}
+                          </div>
+                        )}
 
                         {msg.status && (
                           <div
@@ -2402,7 +2443,12 @@ export function NovaStudio() {
                         aria-label={`Cerveau : ${modeOpt.label}`}
                         className="bg-fill-3 text-label-2 hover:text-label hit-44 relative flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors"
                       >
-                        <modeOpt.icon className="text-sys-blue h-3.5 w-3.5" />
+                        <modeOpt.icon
+                          className={cx(
+                            'h-3.5 w-3.5',
+                            modeOpt.id === 'prive' ? 'text-sys-orange' : 'text-sys-blue'
+                          )}
+                        />
                         {modeOpt.label}
                         <ChevronDown className="h-3.5 w-3.5 opacity-60" />
                       </button>
@@ -2416,11 +2462,13 @@ export function NovaStudio() {
                             (o.id !== 'gemini' || geminiOn) &&
                             (o.id !== 'codex' || codexOn) &&
                             (o.id !== 'antigravity' || antigravityOn) &&
-                            (o.id !== 'pc_fixe' || profile.desktop_enabled || !profile.known)
+                            (o.id !== 'pc_fixe' || profile.desktop_enabled || !profile.known) &&
+                            (o.id !== 'prive' || privateOn)
                         ).map((o) => (
                           <MenuItem
                             key={o.id}
                             icon={o.icon}
+                            tone={o.id === 'prive' ? 'text-sys-orange' : undefined}
                             label={o.label}
                             hint={o.hint}
                             checked={mode === o.id}

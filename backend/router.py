@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import shutil
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -27,6 +28,9 @@ class Mode(StrEnum):
     GEMINI = "gemini"
     CODEX = "codex"
     ANTIGRAVITY = "antigravity"
+    # Modèle sans filtre du PC (desktop.private_model) : conversation seule, sans aucun outil ni délégation,
+    # jamais envoyé à un autre moteur. Proposé seulement quand ce modèle est déclaré et le PC configuré.
+    PRIVE = "prive"
 
 
 @dataclass
@@ -41,7 +45,7 @@ class NodeStatus:
 @dataclass
 class Route:
     engines: list[Engine]          # par ordre de préférence ; vide = rien de joignable
-    desktop_offline: bool = False  # mode PC_FIXE demandé mais PC injoignable
+    desktop_offline: bool = False  # mode PC_FIXE ou Privé demandé mais PC injoignable
     local_offline: bool = False    # mode Auto : ni le Mac ni le PC ne répondent (IA Mac coupée)
 
 
@@ -54,6 +58,16 @@ class StreamEvent:
     previous: Engine | None = None
 
 
+def short_model_name(model: str) -> str:
+    """Nom court d'un modèle pour les badges : « hf.co/auteur/gemma-x-GGUF:Q4_K_M » -> « gemma-x »,
+    « gemma4:26b » reste tel quel (l'étiquette dit la taille)."""
+    model = model.strip()
+    if "/" not in model:
+        return model
+    name = model.rsplit("/", 1)[-1].split(":", 1)[0]
+    return re.sub(r"[-_.]gguf$", "", name, flags=re.I) or model
+
+
 class Router:
     def __init__(self, settings: Settings, broadcast: Callable[[dict[str, Any]], Awaitable[None]]):
         self.s = settings
@@ -61,6 +75,8 @@ class Router:
         try:
             self.mode = Mode(settings.router.default_mode)
         except ValueError:
+            self.mode = Mode.AUTO
+        if not self.mode_available(self.mode):
             self.mode = Mode.AUTO
         self.auto_sleep = settings.router.auto_sleep_after_heavy_task
         self.desktop_model = settings.desktop.model
@@ -85,6 +101,23 @@ class Router:
     def desktop_engine(self, model: str | None = None) -> Engine:
         d = self.s.desktop
         return Engine("desktop", d.label, d.base_url, model or self.desktop_model, d.num_ctx, d.think, d.keep_alive)
+
+    @property
+    def private_model(self) -> str:
+        """Modèle du mode Privé, vide quand le mode est indisponible (pas de modèle déclaré ou pas de PC)."""
+        model = self.s.desktop.private_model.strip()
+        return model if model and self.s.desktop.enabled else ""
+
+    def private_engine(self) -> Engine:
+        """Moteur du mode Privé : le PC (clé « desktop », pour l'occupation et la veille automatique), avec le
+        modèle sans filtre et une étiquette qui marque chaque réponse (« Privé · nom court »)."""
+        d = self.s.desktop
+        model = self.private_model
+        return Engine("desktop", f"Privé · {short_model_name(model)}", d.base_url, model, d.num_ctx, d.think,
+                      d.keep_alive)
+
+    def mode_available(self, mode: Mode) -> bool:
+        return mode != Mode.PRIVE or bool(self.private_model)
 
     async def check(self, node: str, force: bool = False) -> NodeStatus:
         if node == "desktop" and not self.s.desktop.enabled:
@@ -193,6 +226,9 @@ class Router:
                     "latency_ms": desk.latency_ms,
                     "model": self.desktop_model,
                     "models": [m for m in [self.s.desktop.model, *self.s.desktop.alt_models]],
+                    # Mode Privé : proposé dans le sélecteur seulement quand ce modèle est déclaré.
+                    "private_model": self.private_model,
+                    "private_label": short_model_name(self.private_model) if self.private_model else "",
                     "busy": self._desktop_active > 0,
                     "auto_sleep_pending": bool(self._sleep_task and not self._sleep_task.done()),
                     **await self.desktop_state(desk, force),
@@ -240,6 +276,12 @@ class Router:
         if mode == Mode.PC_FIXE:
             desk = await self.check("desktop")
             return Route([self.desktop_engine()]) if desk.online else Route([], desktop_offline=True)
+        if mode == Mode.PRIVE:
+            # Un seul moteur, jamais de bascule : PC injoignable = rien n'est envoyé ailleurs.
+            if not self.private_model:
+                return Route([])
+            desk = await self.check("desktop")
+            return Route([self.private_engine()]) if desk.online else Route([], desktop_offline=True)
         desk, mac = await asyncio.gather(self.check("desktop"), self.check("mac"))
         engines: list[Engine] = []
         if desk.online:

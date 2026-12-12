@@ -22,6 +22,8 @@ export interface SetupState {
       tailscale_ip: string;
       mac_address: string;
       model: string;
+      /** Mode Privé : modèle sans filtre servi sans aucun outil (vide = mode masqué). */
+      private_model?: string;
     };
     tickets_repo: string;
     tickets_label: string;
@@ -130,6 +132,7 @@ export function SetupWizard({
   const [deskIp, setDeskIp] = useState(cur.desktop.tailscale_ip);
   const [deskMac, setDeskMac] = useState(cur.desktop.mac_address);
   const [deskModel, setDeskModel] = useState(cur.desktop.model);
+  const [deskPrivate, setDeskPrivate] = useState(cur.desktop.private_model ?? '');
   const [anthropicKey, setAnthropicKey] = useState('');
   const [geminiKey, setGeminiKey] = useState('');
   const [ticketsOn, setTicketsOn] = useState(Boolean(cur.tickets_repo));
@@ -170,6 +173,7 @@ export function SetupWizard({
             tailscale_ip: deskIp.trim(),
             mac_address: deskMac.trim(),
             model: deskModel.trim(),
+            private_model: deskPrivate.trim(),
           },
           tickets_repo: ticketsOn ? repo.trim() : '',
           tickets_label: ticketsOn ? repoLabel.trim() : '',
@@ -438,6 +442,20 @@ export function SetupWizard({
                         autoCapitalize="off"
                       />
                     </Field>
+                    <Field
+                      label="Modèle Privé (facultatif)"
+                      hint="Modèle sans filtre du PC, pour le mode « Privé » du sélecteur Cerveau. Il n’a jamais aucun outil : il ne fait qu’écrire. Vide = mode masqué."
+                    >
+                      <input
+                        className={field}
+                        value={deskPrivate}
+                        onChange={(e) => setDeskPrivate(e.target.value)}
+                        maxLength={120}
+                        placeholder="nom du modèle dans l’Ollama du PC"
+                        spellCheck={false}
+                        autoCapitalize="off"
+                      />
+                    </Field>
                   </div>
                 )}
               </div>
@@ -507,6 +525,9 @@ export function SetupWizard({
                 k="PC à GPU"
                 v={desktopOn ? `${deskLabel.trim() || 'PC à GPU'} (${deskIp.trim()})` : 'Aucun'}
               />
+              {desktopOn && deskPrivate.trim() && (
+                <Row k="Mode Privé" v={`${deskPrivate.trim()}, sans outils`} />
+              )}
               <Row k="Tickets" v={ticketsOn ? repo.trim() : 'Pas de tickets'} />
               <p className="text-label-2 text-footnote pt-2">
                 Tout se change ensuite dans config.local.yaml ou en relançant cet assistant depuis

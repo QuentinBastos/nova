@@ -1,6 +1,14 @@
 import type { AgentEvent } from './agentEvents';
 
-export type Mode = 'auto' | 'mac_only' | 'pc_fixe' | 'claude' | 'gemini' | 'codex' | 'antigravity';
+export type Mode =
+  | 'auto'
+  | 'mac_only'
+  | 'pc_fixe'
+  | 'claude'
+  | 'gemini'
+  | 'codex'
+  | 'antigravity'
+  | 'prive';
 export type PermissionMode = 'ask' | 'auto' | 'unrestricted';
 
 export interface ServiceState {
@@ -40,6 +48,10 @@ export interface StatusPayload {
       latency_ms: number | null;
       model: string;
       models: string[];
+      /** Mode Privé : modèle sans filtre du PC, servi sans aucun outil. Vide = mode masqué. */
+      private_model?: string;
+      /** Nom court du modèle Privé, pour le sélecteur. */
+      private_label?: string;
       busy: boolean;
       auto_sleep_pending: boolean;
       waking?: boolean;
@@ -120,6 +132,8 @@ export interface ChatMessage {
   fallback?: { from: string; to: string; reason: string; partial: string };
   /** Récit d'une IA de code (tâches, outils, sous-agents, questions), voir agentEvents.ts. */
   agent?: AgentEvent[];
+  /** Mode Privé avec le PC en veille ou injoignable : la réponse propose de le réveiller. */
+  offerWake?: boolean;
 }
 
 export interface ConfirmRequest {

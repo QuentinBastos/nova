@@ -17,6 +17,7 @@ desktop:                         # PC à GPU facultatif, réveillé à la demand
   label: PC du bureau
   tailscale_ip: 100.101.102.103  # IP Tailscale du PC (donnée par setup_windows.ps1). Vide = pas de PC à GPU
   model: gemma4:26b              # modèle qui tient dans la VRAM du PC
+  private_model: ""              # mode « Privé » : modèle sans filtre du PC, servi sans aucun outil (vide = mode masqué)
   wol:
     mac_address: "aa:bb:cc:dd:ee:ff"           # adresse MAC du PC, pour le Wake-on-LAN
     broadcast_addresses: [192.168.1.255, 255.255.255.255]   # diffusion du réseau local du PC
@@ -36,7 +37,7 @@ work:
   projects: [perso, mon-projet]     # projets proposés dans la todo
 
 router:
-  default_mode: auto             # auto | mac_only (machine maison) | pc_fixe (PC à GPU) | claude | gemini
+  default_mode: auto             # auto | mac_only (machine maison) | pc_fixe (PC à GPU) | claude | gemini | prive (PC, sans outils)
   privacy_keep_local: true       # mots de passe, fiches de paie, banque, dossier médical : jamais vers le cloud sans demande explicite (@claude, @gemini ou mode Claude / Gemini)
 
 security:
