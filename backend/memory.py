@@ -66,12 +66,16 @@ def chunk_text(text: str) -> list[str]:
 class MemoryStore:
     def __init__(self, db_path: Path, memory_dir: Path, embed_base_url: str, embed_model: str):
         self.memory_dir = memory_dir
+        self.db_path = db_path   # montré dans le panneau Session du Studio
         self.embed_base_url = embed_base_url.rstrip("/")
         self.embed_model = embed_model
         self._db = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.executescript(SCHEMA)
+        # Récit d'une IA de code gardé avec sa réponse (backend/agent_events.py), ajouté aux bases existantes.
+        if "agent" not in {r["name"] for r in self._db.execute("PRAGMA table_info(messages)")}:
+            self._db.execute("ALTER TABLE messages ADD COLUMN agent TEXT")
         self._lock = threading.Lock()
         self._index_lock = asyncio.Lock()
         self._matrix: np.ndarray | None = None
@@ -109,10 +113,12 @@ class MemoryStore:
         return self.create_conversation(title, cid if create_with_id else None)
 
     def add_message(self, cid: str, role: str, content: str, engine: str | None = None,
-                    model: str | None = None, tokens_per_s: float | None = None) -> None:
+                    model: str | None = None, tokens_per_s: float | None = None,
+                    agent: list[dict[str, Any]] | None = None) -> None:
         now = time.time()
-        self._q("INSERT INTO messages (conversation_id, role, content, engine, model, tokens_per_s, created_at) "
-                "VALUES (?,?,?,?,?,?,?)", (cid, role, content, engine, model, tokens_per_s, now))
+        trace = json.dumps(agent, ensure_ascii=False) if agent else None
+        self._q("INSERT INTO messages (conversation_id, role, content, engine, model, tokens_per_s, created_at, agent) "
+                "VALUES (?,?,?,?,?,?,?,?)", (cid, role, content, engine, model, tokens_per_s, now, trace))
         self._q("UPDATE conversations SET updated_at=? WHERE id=?", (now, cid))
 
     def history(self, cid: str, limit: int) -> list[dict[str, str]]:
@@ -126,9 +132,20 @@ class MemoryStore:
         return dict(rows[0]) if rows else None
 
     def messages(self, cid: str) -> list[dict[str, Any]]:
-        rows = self._q("SELECT role, content, engine, model, tokens_per_s, created_at FROM messages "
+        """Messages de la conversation ; `agent` (récit d'une IA de code) seulement quand il y en a un."""
+        rows = self._q("SELECT role, content, engine, model, tokens_per_s, created_at, agent FROM messages "
                        "WHERE conversation_id=? ORDER BY id", (cid,))
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            item = dict(r)
+            trace = item.pop("agent")
+            if trace:
+                try:
+                    item["agent"] = json.loads(trace)
+                except json.JSONDecodeError:
+                    pass
+            out.append(item)
+        return out
 
     def list_conversations(self, limit: int = 50, query: str = "") -> list[dict[str, Any]]:
         """Conversations les plus récentes ; avec `query`, celles dont le titre ou un message le contient

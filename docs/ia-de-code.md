@@ -29,11 +29,28 @@ Codex et Antigravity sont proposés dès que leur commande est installée (`code
   session), `/handoff` (consigne pour une autre IA, champ `to`), `/resume-later` (relance à l'heure de retour,
   file gardée dans `kv` sous `ai_resume_queue`, boucle `ai_resume_forever`). `_SESSION_KEY` et `_DIR_KEY` font le
   lien entre une IA et les clés de méta.
+- **`backend/agent_events.py`** : schéma des événements du récit d'une IA de code dans le chat (liste de tâches,
+  questions, appels d'outils, sous-agents et tâches de fond, limite, fichiers modifiés), `AgentTrace` (fusion et
+  copie gardée avec la réponse, colonne `agent` des messages), `ClaudeStreamAdapter` (stream-json de Claude Code)
+  et `GeminiStreamAdapter` (stream-json de Gemini CLI). Ce que chaque IA donne, et comment en brancher une autre,
+  est écrit en tête du module. Gemini CLI : son texte s'écrit en direct comme une note (la réponse part entière à
+  la fin), ses outils sont résumés en français, write_todos donne la liste des tâches, invoke_agent un sous-agent,
+  une commande `is_background` une tâche de fond ; le contexte vient du modèle (taille selon Gemini CLI) et des
+  jetons du dernier échange, relus à la fin du tour dans le fichier de la session (`gemini_last_tokens`) ; pas de
+  question (ask_user est retiré en mode headless). Une question d'AskUserQuestion arrive par `nova-permission`
+  (`/api/agent-permission`), attend la réponse de la carte du chat (`/api/agent-question`) et revient à Claude
+  dans `updatedInput.answers` ; sans réponse à temps, Claude la pose dans sa réponse et la carte l'envoie comme
+  message suivant. Interface : `AgentTrace.tsx` et `agentEvents.ts`.
+- **`backend/session_info.py`** : panneau Session du Studio (`SessionPanel.tsx`), routes en lecture seule
+  `/api/conversations/{id}/session` et `/api/conversations/{id}/diff` (git lancé dans le dossier de la
+  conversation, sans rien y écrire).
 - **`backend/router.py`** : `Mode` et l'état de chaque IA dans `/api/status` (`nodes.codex`, `nodes.antigravity`…).
 - **`backend/config.py`** et `config.yaml` : sections `claude`, `codex`, `antigravity`, `gemini`.
 - **Interface** : `livekit_app/components/studio/work/AiSessions.tsx` (vue « Sessions des IA », carte « limite
   atteinte » du chat, boutons « Continuer avec … »), sélecteur dans `NovaStudio.tsx` (`MODE_OPTIONS`).
-- **Tests** : `tests/test_ai_sessions.py` (faux fichiers de session, fausses commandes `codex` et `agy`).
+- **Tests** : `tests/test_ai_sessions.py` (faux fichiers de session, fausses commandes `codex` et `agy`),
+  `tests/test_agent_events.py` et `tests/test_gemini_events.py` (lignes stream-json de Claude Code et de
+  Gemini CLI, tour complet), `tests/test_session_info.py` (panneau Session, diff, chemins refusés).
 
 ## Permissions
 
@@ -53,7 +70,8 @@ a voulu faire (`denied_actions`).
 
 1. `mcp_servers/<ia>_delegate.py` : `run_<ia>(dossier, consigne, session_id=, studio_mode=, on_event=)` qui
    renvoie `{"ok", "result", "session_id"}` (ou `"error"`, et `"limit"` si la limite est atteinte) et envoie
-   `{"kind": "session" | "tool" | "text"}` pendant le travail.
+   `{"kind": "session" | "tool" | "text"}` pendant le travail. Pour un récit détaillé dans le chat, un
+   adaptateur traduit sa sortie en événements de `backend/agent_events.py` (`{"kind": "agent", "event": …}`).
 2. `backend/ai_sessions.py` : liste des sessions, `describe`, limite, branche de `handoff_prompt` ; ajouter l'IA à
    `PROVIDERS` et `NAMES`.
 3. `backend/config.py` (section), `backend/router.py` (`Mode`, `nodes`), `backend/agent.py` (`_run_cli_ai` ou

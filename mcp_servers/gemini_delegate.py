@@ -13,6 +13,7 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from backend import ai_sessions
+from backend.agent_events import GeminiStreamAdapter, feed
 from backend.config import expand, settings
 from backend.events import report_progress
 from mcp_servers.claude_delegate import _RUNNING, _save_running, _stop_tree
@@ -110,6 +111,8 @@ async def run_gemini(
     found_session: str | None = session_id
     used_model: str = chosen_model or "gemini"
     chunks: list[str] = []
+    # Récit détaillé (notes, outils, sous-agents, fichiers, contexte) pour le chat : backend/agent_events.py.
+    adapter = GeminiStreamAdapter(str(cwd), approval_mode=mode) if streaming else None
     final_result: dict[str, Any] | None = None
     raw_lines: list[str] = []
     errors: list[str] = []
@@ -127,16 +130,22 @@ async def run_gemini(
             except json.JSONDecodeError:
                 continue
 
+            if not isinstance(data, dict):
+                continue
+            if adapter is not None and on_event:
+                for event in feed(adapter, data):
+                    await on_event({"kind": "agent", "event": event})
             etype = data.get("type")
             if etype == "init":
                 found_session = data.get("session_id") or found_session
                 used_model = data.get("model") or used_model
+                if found_session and on_event:
+                    # Identifiant connu dès le départ : une session coupée pourra reprendre (--resume).
+                    await on_event({"kind": "session", "session_id": found_session})
             elif etype == "message" and data.get("role") == "assistant":
                 content = data.get("content") or ""
                 if content:
                     chunks.append(content)
-                    if on_event:
-                        await on_event({"kind": "delta", "text": content})
             elif etype == "tool_use" and on_event:
                 await on_event({
                     "kind": "tool",
@@ -165,7 +174,18 @@ async def run_gemini(
         _save_running()
 
     stderr = (await proc.stderr.read()).decode("utf-8", errors="replace") if proc.stderr else ""
-    text = "".join(chunks).strip()
+    if adapter is not None and on_event:
+        events = adapter.notice(stderr)
+        if found_session:
+            try:
+                tokens = await asyncio.to_thread(ai_sessions.gemini_last_tokens, found_session)
+            except (OSError, ValueError):
+                tokens = None
+            events += adapter.context_used(tokens)
+        for event in events:
+            await on_event({"kind": "agent", "event": event})
+    # Avec le récit, les textes écrits avant un appel d'outil sont des notes : la réponse est le dernier texte.
+    text = (adapter.final_text if adapter is not None else "") or "".join(chunks).strip()
     if not text and final_result:
         text = str(final_result.get("response") or "")
     if final_result and final_result.get("status") == "error":
@@ -196,7 +216,7 @@ async def delegate_to_gemini(
     analyse de gros contenus ou recherche approfondie."""
 
     async def forward(event: dict[str, Any]) -> None:
-        if event.get("kind") == "tool":
+        if event.get("kind") == "tool":   # les événements « session » et « agent » n'ont pas de texte à montrer
             await report_progress({"type": "tool_progress", "text": event["text"]})
 
     return await run_gemini(working_dir, task, on_event=forward)

@@ -21,6 +21,7 @@ import {
   Menu,
   MessageSquare,
   Monitor,
+  PanelRight,
   Route,
   Server,
   Settings,
@@ -37,6 +38,7 @@ import {
 import { toast } from 'sonner';
 import { Streamdown } from 'streamdown';
 import { type Activity, ActivityBar } from './ActivityBar';
+import { AgentTimeline, AgentTodos, type AnswerQuestion } from './AgentTrace';
 import { AiGuideSection } from './AiGuideSection';
 import { DevicesSection } from './DevicesSection';
 import { DictateButton, setReplying, setUnsentMessage } from './DictateButton';
@@ -45,9 +47,11 @@ import { MaintenanceSection } from './MaintenanceSection';
 import { MemoryPanel } from './MemoryPanel';
 import { NativeAppSection, NativePushRegister, ShellUpdateDialog } from './NativeAppSection';
 import { NotifySection } from './NotifySection';
+import { SessionPanel } from './SessionPanel';
 import { SettingsSheet } from './SettingsSheet';
 import { ShortcutsDialog, useShortcuts } from './Shortcuts';
 import { UpdateBanner, UpdateDialog, refreshUpdate, useUpdateWatch } from './UpdateFlow';
+import { agentEventsOf, answerAsMessage, applyAgentEvent } from './agentEvents';
 import { refreshProfile, useProfile } from './profile';
 import { chatRehypePlugins } from './safeMarkdown';
 import { installStreamdownFr } from './streamdownFr';
@@ -74,6 +78,15 @@ import { registerNovaWorker } from './work/push';
 installNovaHeader();
 
 type View = 'today' | 'chat' | 'tickets' | 'todo' | 'sessions';
+// Ligne de progression envoyée par chaque IA de code (outil « claude », « gemini ») : masquée quand la réponse a
+// un récit détaillé (agentEvents.ts), qui dit la même chose en mieux.
+const AGENT_PROGRESS = new Set(['claude', 'gemini']);
+// Moteur d'une réponse -> mode qui reprend sa session (réponse à une question envoyée comme message suivant).
+const AGENT_MODE_OF: Record<string, Mode | undefined> = {
+  'Claude Code': 'claude',
+  'Gemini CLI': 'gemini',
+};
+
 const VIEWS: View[] = ['today', 'chat', 'tickets', 'todo', 'sessions'];
 const isView = (v: unknown): v is View => VIEWS.includes(v as View);
 
@@ -297,7 +310,33 @@ export function NovaStudio() {
     mq.addEventListener('change', sync);
     return () => mq.removeEventListener('change', sync);
   }, []);
+  // Panneau Session : colonne à droite sur ordinateur (ouverte ou non, retenu), feuille au téléphone.
+  const [sessionColumn, setSessionColumn] = useState(false);
+  const [sessionSheet, setSessionSheet] = useState(false);
+  useEffect(() => {
+    try {
+      setSessionColumn(localStorage.getItem('nova.session') === '1');
+    } catch {
+      /* navigation privée */
+    }
+  }, []);
+  const toggleSession = useCallback(() => {
+    if (!isDesktop) {
+      setSessionSheet((o) => !o);
+      return;
+    }
+    setSessionColumn((o) => {
+      try {
+        localStorage.setItem('nova.session', o ? '0' : '1');
+      } catch {
+        /* navigation privée */
+      }
+      return !o;
+    });
+  }, [isDesktop]);
   const [view, setViewState] = useState<View>('chat');
+  // La feuille du téléphone se referme quand on change de conversation ou de vue.
+  useEffect(() => setSessionSheet(false), [activeCid, view]);
   const [openTicket, setOpenTicket] = useState<number | null>(null);
   const [workRefresh, setWorkRefresh] = useState(0);
   const [sheetRefresh, setSheetRefresh] = useState(0);
@@ -514,6 +553,7 @@ export function NovaStudio() {
             engine: m.engine ? String(m.engine) : undefined,
             model: m.model ? String(m.model) : undefined,
             tokens_per_s: typeof m.tokens_per_s === 'number' ? m.tokens_per_s : null,
+            agent: agentEventsOf(m.agent),
           }))
         );
         setLimitState(
@@ -1004,6 +1044,13 @@ export function NovaStudio() {
               })
             );
             followBottom();
+          } else if (ev.type === 'agent_event') {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, agent: applyAgentEvent(m.agent, ev.event) } : m
+              )
+            );
+            followBottom();
           } else if (ev.type === 'confirm_request') {
             addConfirm(ev);
           } else if (ev.type === 'done') {
@@ -1108,6 +1155,38 @@ export function NovaStudio() {
     await sendMessage(prompt, { conversationId: cid, mode: to });
   };
 
+  // Réponse à une question d'une IA de code : en direct tant qu'elle l'attend, sinon comme message suivant de la
+  // même session (le backend reprend la session de la conversation).
+  const answerQuestion =
+    (cid: string | null, engine?: string): AnswerQuestion =>
+    async (id, answers, waiting) => {
+      if (!cid) return false;
+      if (waiting) {
+        try {
+          const r = await fetch('/backend/api/agent-question', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ conversation_id: cid, id, answers }),
+          });
+          if (r.ok) return true;
+          if (r.status !== 409) {
+            toast.error('Réponse non envoyée');
+            return false;
+          }
+        } catch {
+          toast.error('Nova injoignable');
+          return false;
+        }
+      }
+      if (streaming || activity[cid]) {
+        toast('L’IA n’attend plus cette réponse. Réessaie quand elle aura fini.');
+        return false;
+      }
+      const provider = AGENT_MODE_OF[engine ?? ''];
+      await sendMessage(answerAsMessage(answers), { conversationId: cid, mode: provider });
+      return true;
+    };
+
   // Un tour lancé sans ce client (relance d'une session après sa limite) vient de finir dans la conversation
   // affichée : elle est relue pour montrer la réponse. Les tours de ce client se suivent par leur flux.
   const activeRunning = Boolean(activeCid && activity[activeCid]);
@@ -1120,6 +1199,23 @@ export function NovaStudio() {
     w.running = activeRunning;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeRunning, activeCid]);
+  // Limite d'utilisation : sa carte d'action se place dans le récit de la réponse qui l'a atteinte (dernière
+  // réponse), sinon au-dessus du champ de saisie (session reprise, IA sans récit).
+  const limitCard =
+    limitState && limitState.cid === activeCid && !streaming && !activeRunning ? (
+      <LimitCard
+        cid={limitState.cid}
+        limit={limitState.limit}
+        resumeAt={limitState.resumeAt}
+        onResumeAt={(at) => setLimitState((st) => (st ? { ...st, resumeAt: at } : st))}
+        onHandoff={handoffTo}
+        available={aiAvailable}
+      />
+    ) : null;
+  const lastMsg = messages[messages.length - 1];
+  const limitMsgId =
+    limitCard && lastMsg?.agent?.some((e) => e.kind === 'usage_limit') ? lastMsg.id : null;
+  const isLive = (msg: ChatMessage) => streaming && !msg.status && msg.id === lastMsg?.id;
   const desk = status?.nodes.desktop;
   const runningTickets = (work.board ?? []).filter((t) => t.status === 'en cours').length;
   const blockedTickets = (work.board ?? []).filter((t) => t.status === 'bloqué').length;
@@ -1797,7 +1893,7 @@ export function NovaStudio() {
         )}
 
         {/* Le chat reste monté quand on change de vue : une réponse en cours continue de s'écrire. */}
-        <div className={cx('flex min-h-0 flex-1 flex-col', view !== 'chat' && 'hidden')}>
+        <div className={cx('relative flex min-h-0 flex-1 flex-col', view !== 'chat' && 'hidden')}>
           <>
             {/* Barre du haut, téléphone */}
             <div className="flex items-center gap-2 px-4 pt-2 pb-1 lg:hidden">
@@ -1811,8 +1907,30 @@ export function NovaStudio() {
               <p className="text-label text-headline min-w-0 flex-1 truncate text-center font-semibold">
                 {activeTitle || 'Nova'}
               </p>
+              {activeCid && (
+                <IconButton
+                  icon={PanelRight}
+                  label="Session"
+                  onClick={toggleSession}
+                  expanded={sessionSheet}
+                />
+              )}
               <IconButton icon={SquarePen} label="Nouvelle conversation" onClick={newChat} />
             </div>
+            {/* Panneau Session (ordinateur) */}
+            {/* Enveloppe positionnée : la classe « relative » du bouton l'emporterait sur « absolute ». */}
+            {activeCid && (
+              <div className="absolute top-3 right-4 z-10 hidden lg:block">
+                <IconButton
+                  icon={PanelRight}
+                  label={
+                    sessionColumn ? 'Masquer le panneau Session' : 'Afficher le panneau Session'
+                  }
+                  onClick={toggleSession}
+                  expanded={sessionColumn}
+                />
+              </div>
+            )}
 
             {/* Flux de conversation */}
             <div
@@ -1936,14 +2054,28 @@ export function NovaStudio() {
 
                         {msg.tools && msg.tools.length > 0 && (
                           <div className="space-y-1.5">
-                            {msg.tools.map((t) => (
-                              <ToolCard key={t.id} tool={t} />
-                            ))}
+                            {msg.tools
+                              // Avec un récit détaillé, la ligne de progression de l'IA de code fait doublon.
+                              .filter((t) => !(msg.agent?.length && AGENT_PROGRESS.has(t.name)))
+                              .map((t) => (
+                                <ToolCard key={t.id} tool={t} />
+                              ))}
                           </div>
+                        )}
+
+                        {msg.agent && (
+                          <AgentTimeline
+                            events={msg.agent}
+                            answer={msg.content}
+                            live={isLive(msg)}
+                            onAnswer={answerQuestion(activeCid, msg.engine)}
+                            limitCard={msg.id === limitMsgId ? limitCard : null}
+                          />
                         )}
 
                         {!msg.content &&
                           !msg.tools?.length &&
+                          !msg.agent?.length &&
                           !msg.status &&
                           streaming &&
                           msg.id === messages[messages.length - 1]?.id && (
@@ -1961,6 +2093,8 @@ export function NovaStudio() {
                             <Streamdown rehypePlugins={chatRehypePlugins}>{msg.content}</Streamdown>
                           </div>
                         )}
+
+                        {msg.agent && <AgentTodos events={msg.agent} live={isLive(msg)} />}
 
                         {msg.status && (
                           <div
@@ -2131,16 +2265,7 @@ export function NovaStudio() {
             )}
           >
             <div className="mx-auto max-w-3xl">
-              {limitState && limitState.cid === activeCid && !streaming && !activeRunning && (
-                <LimitCard
-                  cid={limitState.cid}
-                  limit={limitState.limit}
-                  resumeAt={limitState.resumeAt}
-                  onResumeAt={(at) => setLimitState((st) => (st ? { ...st, resumeAt: at } : st))}
-                  onHandoff={handoffTo}
-                  available={aiAvailable}
-                />
-              )}
+              {!limitMsgId && limitCard}
               <ActivityBar
                 activity={activeCid ? activity[activeCid] : undefined}
                 waitingConfirm={Boolean(pendingConfirm)}
@@ -2347,6 +2472,27 @@ export function NovaStudio() {
           })}
         </nav>
       </main>
+
+      {view === 'chat' && (
+        <SessionPanel
+          cid={activeCid}
+          open={isDesktop ? sessionColumn : sessionSheet}
+          desktop={isDesktop}
+          onClose={isDesktop ? toggleSession : () => setSessionSheet(false)}
+          messages={messages}
+          live={Boolean(lastMsg && isLive(lastMsg))}
+          running={streaming || activeRunning}
+          onStop={async () => {
+            if (!activeCid) return;
+            await stopConversation(activeCid);
+            if (streaming && streamCidRef.current === activeCid) {
+              stoppingRef.current = true;
+              abortRef.current?.abort();
+            }
+          }}
+          limitCard={limitCard}
+        />
+      )}
 
       <SettingsSheet open={settingsOpen} onClose={closeSettings}>
         <DevicesSection open={settingsOpen} />

@@ -7,6 +7,7 @@ import ipaddress
 import json
 import logging
 import time
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -20,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from mcp_servers import macos_tools
 
-from . import ai_sessions, alerts, apps_memory, desktop_notify, devices, fcm, hardware, llm, maintenance, native, oskit, push, services, setup, sharing, updater, work
+from . import ai_sessions, alerts, apps_memory, desktop_notify, devices, fcm, hardware, llm, maintenance, native, oskit, push, services, session_info, setup, sharing, updater, work
 from .agent import Agent, ConfirmBroker
 from .config import settings
 from .desktop import DesktopPower
@@ -556,6 +557,13 @@ class AgentPermissionBody(BaseModel):
     input: dict[str, Any] = {}
     conversation_id: str | None = None   # conversation qui a lancé cette session Claude
     cwd: str | None = None               # dossier de travail de Claude (chemins relatifs, recherche sans dossier)
+    tool_use_id: str | None = Field(default=None, max_length=120)   # appel de Claude (question AskUserQuestion)
+
+
+class AgentAnswerBody(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=80)
+    id: str = Field(min_length=1, max_length=120)   # id de la question (appel AskUserQuestion)
+    answers: dict[str, str]                          # question -> réponse (choix multiples séparés par des virgules)
 
 
 class AutoSleepBody(BaseModel):
@@ -1213,9 +1221,35 @@ async def quit_app(body: QuitAppBody) -> dict[str, Any]:
 @app.post("/api/agent-permission")
 async def agent_permission(body: AgentPermissionBody) -> dict[str, Any]:
     """Appelé par nova-permission : Claude Code demande s'il peut lancer un outil."""
+    if body.tool_name == "AskUserQuestion":
+        # Pas une permission : une question pour toi. La réponse du chat revient à Claude dans l'appel lui-même.
+        answers = await agent.ask_agent_question(body.conversation_id or "", body.tool_use_id or uuid.uuid4().hex,
+                                                 body.input) if body.conversation_id else None
+        if answers is None:
+            return {"allow": False, "message": _QUESTION_UNANSWERED}
+        return {"allow": True, "message": "", "updated_input": {**body.input, "answers": answers}}
     allow, message = await agent.decide_external(body.tool_name, body.input, conversation_id=body.conversation_id,
                                                  cwd=body.cwd or settings.claude.default_project)
     return {"allow": allow, "message": message}
+
+
+_QUESTION_UNANSWERED = ("Personne n'a répondu à cette question dans Nova. Termine ton tour en posant la question "
+                        "dans ta réponse, avec les choix possibles : la réponse viendra au message suivant.")
+
+
+@app.post("/api/agent-question")
+async def agent_question(body: AgentAnswerBody, request: Request) -> dict[str, Any]:
+    """Réponse du Studio à une question d'une IA de code. 409 si elle n'attend plus : le Studio l'envoie alors
+    comme message suivant de la même session."""
+    if not _paired(request):
+        raise HTTPException(403, _PAIRED_ONLY)
+    if not body.answers or not any(v.strip() for v in body.answers.values()):
+        raise HTTPException(400, "Réponse vide")
+    if len(body.answers) > 10 or any(len(k) > 2000 or len(v) > 4000 for k, v in body.answers.items()):
+        raise HTTPException(400, "Réponse trop longue")
+    if not agent.answer_agent_question(body.conversation_id, body.id, body.answers):
+        raise HTTPException(409, "Cette question n'attend plus de réponse")
+    return {"ok": True}
 
 
 @app.post("/api/mode")
@@ -1321,6 +1355,34 @@ async def conversations(q: str = "", limit: int = 50) -> list[dict[str, Any]]:
 @app.get("/api/conversations/{cid}")
 async def conversation(cid: str) -> dict[str, Any]:
     return {"id": cid, "messages": memory.messages(cid), "meta": memory.get_meta(cid), "resume_at": _resume_at(cid)}
+
+
+# ---------------------------------------------------------------- panneau Session du Studio (lecture seule)
+def _session_conversation(cid: str, request: Request) -> dict[str, Any]:
+    if not _paired(request):
+        raise HTTPException(403, _PAIRED_ONLY)
+    if len(cid) > 80 or not memory.has_conversation(cid):
+        raise HTTPException(404, "Conversation introuvable")
+    return memory.get_meta(cid)
+
+
+@app.get("/api/conversations/{cid}/session")
+async def conversation_session(cid: str, request: Request, fresh: bool = False) -> dict[str, Any]:
+    """Où travaille l'IA de code de la conversation, où sont rangées les choses, modifications git du projet."""
+    meta = _session_conversation(cid, request)
+    return await session_info.session_info(cid, meta, memory.db_path, agent.permission_mode, fresh=fresh)
+
+
+@app.get("/api/conversations/{cid}/diff")
+async def conversation_diff(cid: str, request: Request, file: str = "") -> dict[str, Any]:
+    """Diff d'un fichier modifié du projet de la conversation, et de lui seul (taille bornée)."""
+    project = session_info.project_of(_session_conversation(cid, request))
+    if project is None:
+        raise HTTPException(404, "Cette conversation n'a pas de dossier de projet")
+    try:
+        return await asyncio.to_thread(session_info.file_diff, project, file)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 # ---------------------------------------------------------------- sessions des IA de code

@@ -21,6 +21,7 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from backend import ai_sessions
+from backend.agent_events import ClaudeStreamAdapter, feed
 from backend.config import expand, settings
 from backend.events import report_progress
 from mcp_servers.registry import build_fastmcp, tool
@@ -306,6 +307,8 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
         _save_running()
     final: dict[str, Any] | None = None
     raw_lines: list[str] = []
+    # Récit détaillé (tâches, outils, sous-agents, questions) pour le chat : backend/agent_events.py.
+    adapter = ClaudeStreamAdapter(str(cwd)) if streaming else None
     resets_at: float | None = None   # heure de retour d'une limite d'utilisation, donnée par l'API
 
     async def consume() -> None:
@@ -320,14 +323,23 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
                 data = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(data, dict):
+                continue
             if "resetsAt" in line:
                 resets_at = ai_sessions.find_resets_at(data) or resets_at
-            if data.get("type") == "result" or not streaming:
+            if data.get("type") == "result" and final is not None and streaming:
+                # Avec des tâches de fond, Claude finit plusieurs tours, et le dernier « result » peut être vide :
+                # la dernière réponse écrite reste celle du compte rendu.
+                final = {**data, "result": data.get("result") or final.get("result", "")}
+            elif data.get("type") == "result" or not streaming:
                 final = data
             elif data.get("type") == "system" and data.get("subtype") == "init" and data.get("session_id") and on_event:
                 # Identifiant connu dès le départ : une session coupée pourra reprendre (--resume).
                 await on_event({"kind": "session", "session_id": data["session_id"]})
-            elif data.get("type") == "assistant" and on_event:
+            if adapter is not None and on_event:
+                for event in feed(adapter, data):
+                    await on_event({"kind": "agent", "event": event})
+            if data.get("type") == "assistant" and on_event:
                 for block in (data.get("message") or {}).get("content") or []:
                     if block.get("type") == "tool_use":
                         await on_event({"kind": "tool", "text": _summarize_tool_input(block.get("name", "?"), block.get("input") or {})})
@@ -393,7 +405,7 @@ async def delegate_to_claude_code(
     tests) dans un projet local. Renvoie le compte rendu, la durée et le coût."""
 
     async def forward(event: dict[str, Any]) -> None:
-        if event.get("text"):  # l'événement « session » n'a pas de texte à montrer
+        if event.get("text"):  # les événements « session » et « agent » n'ont pas de texte à montrer
             await report_progress({"type": "tool_progress", "text": event["text"]})
 
     return await run_claude(project_path, task, on_event=forward)

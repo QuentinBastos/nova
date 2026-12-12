@@ -40,14 +40,18 @@ async def approve(tool_name: str, input: dict[str, Any], tool_use_id: str | None
             # Dossier de travail de Claude : un chemin relatif (« cat .ssh/config ») part de là.
             r = await client.post(f"{API}/api/agent-permission", json={"tool_name": tool_name, "input": input,
                                         "conversation_id": os.environ.get("NOVA_CONVERSATION_ID"),
-                                        "cwd": os.environ.get("NOVA_CLAUDE_CWD") or os.getcwd()},
+                                        "cwd": os.environ.get("NOVA_CLAUDE_CWD") or os.getcwd(),
+                                        "tool_use_id": tool_use_id},
                                   headers=_auth())
             r.raise_for_status()
-            allowed, message = r.json()["allow"], r.json().get("message", "")
+            data = r.json()
+            allowed, message = data["allow"], data.get("message", "")
+            # Question (AskUserQuestion) : Nova renvoie les réponses du chat dans l'entrée de l'outil.
+            updated = data.get("updated_input") if isinstance(data.get("updated_input"), dict) else input
     except Exception as exc:  # noqa: BLE001 - backend injoignable : on refuse
-        allowed, message = False, f"Nova injoignable ({exc})"
+        allowed, message, updated = False, f"Nova injoignable ({exc})", input
     if allowed:
-        return json.dumps({"behavior": "allow", "updatedInput": input})
+        return json.dumps({"behavior": "allow", "updatedInput": updated})
     return json.dumps({"behavior": "deny", "message": message or "Refusé depuis Nova."})
 
 

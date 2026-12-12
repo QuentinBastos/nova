@@ -249,6 +249,25 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
 
 - **Chat** : l'assistante agit avec des outils (fichiers, mémoire, shell, mails, navigateur, coffre Bitwarden),
   délègue le code et les longues tâches à Claude Code, et demande ta validation pour ce qui modifie quelque chose.
+  Pendant que Claude Code (ou Gemini CLI) travaille, le chat montre ce qu'il fait, comme dans son terminal : sa
+  liste de tâches épinglée sous la réponse (faite, en cours, à faire), ses actions groupées en une ligne dépliable (« Exécuté
+  3 commandes, lu 2 fichiers »), ses sous-agents et tâches de fond avec leur état, les fichiers modifiés, et sa
+  limite d'utilisation (« Reprendre à … », « Continuer avec … »). Quand il pose une question à choix, une carte la
+  montre avec ses options et « Autre » : ta réponse lui revient en direct, ou, s'il ne l'attend plus, comme
+  message suivant de la même session. Ce récit est gardé avec la réponse et revient quand on rouvre la
+  conversation (format des événements : `backend/agent_events.py`). Avec Gemini CLI, le récit montre ce que sa
+  sortie donne vraiment : texte écrit en direct, actions, sous-agents, commandes de fond, liste des tâches s'il en
+  tient une, fichiers modifiés ; pas de question (il n'en pose pas sans terminal).
+  Le panneau **Session** (bouton en haut à droite du chat : colonne à droite sur ordinateur, ouverte ou non
+  d'une fois sur l'autre, feuille du bas au téléphone) résume la conversation : machine, dossier du projet et sa
+  branche git, moteur et modèle, mode de validation ; remplissage du contexte de Claude Code ou de Gemini CLI
+  quand il le donne ; où sont rangées les choses (mémoire de Nova, `CLAUDE.md`, `AGENTS.md` ou `GEMINI.md` du
+  projet, `~/.gemini/GEMINI.md` pour Gemini CLI, fichier de la session de l'IA, base des conversations),
+  chemins copiables ; dernière liste de tâches ; tâches de fond du tour
+  en cours avec « Arrêter » ; fichiers créés ; modifications git du dossier (+/− par fichier, diff dépliable, en
+  lecture seule) ; limite d'utilisation. Seules les sections qui ont quelque chose s'affichent. Routes en lecture
+  seule, appareil appairé seulement : `GET /api/conversations/{id}/session` et
+  `GET /api/conversations/{id}/diff?file=…` (un fichier modifié du dossier de la conversation, rien d'autre).
 - **Aujourd'hui** : rappels en retard et du jour, tickets en cours et bloqués.
 - **Todo et rappels** : par projet, avec échéance et rappel daté ; notification sur la machine maison, dans le
   Studio et sur le téléphone (Web Push).

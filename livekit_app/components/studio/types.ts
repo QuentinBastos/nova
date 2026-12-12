@@ -1,3 +1,5 @@
+import type { AgentEvent } from './agentEvents';
+
 export type Mode = 'auto' | 'mac_only' | 'pc_fixe' | 'claude' | 'gemini' | 'codex' | 'antigravity';
 export type PermissionMode = 'ask' | 'auto' | 'unrestricted';
 
@@ -106,6 +108,8 @@ export interface ChatMessage {
   retryText?: string;
   /** Bascule de moteur en cours de réponse : qui a lâché, pourquoi, et le début abandonné. */
   fallback?: { from: string; to: string; reason: string; partial: string };
+  /** Récit d'une IA de code (tâches, outils, sous-agents, questions), voir agentEvents.ts. */
+  agent?: AgentEvent[];
 }
 
 export interface ConfirmRequest {

@@ -29,7 +29,7 @@ from mcp_servers.claude_delegate import DATA_RULE
 from mcp_servers.registry import _OVERWRITE_TOOLS, REGISTRY, _is_destructive_shell, parse_args
 from mcp_servers.registry import call as call_tool
 
-from . import ai_sessions, awaiting, llm, oskit
+from . import agent_events, ai_sessions, awaiting, llm, oskit
 from .config import Settings, expand, settings
 from .events import Sender, current_conversation, progress_sink
 from .llm import EngineError
@@ -452,6 +452,10 @@ class Agent:
         # Tâche de chaque tour en cours, quel que soit le client (Studio, WebSocket, /v1, /ollama, voix) : une mise à
         # jour « quand même » les arrête toutes (main._stop_all_turns), pas seulement celles du bouton « Arrêter ».
         self.turns: set[asyncio.Task[Any]] = set()
+        # Récit en direct de chaque IA de code qui tourne (conversation -> envoi d'un agent_event), et questions
+        # qu'elle attend (id de l'appel AskUserQuestion -> conversation, réponse).
+        self._agent_emit: dict[str, Any] = {}
+        self._questions: dict[str, tuple[str, asyncio.Future[dict[str, str]]]] = {}
 
     def tools(self) -> list[dict[str, Any]]:
         """Noyau d'outils maison + outils MCP locaux (Bitwarden…), pas plus : un petit modèle se perd au-delà."""
@@ -611,8 +615,9 @@ class Agent:
         msg_id = uuid.uuid4().hex[:10]
         started = time.perf_counter()
 
-        async def finish(content: str, engine: str, model: str = "", tps: float | None = None, **extra: Any) -> None:
-            self.memory.add_message(cid, "assistant", content, engine, model, tps)
+        async def finish(content: str, engine: str, model: str = "", tps: float | None = None,
+                         agent: list[dict[str, Any]] | None = None, **extra: Any) -> None:
+            self.memory.add_message(cid, "assistant", content, engine, model, tps, agent=agent)
             await send({
                 "type": "done",
                 "message_id": msg_id,
@@ -720,31 +725,91 @@ class Agent:
                 await finish(reply, "Claude Code")
                 return
 
+        # Récit de la session (tâches, outils, sous-agents, questions) : envoyé en direct, gardé avec la réponse.
+        trace = agent_events.AgentTrace()
+
+        async def emit(event: dict[str, Any]) -> None:
+            await send({"type": "agent_event", "message_id": msg_id, "event": trace.apply(event)})
+
         async def on_event(event: dict[str, Any]) -> None:
             if event.get("kind") == "session":
                 # Gardée dès le départ : une session coupée (mise à jour, Arrêter, délai) reprend avec --resume.
                 self.memory.set_meta(cid, claude_session=event["session_id"], claude_project=project)
                 return
+            if event.get("kind") == "agent":
+                await emit(event["event"])
+                return
             await send({"type": "tool", "message_id": msg_id, "name": "claude", "state": "progress", "text": event["text"]})
 
         task = re.sub(_EXPLICIT_CLAUDE, " ", text).strip() or text
         same_project = meta.get("claude_project") == project
-        result = await claude_delegate.run_claude(
-            project, task, session_id=meta.get("claude_session") if same_project else None, on_event=on_event,
-            studio_mode=self.permission_mode,
-        )
+        self._agent_emit[cid] = emit
+        try:
+            result = await claude_delegate.run_claude(
+                project, task, session_id=meta.get("claude_session") if same_project else None, on_event=on_event,
+                studio_mode=self.permission_mode,
+            )
+        finally:
+            if self._agent_emit.get(cid) is emit:
+                self._agent_emit.pop(cid, None)
+            self._drop_questions(cid)
         self.memory.set_meta(cid, ai_ok=bool(result.get("ok")))
         if result.get("session_id"):
             self.memory.set_meta(cid, claude_session=result["session_id"], claude_project=project)
+        for event in trace.finalize(bool(result.get("ok"))):
+            await send({"type": "agent_event", "message_id": msg_id, "event": event})
         if (limit := result.get("limit")):
             body = self._limit_reached(cid, limit, task, project)
+            await emit({"kind": "usage_limit", "id": "usage_limit", "provider": limit.get("provider", "claude"),
+                        "message": str(limit.get("message") or ""), "resets_at": limit.get("resets_at"),
+                        "actions": ["resume_later", "handoff"]})
             await send({"type": "token", "message_id": msg_id, "text": body})
-            await finish(body, "Claude Code", project, None, project=project, limit=self.memory.get_meta(cid)["limit"])
+            await finish(body, "Claude Code", project, None, agent=trace.snapshot(), project=project,
+                         limit=self.memory.get_meta(cid)["limit"])
             return
         self.memory.set_meta(cid, limit=None)
         body = result.get("result") or "Terminé." if result.get("ok") else f"Claude Code a échoué : {result.get('error') or result.get('result')}"
         await send({"type": "token", "message_id": msg_id, "text": body})
-        await finish(body, "Claude Code", project, None, cost_usd=result.get("cost_usd"), project=project)
+        await finish(body, "Claude Code", project, None, agent=trace.snapshot(body), cost_usd=result.get("cost_usd"),
+                     project=project)
+
+    # ------------------------------------------------------------------ questions d'une IA de code
+    async def ask_agent_question(self, cid: str, qid: str, args: dict[str, Any]) -> dict[str, str] | None:
+        """Question posée par une IA de code (AskUserQuestion, via nova-permission) : montrée dans le chat de sa
+        conversation, sa réponse revient en direct. None si personne ne peut répondre (pas de chat qui suit cette
+        session, question illisible, délai dépassé) : l'IA pose alors la question dans sa réponse, et la carte du
+        Studio envoie la réponse comme message suivant de la même session."""
+        emit = self._agent_emit.get(cid)
+        questions = agent_events.parse_questions(args)
+        if emit is None or not questions:
+            return None
+        future: asyncio.Future[dict[str, str]] = asyncio.get_running_loop().create_future()
+        self._questions[qid] = (cid, future)
+        await emit({"kind": "question", "id": qid, "questions": questions, "state": "waiting"})
+        await self._set_activity(cid, {"label": "Claude Code attend ta réponse", "stage": "tool"})
+        try:
+            answers = await asyncio.wait_for(future, self.s.security.confirm_timeout_s)
+        except TimeoutError:
+            answers = None
+        finally:
+            self._questions.pop(qid, None)
+        if self._agent_emit.get(cid) is emit:
+            await emit({"kind": "question", "id": qid, "state": "answered" if answers else "expired",
+                        **({"answers": answers} if answers else {})})
+        return answers or None
+
+    def answer_agent_question(self, cid: str, qid: str, answers: dict[str, str]) -> bool:
+        """Réponse du Studio à une question en attente. Faux si elle n'attend plus (délai, session finie)."""
+        pending = self._questions.get(qid)
+        if pending is None or pending[0] != cid or pending[1].done():
+            return False
+        pending[1].set_result({str(k)[:600]: str(v)[:2000] for k, v in answers.items()})
+        return True
+
+    def _drop_questions(self, cid: str) -> None:
+        for qid, (owner, future) in list(self._questions.items()):
+            if owner == cid and not future.done():
+                future.set_result({})   # session finie : plus de réponse attendue
 
     def _available_ais(self) -> list[str]:
         """IA de code qui peuvent prendre le relais : Claude, puis Codex, Antigravity et Gemini s'ils sont actifs."""
@@ -782,13 +847,18 @@ class Agent:
                 await finish(reply, "Gemini CLI")
                 return
 
-        streamed = False
+        # Récit de la session (notes, outils, sous-agents, fichiers) : envoyé en direct, gardé avec la réponse.
+        trace = agent_events.AgentTrace()
+
+        async def emit(event: dict[str, Any]) -> None:
+            await send({"type": "agent_event", "message_id": msg_id, "event": trace.apply(event)})
 
         async def on_event(event: dict[str, Any]) -> None:
-            nonlocal streamed
-            if event.get("kind") == "delta" and event.get("text"):
-                streamed = True
-                await send({"type": "token", "message_id": msg_id, "text": event["text"]})
+            if event.get("kind") == "session":
+                # Gardée dès le départ : une session coupée (mise à jour, Arrêter, délai) reprend avec --resume.
+                self.memory.set_meta(cid, gemini_session=event["session_id"], gemini_dir=workdir)
+            elif event.get("kind") == "agent":
+                await emit(event["event"])
             elif event.get("kind") == "tool":
                 await send({"type": "tool", "message_id": msg_id, "name": "gemini", "state": "progress", "text": event["text"]})
 
@@ -799,19 +869,25 @@ class Agent:
         )
         if result.get("session_id"):
             self.memory.set_meta(cid, gemini_session=result["session_id"], gemini_dir=workdir)
+        for event in trace.finalize(bool(result.get("ok"))):
+            await send({"type": "agent_event", "message_id": msg_id, "event": event})
         if (limit := result.get("limit")):
             self.memory.set_meta(cid, ai_ok=False)   # comme pour Claude : une limite atteinte n'est pas une fin
             body = self._limit_reached(cid, limit, task, workdir)
-            await send({"type": "token", "message_id": msg_id, "text": body if not streamed else f"\n\n{body}"})
-            await finish(body, "Gemini CLI", result.get("model", "gemini"), None, working_dir=workdir,
-                         limit=self.memory.get_meta(cid)["limit"])
+            await emit({"kind": "usage_limit", "id": "usage_limit", "provider": limit.get("provider", "gemini"),
+                        "message": str(limit.get("message") or ""), "resets_at": limit.get("resets_at"),
+                        "actions": ["resume_later", "handoff"]})
+            await send({"type": "token", "message_id": msg_id, "text": body})
+            await finish(body, "Gemini CLI", result.get("model", "gemini"), None, agent=trace.snapshot(),
+                         working_dir=workdir, limit=self.memory.get_meta(cid)["limit"])
             return
         self.memory.set_meta(cid, limit=None)
         self.memory.set_meta(cid, ai_ok=bool(result.get("ok")))
         body = result.get("result") or "Terminé." if result.get("ok") else f"Gemini a échoué : {result.get('error')}"
-        if not streamed or not result.get("ok"):
-            await send({"type": "token", "message_id": msg_id, "text": body if not streamed else f"\n\n{body}"})
-        await finish(body, "Gemini CLI", result.get("model", "gemini"), None, working_dir=workdir)
+        # Le texte de Gemini s'écrit en direct dans les notes du récit : la réponse part entière à la fin.
+        await send({"type": "token", "message_id": msg_id, "text": body})
+        await finish(body, "Gemini CLI", result.get("model", "gemini"), None, agent=trace.snapshot(body),
+                     working_dir=workdir)
 
     # ------------------------------------------------------------------ Codex, Antigravity
     def _ai_enabled(self, provider: str) -> bool:

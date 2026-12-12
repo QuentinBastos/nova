@@ -530,6 +530,18 @@ def find_gemini(session_id: str) -> tuple[Path, str] | None:
     return None
 
 
+def gemini_last_tokens(session_id: str) -> dict[str, Any] | None:
+    """Jetons du dernier échange d'une session de Gemini CLI (champ `tokens` de sa dernière réponse : input, cache
+    compris, output…) ; None si le fichier ou le champ manque."""
+    found = find_gemini(session_id)
+    if not found:
+        return None
+    _header, messages = _gemini_messages(found[0])
+    last = next((m for m in reversed(messages) if m.get("type") == "gemini" and isinstance(m.get("tokens"), dict)),
+                None)
+    return last["tokens"] if last else None
+
+
 def adopt_claude(session_id: str, profile: str) -> tuple[str, str] | None:
     """Session de Claude Code prête à reprendre par Nova : (id, dossier du projet). Une session du profil de la
     machine est copiée dans celui de Nova (même dossier encodé, même id) : `claude --resume` la retrouve, et la
