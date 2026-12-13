@@ -41,6 +41,7 @@ import { Streamdown } from 'streamdown';
 import { type Activity, ActivityBar } from './ActivityBar';
 import { AgentTimeline, AgentTodos, type AnswerQuestion } from './AgentTrace';
 import { AiGuideSection } from './AiGuideSection';
+import { DesktopModelRows } from './DesktopModels';
 import { DevicesSection } from './DevicesSection';
 import { DictateButton, setReplying, setUnsentMessage } from './DictateButton';
 import { DockerWarning } from './DockerWarning';
@@ -870,14 +871,6 @@ export function NovaStudio() {
     }
   };
 
-  const changeDesktopModel = async (model: string) => {
-    await fetch('/backend/api/desktop/model', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model }),
-    });
-  };
-
   // Échap refuse la demande de validation (sauf si une fiche ou une feuille est ouverte par-dessus).
   const respondConfirmRef = useRef<(approved: boolean) => void>(() => {});
   useEffect(() => {
@@ -1084,6 +1077,14 @@ export function NovaStudio() {
           } else if (ev.type === 'token') {
             setMessages((prev) =>
               prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + ev.text } : m))
+            );
+            followBottom();
+          } else if (ev.type === 'reply_reset' || ev.type === 'reply_set') {
+            // Gemini : le texte écrit avant un appel d'outil devient une note du récit (reply_reset vide la
+            // réponse) ; en fin de tour, reply_set remet la réponse quand c'est un texte déjà passé en note.
+            const text = ev.type === 'reply_set' ? String(ev.text ?? '') : '';
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, content: text } : m))
             );
             followBottom();
           } else if (ev.type === 'tool') {
@@ -1888,20 +1889,8 @@ export function NovaStudio() {
                       </p>
                     </div>
                   )}
-                  {desk?.configured && desk.models.length > 1 && (
-                    <select
-                      value={desk.model}
-                      onChange={(e) => void changeDesktopModel(e.target.value)}
-                      aria-label={`Modèle de ${profile.desktop_label}`}
-                      className="bg-fill-3 text-label-2 focus-visible:ring-sys-blue/60 mt-2.5 h-11 w-full rounded-full px-4 text-[16px] outline-none focus-visible:ring-2 lg:h-8 lg:px-3 lg:text-[12px]"
-                    >
-                      {desk.models.map((m) => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                  {/* Modèles du PC (Nova et Privé) : liste des modèles installés, en feuille, noms lisibles en entier. */}
+                  {desk?.configured && <DesktopModelRows desk={desk} />}
                 </div>
 
                 {/* Voix (serveur LiveKit et agent vocal, pour un client LiveKit) : installée éteinte par

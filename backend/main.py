@@ -6,6 +6,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -38,6 +39,9 @@ from .voice import Voice, suffix_for
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s : %(message)s")
 log = logging.getLogger("nova")
 
+# Nom de modèle Ollama mémorisé (choix du Studio) : relu au démarrage seulement s'il a cette forme.
+_MODEL_NAME = re.compile(r"^[A-Za-z0-9_.:/-]{1,200}$")
+
 MODE_NAMES["gemini"] = Mode.GEMINI
 MODE_NAMES["codex"] = Mode.CODEX
 MODE_NAMES["antigravity"] = Mode.ANTIGRAVITY
@@ -51,13 +55,18 @@ voice = Voice(settings.voice)
 
 router.extra_status = desktop.status_extra
 router.auto_sleep = bool(memory.kv_get("auto_sleep", settings.router.auto_sleep_after_heavy_task))
+# Modèle Privé choisi dans le Studio : remplace celui de la config (vide = celui de la config).
+saved_private = memory.kv_get("private_model")
+if isinstance(saved_private, str) and _MODEL_NAME.match(saved_private):
+    router.private_override = saved_private
 saved_mode = memory.kv_get("mode")
 # Mode Privé mémorisé alors que son modèle a été retiré de la config : retour en Auto.
 if saved_mode in {m.value for m in Mode} and router.mode_available(Mode(saved_mode)):
     router.mode = Mode(saved_mode)
 saved_model = memory.kv_get("desktop_model")
-# Un modèle retiré de config.yaml (donc souvent du PC) ne doit pas revenir par la mémoire.
-if saved_model in {settings.desktop.model, *settings.desktop.alt_models}:
+# Modèle choisi parmi ceux installés sur le PC : repris tel quel (le PC dort peut-être au démarrage) ; s'il a
+# disparu du PC, le routeur revient au modèle de la config dès qu'il revoit la liste du PC (keep_installed_choice).
+if isinstance(saved_model, str) and _MODEL_NAME.match(saved_model):
     router.desktop_model = saved_model
 macos_tools.runtime.desktop = desktop
 work.set_default_actor("nova")
@@ -793,6 +802,9 @@ async def post_setup(body: setup.SetupBody) -> dict[str, Any]:
     mode = (merged.get("router") or {}).get("default_mode")
     if mode in {m.value for m in Mode}:
         memory.kv_set("mode", mode)
+    # Modèle Privé donné dans l'assistant : il remplace celui choisi dans le Studio.
+    if body.desktop.private_model is not None:
+        memory.kv_set("private_model", "")
     setup.schedule_restart()
     return {"ok": True, "restarting": True}
 
@@ -1303,15 +1315,71 @@ async def set_auto_sleep(body: AutoSleepBody) -> dict[str, Any]:
     return {"auto_sleep": router.auto_sleep}
 
 
+@app.get("/api/desktop/models")
+async def desktop_models() -> dict[str, Any]:
+    """Modèles du PC pour les choix « PC GPU » et « Privé » : installés dans son Ollama (taille, images, outils),
+    plus ceux de la config, avec le choix en cours de chacun."""
+    catalog = await router.desktop_catalog()
+    return {
+        **catalog,
+        "model": router.desktop_model,
+        "config_model": settings.desktop.model,
+        "private_model": router.private_model,
+        "private_override": router.private_override,
+        "config_private_model": settings.desktop.private_model.strip(),
+    }
+
+
+def _catalog_pick(catalog: dict[str, Any], name: str) -> dict[str, Any] | None:
+    return next((m for m in catalog["models"] if m["name"] == name), None)
+
+
 @app.post("/api/desktop/model")
 async def set_desktop_model(body: ModelBody) -> dict[str, Any]:
-    allowed = [settings.desktop.model, *settings.desktop.alt_models]
-    if body.model not in allowed:
-        raise HTTPException(400, f"Modèle non déclaré dans config.yaml : {body.model}")
-    router.desktop_model = body.model
-    memory.kv_set("desktop_model", body.model)
+    """Modèle du mode « PC GPU » (et d'Auto quand il passe par le PC). Nova a besoin des outils : seuls les modèles
+    installés qui savent en appeler sont acceptés. PC jamais joint depuis le démarrage : ceux de la config."""
+    name = (body.model or "").strip()
+    catalog = await router.desktop_catalog()
+    item = _catalog_pick(catalog, name)
+    if catalog["known"]:
+        if item is None or not item["installed"]:
+            raise HTTPException(400, f"Modèle pas installé sur {settings.desktop.label} : {name}")
+        if not item["tools"]:
+            raise HTTPException(400, f"{item['title']} ne sait pas utiliser d'outils : Nova en a besoin. "
+                                     "Il reste possible pour le mode Privé.")
+    elif name not in {settings.desktop.model, *settings.desktop.alt_models}:
+        raise HTTPException(409, f"{settings.desktop.label} n'a pas encore répondu : seuls les modèles de la "
+                                 "config sont proposés")
+    router.desktop_model = name
+    router.forget_desktop_loaded()
+    memory.kv_set("desktop_model", name)
     await _broadcast_all(await router.status_payload())
-    return {"model": body.model}
+    return {"model": name}
+
+
+@app.post("/api/desktop/private-model")
+async def set_private_model(body: ModelBody) -> dict[str, Any]:
+    """Modèle du mode Privé choisi dans le Studio : n'importe quel modèle du PC qui sait répondre (aucun outil
+    n'est jamais donné en Privé). Vide : celui de la config (desktop.private_model), ou plus de mode Privé."""
+    name = (body.model or "").strip()
+    if name:
+        if not settings.desktop.enabled:
+            raise HTTPException(400, "Pas de PC à GPU configuré")
+        catalog = await router.desktop_catalog()
+        item = _catalog_pick(catalog, name)
+        if catalog["known"] and (item is None or not item["installed"]):
+            raise HTTPException(400, f"Modèle pas installé sur {settings.desktop.label} : {name}")
+        if not catalog["known"] and item is None:
+            raise HTTPException(409, f"{settings.desktop.label} n'a pas encore répondu : seuls les modèles de la "
+                                     "config sont proposés")
+    router.private_override = name
+    memory.kv_set("private_model", name)
+    # Plus de modèle Privé du tout : le mode disparaît du Cerveau, on revient en Auto.
+    if not router.mode_available(router.mode):
+        router.mode = Mode.AUTO
+        memory.kv_set("mode", router.mode.value)
+    await _broadcast_all(await router.status_payload())
+    return {"private_model": router.private_model, "private_override": name}
 
 
 @app.post("/api/desktop/wake")

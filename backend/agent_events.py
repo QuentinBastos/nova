@@ -8,7 +8,15 @@ Sur le fil (WebSocket ou SSE du chat) :
 
     {"type": "agent_event", "message_id": "…", "event": {…}}
 
-Un client qui ne connaît pas `agent_event` l'ignore. Chaque événement a un `kind` et un `id` ; un événement qui
+Un client qui ne connaît pas `agent_event` l'ignore. Réponse de Gemini CLI écrite mot à mot (jetons `token`) : quand
+un appel d'outil suit un texte, ce texte devient une note et la réponse affichée repart de zéro :
+
+    {"type": "reply_reset", "message_id": "…"}   # le Studio vide la réponse ; les API Ollama et OpenAI (voix
+                                                 # comprise) n'effacent rien et passent un paragraphe
+    {"type": "reply_set", "message_id": "…", "text": "…"}   # réponse affichée remplacée (fin du tour, quand la
+                                                 # réponse est un texte déjà dit avant un appel) ; ignoré des API
+
+ Chaque événement a un `kind` et un `id` ; un événement qui
 reprend le `kind` et l'`id` d'un précédent le met à jour (champs fusionnés), sinon il s'ajoute à la suite. L'ordre
 d'arrivée est celui du récit.
 
@@ -37,8 +45,8 @@ Ce que chaque IA donne vraiment (rien n'est inventé : un `kind` que la sortie d
 pas envoyé) :
 
 - Claude Code (`ClaudeStreamAdapter`) : tout le schéma ; les questions arrivent par nova-permission (agent.py).
-- Gemini CLI (`GeminiStreamAdapter`, `gemini -p … --output-format stream-json`) : notes (texte écrit en direct
-  entre deux appels), appels d'outils, sous-agents (invoke_agent) et commandes de fond, liste des tâches quand le
+- Gemini CLI (`GeminiStreamAdapter`, `gemini -p … --output-format stream-json`) : notes (texte écrit avant un
+  appel d'outil ; le texte s'écrit d'abord mot à mot dans la réponse, voir plus bas), appels d'outils, sous-agents (invoke_agent) et commandes de fond, liste des tâches quand le
   modèle se sert de write_todos, fichiers modifiés, contexte (modèle, mode de validation, taille du contexte de
   Gemini CLI, et jetons du dernier échange relus dans le fichier de la session à la fin du tour). Pas de question :
   en mode headless, Gemini CLI retire son outil ask_user.
@@ -474,8 +482,7 @@ def _text_of(content: Any) -> str:
 # « auto », « pro », « flash »), 256 000 pour Gemma 4. Autre modèle : inconnue, rien n'est envoyé.
 GEMINI_WINDOW = 1_048_576
 GEMMA4_WINDOW = 256_000
-MAX_LIVE_NOTE = 20_000   # note écrite en direct (souvent la réponse elle-même), coupée au-delà
-NOTE_STEP = 120          # caractères reçus entre deux envois d'une note qui grandit
+MAX_LIVE_NOTE = 20_000   # texte écrit avant un appel d'outil, gardé en note : coupé au-delà
 
 # Outils de Gemini CLI repris sous le nom de leur équivalent de Claude Code, pour les résumés de summarize_tool.
 _GEMINI_TOOLS = {
@@ -544,8 +551,12 @@ class GeminiStreamAdapter(_FileTracker):
     Format de Gemini CLI (0.73, packages/cli nonInteractiveCli) : init {session_id, model} ; message {role,
     content, delta} (texte de l'IA par morceaux) ; tool_use {tool_name, tool_id, parameters} ; tool_result
     {tool_id, status: success | error, output?, error?} ; error {severity, message} ; result {status, error?,
-    stats} (jetons cumulés du tour, pas le remplissage du contexte). Le texte forme une note qui grandit jusqu'au
-    prochain appel d'outil ; le dernier texte écrit est la réponse (final_text)."""
+    stats} (jetons cumulés du tour, pas le remplissage du contexte).
+
+    Le texte de Gemini part mot à mot dans la réponse (gemini_delegate l'envoie en « delta », agent.py en jetons) :
+    l'adaptateur n'en fait pas de note tant qu'il s'écrit. Un appel d'outil clôt le texte en cours : il devient une
+    note du récit (et la réponse affichée repart de zéro, « reply_reset »). Le dernier texte écrit est la réponse
+    (final_text), jamais gardé en note : pas de texte en double entre le récit et la réponse."""
 
     def __init__(self, cwd: str | None = None, approval_mode: str | None = None) -> None:
         self.cwd = cwd
@@ -555,8 +566,6 @@ class GeminiStreamAdapter(_FileTracker):
         self.model = ""
         self._text = ""        # texte écrit depuis le dernier appel d'outil
         self._last = ""        # dernier texte non vide avant un appel d'outil
-        self._note_id = ""
-        self._sent = -1        # longueur de la note déjà envoyée
 
     @property
     def final_text(self) -> str:
@@ -572,39 +581,25 @@ class GeminiStreamAdapter(_FileTracker):
             return self._result(data)
         if kind == "init":
             return self._init(data)
-        if kind == "result":
-            return self._note(final=True)
         return []
 
-    # ---------- notes
+    # ---------- texte et notes
     def _delta(self, content: str) -> list[dict[str, Any]]:
-        if not content:
-            return []
+        # Rien pour le récit : ce texte s'écrit dans la réponse en direct.
         self._text += content
-        if not self._note_id and self._text.strip():
-            self._note_id = uuid.uuid4().hex[:10]
-        return self._note()
-
-    def _note(self, final: bool = False) -> list[dict[str, Any]]:
-        text = self._text.strip()
-        if not self._note_id or not text or self._sent >= MAX_LIVE_NOTE:
-            return []
-        if not final and self._sent >= 0 and len(text) - self._sent < NOTE_STEP:
-            return []
-        if len(text) == self._sent:
-            return []
-        ev: dict[str, Any] = {"kind": "note", "id": self._note_id, "text": text[:MAX_LIVE_NOTE]}
-        if len(text) > MAX_LIVE_NOTE:
-            ev["truncated"] = True
-        self._sent = min(len(text), MAX_LIVE_NOTE)
-        return [ev]
+        return []
 
     def _close_note(self) -> list[dict[str, Any]]:
-        out = self._note(final=True)
-        if self._text.strip():
-            self._last = self._text
-        self._text, self._note_id, self._sent = "", "", -1
-        return out
+        """Appel d'outil : le texte écrit depuis le précédent n'était pas la réponse, il devient une note."""
+        text = self._text.strip()
+        self._text = ""
+        if not text:
+            return []
+        self._last = text
+        ev: dict[str, Any] = {"kind": "note", "id": uuid.uuid4().hex[:10], "text": text[:MAX_LIVE_NOTE]}
+        if len(text) > MAX_LIVE_NOTE:
+            ev["truncated"] = True
+        return [ev]
 
     # ---------- départ
     def _init(self, data: dict[str, Any]) -> list[dict[str, Any]]:

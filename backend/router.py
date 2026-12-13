@@ -68,10 +68,25 @@ def short_model_name(model: str) -> str:
     return re.sub(r"[-_.]gguf$", "", name, flags=re.I) or model
 
 
+def model_parts(model: str) -> tuple[str, str, str]:
+    """Nom lisible d'un modèle sur deux lignes : (nom court, éditeur, variante). « hf.co/auteur/x-GGUF:IQ3_M » ->
+    (« x », « auteur », « IQ3_M ») ; « gemma4:26b » -> (« gemma4 », « », « 26b »)."""
+    model = model.strip()
+    if "/" in model:
+        path, _, variant = model.partition(":")
+        parts = path.split("/")
+        publisher = parts[-2] if len(parts) >= 2 and parts[-2] not in {"hf.co", "huggingface.co"} else ""
+        return short_model_name(model), publisher, variant
+    name, _, variant = model.partition(":")
+    return name, "", variant
+
+
 class Router:
     def __init__(self, settings: Settings, broadcast: Callable[[dict[str, Any]], Awaitable[None]]):
         self.s = settings
         self.broadcast = broadcast
+        # Modèle Privé choisi dans le Studio (mémoire « private_model ») : remplace celui de la config. Vide = config.
+        self.private_override = ""
         try:
             self.mode = Mode(settings.router.default_mode)
         except ValueError:
@@ -80,6 +95,8 @@ class Router:
             self.mode = Mode.AUTO
         self.auto_sleep = settings.router.auto_sleep_after_heavy_task
         self.desktop_model = settings.desktop.model
+        # Capacités des modèles du PC lues par /api/show quand /api/tags ne les donne pas : une fois par modèle.
+        self._caps: dict[str, list[str]] = {}
         self._status: dict[str, NodeStatus] = {"mac": NodeStatus(), "desktop": NodeStatus()}
         self._locks = {"mac": asyncio.Lock(), "desktop": asyncio.Lock()}
         self._desktop_active = 0
@@ -105,7 +122,7 @@ class Router:
     @property
     def private_model(self) -> str:
         """Modèle du mode Privé, vide quand le mode est indisponible (pas de modèle déclaré ou pas de PC)."""
-        model = self.s.desktop.private_model.strip()
+        model = (self.private_override or self.s.desktop.private_model).strip()
         return model if model and self.s.desktop.enabled else ""
 
     def private_engine(self) -> Engine:
@@ -134,6 +151,8 @@ class Router:
             status = NodeStatus(online, latency, models, error, time.time())
             changed = status.online != cached.online
             self._status[node] = status
+            if node == "desktop" and status.online:
+                self.keep_installed_choice()
         if changed:
             log.info("Nœud %s : %s", node, "en ligne" if status.online else f"hors ligne ({error})")
         return status
@@ -200,6 +219,81 @@ class Router:
         return {"state": state, "power_on": power_on, "loaded_models": loaded, "model_loaded": model_loaded,
                 "woken_by_nova": self.desktop_woken_by_nova}
 
+    async def desktop_catalog(self) -> dict[str, Any]:
+        """Modèles qu'on peut choisir pour le PC : ceux installés dans son Ollama (dernière liste /api/tags, sans
+        nouvelle requête tant que le sondage en cache est frais) plus ceux de la config. Sans les modèles qui ne
+        savent pas répondre (plongements comme bge-m3 : pas de capacité « completion »). `known` faux : le PC n'a
+        jamais répondu depuis le démarrage, seule la config est connue."""
+        d = self.s.desktop
+        if not d.enabled:
+            return {"known": False, "models": []}
+        await self.check("desktop")
+        tags = llm.cached_tags(d.base_url)
+        configured = [m for m in dict.fromkeys([d.model, *d.alt_models, d.private_model.strip()]) if m]
+        out: list[dict[str, Any]] = []
+        for entry in tags or []:
+            name = str(entry.get("name") or entry.get("model") or "")
+            if not name:
+                continue
+            caps = entry.get("capabilities")
+            if not isinstance(caps, list):
+                key = f"{name}@{entry.get('digest', '')}"
+                if key not in self._caps:
+                    fetched = await llm.capabilities(d.base_url, name, self.s.router.healthcheck_timeout_ms / 1000 * 4)
+                    if fetched is None:
+                        caps = None   # Ollama muet : on redemandera au prochain affichage
+                    else:
+                        self._caps[key] = fetched
+                caps = self._caps.get(key, caps)
+            if caps is not None and "completion" not in caps:
+                continue
+            details = entry.get("details") if isinstance(entry.get("details"), dict) else {}
+            out.append(self._catalog_item(name, True, caps, entry.get("size"), details))
+        for name in configured:
+            if tags is None or not any(llm.same_model(name, m["name"]) for m in out):
+                out.append(self._catalog_item(name, None if tags is None else False, None, None, {}))
+        return {"known": tags is not None, "models": out}
+
+    def _catalog_item(self, name: str, installed: bool | None, caps: list[str] | None, size: Any,
+                      details: dict[str, Any]) -> dict[str, Any]:
+        title, publisher, variant = model_parts(name)
+        d = self.s.desktop
+        return {
+            "name": name,
+            "title": title,
+            "publisher": publisher,
+            "variant": variant,
+            "installed": installed,          # None : inconnu (PC jamais joint)
+            "configured": name in {d.model, *d.alt_models, d.private_model.strip()},
+            "size_bytes": int(size) if isinstance(size, int | float) else None,
+            "parameters": str(details.get("parameter_size") or ""),
+            "quantization": str(details.get("quantization_level") or ""),
+            "capabilities_known": caps is not None,
+            "tools": bool(caps and "tools" in caps),
+            "vision": bool(caps and "vision" in caps),
+            "thinking": bool(caps and "thinking" in caps),
+        }
+
+    def keep_installed_choice(self) -> None:
+        """Modèle choisi dans le Studio puis retiré du PC : retour au modèle de la config, dès que la liste du PC
+        le montre absent (jamais d'après la config seule : le PC en veille ne dit rien)."""
+        d = self.s.desktop
+        tags = llm.cached_tags(d.base_url) if d.enabled else None
+        if tags is None or self.desktop_model in {d.model, *d.alt_models}:
+            return
+        if not any(llm.same_model(self.desktop_model, str(m.get("name", ""))) for m in tags):
+            log.info("Modèle %s absent du PC : retour à %s", self.desktop_model, d.model)
+            self.desktop_model = d.model
+
+    async def _desktop_free_for_auto(self) -> bool:
+        """Mode Auto : le PC ne sert que si son modèle est déjà en mémoire vidéo, ou si Nova l'a lui-même réveillé.
+        Sinon (PC allumé sans le modèle : quelqu'un joue peut-être) Auto fait comme s'il n'était pas là, pour ne
+        pas charger 20 Go en mémoire vidéo en pleine partie. Le choix « PC GPU » explicite, lui, le charge."""
+        if self.desktop_woken_by_nova:
+            return True
+        loaded = await self.desktop_loaded()
+        return bool(loaded) and any(llm.same_model(m["name"], self.desktop_model) for m in loaded or [])
+
     def _cli_available(self, name: str) -> bool:
         from .oskit import tool_path
 
@@ -229,6 +323,8 @@ class Router:
                     # Mode Privé : proposé dans le sélecteur seulement quand ce modèle est déclaré.
                     "private_model": self.private_model,
                     "private_label": short_model_name(self.private_model) if self.private_model else "",
+                    # D'où vient le modèle Privé : « studio » (choisi dans les Machines) ou « config ».
+                    "private_source": "studio" if self.private_override and self.private_model else "config",
                     "busy": self._desktop_active > 0,
                     "auto_sleep_pending": bool(self._sleep_task and not self._sleep_task.done()),
                     **await self.desktop_state(desk, force),
@@ -284,7 +380,7 @@ class Router:
             return Route([self.private_engine()]) if desk.online else Route([], desktop_offline=True)
         desk, mac = await asyncio.gather(self.check("desktop"), self.check("mac"))
         engines: list[Engine] = []
-        if desk.online:
+        if desk.online and await self._desktop_free_for_auto():
             engines.append(self.desktop_engine())
         if mac.online:
             engines.append(self.mac_engine())

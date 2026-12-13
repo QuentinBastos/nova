@@ -748,8 +748,8 @@ class Agent:
             await finish(reply, engine, **extra)
 
         if not self.router.private_model:
-            await say("Le mode Privé n'est pas configuré : il faut un PC à GPU et un modèle dans "
-                      "desktop.private_model (config.local.yaml ou assistant de configuration). "
+            await say("Le mode Privé n'est pas configuré : il faut un PC à GPU et un modèle Privé, à choisir dans "
+                      "Machines du Studio (ou desktop.private_model dans config.local.yaml). "
                       "Rien n'a été envoyé à un autre moteur.")
             return
         # Seules règles locales gardées : réveiller ou endormir le PC (la phrase de l'utilisateur, jamais le modèle).
@@ -970,10 +970,26 @@ class Agent:
         async def emit(event: dict[str, Any]) -> None:
             await send({"type": "agent_event", "message_id": msg_id, "event": trace.apply(event)})
 
+        # Réponse écrite mot à mot : `live` est le texte envoyé en jetons depuis le dernier appel d'outil, `closed`
+        # les textes devenus des notes (un appel d'outil les a suivis).
+        live = ""
+        closed: list[str] = []
+
         async def on_event(event: dict[str, Any]) -> None:
+            nonlocal live
             if event.get("kind") == "session":
                 # Gardée dès le départ : une session coupée (mise à jour, Arrêter, délai) reprend avec --resume.
                 self.memory.set_meta(cid, gemini_session=event["session_id"], gemini_dir=workdir)
+            elif event.get("kind") == "delta" and event.get("text"):
+                live += event["text"]
+                await send({"type": "token", "message_id": msg_id, "text": event["text"]})
+            elif event.get("kind") == "segment_end":
+                # Un appel d'outil suit : ce texte est maintenant une note du récit, la réponse repart de zéro.
+                if live:
+                    if live.strip():
+                        closed.append(live.strip())
+                    live = ""
+                    await send({"type": "reply_reset", "message_id": msg_id})
             elif event.get("kind") == "agent":
                 await emit(event["event"])
             elif event.get("kind") == "tool":
@@ -994,15 +1010,21 @@ class Agent:
             await emit({"kind": "usage_limit", "id": "usage_limit", "provider": limit.get("provider", "gemini"),
                         "message": str(limit.get("message") or ""), "resets_at": limit.get("resets_at"),
                         "actions": ["resume_later", "handoff"]})
-            await send({"type": "token", "message_id": msg_id, "text": body})
+            await send({"type": "token", "message_id": msg_id, "text": f"\n\n{body}" if live.strip() else body})
             await finish(body, "Gemini CLI", result.get("model", "gemini"), None, agent=trace.snapshot(),
                          working_dir=workdir, limit=self.memory.get_meta(cid)["limit"])
             return
         self.memory.set_meta(cid, limit=None)
         self.memory.set_meta(cid, ai_ok=bool(result.get("ok")))
         body = result.get("result") or "Terminé." if result.get("ok") else f"Gemini a échoué : {result.get('error')}"
-        # Le texte de Gemini s'écrit en direct dans les notes du récit : la réponse part entière à la fin.
-        await send({"type": "token", "message_id": msg_id, "text": body})
+        if result.get("ok") and live.strip() and live.strip() == body.strip():
+            pass   # la réponse est déjà écrite, mot à mot
+        elif result.get("ok") and not live.strip() and closed and closed[-1] == body.strip():
+            # Rien d'écrit après le dernier appel : la réponse est le dernier texte, passé en note. Le Studio
+            # le remet en réponse (la note, identique, n'est plus montrée) ; les API l'ont déjà dit.
+            await send({"type": "reply_set", "message_id": msg_id, "text": body})
+        else:
+            await send({"type": "token", "message_id": msg_id, "text": f"\n\n{body}" if live.strip() else body})
         await finish(body, "Gemini CLI", result.get("model", "gemini"), None, agent=trace.snapshot(body),
                      working_dir=workdir)
 

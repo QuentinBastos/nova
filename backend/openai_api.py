@@ -235,6 +235,10 @@ async def _drain(turn: Turn, key: tuple[str, str]) -> AsyncIterator[str]:
             kind = event.get("type")
             if kind == "token":
                 yield event["text"]
+            elif kind == "reply_reset":
+                # Gemini a écrit un texte puis appelle un outil : le Studio l'efface (il passe en note), ici il est
+                # déjà dit. Un paragraphe le sépare de la suite.
+                yield "\n\n"
             elif kind == "confirm_request":
                 turn.confirm_id = event["id"]
                 _suspended[key] = turn

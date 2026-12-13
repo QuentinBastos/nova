@@ -1,5 +1,5 @@
 """Récit de Gemini CLI dans le chat (backend/agent_events.py, GeminiStreamAdapter) : traduction de son stream-json,
-notes écrites en direct, fichiers, contexte relu dans le fichier de la session, tour complet et panneau Session."""
+réponse écrite mot à mot (le texte d'avant un appel d'outil devient une note), fichiers, contexte relu dans le fichier de la session, tour complet et panneau Session."""
 
 import asyncio
 import json
@@ -117,9 +117,9 @@ def test_adaptateur_gemini_cli():
     # Le chemin est relatif au projet ; le dossier n'existe pas ici, l'état d'avant est inconnu : « edit ».
     assert by[("files", "files")]["files"] == [{"path": "src/app.ts", "action": "edit"},
                                                {"path": "NOTES.md", "action": "edit"}]
-    # Notes : le texte d'avant les appels, puis la réponse, qui n'est pas gardée deux fois.
+    # Notes : le texte d'avant les appels seulement ; la réponse s'écrit dans la réponse, jamais en note.
     notes = [e for e in trace.events if e["kind"] == "note"]
-    assert [n["text"] for n in notes] == ["Je regarde le projet.", "C'est corrigé : le test passe."]
+    assert [n["text"] for n in notes] == ["Je regarde le projet."]
     assert adapter.final_text == "C'est corrigé : le test passe."
     kept = [e["text"] for e in trace.snapshot(adapter.final_text) if e["kind"] == "note"]
     assert kept == ["Je regarde le projet."]
@@ -142,16 +142,22 @@ def test_fichier_cree_ou_modifie(tmp_path):
     assert trace.get("tool", "w4")["state"] == "error"
 
 
-def test_note_qui_grandit_et_note_coupee():
-    adapter, trace, sent = _run([_msg("a" * 50), _msg("b" * 50), _msg("c" * 50), _msg("d" * 50)])
-    notes = [e for e in sent if e["kind"] == "note"]
-    # Premier morceau tout de suite, puis tous les NOTE_STEP caractères : même id, texte entier.
-    assert [len(n["text"]) for n in notes] == [50, 200] and len({n["id"] for n in notes}) == 1
-    assert adapter.feed(_msg("e" * 10)) == []
-    assert [len(e["text"]) for e in adapter.feed({"type": "result", "status": "success"})] == [210]
-    assert adapter.feed({"type": "result", "status": "success"}) == []   # déjà tout envoyé
+def test_texte_en_direct_dans_la_reponse_note_a_l_appel_suivant():
+    adapter = GeminiStreamAdapter(CWD)
+    # Le texte qui s'écrit n'est pas une note : il part mot à mot dans la réponse (gemini_delegate, agent.py).
+    assert adapter.feed(_msg("a" * 50)) == [] and adapter.feed(_msg("b" * 50)) == []
+    # Un appel d'outil le clôt : une note, texte entier, puis l'appel.
+    note, tool = adapter.feed(_use("g1", "glob", pattern="*.py"))
+    assert note["kind"] == "note" and note["text"] == "a" * 50 + "b" * 50 and "truncated" not in note
+    assert tool["kind"] == "tool"
+    # Le dernier texte est la réponse : jamais une note, même à la fin.
+    assert adapter.feed(_msg("Fini.")) == [] and adapter.feed({"type": "result", "status": "success"}) == []
+    assert adapter.final_text == "Fini."
+    # Espaces seuls avant un appel : pas de note vide.
+    blank = GeminiStreamAdapter(CWD)
+    assert [e["kind"] for e in blank.feed(_msg("\n")) + blank.feed(_use("g2", "glob", pattern="*"))] == ["tool"]
     long = "x" * (MAX_LIVE_NOTE + 500)
-    adapter, trace, _ = _run([_msg(long), {"type": "result", "status": "success"}])
+    adapter, trace, _ = _run([_msg(long), _use("g3", "glob", pattern="*"), _res("g3")])
     [note] = [e for e in trace.events if e["kind"] == "note"]
     assert note["truncated"] is True and len(note["text"]) == MAX_LIVE_NOTE
     assert adapter.final_text == long
@@ -283,10 +289,13 @@ def test_tour_gemini_complet_et_panneau_session(fake_gemini, monkeypatch, tmp_pa
         sent.append(ev)
 
     cid = asyncio.run(main.agent.handle("corrige le test", None, Mode.GEMINI, send))
-    tokens = [e["text"] for e in sent if e["type"] == "token"]
-    assert tokens == ["C'est corrigé : le test passe."]   # la réponse part entière, le texte vivait dans les notes
+    # Réponse mot à mot ; le texte d'avant les appels est effacé de la réponse (reply_reset) et devient une note.
+    live = [(e["type"], e.get("text")) for e in sent if e["type"] in {"token", "reply_reset", "reply_set"}]
+    assert live == [("token", "Je regarde "), ("token", "le projet."), ("reply_reset", None),
+                    ("token", "C'est corrigé : "), ("token", "le test passe.")]
     events = [e["event"] for e in sent if e["type"] == "agent_event"]
     assert any(e["kind"] == "note" and e["text"] == "Je regarde le projet." for e in events)
+    assert not any(e["kind"] == "note" and "corrigé" in e["text"] for e in events)   # pas de double
     # Fin du tour : la commande de fond est close.
     assert {"kind": "task", "id": "run_shell_command-8", "state": "done"} in events
     last = main.memory.messages(cid)[-1]
@@ -308,3 +317,65 @@ def test_tour_gemini_complet_et_panneau_session(fake_gemini, monkeypatch, tmp_pa
     assert labels["Consignes du projet (GEMINI.md)"] == str(fake_gemini.resolve() / "GEMINI.md")
     assert labels["Consignes de Gemini CLI (GEMINI.md)"] == str(globale)
     assert labels["Session de Gemini CLI"].endswith(f"-{SID[:8]}.jsonl")
+
+
+# ---------------------------------------------------------------- réponse en direct : fin de tour et API
+
+
+def _gemini_turn(monkeypatch, script, result):
+    """Tour Gemini avec un Gemini CLI simulé : `script` = événements envoyés par run_gemini, puis `result`."""
+    from backend import main
+    from backend.router import Mode
+    from mcp_servers import gemini_delegate
+
+    async def run_gemini(workdir, task, *, session_id=None, approval_mode=None, on_event=None):
+        for ev in script:
+            await on_event(ev)
+        return result
+    monkeypatch.setattr(main.agent.s.gemini, "enabled", True)
+    monkeypatch.setattr(gemini_delegate, "run_gemini", run_gemini)
+    sent: list[dict] = []
+
+    async def send(ev):
+        sent.append(ev)
+    cid = asyncio.run(main.agent.handle("cherche", None, Mode.GEMINI, send))
+    live = [(e["type"], e.get("text")) for e in sent if e["type"] in {"token", "reply_reset", "reply_set"}]
+    return live, main.memory.messages(cid)[-1]
+
+
+def _note(text):
+    return {"kind": "agent", "event": {"kind": "note", "id": "n1", "text": text}}
+
+
+def test_reponse_deja_dite_avant_le_dernier_appel_remise_en_reponse(monkeypatch):
+    script = [{"kind": "delta", "text": "Voici "}, {"kind": "delta", "text": "le bilan."}, _note("Voici le bilan."),
+              {"kind": "segment_end"}]
+    live, last = _gemini_turn(monkeypatch, script, {"ok": True, "result": "Voici le bilan.", "model": "gemini"})
+    # Rien après le dernier appel : le Studio remet le texte en réponse, sans le redire aux API (reply_set).
+    assert live == [("token", "Voici "), ("token", "le bilan."), ("reply_reset", None), ("reply_set", "Voici le bilan.")]
+    assert last["content"] == "Voici le bilan."
+    assert not [e for e in last.get("agent") or [] if e["kind"] == "note"]   # la note identique n'est pas gardée en double
+
+
+def test_echec_apres_du_texte_ajoute_l_erreur(monkeypatch):
+    live, last = _gemini_turn(monkeypatch, [{"kind": "delta", "text": "Je commence."}],
+                              {"ok": False, "error": "coupé"})
+    assert live == [("token", "Je commence."), ("token", "\n\nGemini a échoué : coupé")]
+    assert last["content"] == "Gemini a échoué : coupé"
+
+
+def test_sans_texte_la_reponse_part_entiere(monkeypatch):
+    live, _ = _gemini_turn(monkeypatch, [], {"ok": True, "result": "", "model": "gemini"})
+    assert live == [("token", "Terminé.")]
+
+
+def test_api_openai_et_voix_passent_un_paragraphe_au_lieu_d_effacer():
+    from backend import openai_api
+
+    async def go():
+        turn = openai_api.Turn()
+        for ev in [{"type": "token", "text": "Je cherche."}, {"type": "reply_reset"},
+                   {"type": "reply_set", "text": "ignoré"}, {"type": "token", "text": "Trouvé."}, None]:
+            await turn.queue.put(ev)
+        return [p async for p in openai_api._drain(turn, ("", "s"))]
+    assert "".join(asyncio.run(go())) == "Je cherche.\n\nTrouvé."

@@ -146,7 +146,12 @@ async def run_gemini(
                 content = data.get("content") or ""
                 if content:
                     chunks.append(content)
+                    if on_event:
+                        # Texte de la réponse, mot à mot (agent.py l'envoie en jetons au chat, à la voix, aux API).
+                        await on_event({"kind": "delta", "text": content})
             elif etype == "tool_use" and on_event:
+                # Le texte écrit jusque-là n'était pas la réponse : il est devenu une note du récit (adaptateur).
+                await on_event({"kind": "segment_end"})
                 await on_event({
                     "kind": "tool",
                     "text": _summarize_tool(data.get("tool_name", "?"), data.get("parameters") or {}),

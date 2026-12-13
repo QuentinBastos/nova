@@ -33,8 +33,9 @@ Codex et Antigravity sont proposés dès que leur commande est installée (`code
   questions, appels d'outils, sous-agents et tâches de fond, limite, fichiers modifiés), `AgentTrace` (fusion et
   copie gardée avec la réponse, colonne `agent` des messages), `ClaudeStreamAdapter` (stream-json de Claude Code)
   et `GeminiStreamAdapter` (stream-json de Gemini CLI). Ce que chaque IA donne, et comment en brancher une autre,
-  est écrit en tête du module. Gemini CLI : son texte s'écrit en direct comme une note (la réponse part entière à
-  la fin), ses outils sont résumés en français, write_todos donne la liste des tâches, invoke_agent un sous-agent,
+  est écrit en tête du module. Gemini CLI : son texte s'écrit mot à mot dans la réponse (jetons, aussi pour la voix
+  et les API Ollama et OpenAI) ; quand un appel d'outil le suit, il devient une note et la réponse du Studio
+  repart de zéro (`reply_reset`), sans texte en double ; ses outils sont résumés en français, write_todos donne la liste des tâches, invoke_agent un sous-agent,
   une commande `is_background` une tâche de fond ; le contexte vient du modèle (taille selon Gemini CLI) et des
   jetons du dernier échange, relus à la fin du tour dans le fichier de la session (`gemini_last_tokens`) ; pas de
   question (ask_user est retiré en mode headless). Une question d'AskUserQuestion arrive par `nova-permission`

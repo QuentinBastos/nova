@@ -75,6 +75,16 @@ async def close() -> None:
         _client = None
 
 
+# Dernière liste complète de /api/tags par adresse (nom, taille, détails, capacités) : relue par le choix des
+# modèles du PC sans nouvelle requête. Gardée quand le nœud s'endort : c'est la dernière liste connue.
+_tags: dict[str, list[dict[str, Any]]] = {}
+
+
+def cached_tags(base_url: str) -> list[dict[str, Any]] | None:
+    """Modèles installés vus au dernier sondage réussi de ce nœud. None : jamais joint depuis le démarrage."""
+    return _tags.get(base_url.rstrip("/"))
+
+
 async def ping(base_url: str, timeout_s: float) -> tuple[bool, float | None, list[str], str | None]:
     """GET /api/tags avec un délai strict. Renvoie (en ligne, latence ms, modèles, erreur)."""
     start = time.perf_counter()
@@ -82,7 +92,9 @@ async def ping(base_url: str, timeout_s: float) -> tuple[bool, float | None, lis
         resp = await client().get(f"{base_url}/api/tags", timeout=timeout_s)
         resp.raise_for_status()
         latency = (time.perf_counter() - start) * 1000
-        models = [m.get("name", "") for m in resp.json().get("models", [])]
+        entries = [m for m in resp.json().get("models", []) if isinstance(m, dict)]
+        _tags[base_url.rstrip("/")] = entries
+        models = [m.get("name", "") for m in entries]
         return True, round(latency, 1), models, None
     except Exception as exc:  # noqa: BLE001 - tout échec = hors ligne
         return False, None, [], type(exc).__name__
@@ -102,6 +114,18 @@ async def loaded_models(base_url: str, timeout_s: float) -> list[dict[str, Any]]
         resp.raise_for_status()
         return [{"name": m.get("name") or m.get("model", ""), "vram_bytes": int(m.get("size_vram") or 0)}
                 for m in resp.json().get("models", [])]
+    except Exception:  # noqa: BLE001 - tout échec = inconnu
+        return None
+
+
+async def capabilities(base_url: str, model: str, timeout_s: float) -> list[str] | None:
+    """POST /api/show (lecture seule) : capacités du modèle (« completion », « tools », « vision »,
+    « embedding »…). None : Ollama muet ou trop ancien pour les dire."""
+    try:
+        resp = await client().post(f"{base_url}/api/show", json={"model": model}, timeout=timeout_s)
+        resp.raise_for_status()
+        caps = resp.json().get("capabilities")
+        return [str(c) for c in caps] if isinstance(caps, list) else None
     except Exception:  # noqa: BLE001 - tout échec = inconnu
         return None
 

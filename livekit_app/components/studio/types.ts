@@ -52,6 +52,8 @@ export interface StatusPayload {
       private_model?: string;
       /** Nom court du modèle Privé, pour le sélecteur. */
       private_label?: string;
+      /** D'où vient le modèle Privé : choisi dans les Machines (studio) ou desktop.private_model (config). */
+      private_source?: 'studio' | 'config';
       busy: boolean;
       auto_sleep_pending: boolean;
       waking?: boolean;

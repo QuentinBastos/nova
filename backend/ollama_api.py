@@ -249,6 +249,9 @@ def build_router(agent: Agent) -> APIRouter:
                     if kind == "token":
                         tokens += 1
                         yield chunk(event["text"])
+                    elif kind == "reply_reset":
+                        # Texte de Gemini suivi d'un appel d'outil : déjà envoyé, séparé de la suite par un paragraphe.
+                        yield chunk("\n\n")
                     elif kind == "fallback":
                         yield chunk(f"\n\n> ↯ {event.get('from')} indisponible, bascule sur {event.get('to')}\n\n")
                     elif kind == "tool" and event.get("state") in {"running", "denied"}:

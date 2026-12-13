@@ -282,10 +282,10 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   sort (secrets, autres dépôts, envoi de messages, réglages) est signalée, pas suivie. C'est une consigne, pas un
   verrou : les validations du Studio restent la vraie barrière. Codex, Antigravity et Gemini ne l'ont pas.
 - **Mode Privé** (facultatif, PC à GPU) : dans le sélecteur **Cerveau** du chat, « Privé » (PC, sans filtre,
-  sans outils) envoie la conversation au modèle déclaré dans `desktop.private_model`, sur l'Ollama du PC, par
-  exemple un modèle aux refus retirés tiré de Hugging Face. Le mode n'apparaît que si ce modèle est déclaré et le
-  PC configuré. Pour l'activer : installe le modèle sur le PC (`ollama pull hf.co/<auteur>/<modèle>-GGUF:Q4_K_M`),
-  puis renseigne-le dans Réglages > Configuration > « Relancer l'assistant de configuration », étape PC à GPU, champ « Modèle
+  sans outils) envoie la conversation au modèle Privé (choisi dans Machines, sinon `desktop.private_model`), sur
+  l'Ollama du PC, par exemple un modèle aux refus retirés tiré de Hugging Face. Le mode n'apparaît que si un
+  modèle Privé est choisi ou déclaré et le PC configuré. Pour l'activer : installe le modèle sur le PC (`ollama pull hf.co/<auteur>/<modèle>-GGUF:Q4_K_M`),
+  puis choisis-le dans Machines > PC à GPU > « Modèle Privé » (liste des modèles installés sur le PC), ou renseigne-le dans Réglages > Configuration > « Relancer l'assistant de configuration », étape PC à GPU, champ « Modèle
   Privé », ou à la main dans `config.local.yaml` :
   ```yaml
   desktop:
@@ -353,6 +353,19 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   allumé, pour jouer). Éteindre un PC que Nova n'a pas allumé, ou sans modèle chargé, demande confirmation, et
   la veille automatique après une grosse tâche (réglage `router.auto_sleep_after_heavy_task`) ne vise que le PC
   que Nova a lui-même sorti de veille : jamais un PC déjà allumé avant (quelqu'un joue peut-être dessus).
+  - **Modèles du PC** : sous la ligne du PC, « Modèle de Nova » et « Modèle Privé » ouvrent la liste des modèles
+    vraiment installés dans l'Ollama du PC (plus ceux de la config), avec leur taille et ce qu'ils savent faire
+    (« Images », « Outils ») ; les modèles de plongements (comme `bge-m3`) n'y sont pas. Le modèle de Nova (mode
+    « PC GPU ») doit savoir utiliser des outils ; le modèle Privé peut être n'importe quel modèle qui répond
+    (il n'a jamais d'outil). Les deux choix sont gardés d'un redémarrage à l'autre ; le choix Privé du Studio
+    passe avant `desktop.private_model`, et « Celui de la config » y revient. Tant que le PC n'a pas répondu
+    depuis le démarrage de Nova, seuls les modèles de la config sont proposés.
+  - **Mode Auto et jeu** : en Auto, Nova ne passe par le PC que si son modèle est déjà en mémoire vidéo, ou si
+    c'est Nova qui a sorti le PC de veille. Un PC allumé à la main sans le modèle chargé (« Allumé · modèle pas
+    chargé » ou « IA coupée ») sert peut-être à jouer : Auto fait comme s'il n'était pas là et répond avec le Mac
+    (ou Claude si l'IA du Mac est coupée), sans charger 20 Go en mémoire vidéo en pleine partie. Choisir
+    « PC GPU » dans le Cerveau utilise toujours le PC (et y charge le modèle) ; « Charger le modèle » le rend
+    aussi disponible pour Auto.
 - **Modes de permission** : *Demander* (tout est validé), *Auto* (lecture et rangement libres, le reste validé),
   *Sans limite* (avec confirmation des actions critiques externes, réglable). Mots de passe, fiches de paie et
   banque ne partent jamais dans le cloud sans demande explicite (`@claude`, `@gemini`, mode Claude ou Gemini).
