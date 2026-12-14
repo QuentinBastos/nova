@@ -20,3 +20,4 @@ def test_titre_et_messages_sans_accents(tmp_path):
     hit = next(r for r in m.list_conversations(query="ete") if r["id"] == b)
     assert "ÉTÉ" in hit["excerpt"]
     assert ids("100%") == set() and ids("a_b") == set()   # jokers de LIKE pris à la lettre
+

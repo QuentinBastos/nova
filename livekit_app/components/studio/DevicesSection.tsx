@@ -5,6 +5,7 @@
 // clés API pour les clients Ollama et OpenAI.
 import { useCallback, useEffect, useState } from 'react';
 import {
+  AudioLines,
   Check,
   Copy,
   KeyRound,
@@ -22,7 +23,7 @@ import { SectionHeader, cx } from './ui';
 type Device = {
   id: string;
   label: string;
-  kind: 'browser' | 'app' | 'api';
+  kind: 'browser' | 'app' | 'api' | 'voice';
   created: number;
   last_seen: number;
 };
@@ -294,7 +295,14 @@ export function DevicesSection({ open }: { open: boolean }) {
       {list && list.length > 0 && (
         <ul className="cell rounded-card divide-separator divide-y overflow-hidden">
           {list.map((d) => {
-            const Icon = d.kind === 'api' ? KeyRound : d.kind === 'app' ? Laptop : Smartphone;
+            const Icon =
+              d.kind === 'api'
+                ? KeyRound
+                : d.kind === 'app'
+                  ? Laptop
+                  : d.kind === 'voice'
+                    ? AudioLines
+                    : Smartphone;
             return (
               <li key={d.id} className="flex items-center gap-3 px-4 py-2.5">
                 <Icon className="text-label-2 h-4 w-4 shrink-0" />
@@ -347,11 +355,14 @@ export function DevicesSection({ open }: { open: boolean }) {
                       ? 'Clé API'
                       : d.kind === 'app'
                         ? 'App et outils locaux'
-                        : 'Navigateur'}{' '}
+                        : d.kind === 'voice'
+                          ? 'Agent vocal, API OpenAI seulement'
+                          : 'Navigateur'}{' '}
                     · vu {since(d.last_seen)}
                   </p>
                 </div>
-                {d.kind !== 'app' && (
+                {/* Jetons de la machine (outils locaux, agent vocal) : les retirer couperait Nova lui-même. */}
+                {d.kind !== 'app' && d.kind !== 'voice' && (
                   <button
                     type="button"
                     onClick={() => void revoke(d)}

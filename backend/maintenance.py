@@ -211,6 +211,8 @@ def _log_files() -> dict[str, Path]:
 
 # Niveaux de journal, traces Python, et messages d'exception (« Error: ENOENT », « ValueError: x »).
 _ERROR = re.compile(r"\b(ERROR|CRITICAL|Traceback)\b|(Error|Exception):(?:\s|$)")
+_BACKEND_DOWN = re.compile(rf"(ECONNREFUSED|ECONNRESET|socket hang up)[^\n]*:{settings.server.port}\b"
+                           rf"|Failed to proxy http://127\.0\.0\.1:{settings.server.port}/")
 _STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})")
 
 
@@ -237,6 +239,10 @@ def recent_errors(limit: int = 6, since_h: float = 24) -> list[dict[str, Any]]:
             if stamp:
                 last = stamp.group(1)
             if not _ERROR.search(line) or "All connection attempts failed" in line:
+                continue
+            # L'interface qui n'a pas joint le backend pendant qu'il redémarrait (mise à jour, relance) : sans
+            # intérêt ici, puisque cette liste n'est lisible que backend en marche.
+            if name == "ui" and _BACKEND_DOWN.search(line):
                 continue
             if last:
                 try:
