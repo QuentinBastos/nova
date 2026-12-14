@@ -14,6 +14,8 @@ import {
   type WorkData,
   call,
   shortDate,
+  ticketBlocked,
+  ticketRunning,
   todoBucket,
   todoWhen,
 } from './api';
@@ -326,10 +328,11 @@ function TodayViewInner({
   const ticketsOn = profile.tickets_enabled || !profile.known;
 
   const open = (board ?? []).filter((t) => t.status !== 'fait');
-  const blocked = open.filter((t) => t.status === 'bloqué' || t.blocked_by.length > 0);
-  // Un ticket en cours qui attend un autre ticket se range dans Bloqués, pas deux fois.
+  // Règle commune (rules.ts, reprise par le backend) : un ticket en cours qui attend un autre ticket se range
+  // dans Bloqués, pas deux fois.
+  const blocked = open.filter(ticketBlocked);
   const running = open
-    .filter((t) => t.status === 'en cours' && t.blocked_by.length === 0)
+    .filter(ticketRunning)
     .sort((a, z) => z.updated_at.localeCompare(a.updated_at));
   blocked.sort((a, z) => z.updated_at.localeCompare(a.updated_at));
 

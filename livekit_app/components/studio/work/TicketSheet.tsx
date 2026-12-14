@@ -721,11 +721,12 @@ export function TicketSheet({
     setNewPart('');
     setBusy(true);
     try {
-      const child = await call<TicketFull>('/tickets', {
+      const child = await call<TicketFull & { warning?: string }>('/tickets', {
         method: 'POST',
         body: JSON.stringify({ title, parent: number, labels: t?.labels ?? [] }),
       });
-      toast.success(`Partie #${child.number} créée`);
+      if (child.warning) toast.warning(child.warning, { duration: 10000 });
+      else toast.success(`Partie #${child.number} créée`);
       await load();
       onChanged();
     } catch (e) {
@@ -1223,12 +1224,17 @@ export function TicketSheet({
                               aria-checked={s.done}
                               // Cochée tout de suite ; les enregistrements passent dans l'ordre (patch).
                               onClick={() =>
-                                void patch({ step: s.index, step_done: !s.done }, (x) => ({
-                                  ...x,
-                                  steps: x.steps.map((y) =>
-                                    y.index === s.index ? { ...y, done: !s.done } : y
-                                  ),
-                                }))
+                                // Le texte accompagne l'index : si le plan a changé ailleurs entre-temps,
+                                // le serveur refuse au lieu de cocher une autre étape.
+                                void patch(
+                                  { step: s.index, step_text: s.text, step_done: !s.done },
+                                  (x) => ({
+                                    ...x,
+                                    steps: x.steps.map((y) =>
+                                      y.index === s.index ? { ...y, done: !s.done } : y
+                                    ),
+                                  })
+                                )
                               }
                               className={cx(
                                 'flex min-h-11 w-full items-start gap-3 px-4 py-3 text-left lg:min-h-9 lg:py-2',
@@ -1263,7 +1269,7 @@ export function TicketSheet({
                             steps: [
                               ...x.steps,
                               {
-                                index: Math.max(0, ...x.steps.map((y) => y.index)) + 1,
+                                index: x.steps.length,
                                 text,
                                 done: false,
                               },

@@ -12,6 +12,7 @@ import { AppWindow, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { dictationSettled, onDictationChange, unsettled } from './DictateButton';
 import { ModalDialog, SectionHeader, cx } from './ui';
+import { type TodoBucket, todoBucketAt, todoNextDay, todoWhen } from './work/rules';
 
 type Platform = {
   build: string;
@@ -310,27 +311,44 @@ function cut(text: string, n: number): string {
 let lastSnapshot = '';
 let lastSnapshotAt = 0;
 
-/** Nova Studio : garde une copie des tâches à faire (titre, échéance) pour l'écran « Nova injoignable » de
- *  l'appli. Envoyée quand elle change, au plus toutes les 30 minutes sinon. Rien hors de l'appli. */
+/** Nova Studio : garde une copie des tâches à faire (titre, quand) pour l'écran « Nova injoignable » de
+ *  l'appli. Envoyée quand elle change, au plus toutes les 30 minutes sinon. Rien hors de l'appli. `now` : heure du
+ *  Mac (AAAA-MM-JJTHH:MM). Même rangement que la vue Aujourd'hui (work/rules.ts) : en retard, du jour, puis à venir. */
 export function shellSnapshot(
-  todos: { id: number; title: string; due: string; done: boolean }[],
-  today: string
+  todos: { id: number; title: string; due: string; remind_at: string; done: boolean }[],
+  now: string
 ) {
   const shell = novaShell();
   if (!shell?.key || !shell.snapshot) return;
-  const when = (due: string) =>
-    !due
-      ? ''
-      : due < today
-        ? 'en retard'
-        : due === today
-          ? 'aujourd’hui'
-          : due.split('-').reverse().slice(0, 2).join('/');
+  const rank: Record<TodoBucket, number> = {
+    retard: 0,
+    aujourdhui: 1,
+    bientot: 2,
+    plustard: 3,
+    fait: 4,
+  };
+  const when = (bucket: TodoBucket, day: string) =>
+    bucket === 'retard'
+      ? 'en retard'
+      : bucket === 'aujourdhui'
+        ? 'aujourd’hui'
+        : day
+          ? day.split('-').reverse().slice(0, 2).join('/')
+          : '';
   const items = todos
     .filter((t) => !t.done)
-    .sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'))
+    .map((t) => ({ t, bucket: todoBucketAt(t, now) }))
+    .sort(
+      (a, b) =>
+        rank[a.bucket] - rank[b.bucket] ||
+        (todoWhen(a.t) || '9999').localeCompare(todoWhen(b.t) || '9999')
+    )
     .slice(0, 40)
-    .map((t) => ({ id: t.id, title: cut(t.title, 200), when: when(t.due.slice(0, 10)) }));
+    .map(({ t, bucket }) => ({
+      id: t.id,
+      title: cut(t.title, 200),
+      when: when(bucket, todoNextDay(t, now)),
+    }));
   const d = JSON.stringify(items);
   if (d === lastSnapshot && Date.now() - lastSnapshotAt < 30 * 60000) return;
   lastSnapshot = d;

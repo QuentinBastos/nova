@@ -81,7 +81,7 @@ import { TicketSheet } from './work/TicketSheet';
 import { TodayView } from './work/TodayView';
 import { TicketsView, TodoView, WorkStrip, requestNewTicket } from './work/Workspace';
 import { resumePrompt } from './work/agent';
-import { type TicketCard, todoBucket, useWorkData } from './work/api';
+import { type TicketCard, ticketBlocked, ticketRunning, todoBucket, useWorkData } from './work/api';
 import { syncMacClock } from './work/clock';
 import { installNovaHeader } from './work/novaFetch';
 import { registerNovaWorker } from './work/push';
@@ -643,9 +643,10 @@ export function NovaStudio() {
           setPendingConfirms((list) => list.filter((c) => c.id !== data.id));
         } else if (data.type === 'work') {
           setWorkRefresh((n) => n + 1);
-          // La fiche ouverte refait une lecture GitHub : seulement si un ticket a changé.
-          if (data.kind !== 'todo') setSheetRefresh((n) => n + 1);
-          else setSheetTodoRefresh((n) => n + 1);
+          // La fiche ouverte refait une lecture GitHub : seulement si un ticket a changé (pas pour un rappel
+          // qui part, qui ne touche que la todo).
+          if (data.kind === 'todo' || data.kind === 'reminder') setSheetTodoRefresh((n) => n + 1);
+          else setSheetRefresh((n) => n + 1);
           if (data.kind === 'reminder' && data.todo) {
             const td = data.todo as { title: string; ticket?: number | null };
             toast(`Rappel : ${td.title}`, {
@@ -1309,8 +1310,10 @@ export function NovaStudio() {
     limitCard && lastMsg?.agent?.some((e) => e.kind === 'usage_limit') ? lastMsg.id : null;
   const isLive = (msg: ChatMessage) => streaming && !msg.status && msg.id === lastMsg?.id;
   const desk = status?.nodes.desktop;
-  const runningTickets = (work.board ?? []).filter((t) => t.status === 'en cours').length;
-  const blockedTickets = (work.board ?? []).filter((t) => t.status === 'bloqué').length;
+  // Même règle que la pastille de l'icône (backend : work.attention_count) : un ticket qui attend un autre ticket
+  // ouvert est bloqué, et ne compte plus parmi les « en cours ».
+  const runningTickets = (work.board ?? []).filter(ticketRunning).length;
+  const blockedTickets = (work.board ?? []).filter(ticketBlocked).length;
   const modeOpt = MODE_OPTIONS.find((o) => o.id === mode) ?? MODE_OPTIONS[0];
   const permOpt = PERM_OPTIONS.find((o) => o.id === permMode) ?? PERM_OPTIONS[1];
   const activeTitle = conversations.find((c) => c.id === activeCid)?.title;

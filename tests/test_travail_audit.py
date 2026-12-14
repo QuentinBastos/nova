@@ -1,0 +1,343 @@
+"""Audit du travail (todo, tickets, rappels, Aujourd'hui) : retard et « aujourd'hui » selon la même règle partout,
+données de la todo vérifiées (400, 404), tickets créés sans doublon, étapes cochées sans se tromper, alertes sans
+doublon. Jamais de vrai GitHub : `gh` et GraphQL sont simulés."""
+
+import asyncio
+import json
+import shutil
+import sqlite3
+import subprocess
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+
+from backend import alerts, work
+from backend.config import settings
+
+ROOT = Path(__file__).resolve().parent.parent
+WORK_UI = ROOT / "livekit_app" / "components" / "studio" / "work"
+NODE = shutil.which("node")
+
+
+def _client() -> TestClient:
+    from backend.main import app
+
+    return TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420", headers={"X-Nova": "1"})
+
+
+@pytest.fixture
+def todo_vide():
+    with work._db() as con:
+        con.execute("DELETE FROM todo")
+    yield
+    with work._db() as con:
+        con.execute("DELETE FROM todo")
+
+
+# ---------------------------------------------------------------- 1 et 14. en retard / aujourd'hui
+NOW = datetime(2026, 12, 14, 15, 0)
+
+
+@pytest.mark.parametrize(("due", "remind", "attendu"), [
+    ("2026-12-20", "2026-12-13T09:00", "bientot"),     # rappel passé, échéance à venir : pas en retard
+    ("2026-12-20", "2026-12-14T09:00", "aujourdhui"),  # rappel du jour : aujourd'hui, pas en retard
+    ("", "2026-12-14T09:00", "retard"),                # sans échéance, rappel passé
+    ("", "2026-12-14T18:00", "aujourdhui"),
+    ("2026-12-13", "", "retard"),
+    ("2026-12-14", "2026-12-10T09:00", "aujourdhui"),  # échéance du jour, vieux rappel
+    ("2027-03-01", "2026-12-16T09:00", "bientot"),
+    ("2027-03-01", "", "plustard"),
+    ("", "", "plustard"),
+])
+def test_rangement_des_taches(due, remind, attendu):
+    assert work.todo_bucket({"due": due, "remind_at": remind, "done": False}, NOW) == attendu
+
+
+def test_pastille_et_resume_du_matin_suivent_la_regle(todo_vide, monkeypatch):
+    today = datetime.now().strftime("%Y-%m-%d")
+    work.todo_add("Échéance future, vieux rappel", due="2099-01-01", remind_at="2001-01-01 09:00")
+    work.todo_add("En retard", due="2001-01-01")
+    work.todo_add("Du jour", due=today)
+    monkeypatch.setattr(work, "_board_raw", None)
+    assert work.attention_count() == 2
+    monkeypatch.setattr(settings.work, "github_repo", "", raising=False)
+    summary = asyncio.run(alerts.morning_summary())
+    assert "2 à faire aujourd'hui ou en retard (En retard, Du jour)" in summary["body"]
+
+
+# ---------------------------------------------------------------- 16. une seule définition de « bloqué »
+def _node(n, state="OPEN", labels=(), blocked_by=()):
+    return {"number": n, "title": f"T{n}", "state": state, "body": "",
+            "labels": {"nodes": [{"name": x} for x in labels]},
+            "blockedBy": {"nodes": [{"number": b[0], "title": "", "state": b[1], "labels": {"nodes": []}}
+                                    for b in blocked_by]}}
+
+
+def test_bloque_par_un_ticket_ouvert_compte_partout(todo_vide, monkeypatch):
+    monkeypatch.setattr(type(settings.work), "enabled", property(lambda self: True), raising=False)
+    raw = [
+        _node(1, labels=["bloqué"]),
+        _node(2, labels=["en cours"], blocked_by=[(9, "OPEN")]),     # en cours, mais attend #9 : bloqué
+        _node(3, labels=["en cours"], blocked_by=[(8, "CLOSED")]),   # son blocage est fini : en cours
+        _node(4, state="CLOSED", labels=["bloqué"]),                 # fait : jamais bloqué
+    ]
+    monkeypatch.setattr(work, "_board_raw", (0.0, raw))
+    assert work.attention_count() == 2
+    rows = {r["number"]: r for r in (work._board_row(json.loads(json.dumps(n)), {}) for n in raw)}
+    assert [n for n, r in rows.items() if r["blocked"]] == [1, 2]
+
+    async def board(closed_days=14):
+        return list(rows.values())
+    monkeypatch.setattr(work, "ticket_board", board)
+    body = asyncio.run(alerts.morning_summary())["body"]
+    assert "1 ticket en cours, 2 bloqués" in body
+
+
+# ---------------------------------------------------------------- 8 et 9. données vérifiées, 400 et 404
+def test_todo_donnees_verifiees(todo_vide):
+    c = _client()
+    assert c.post("/api/todos", json={"title": "x", "due": "2026-13-45"}).status_code == 400
+    assert c.post("/api/todos", json={"title": "x", "priority": "urgente"}).status_code == 400
+    assert c.post("/api/todos", json={"title": "   "}).status_code == 400
+    assert c.post("/api/todos", json={"title": "x" * 20000}).status_code == 422
+    assert c.post("/api/todos", json={"title": "x", "notes": "n" * 20001}).status_code == 422
+    assert c.post("/api/todos", json={"title": "x", "remind_at": "0002-12-14T09:00"}).status_code == 400
+    t = c.post("/api/todos", json={"title": "  Payer  ", "due": "2026-12-15 18:00", "remind_at": "20261210"}).json()
+    assert (t["title"], t["due"], t["remind_at"]) == ("Payer", "2026-12-15", "2026-12-10T09:00")
+    tid = t["id"]
+    assert c.patch(f"/api/todos/{tid}", json={"due": "pas-une-date"}).status_code == 400
+    assert c.patch(f"/api/todos/{tid}", json={"title": "  "}).status_code == 400
+    assert c.patch(f"/api/todos/{tid}", json={"priority": "énorme"}).status_code == 400
+    assert c.patch(f"/api/todos/{tid}", json={"remind_at": "0002-12-14T09:00"}).status_code == 400
+    assert work.todo_list()[0]["due"] == "2026-12-15"                       # rien n'a bougé
+    assert c.patch("/api/todos/999999", json={"done": True}).status_code == 404
+    assert c.patch(f"/api/todos/{tid}", json={"priority": "haute"}).json()["priority"] == "haute"
+    assert c.delete(f"/api/todos/{tid}").json() == {"ok": True, "id": tid}
+    assert c.delete(f"/api/todos/{tid}").status_code == 404
+    # Outils MCP : mêmes vérifications (work.py).
+    with pytest.raises(ValueError):
+        work.todo_add("x", due="2026-02-30")
+    with pytest.raises(work.TodoNotFound):
+        work.todo_delete(tid)
+
+
+# ---------------------------------------------------------------- 19. rappel déplacé pendant sa lecture
+def test_rappel_deplace_pendant_la_lecture_pas_marque(todo_vide, monkeypatch):
+    t = work.todo_add("Rappel", remind_at="2001-01-01 09:00")
+    real = work._db
+
+    class Con:
+        def __init__(self):
+            self.con = real()
+
+        def __enter__(self):
+            self.con.__enter__()
+            return self
+
+        def __exit__(self, *a):
+            return self.con.__exit__(*a)
+
+        def execute(self, sql, args=()):
+            if sql.startswith("UPDATE todo SET reminded = 1"):
+                # Un autre appareil reporte le rappel entre la lecture et le marquage.
+                self.con.execute("UPDATE todo SET remind_at = '2099-01-01T09:00' WHERE id = ?", (t["id"],))
+            return self.con.execute(sql, args)
+
+    monkeypatch.setattr(work, "_db", Con)
+    assert work.todo_due_reminders() == []
+    monkeypatch.setattr(work, "_db", real)
+    with sqlite3.connect(settings.data_path / "tasks.db") as con:
+        assert con.execute("SELECT reminded FROM todo WHERE id = ?", (t["id"],)).fetchone()[0] == 0
+
+
+# ---------------------------------------------------------------- 4, 11 et 12. tickets (gh simulé)
+@pytest.fixture
+def gh(monkeypatch):
+    calls = []
+    state = {"body": "", "labels": [], "state": "OPEN"}
+
+    async def fake_gh(*args, stdin=None):
+        calls.append(args)
+        if args[:2] == ("issue", "create"):
+            return "https://github.com/o/r/issues/41\n"
+        if args[:2] == ("issue", "view"):
+            return json.dumps({"number": 7, "body": state["body"], "state": state["state"],
+                               "labels": [{"name": x} for x in state["labels"]]})
+        if args[:2] == ("issue", "edit"):
+            if stdin is not None:
+                state["body"] = stdin
+            return ""
+        if args[:2] == ("issue", "close"):
+            state["state"] = "CLOSED"
+            return ""
+        return ""
+
+    async def fake_get(number):
+        return {"number": number}
+    monkeypatch.setattr(work, "_run_gh", fake_gh)
+    monkeypatch.setattr(work, "ticket_get", fake_get)
+    return calls, state
+
+
+def test_parent_inconnu_ne_cree_rien(gh, monkeypatch):
+    calls, _ = gh
+
+    async def node_ids(*numbers):
+        raise ValueError(f"Ticket {numbers[0]} introuvable")
+    monkeypatch.setattr(work, "_node_ids", node_ids)
+    with pytest.raises(ValueError):
+        asyncio.run(work.ticket_create("Partie 2", parent=999))
+    assert not any(a[:2] == ("issue", "create") for a in calls)
+
+
+def test_lien_au_parent_rate_rend_le_ticket_avec_un_avertissement(gh, monkeypatch):
+    calls, _ = gh
+
+    async def node_ids(*numbers):
+        return ["id"] * len(numbers)
+
+    async def link(*a, **k):
+        raise RuntimeError("GitHub refuse le lien")
+    monkeypatch.setattr(work, "_node_ids", node_ids)
+    monkeypatch.setattr(work, "ticket_link", link)
+    out = asyncio.run(work.ticket_create("Partie 2", parent=12))
+    assert out["number"] == 41 and "parent #12" in out["warning"]
+    assert sum(a[:2] == ("issue", "create") for a in calls) == 1
+
+
+def test_etape_cochee_verifiee_par_son_texte(gh):
+    _, state = gh
+    state["body"] = "Exemple :\n```\n- [ ] pas une étape\n```\n## Étapes\n- [ ] a\n- [ ] b"
+    assert [s["text"] for s in work.parse_steps(state["body"])] == ["a", "b"]
+    asyncio.run(work.ticket_step(7, 1, True, "b"))
+    assert "- [x] b" in state["body"] and "- [ ] pas une étape" in state["body"]
+    with pytest.raises(ValueError, match="a changé"):
+        asyncio.run(work.ticket_step(7, 0, True, "b"))           # l'étape 1 n'est plus « b »
+    asyncio.run(work.ticket_step(7, 0))                         # ancien client : l'index seul
+    assert "- [x] a" in state["body"]
+
+
+def test_fermer_retire_les_etiquettes_de_statut(gh):
+    calls, state = gh
+    state["labels"] = ["bloqué", "bug"]
+    out = asyncio.run(work.ticket_set_status(7, "fait"))
+    assert out["previous_status"] == "bloqué"
+    edit = next(a for a in calls if a[:2] == ("issue", "edit"))
+    assert "--remove-label" in edit and "bloqué" in edit and "bug" not in edit
+
+
+# ---------------------------------------------------------------- 15. « bloqué » une seule fois
+def test_bloque_deja_bloque_ne_realerte_pas(monkeypatch):
+    sent = []
+
+    async def fake(title, body, url, tag, reply=None):
+        sent.append(title)
+    monkeypatch.setattr(alerts, "_notify", fake)
+    monkeypatch.setattr(alerts, "get_settings", lambda: {"agents": True, "morning_time": ""})
+    asyncio.run(alerts.ticket_status(5, "bloqué", "claude-code", previous="bloqué"))
+    assert sent == []
+    asyncio.run(alerts.ticket_status(5, "bloqué", "claude-code", previous="en cours"))
+    assert sent == ["Ticket #5 bloqué"]
+
+
+# ---------------------------------------------------------------- 6. session de ticket relancée : une alerte
+def test_relance_d_une_session_de_ticket_une_seule_alerte(monkeypatch):
+    from backend import main
+
+    cid = main.memory.ensure_conversation(None, "Ticket 12")
+    main.memory.set_meta(cid, ticket=12)
+    sent = []
+
+    async def notify_now(title, body, url, tag):
+        sent.append(title)
+
+    async def handle(text, cid, mode, send):
+        return "fini"
+    monkeypatch.setattr(alerts, "notify_now", notify_now)
+    monkeypatch.setattr(alerts, "get_settings", lambda: {"agents": True, "morning_time": ""})
+    monkeypatch.setattr(main.agent, "handle", handle)
+
+    async def run():
+        main._launch_turn("reprends", cid, main.Mode("claude"), "Claude reprend la session")
+        await main._runs[cid]
+    asyncio.run(run())
+    assert sent == ["Claude reprend la session"]          # la fin : alerts.turn_finished, étiquette du ticket
+
+
+# ---------------------------------------------------------------- 17 et 18. pièces jointes
+def test_pieces_jointes_ticket_verifie_et_auteur(monkeypatch):
+    from backend import sharing
+
+    c = _client()
+    monkeypatch.setattr(work, "ticket_save_file", lambda *a: pytest.fail("fichier écrit pour un ticket absent"))
+    assert c.post("/api/tickets/7/files", files={"file": ("a.txt", b"x", "text/plain")}).status_code == 409
+    monkeypatch.setattr(type(settings.work), "enabled", property(lambda self: True), raising=False)
+
+    async def ticket_get(n):
+        if n != 7:
+            raise RuntimeError("introuvable")
+        return {"number": n}
+    monkeypatch.setattr(work, "ticket_get", ticket_get)
+    assert c.post("/api/tickets/8/files", files={"file": ("a.txt", b"x", "text/plain")}).status_code == 404
+    actors = []
+    monkeypatch.setattr(sharing, "to_ticket", lambda fid, n: actors.append(work.current_actor()) or {"name": "a"})
+
+    async def no_comment(n, text):
+        return None
+    monkeypatch.setattr(work, "ticket_comment", no_comment)
+    assert c.post("/api/share/files/abcdef0123456789/ticket", json={"number": 7}).status_code == 200
+    assert actors == ["studio"]
+
+
+def test_fichier_joint_par_un_outil_note_au_journal(tmp_path, monkeypatch):
+    monkeypatch.setenv("NOVA_ACTOR", "claude-code-cli")
+    src = tmp_path / "log.txt"
+    src.write_text("trace")
+    work.ticket_attach_path(31, str(src))
+    assert work.ticket_activity(31)[0]["action"] == "fichier joint : log.txt"
+
+
+# ---------------------------------------------------------------- 2, 3, 1 et 16 côté Studio (Node)
+needs_node = pytest.mark.skipif(not NODE, reason="Node requis")
+
+
+@needs_node
+def test_regles_du_studio(tmp_path):
+    for name in ("when.ts", "rules.ts"):
+        shutil.copy(WORK_UI / name, tmp_path / name)
+    (tmp_path / "essai.mts").write_text("""
+import { parseWhen, stripWhen } from './when.ts';
+import { todoBucketAt, ticketBlocked, ticketRunning } from './rules.ts';
+const at15 = new Date(2026, 11, 14, 15, 0);
+const w = (t: string, now = at15) => parseWhen(t, now)?.remindAt ?? null;
+const r = parseWhen('Payer 2h de parking demain', at15);
+console.log(JSON.stringify({
+  aujourdhui: w("Appeler Paul aujourd'hui"),
+  aujourdhuiTot: w("Appeler Paul aujourd'hui", new Date(2026, 11, 14, 8, 10)),
+  ceMatin: w('Rappeler ce matin', new Date(2026, 11, 14, 10, 20)),
+  parking: w('Payer 2h de parking'),
+  route: w('Faire 3 h de route'),
+  parkingDemain: r?.remindAt, titre: r ? stripWhen('Payer 2h de parking demain', r.match) : '',
+  a2h: w('Réunion à 2h'),
+  demain2h: w('Décoller demain 2h'),
+  h14: w('Réunion 14h', new Date(2026, 11, 14, 9)),
+  bucket: todoBucketAt({ due: '2026-12-20', remind_at: '2026-12-13T09:00', done: false }, '2026-12-14T15:00'),
+  bucketJour: todoBucketAt({ due: '2026-12-20', remind_at: '2026-12-14T09:00', done: false }, '2026-12-14T15:00'),
+  bloque: ticketBlocked({ status: 'en cours', blocked_by: [{ status: 'à faire' }] }),
+  enCours: ticketRunning({ status: 'en cours', blocked_by: [{ status: 'à faire' }] }),
+}));
+""", encoding="utf-8")
+    p = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if p.returncode and "strip-types" in p.stderr:
+        pytest.skip("Node trop ancien pour --experimental-strip-types")
+    assert p.returncode == 0, p.stderr
+    out = json.loads(p.stdout.strip().splitlines()[-1])
+    assert out == {
+        "aujourdhui": "2026-12-14T16:00", "aujourdhuiTot": "2026-12-14T09:00", "ceMatin": "2026-12-14T11:00",
+        "parking": None, "route": None, "parkingDemain": "2026-12-15T09:00", "titre": "Payer 2h de parking",
+        "a2h": "2026-12-15T02:00", "demain2h": "2026-12-15T02:00", "h14": "2026-12-14T14:00",
+        "bucket": "bientot", "bucketJour": "aujourdhui", "bloque": True, "enCours": False,
+    }

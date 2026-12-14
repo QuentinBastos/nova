@@ -397,7 +397,10 @@ async def _require_device(request: Request, call_next: Any) -> Any:
 @app.middleware("http")
 async def _studio_actor(request: Request, call_next: Any) -> Any:
     """Les écritures de tickets faites par les routes du Studio sont les tiennes (journal d'activité)."""
-    if request.method != "GET" and request.url.path.startswith("/api/tickets"):
+    path = request.url.path
+    # Pièce jointe partagée depuis le téléphone vers un ticket : c'est toi aussi.
+    if request.method != "GET" and (path.startswith("/api/tickets")
+                                    or (path.startswith("/api/share/files/") and path.endswith("/ticket"))):
         work.acting_as("studio")
     return await call_next(request)
 
@@ -1650,16 +1653,17 @@ def _launch_turn(text: str, cid: str, mode: Mode, label: str) -> None:
             elif meta.get("ai_ok") is False:
                 state = "a échoué sur"
             elif meta.get("awaiting_ai"):
-                # Fini sur une question : sur un ticket, alerts.turn_finished a déjà dit « attend ta réponse »
-                # (sauf alertes des agents coupées : cette relance-ci prévient quand même).
-                if meta.get("ticket") is not None and alerts.get_settings()["agents"]:
-                    return
                 state = "attend ta réponse sur"
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
             log.exception("relance de session")
             state = "a échoué sur"
+        # Session d'un ticket : alerts.turn_finished a déjà prévenu de la fin du tour (finie, échouée, en attente de
+        # ta réponse), sous l'étiquette du ticket ; une seconde notification ferait doublon. Alertes des agents
+        # coupées : cette relance-ci prévient quand même.
+        if memory.get_meta(cid).get("ticket") is not None and alerts.get_settings()["agents"]:
+            return
         await alerts.notify_now(f"{_AI_NAMES.get(mode.value, 'Nova')} {state} la session", title, f"/?c={cid}",
                                 f"conv-{cid}")
 
@@ -1766,13 +1770,15 @@ async def voice_preload() -> dict[str, Any]:
 
 
 class TodoBody(BaseModel):
-    title: str | None = None
-    notes: str | None = None
-    project: str | None = None
-    priority: str | None = None
-    due: str | None = None
+    # Le contenu (titre vide, priorité inconnue, date illisible) est vérifié par work.py, pour les outils MCP aussi :
+    # ici, seulement les tailles.
+    title: str | None = Field(default=None, max_length=work.TITLE_MAX)
+    notes: str | None = Field(default=None, max_length=work.NOTES_MAX)
+    project: str | None = Field(default=None, max_length=work.PROJECT_MAX)
+    priority: str | None = Field(default=None, max_length=20)
+    due: str | None = Field(default=None, max_length=40)
     done: bool | None = None
-    remind_at: str | None = None
+    remind_at: str | None = Field(default=None, max_length=40)
     ticket: int | None = None
     # « Reporter 1 h » d'une notification : l'heure est calculée ici, à l'heure du Mac, et non sur
     # le téléphone (qui peut être réglé sur un autre fuseau).
@@ -1792,6 +1798,8 @@ class TicketBody(BaseModel):
 class TicketPatch(BaseModel):
     status: str | None = None
     step: int | None = None
+    # Texte de l'étape `step` vu par le client : refusé s'il ne correspond plus (plan modifié entre-temps).
+    step_text: str | None = None
     step_done: bool = True
     add_steps: list[str] = []
     comment: str | None = None
@@ -1847,6 +1855,8 @@ class WorkChanged(BaseModel):
     # Changement de statut fait par un agent (outils nova-work de Claude Code et Gemini) : alerte si « bloqué ».
     ticket: int | None = None
     status: str | None = None
+    # Statut d'avant le changement : un ticket déjà « bloqué » qu'on repasse à « bloqué » ne réalerte pas.
+    previous: str | None = None
     actor: str | None = None
 
 
@@ -1855,7 +1865,7 @@ async def work_changed(body: WorkChanged) -> dict[str, bool]:
     """Signal des outils MCP nova-work (sessions Claude, Nova) : le Studio recharge tout de suite."""
     await _work_changed(body.kind)
     if body.ticket and body.status:
-        alerts.schedule(alerts.ticket_status(body.ticket, body.status, body.actor or "outil"))
+        alerts.schedule(alerts.ticket_status(body.ticket, body.status, body.actor or "outil", body.previous))
     return {"ok": True}
 
 
@@ -1887,8 +1897,12 @@ async def patch_todo(todo_id: int, body: TodoBody) -> dict[str, Any]:
         fields["remind_at"] = later.strftime("%Y-%m-%dT%H:%M")
     try:
         item = work.todo_update(todo_id, **fields)
-    except ValueError as exc:
+    except work.TodoNotFound as exc:
+        # 404 seulement pour une tâche absente : la file hors connexion de l'appli tient un 404 sur « fait »
+        # pour déjà traité (tâche supprimée entre-temps).
         raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise _work_error(exc) from exc
     await _work_changed("todo")
     return item
 
@@ -1907,7 +1921,10 @@ async def todo_reminder_action(todo_id: int, body: ReminderActionBody) -> dict[s
 
 @app.delete("/api/todos/{todo_id}")
 async def delete_todo(todo_id: int) -> dict[str, Any]:
-    res = work.todo_delete(todo_id)
+    try:
+        res = work.todo_delete(todo_id)
+    except work.TodoNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
     await _work_changed("todo")
     return res
 
@@ -2016,8 +2033,9 @@ async def _patch_ticket(number: int, body: TicketPatch) -> dict[str, Any]:
         item: dict[str, Any] | None = None
         if body.status:
             item = await work.ticket_set_status(number, body.status)
+            item.pop("previous_status", None)
         if body.step is not None:
-            item = await work.ticket_step(number, body.step, body.step_done)
+            item = await work.ticket_step(number, body.step, body.step_done, body.step_text)
         if body.add_steps:
             item = await work.ticket_add_steps(number, body.add_steps)
         if body.title:
@@ -2037,9 +2055,20 @@ async def _patch_ticket(number: int, body: TicketPatch) -> dict[str, Any]:
     return item
 
 
+async def _require_ticket(number: int) -> None:
+    """Ticket qui n'existe pas (numéro mal tapé) ou tickets désactivés : refusé avant d'écrire le moindre fichier."""
+    if not settings.work.enabled:
+        raise HTTPException(409, "Tickets désactivés sur cette installation")
+    try:
+        await work.ticket_get(number)
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(404, f"Ticket #{number} introuvable : vérifie son numéro.") from exc
+
+
 @app.post("/api/tickets/{number}/files")
 async def upload_ticket_file(number: int, file: UploadFile = File(...)) -> dict[str, Any]:
-    data = await file.read()
+    await _require_ticket(number)
+    data = await file.read(200 * 1024 * 1024 + 1)
     if len(data) > 200 * 1024 * 1024:
         raise HTTPException(413, "Fichier de plus de 200 Mo")
     saved = work.ticket_save_file(number, file.filename or "fichier", data)
@@ -2081,12 +2110,7 @@ async def keep_shared_file(fid: str) -> dict[str, Any]:
 @app.post("/api/share/files/{fid}/ticket")
 async def attach_shared_file(fid: str, body: ShareTicketBody) -> dict[str, Any]:
     # Ticket qui n'existe pas (numéro mal tapé) : refusé avant de déplacer le fichier, qui reste partagé.
-    if not settings.work.enabled:
-        raise HTTPException(409, "Tickets désactivés sur cette installation")
-    try:
-        await work.ticket_get(body.number)
-    except (RuntimeError, ValueError) as exc:
-        raise HTTPException(404, f"Ticket #{body.number} introuvable : vérifie son numéro.") from exc
+    await _require_ticket(body.number)
     try:
         saved = sharing.to_ticket(fid, body.number)
     except LookupError as exc:

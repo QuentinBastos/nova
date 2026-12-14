@@ -1,10 +1,11 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bell, CalendarClock, Check, Plus, Ticket, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { SectionHeader, Segmented, cx } from '../ui';
 import {
+  HttpError,
   type Todo,
   type TodoBucket,
   type WorkData,
@@ -144,7 +145,9 @@ export function TodoRail({
       try {
         await call(`/todos/${id}`, { method: 'DELETE' });
       } catch (e) {
-        toast.error(`Suppression impossible : ${(e as Error).message}`);
+        // 404 : déjà supprimée ailleurs, c'est ce qu'on voulait.
+        if (!(e instanceof HttpError && e.status === 404))
+          toast.error(`Suppression impossible : ${(e as Error).message}`);
       }
       pendingDeletes.delete(id);
       void loadTodos();
@@ -383,6 +386,65 @@ function TicketChip({
   );
 }
 
+/**
+ * Champ date ou date et heure enregistré quand on le quitte (ou sur Entrée), ou 1,5 s après le dernier
+ * changement (sélecteurs du téléphone, qui gardent le champ actif), jamais à chaque frappe : en tapant l'année,
+ * le navigateur passe par 0002, 0020, 0202… qui partaient chacune au serveur (et remettaient le rappel à « pas
+ * encore donné »). Une valeur incomplète ou hors des années 2000 à 2100 est abandonnée. Non contrôlé, avec la
+ * valeur du serveur pour clé : un changement venu d'ailleurs le remet à jour.
+ */
+function DateField({
+  type,
+  value,
+  onCommit,
+  className,
+}: {
+  type: 'date' | 'datetime-local';
+  value: string;
+  onCommit: (v: string) => void;
+  className: string;
+}) {
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sent = useRef(value);
+  const ok = (el: HTMLInputElement) => {
+    const year = Number(el.value.slice(0, 4));
+    return el.value === '' || (el.validity.valid && year >= 2000 && year <= 2100);
+  };
+  const commit = (el: HTMLInputElement, final: boolean) => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    if (!ok(el)) {
+      if (final) el.value = value;
+      return;
+    }
+    if (el.value === sent.current) return;
+    sent.current = el.value;
+    onCommit(el.value);
+  };
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    []
+  );
+  return (
+    <input
+      key={value}
+      type={type}
+      lang="fr"
+      defaultValue={value}
+      onChange={(e) => {
+        const el = e.currentTarget;
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(() => commit(el, false), 1500);
+      }}
+      onBlur={(e) => commit(e.currentTarget, true)}
+      onKeyDown={(e) => e.key === 'Enter' && commit(e.currentTarget, true)}
+      className={className}
+    />
+  );
+}
+
 function TodoEditor({ todo, onSave }: { todo: Todo; onSave: (b: Partial<Todo>) => void }) {
   const [notes, setNotes] = useState(todo.notes);
   // 16 px au téléphone : en dessous, iOS zoome sur le champ touché.
@@ -411,20 +473,19 @@ function TodoEditor({ todo, onSave }: { todo: Todo; onSave: (b: Partial<Todo>) =
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <label className={label}>
           <Bell className="h-3.5 w-3.5 lg:h-3 lg:w-3" /> Rappel
-          <input
+          <DateField
             type="datetime-local"
-            lang="fr"
             value={todo.remind_at}
-            onChange={(e) => onSave({ remind_at: e.target.value })}
+            onCommit={(v) => onSave({ remind_at: v })}
             className={field + ' [color-scheme:dark]'}
           />
         </label>
         <label className={label}>
           Échéance
-          <input
+          <DateField
             type="date"
             value={todo.due}
-            onChange={(e) => onSave({ due: e.target.value })}
+            onCommit={(v) => onSave({ due: v })}
             className={field + ' [color-scheme:dark]'}
           />
         </label>

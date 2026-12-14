@@ -269,14 +269,25 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   lecture seule) ; limite d'utilisation. Seules les sections qui ont quelque chose s'affichent. Routes en lecture
   seule, appareil appairé seulement : `GET /api/conversations/{id}/session` et
   `GET /api/conversations/{id}/diff?file=…` (un fichier modifié du dossier de la conversation, rien d'autre).
-- **Aujourd'hui** : rappels en retard et du jour, tickets en cours et bloqués.
-- **Todo et rappels** : par projet, avec échéance et rappel daté ; notification sur la machine maison, dans le
-  Studio et sur le téléphone (Web Push).
+- **Aujourd'hui** : tâches en retard et du jour, tickets en cours et bloqués. Une tâche est en retard quand son
+  échéance est passée, ou, sans échéance, quand son rappel est passé ; un rappel du jour la range dans
+  « aujourd'hui » même si son échéance est plus loin. Un ticket est bloqué s'il porte le statut « bloqué » ou
+  s'il attend un ticket encore ouvert (il ne compte alors plus parmi les « en cours »). Même règle pour la
+  pastille de l'icône, le résumé du matin, la copie hors connexion de l'appli et son widget.
+- **Todo et rappels** : par projet, avec échéance (un jour) et rappel daté ; notification sur la machine maison,
+  dans le Studio et sur le téléphone (Web Push). Dans le titre, « demain », « lundi soir », « le 12 à 14h »
+  posent le rappel ; un jour sans heure tombe à 9 h, ou à l'heure pile suivante si c'est aujourd'hui et que 9 h
+  est passée ; « 2h de parking » reste dans le titre (une durée, pas une heure). Les données sont vérifiées
+  (titre de 500 caractères au plus, notes de 20 000, priorité haute, normale ou basse, dates lisibles entre 2000
+  et 2100) : une donnée refusée répond 400, une tâche absente 404.
 - **Tickets** (facultatif) : les issues d'un dépôt GitHub en kanban, avec étapes à cocher, sous-tickets, liens
   « bloqué par », fichiers joints, PR liées, et « Confier à Claude ». Une session qui finit sur une question ou
   une demande d'accord (« Je pousse la branche ? ») est marquée « Attend ta réponse » : le bouton du ticket
   devient « Répondre à Claude » et ouvre la conversation ; en mode Auto, ta réponse revient à l'IA qui a posé
-  la question.
+  la question. Une case cochée part avec le texte de l'étape : si le plan a changé ailleurs entre-temps, Nova
+  refuse au lieu de cocher une autre étape (les cases dans un bloc de code ne sont pas des étapes). Un ticket
+  fermé perd ses étiquettes « en cours » et « bloqué ». Un parent introuvable est refusé avant de créer le
+  ticket ; si seul le lien échoue, le ticket est rendu avec un avertissement (pas de doublon au nouvel essai).
 - **Texte lu = donnée** : Claude et le modèle local ont pour consigne de traiter ce qu'ils lisent (pages, mails,
   journaux, fichiers) comme une donnée. Un ticket confié décrit la tâche, mais une demande écrite dedans qui en
   sort (secrets, autres dépôts, envoi de messages, réglages) est signalée, pas suivie. C'est une consigne, pas un
@@ -324,8 +335,10 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   conversation, dictée lancée ; le texte attend dans le champ, à relire avant envoi.
 - **Notifications** (Réglages > Notifications) : alertes quand une session « Confier à Claude » finit, échoue
   ou attend ta réponse, quand une tâche longue se termine, quand un agent bloque un ticket, quand une nouvelle
-  version de Nova est prête à installer (une fois par version) ; résumé du matin à l'heure choisie (rappels,
-  tickets, ce que les agents ont fait la nuit). L'alerte de nouvelle version part quel que soit le réglage des
+  version de Nova est prête à installer (une fois par version) ; résumé du matin à l'heure choisie (« N à faire
+  aujourd'hui ou en retard », tickets, ce que les agents ont fait la nuit). Un ticket déjà bloqué qu'un agent
+  repasse à « bloqué » ne réalerte pas ; une session de ticket relancée après une limite ne notifie sa fin qu'une
+  fois. L'alerte de nouvelle version part quel que soit le réglage des
   alertes des agents. Sur la machine maison, elles portent le nom et la
   planète de Nova : sur macOS par [Nova.app](#novaapp-macos-facultative), à installer en plus (sans elle,
   notification de l'Éditeur de script), où un clic ouvre la bonne page ; sous Windows en vraies notifications

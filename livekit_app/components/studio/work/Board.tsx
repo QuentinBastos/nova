@@ -636,7 +636,8 @@ function CardMenu({
       await call('/todos', {
         method: 'POST',
         body: JSON.stringify({
-          title: `#${t.number} ${t.title}`,
+          // Sans « #N » dans le titre : le lien au ticket (ticket) l'affiche déjà (« Ticket #12 · … »).
+          title: t.title,
           project: profileNow().ticket_project,
           ticket: t.number,
           remind_at: at,

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { shellSnapshot } from '../NativeAppSection';
 import { profileNow } from '../profile';
 import { macNow } from './clock';
+import { type TodoBucket, todoBucketAt } from './rules';
 
 export type Priority = 'haute' | 'normale' | 'basse';
 export type Todo = {
@@ -132,6 +133,15 @@ export const LABEL_NAME: Record<string, string> = { enhancement: 'fonction' };
 /** Le backend n'a pas répondu du tout (réseau coupé, Tailscale, machine en veille) : pas une erreur de GitHub. */
 export class NovaOfflineError extends Error {}
 
+/** Le backend a répondu par une erreur (`status` : 404 tâche introuvable, 400 donnée refusée…). */
+export class HttpError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
 /** Requête vers le backend, erreurs rendues lisibles ; la réponse (OK) garde ses en-têtes. */
 async function request(path: string, init?: RequestInit): Promise<Response> {
   const isJson = typeof init?.body === 'string';
@@ -158,7 +168,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
     if (r.status >= 500 && typeof detail !== 'string') {
       throw new NovaOfflineError(`Nova ne répond pas (erreur du serveur ${r.status})`);
     }
-    throw new Error(typeof detail === 'string' ? detail : `${r.status}`);
+    throw new HttpError(typeof detail === 'string' ? detail : `${r.status}`, r.status);
   }
   return r;
 }
@@ -200,24 +210,11 @@ export function shortDate(iso: string): string {
   );
 }
 
-/** Quand une tâche « tombe » : son rappel s'il y en a un, sinon son échéance. */
-export function todoWhen(t: Todo): string {
-  return t.remind_at || t.due;
-}
+export { todoWhen, ticketBlocked, ticketRunning, type TodoBucket } from './rules';
 
-export type TodoBucket = 'retard' | 'aujourdhui' | 'bientot' | 'plustard' | 'fait';
+/** Où tombe une tâche maintenant (heure du Mac) : règle commune de ./rules, reprise par le backend. */
 export function todoBucket(t: Todo): TodoBucket {
-  if (t.done) return 'fait';
-  const when = todoWhen(t);
-  const today = todayIso();
-  if (!when) return 'plustard';
-  if (when.length > 10 ? when <= nowLocal() : when < today) return 'retard';
-  if (when.slice(0, 10) === today) return 'aujourdhui';
-  // Date locale (et non UTC) : sinon, entre minuit et 1 h à Paris, la limite recule d'un jour.
-  const d7 = macNow();
-  d7.setDate(d7.getDate() + 7);
-  const in7 = `${d7.getFullYear()}-${String(d7.getMonth() + 1).padStart(2, '0')}-${String(d7.getDate()).padStart(2, '0')}`;
-  return when.slice(0, 10) <= in7 ? 'bientot' : 'plustard';
+  return todoBucketAt(t, nowLocal());
 }
 
 /**
@@ -287,9 +284,7 @@ export function useWorkData(refreshKey: number) {
       setTodosError(null);
       setTodosAt(Date.now());
       writeCache(CACHE_TODOS, rows);
-      const now = macNow();
-      const pad = (n: number) => String(n).padStart(2, '0');
-      shellSnapshot(rows, `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`);
+      shellSnapshot(rows, nowLocal());
     } catch (e) {
       /* backend coupé : on garde la dernière liste */
       setTodosError((e as Error).message);

@@ -4,7 +4,7 @@
   à la fin, voir awaiting.py), ou d'une tâche de plus de 3 minutes. Une session arrêtée (bouton « Arrêter »,
   relance du backend) ne notifie pas.
 - Un agent (Claude, Gemini, outil) passe un ticket à « bloqué » ; quand c'est toi, pas d'alerte.
-- Résumé du matin à l'heure choisie : rappels du jour, tickets, ce que les agents ont fait cette nuit.
+- Résumé du matin à l'heure choisie : tâches du jour ou en retard, tickets, ce que les agents ont fait cette nuit.
 - Nouvelle version de Nova (vérification horaire, une alerte par version, seulement si « Mettre à jour » marche).
 
 Les réglages vivent dans la base (Réglages > Notifications), sans redémarrage : `notify_agents` (vrai par
@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -115,9 +114,10 @@ async def update_blocked(action: str, message: str) -> None:
     await _notify(title, _short(message, 160), "/?settings=maintenance", "nova-update")
 
 
-async def ticket_status(number: int, status: str, actor: str) -> None:
-    """Un agent a changé le statut d'un ticket : seul « bloqué » mérite une alerte."""
-    if status != "bloqué" or actor == "studio" or not get_settings()["agents"]:
+async def ticket_status(number: int, status: str, actor: str, previous: str | None = None) -> None:
+    """Un agent a changé le statut d'un ticket : seul « bloqué » mérite une alerte, et pas pour un ticket qui
+    l'était déjà (`previous` : statut d'avant, quand l'outil le connaît)."""
+    if status != "bloqué" or previous == "bloqué" or actor == "studio" or not get_settings()["agents"]:
         return
     who = work.ACTOR_LABELS.get(actor, actor)
     await _notify(f"Ticket #{number} bloqué", f"{who} a passé le ticket à « bloqué » : il attend quelque chose.",
@@ -126,21 +126,20 @@ async def ticket_status(number: int, status: str, actor: str) -> None:
 
 async def morning_summary() -> dict[str, str]:
     """Texte du résumé du matin (rappels, tickets, nuit des agents)."""
-    today = datetime.now().strftime("%Y-%m-%d")
-    due = [t for t in work.todo_list() if not t["done"] and (t["remind_at"] or t["due"])
-           and (t["remind_at"] or t["due"])[:10] <= today]
+    # Même règle que la vue Aujourd'hui et la pastille (work.todo_bucket) : en retard ou du jour.
+    due = work.todos_urgent()
     parts: list[str] = []
     if due:
         titles = ", ".join(_short(t["title"], 38) for t in due[:3])
-        parts.append(f"{len(due)} rappel{'s' if len(due) > 1 else ''} aujourd'hui ({titles}"
-                     f"{', …' if len(due) > 3 else ''})")
+        parts.append(f"{len(due)} à faire aujourd'hui ou en retard ({titles}{', …' if len(due) > 3 else ''})")
     else:
-        parts.append("aucun rappel aujourd'hui")
+        parts.append("rien à faire aujourd'hui ni en retard")
     if settings.work.enabled:
         try:
-            board = await work.ticket_board()
-            running = sum(1 for t in board if t["status"] == "en cours")
-            blocked = sum(1 for t in board if t["status"] == "bloqué")
+            board = [t for t in await work.ticket_board() if t["status"] != "fait"]
+            # Un ticket en cours qui attend un autre ticket compte parmi les bloqués, pas deux fois.
+            blocked = sum(1 for t in board if t["blocked"])
+            running = sum(1 for t in board if t["status"] == "en cours" and not t["blocked"])
             parts.append(f"{running} ticket{'s' if running > 1 else ''} en cours"
                          + (f", {blocked} bloqué{'s' if blocked > 1 else ''}" if blocked else ""))
         except Exception:  # noqa: BLE001 - GitHub injoignable : le résumé part sans les tickets
@@ -215,4 +214,3 @@ def schedule(coro: Any) -> None:
 
 
 _tasks: set[asyncio.Task[Any]] = set()
-_started = time.time()

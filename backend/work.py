@@ -19,7 +19,8 @@ import re
 import shutil
 import sqlite3
 import time
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from datetime import time as dtime
 from pathlib import Path
 from typing import Any
 
@@ -88,39 +89,105 @@ def todo_list(include_done: bool = False, project: str = "") -> list[dict[str, A
     return rows
 
 
+TITLE_MAX = 500
+NOTES_MAX = 20000
+PROJECT_MAX = 60
+# Années admises pour une échéance ou un rappel : un champ date en cours de saisie (« 0002-12-14 ») ou une
+# date mal tapée ne doit jamais être enregistré.
+_YEARS = (2000, 2100)
+
+
+class TodoNotFound(LookupError):
+    """Tâche absente de la base (les routes répondent 404 ; une donnée mal écrite, ValueError, répond 400)."""
+
+
+def _year_ok(y: int, value: str) -> None:
+    if not _YEARS[0] <= y <= _YEARS[1]:
+        raise ValueError(f"Date hors des années {_YEARS[0]} à {_YEARS[1]} : {value}")
+
+
+def _norm_title(title: str) -> str:
+    title = (title or "").strip()
+    if not title:
+        raise ValueError("Titre vide")
+    if len(title) > TITLE_MAX:
+        raise ValueError(f"Titre trop long ({len(title)} caractères, {TITLE_MAX} au plus)")
+    return title
+
+
+def _norm_notes(notes: str) -> str:
+    notes = notes or ""
+    if len(notes) > NOTES_MAX:
+        raise ValueError(f"Notes trop longues ({len(notes)} caractères, {NOTES_MAX} au plus)")
+    return notes
+
+
+def _norm_project(project: str) -> str:
+    project = (project or "").strip().lower() or "perso"
+    if len(project) > PROJECT_MAX:
+        raise ValueError(f"Nom de projet trop long ({PROJECT_MAX} caractères au plus)")
+    return project
+
+
+def _norm_priority(priority: str) -> str:
+    priority = (priority or "normale").strip().lower()
+    if priority not in _PRIO:
+        raise ValueError(f"Priorité inconnue : {priority} (attendu : {', '.join(_PRIO)})")
+    return priority
+
+
+def _norm_due(value: str) -> str:
+    """Échéance : un jour, AAAA-MM-JJ. « 2026-12-15 18:00 » garde son jour (l'échéance n'a pas d'heure ; pour une
+    heure, c'est un rappel). Vide = pas d'échéance."""
+    value = (value or "").strip()
+    if not value:
+        return ""
+    try:
+        if len(value) > 10 and value[10] in " T":
+            d = datetime.fromisoformat(value.replace(" ", "T")).date()
+        else:
+            d = date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(f"Échéance illisible : {value} (attendu AAAA-MM-JJ)") from exc
+    _year_ok(d.year, value)
+    return d.isoformat()
+
+
 def _norm_remind(value: str) -> str:
-    """Accepte « 2026-12-10 09:00 », « 2026-12-10T09:00 » ou une date seule (9 h). Vide = pas de rappel."""
+    """Accepte « 2026-12-10 09:00 », « 2026-12-10T09:00 » ou une date seule (« 2026-12-10 », « 20261210 ») : 9 h.
+    Vide = pas de rappel."""
     value = (value or "").strip().replace(" ", "T")
     if not value:
         return ""
-    if len(value) == 10:
-        value += "T09:00"
     try:
-        dt = datetime.fromisoformat(value)
+        if "T" not in value:
+            dt = datetime.combine(date.fromisoformat(value), dtime(9, 0))
+        else:
+            dt = datetime.fromisoformat(value)
     except ValueError as exc:
         raise ValueError(f"Rappel illisible : {value} (attendu AAAA-MM-JJ HH:MM)") from exc
     if dt.tzinfo is not None:
         # « …Z » ou « …+02:00 » : l'instant réel, ramené à l'heure locale de la machine (celle des rappels).
         dt = dt.astimezone().replace(tzinfo=None)
+    _year_ok(dt.year, value)
     return dt.strftime("%Y-%m-%dT%H:%M")
 
 
 def todo_add(title: str, notes: str = "", project: str = "perso", priority: str = "normale", due: str = "",
              remind_at: str = "", ticket: int | None = None, client_id: str = "") -> dict[str, Any]:
     """Ajoute une tâche. Avec `client_id` (changement fait hors connexion dans Nova Studio), l'ajout ne se fait
-    qu'une fois : renvoyé après une réponse perdue, il rend la tâche déjà créée au lieu d'un doublon."""
-    title = title.strip()
-    if not title:
-        raise ValueError("Titre vide")
+    qu'une fois : renvoyé après une réponse perdue, il rend la tâche déjà créée au lieu d'un doublon.
+    Une donnée mal écrite (titre vide ou trop long, priorité inconnue, date illisible) lève ValueError."""
+    title = _norm_title(title)
+    notes, project, priority = _norm_notes(notes), _norm_project(project), _norm_priority(priority)
+    due, remind = _norm_due(due), _norm_remind(remind_at)
     now = time.time()
-    remind = _norm_remind(remind_at)
     with _db() as con:
         cur = con.execute(
             "INSERT INTO todo (title, notes, project, priority, due, remind_at, ticket, client_id, created_at,"
             " updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT (client_id) WHERE client_id IS NOT NULL DO NOTHING",
-            (title, notes, (project or "perso").lower(), priority if priority in _PRIO else "normale", due,
-             remind, ticket or None, client_id or None, now, now),
+            (title, notes, project, priority, due, remind, ticket or None, client_id or None, now, now),
         )
         if cur.rowcount:
             row = con.execute("SELECT * FROM todo WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -129,8 +196,12 @@ def todo_add(title: str, notes: str = "", project: str = "perso", priority: str 
     return _row(row)
 
 
+_NORM = {"title": _norm_title, "notes": _norm_notes, "project": _norm_project, "priority": _norm_priority,
+         "due": _norm_due}
+
+
 def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
-    allowed = {"title", "notes", "project", "priority", "due"}
+    """Modifie une tâche. Donnée mal écrite : ValueError (rien n'est modifié) ; tâche absente : TodoNotFound."""
     sets, args = [], []
     for k, v in fields.items():
         if v is None:
@@ -144,33 +215,69 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
         elif k == "done":
             sets.append("done_at = ?")
             args.append(time.time() if v else None)
-        elif k in allowed:
+        elif k in _NORM:
             sets.append(f"{k} = ?")
-            args.append(v.lower() if k == "project" else v)
+            args.append(_NORM[k](v))
     with _db() as con:
         if sets:
             con.execute(f"UPDATE todo SET {', '.join(sets)}, updated_at = ? WHERE id = ?", (*args, time.time(), todo_id))
         row = con.execute("SELECT * FROM todo WHERE id = ?", (todo_id,)).fetchone()
     if row is None:
-        raise ValueError(f"Tâche {todo_id} introuvable")
+        raise TodoNotFound(f"Tâche {todo_id} introuvable")
     return _row(row)
 
 
 def todo_due_reminders() -> list[dict[str, Any]]:
-    """Rappels arrivés à échéance et pas encore donnés ; les marque comme donnés."""
+    """Rappels arrivés à échéance et pas encore donnés ; les marque comme donnés. Un rappel déplacé entre la lecture
+    et le marquage (PATCH d'un autre appareil) n'est pas marqué : il partira à sa nouvelle heure."""
     now = datetime.now().strftime("%Y-%m-%dT%H:%M")
+    out = []
     with _db() as con:
         rows = [_row(r) for r in con.execute(
             "SELECT * FROM todo WHERE remind_at != '' AND remind_at <= ? AND reminded = 0 AND done_at IS NULL", (now,))]
-        if rows:
-            con.execute(f"UPDATE todo SET reminded = 1 WHERE id IN ({','.join('?' * len(rows))})", [r["id"] for r in rows])
-    return rows
+        for r in rows:
+            n = con.execute("UPDATE todo SET reminded = 1 WHERE id = ? AND remind_at = ? AND reminded = 0"
+                            " AND done_at IS NULL", (r["id"], r["remind_at"])).rowcount
+            if n:
+                out.append(r)
+    return out
+
+
+def todo_bucket(t: dict[str, Any], now: datetime | None = None) -> str:
+    """Où tombe une tâche : retard, aujourdhui, bientot (7 jours), plustard ou fait. Même règle que le Studio
+    (livekit_app/components/studio/work/rules.ts) : en retard = échéance passée, ou, sans échéance, rappel passé.
+    Un rappel du jour (passé ou non) range la tâche dans « aujourd'hui », même si son échéance est plus loin."""
+    if t.get("done"):
+        return "fait"
+    now = now or datetime.now()
+    today, now_s = now.strftime("%Y-%m-%d"), now.strftime("%Y-%m-%dT%H:%M")
+    due, rem = (t.get("due") or "")[:10], t.get("remind_at") or ""
+    if (due < today) if due else (bool(rem) and rem <= now_s):
+        return "retard"
+    rem_day = rem[:10]
+    if today in (due, rem_day):
+        return "aujourdhui"
+    days = [d for d in (due, rem_day) if d and d > today]
+    if not days:
+        return "plustard"
+    in7 = date.fromordinal(now.date().toordinal() + 7).isoformat()
+    return "bientot" if min(days) <= in7 else "plustard"
+
+
+def todos_urgent(now: datetime | None = None) -> list[dict[str, Any]]:
+    """Tâches en retard ou du jour (pastille, résumé du matin), les retards d'abord."""
+    rows = [(todo_bucket(t, now), t) for t in todo_list()]
+    urgent = [(b, t) for b, t in rows if b in ("retard", "aujourdhui")]
+    urgent.sort(key=lambda bt: (bt[0] != "retard", bt[1]["remind_at"] or bt[1]["due"]))
+    return [t for _, t in urgent]
 
 
 def todo_delete(todo_id: int) -> dict[str, Any]:
     with _db() as con:
         n = con.execute("DELETE FROM todo WHERE id = ?", (todo_id,)).rowcount
-    return {"ok": bool(n), "id": todo_id}
+    if not n:
+        raise TodoNotFound(f"Tâche {todo_id} introuvable")
+    return {"ok": True, "id": todo_id}
 
 
 # ---------------------------------------------------------------- tickets (GitHub)
@@ -212,13 +319,32 @@ async def _run_gh(*args: str, stdin: str | None = None) -> str:
     return out.decode()
 
 
-def parse_steps(body: str) -> list[dict[str, Any]]:
-    steps = []
-    for line in (body or "").splitlines():
+_FENCE = re.compile(r"^\s*(```|~~~)")
+
+
+def _step_lines(lines: list[str]) -> list[tuple[int, re.Match[str]]]:
+    """(numéro de ligne, case) des étapes du corps, hors blocs de code (```…```) : une case citée dans un exemple
+    n'est pas une étape, et ne doit décaler ni la lecture ni la case cochée."""
+    out, fence = [], ""
+    for i, line in enumerate(lines):
+        f = _FENCE.match(line)
+        if f:
+            if not fence:
+                fence = f.group(1)
+            elif f.group(1) == fence:
+                fence = ""
+            continue
+        if fence:
+            continue
         m = _STEP.match(line)
         if m:
-            steps.append({"index": len(steps), "text": m.group(4).strip(), "done": m.group(2) != " "})
-    return steps
+            out.append((i, m))
+    return out
+
+
+def parse_steps(body: str) -> list[dict[str, Any]]:
+    return [{"index": k, "text": m.group(4).strip(), "done": m.group(2) != " "}
+            for k, (_, m) in enumerate(_step_lines((body or "").splitlines()))]
 
 
 def _status(issue: dict[str, Any]) -> str:
@@ -314,15 +440,16 @@ def _rel(node: dict[str, Any] | None) -> dict[str, Any] | None:
     return out
 
 
-def _board_row(issue: dict[str, Any]) -> dict[str, Any]:
+def _board_row(issue: dict[str, Any], open_todos: dict[int, int] | None = None) -> dict[str, Any]:
     _flat_labels(issue)
     row = _summary(issue)
     row["parent"] = _rel(issue.get("parent"))
     sub = issue.get("subIssuesSummary") or {}
     row["children_total"], row["children_done"] = sub.get("total", 0), sub.get("completed", 0)
     row["blocked_by"] = [r for r in (_rel(n) for n in (issue.get("blockedBy") or {}).get("nodes", [])) if r and r["status"] != "fait"]
+    row["blocked"] = ticket_blocked(row["status"], row["blocked_by"])
     row["files"] = len(ticket_files(issue["number"]))
-    row["todos"] = _open_todos_for(issue["number"])
+    row["todos"] = (open_todos if open_todos is not None else _open_todos_map()).get(issue["number"], 0)
     return row
 
 
@@ -555,22 +682,38 @@ async def _board_nodes(closed_days: int) -> list[dict[str, Any]]:
         return _board_raw[1]
 
 
+def ticket_blocked(status: str, blocked_by: list[dict[str, Any]]) -> bool:
+    """Un ticket est bloqué s'il porte le statut « bloqué », ou s'il attend un ticket encore ouvert (`blocked_by` :
+    ses blocages, faits compris ou non). Même règle partout : pastille, compteurs, résumé du matin, vue
+    Aujourd'hui et tableau (livekit_app/components/studio/work/rules.ts). Un ticket fait n'est jamais bloqué."""
+    if status == "fait":
+        return False
+    return status == "bloqué" or any(b.get("status") != "fait" for b in blocked_by)
+
+
+def _node_blocked(node: dict[str, Any]) -> bool:
+    """`ticket_blocked` d'un ticket brut du cache du tableau (réponse GraphQL)."""
+    node = _flat_labels(copy.deepcopy(node))
+    deps = [{"status": _status(_flat_labels(n))} for n in (node.get("blockedBy") or {}).get("nodes", []) if n]
+    return ticket_blocked(_status(node), deps)
+
+
 def attention_count() -> int:
-    """Même règle que la pastille de l'icône du Studio : rappels en retard ou du jour, plus tickets
-    bloqués du dernier tableau en cache (aucun appel GitHub ici)."""
-    today = datetime.now().strftime("%Y-%m-%d")
-    late = sum(1 for t in todo_list() if not t["done"] and (t["remind_at"] or t["due"])
-               and (t["remind_at"] or t["due"])[:10] <= today)
+    """Même règle que la pastille de l'icône du Studio : tâches en retard ou du jour (todo_bucket), plus tickets
+    bloqués (ticket_blocked) du dernier tableau en cache (aucun appel GitHub ici)."""
+    late = len(todos_urgent())
     blocked = 0
     if _board_raw and settings.work.enabled:
-        blocked = sum(1 for n in _board_raw[1] if _status(_flat_labels(copy.deepcopy(n))) == "bloqué")
+        blocked = sum(1 for n in _board_raw[1] if _node_blocked(n))
     return late + blocked
 
 
 async def ticket_board(closed_days: int = 14) -> list[dict[str, Any]]:
     """Tous les tickets ouverts plus ceux fermés depuis `closed_days` jours."""
     # Lignes recalculées à chaque appel : fichiers et rappels locaux restent à jour sans GitHub.
-    rows = [_board_row(copy.deepcopy(i)) for i in await _board_nodes(closed_days)]
+    nodes = await _board_nodes(closed_days)
+    open_todos = _open_todos_map()   # une seule lecture de la todo pour tout le tableau
+    rows = [_board_row(copy.deepcopy(i), open_todos) for i in nodes]
     try:
         last = last_activity_map()
     except sqlite3.Error:
@@ -697,16 +840,29 @@ def _steps_md(steps: list[str]) -> str:
 @_writes
 async def ticket_create(title: str, body: str = "", steps: list[str] | None = None, labels: list[str] | None = None,
                         parent: int | None = None) -> dict[str, Any]:
+    title = title.strip()
+    if not title:
+        raise ValueError("Titre vide")
+    if parent:
+        # Parent vérifié AVANT de créer : un numéro mal tapé faisait créer le ticket, puis échouer le lien (erreur
+        # rendue, ticket bien là), et chaque nouvel essai en créait un autre.
+        await _node_ids(int(parent))
     text = body.strip()
     if steps:
         text = (text + "\n\n## Étapes\n" if text else "## Étapes\n") + _steps_md(steps)
-    args = ["issue", "create", "-R", REPO, "--title", title.strip(), "--body-file", "-"]
+    args = ["issue", "create", "-R", REPO, "--title", title, "--body-file", "-"]
     for lbl in labels or []:
         args += ["--label", lbl]
     url = (await _run_gh(*args, stdin=text or " ")).strip().splitlines()[-1]
     number = int(url.rstrip("/").rsplit("/", 1)[-1])
     if parent:
-        return await ticket_link(number, int(parent), "parent")
+        try:
+            return await ticket_link(number, int(parent), "parent")
+        except (RuntimeError, ValueError) as exc:
+            # Le ticket existe : on le rend (pas d'erreur, qui ferait recréer un doublon), avec ce qui a manqué.
+            out = await ticket_get(number)
+            out["warning"] = f"Ticket #{number} créé, mais pas rattaché au parent #{parent} : {exc}"
+            return out
     return await ticket_get(number)
 
 
@@ -723,6 +879,13 @@ async def ticket_set_status(number: int, status: str) -> dict[str, Any]:
     if status == "fait":
         if current != "fait":
             await _run_gh("issue", "close", str(number), "-R", REPO)
+        # Fermé : plus « en cours » ni « bloqué » (rouvert, il repartirait sinon avec son ancien statut).
+        stale = [name for name in STATUS_LABELS if any(lbl["name"] == name for lbl in issue.get("labels", []))]
+        if stale:
+            args = ["issue", "edit", str(number), "-R", REPO]
+            for name in stale:
+                args += ["--remove-label", name]
+            await _run_gh(*args)
     else:
         if current == "fait":
             await _run_gh("issue", "reopen", str(number), "-R", REPO)
@@ -735,7 +898,9 @@ async def ticket_set_status(number: int, status: str) -> dict[str, Any]:
                 args += ["--remove-label", name]
         if len(args) > 5:
             await _run_gh(*args)
-    return await ticket_get(number)
+    out = await ticket_get(number)
+    out["previous_status"] = current   # les alertes ne redisent pas « bloqué » à un ticket qui l'était déjà
+    return out
 
 
 @_writes
@@ -767,28 +932,30 @@ def _body_lock(number: int) -> asyncio.Lock:
 
 
 @_writes
-async def ticket_step(number: int, step: int | str, done: bool = True) -> dict[str, Any]:
-    """Coche ou décoche une étape, désignée par son index (0 = la première) ou un bout de son texte."""
+async def ticket_step(number: int, step: int | str, done: bool = True, text: str | None = None) -> dict[str, Any]:
+    """Coche ou décoche une étape, désignée par son index (0 = la première) ou un bout de son texte. Avec un index,
+    `text` (le texte de l'étape vue par le client) est vérifié : le plan a pu changer entre-temps (étape ajoutée,
+    retirée, réordonnée ailleurs) et l'index désignerait une autre étape. Sans `text` (anciens clients), l'index
+    seul fait foi."""
     async with _body_lock(number):
         issue = await _issue(number)
         lines = (issue.get("body") or "").splitlines()
-        idx, target = -1, None
-        for i, line in enumerate(lines):
-            m = _STEP.match(line)
-            if not m:
-                continue
-            idx += 1
-            if (isinstance(step, int) or str(step).isdigit()) and idx == int(step):
-                target = i
-            elif not str(step).isdigit() and str(step).lower() in m.group(4).lower():
-                target = i
-            if target is not None:
-                break
+        found = _step_lines(lines)
+        by_index = isinstance(step, int) or str(step).isdigit()
+        target = None
+        if by_index:
+            k = int(step)
+            if 0 <= k < len(found):
+                target = found[k]
+                if text is not None and target[1].group(4).strip() != text.strip():
+                    raise ValueError(f"Le plan du ticket {number} a changé : l'étape {k + 1} n'est plus "
+                                     f"« {text.strip()[:60]} ». Recharge le ticket puis recommence.")
+        else:
+            target = next((f for f in found if str(step).lower() in f[1].group(4).lower()), None)
         if target is None:
             raise ValueError(f"Étape « {step} » introuvable dans le ticket {number}")
-        m = _STEP.match(lines[target])
-        assert m
-        lines[target] = f"{m.group(1)}{'x' if done else ' '}{m.group(3)}{m.group(4)}"
+        i, m = target
+        lines[i] = f"{m.group(1)}{'x' if done else ' '}{m.group(3)}{m.group(4)}"
         await _write_body(number, "\n".join(lines))
     return await ticket_get(number)
 
@@ -864,6 +1031,7 @@ def ticket_attach_path(number: int, source: str) -> dict[str, Any]:
     d.mkdir(parents=True, exist_ok=True)
     target = _free_name(d, src.name)
     shutil.copy2(src, target)
+    record_activity(number, f"fichier joint : {target.name}")
     return {"name": target.name, "size": target.stat().st_size, "path": str(target)}
 
 
@@ -881,10 +1049,8 @@ def ticket_delete_file(number: int, name: str) -> dict[str, Any]:
     return {"ok": True}
 
 
-def _open_todos_for(number: int) -> int:
+def _open_todos_map() -> dict[int, int]:
+    """Nombre de tâches ouvertes liées à chaque ticket (une requête pour tout le tableau)."""
     with _db() as con:
-        return con.execute("SELECT COUNT(*) FROM todo WHERE ticket = ? AND done_at IS NULL", (number,)).fetchone()[0]
-
-
-def todo_db_path() -> Path:
-    return settings.data_path / "tasks.db"
+        return {r[0]: r[1] for r in con.execute(
+            "SELECT ticket, COUNT(*) FROM todo WHERE ticket IS NOT NULL AND done_at IS NULL GROUP BY ticket")}

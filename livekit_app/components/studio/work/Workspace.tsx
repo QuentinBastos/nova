@@ -27,6 +27,8 @@ import {
   type WorkData,
   call,
   shortDate,
+  ticketBlocked,
+  ticketRunning,
   todoBucket,
 } from './api';
 import { usePushNotifications } from './push';
@@ -206,8 +208,9 @@ function TicketsViewInner({
     void reload();
   };
 
-  const running = board?.filter((t) => t.status === 'en cours').length ?? 0;
-  const blocked = board?.filter((t) => t.status === 'bloqué').length ?? 0;
+  // Un ticket en cours qui attend un autre ticket compte parmi les bloqués, pas deux fois (règle commune, rules.ts).
+  const running = board?.filter(ticketRunning).length ?? 0;
+  const blocked = board?.filter(ticketBlocked).length ?? 0;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col px-4 pt-4 lg:px-7 lg:pt-6">
@@ -486,7 +489,7 @@ function TicketCreate({ onDone }: { onDone: (n?: number) => void }) {
     if (!title.trim()) return;
     setBusy(true);
     try {
-      const t = await call<TicketFull>('/tickets', {
+      const t = await call<TicketFull & { warning?: string }>('/tickets', {
         method: 'POST',
         body: JSON.stringify({
           title,
@@ -499,7 +502,10 @@ function TicketCreate({ onDone }: { onDone: (n?: number) => void }) {
           parent: Number(parent.replace('#', '')) || null,
         }),
       });
-      toast.success(`Ticket #${t.number} créé`);
+      // Créé mais pas rattaché au parent (lien refusé par GitHub) : le ticket existe, on le dit sans erreur
+      // (un nouvel essai ferait un doublon).
+      if (t.warning) toast.warning(t.warning, { duration: 10000 });
+      else toast.success(`Ticket #${t.number} créé`);
       onDone(t.number);
     } catch (e) {
       toast.error(`Création impossible : ${(e as Error).message}`);
@@ -634,8 +640,8 @@ export function WorkStrip({
   const { board, todos } = data;
   // En cours d'abord, bloqués ensuite (le titre le dit).
   const active = (board ?? [])
-    .filter((t) => t.status === 'en cours' || t.status === 'bloqué')
-    .sort((a, z) => Number(a.status === 'bloqué') - Number(z.status === 'bloqué'));
+    .filter((t) => ticketRunning(t) || ticketBlocked(t))
+    .sort((a, z) => Number(ticketBlocked(a)) - Number(ticketBlocked(z)));
   // En retard d'abord, puis du jour, chacun par heure : comme la vue Aujourd'hui.
   const due = (todos ?? [])
     .filter((t) => ['retard', 'aujourdhui'].includes(todoBucket(t)))

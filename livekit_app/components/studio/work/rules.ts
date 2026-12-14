@@ -1,0 +1,60 @@
+// Règles du travail partagées par toutes les vues (Aujourd'hui, Todo, Tickets, pastilles, copie hors connexion de
+// l'appli) et reprises telles quelles par le backend (backend/work.py : todo_bucket, ticket_blocked), pour que
+// la pastille de l'icône, le résumé du matin et l'écran disent les mêmes nombres. Aucune dépendance : testable seul.
+
+export type TodoBucket = 'retard' | 'aujourdhui' | 'bientot' | 'plustard' | 'fait';
+type TodoDates = { due: string; remind_at: string; done: boolean };
+
+/** Quand une tâche « tombe » (affichage, tri) : son rappel s'il y en a un, sinon son échéance. */
+export function todoWhen(t: { due: string; remind_at: string }): string {
+  return t.remind_at || t.due;
+}
+
+/**
+ * Où tombe une tâche, à `now` (AAAA-MM-JJTHH:MM, heure du Mac). En retard : échéance passée, ou, sans
+ * échéance, rappel passé. Un rappel du jour (passé ou non) range la tâche dans « aujourd'hui », même si son
+ * échéance est plus loin ; un rappel d'un jour passé ne compte plus quand il y a une échéance à venir.
+ */
+export function todoBucketAt(t: TodoDates, now: string): TodoBucket {
+  if (t.done) return 'fait';
+  const today = now.slice(0, 10);
+  const due = (t.due || '').slice(0, 10);
+  const rem = t.remind_at || '';
+  if (due ? due < today : rem !== '' && rem <= now) return 'retard';
+  const remDay = rem.slice(0, 10);
+  if (due === today || remDay === today) return 'aujourdhui';
+  const days = [due, remDay].filter((d) => d && d > today).sort();
+  if (!days.length) return 'plustard';
+  return days[0] <= addDaysIso(today, 7) ? 'bientot' : 'plustard';
+}
+
+/** Le jour qui range une tâche à venir (le plus proche, rappel ou échéance), vide sinon. */
+export function todoNextDay(t: TodoDates, now: string): string {
+  const today = now.slice(0, 10);
+  const days = [(t.due || '').slice(0, 10), (t.remind_at || '').slice(0, 10)]
+    .filter((d) => d && d >= today)
+    .sort();
+  return days[0] ?? '';
+}
+
+/** Jour + n, en date locale (et non UTC : entre minuit et 1 h à Paris, la limite reculerait d'un jour). */
+export function addDaysIso(day: string, n: number): string {
+  const [y, m, d] = day.split('-').map(Number);
+  const x = new Date(y, m - 1, d + n);
+  const p = (v: number) => String(v).padStart(2, '0');
+  return `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}`;
+}
+
+/**
+ * Un ticket est bloqué s'il porte le statut « bloqué » ou s'il attend un ticket encore ouvert (`blocked_by` ne
+ * garde que ceux-là). Un ticket fait ne l'est jamais. Un ticket en cours qui attend compte parmi les bloqués, pas
+ * parmi les « en cours ».
+ */
+export function ticketBlocked(t: { status: string; blocked_by?: { status: string }[] }): boolean {
+  if (t.status === 'fait') return false;
+  return t.status === 'bloqué' || (t.blocked_by ?? []).some((b) => b.status !== 'fait');
+}
+
+export function ticketRunning(t: { status: string; blocked_by?: { status: string }[] }): boolean {
+  return t.status === 'en cours' && !ticketBlocked(t);
+}

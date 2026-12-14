@@ -9,7 +9,8 @@ type Span = { start: number; end: number };
 /** Un jour (sans heure ou avec une heure par défaut) ou un instant complet (« dans 2 h »). */
 type DayHit = Span & { kind: 'day'; date: Date; time: Hm | null };
 type AtHit = Span & { kind: 'at'; at: Date };
-type TimeHit = Span & { kind: 'time'; time: Hm };
+/** `bare` : « 2h », « 14 h » sans « à » ni minutes, qui peut être une durée (« 2h de parking »). */
+type TimeHit = Span & { kind: 'time'; time: Hm; bare?: boolean };
 type Hit = DayHit | AtHit | TimeHit;
 
 const DEFAULT_TIME: Hm = [9, 0];
@@ -196,12 +197,17 @@ const RULES: Rule[] = [
   // « à 9h », « 9h30 », « 14 h », « 18:45 », « à midi », « à minuit »
   {
     re: new RegExp(
-      `${L}(?:[àa]\\s+)?(?:(\\d{1,2})\\s?h\\s?(\\d{2})?|(\\d{1,2}):(\\d{2}))(?![\\p{L}\\d])`,
+      `${L}(?:([àa])\\s+)?(?:(\\d{1,2})\\s?h\\s?(\\d{2})?|(\\d{1,2}):(\\d{2}))(?![\\p{L}\\d])`,
       'giu'
     ),
     hit: (m) => {
-      const time = m[1] !== undefined ? hm(m[1], m[2]) : hm(m[3], m[4]);
-      return time ? { start: m.index, end: m.index + m[0].length, kind: 'time', time } : null;
+      const time = m[2] !== undefined ? hm(m[2], m[3]) : hm(m[4], m[5]);
+      if (!time) return null;
+      const bare = !m[1] && m[2] !== undefined && m[3] === undefined;
+      // « 2h de parking », « 3 h de route », ou une heure de la nuit sans « à » : une durée, pas une heure.
+      if (bare && (time[0] < 7 || /^\s+d(?:e\b|['’])/iu.test(m.input.slice(m.index + m[0].length))))
+        return { start: m.index, end: m.index + m[0].length, kind: 'time', time, bare };
+      return { start: m.index, end: m.index + m[0].length, kind: 'time', time };
     },
   },
   {
@@ -236,26 +242,42 @@ function collect(text: string, now: Date): Hit[] {
 }
 
 /**
- * Cherche une date de rappel dans `text`, relative à `now`. Jour sans heure : 09:00. Heure seule
- * déjà passée : demain. Un jour et une heure côte à côte (« demain 9h », « lundi à 14h30 »,
- * « 18h le 12 ») font un seul rappel ; séparés par d'autres mots, seul le jour compte.
+ * Cherche une date de rappel dans `text`, relative à `now`. Jour sans heure : 09:00 (aujourd'hui, 9 h passées :
+ * l'heure pile suivante). Heure seule déjà passée : demain. Un jour et une heure côte à côte (« demain 9h »,
+ * « lundi à 14h30 », « 18h le 12 ») font un seul rappel ; séparés par d'autres mots, seul le jour compte.
+ * « 2h » sans « à » ni jour collé, suivi de « de » ou avant 7 h, est une durée (« Payer 2h de parking ») : ignoré.
  */
 export function parseWhen(text: string, now: Date = new Date()): WhenMatch | null {
   const hits = collect(text, now);
   const day = hits.find((h): h is DayHit | AtHit => h.kind !== 'time');
-  const time = hits.find((h): h is TimeHit => h.kind === 'time');
+  const touches = (a: Span, b: Span) => {
+    const [x, y] = a.start < b.start ? [a, b] : [b, a];
+    return /^[\s,]*$/.test(text.slice(x.end, y.start));
+  };
+  // Une heure « nue » qui ressemble à une durée (« 2h de parking ») ne compte que collée à un jour
+  // (« demain 2h ») : seule, elle reste dans le titre.
+  const time = hits.find(
+    (h): h is TimeHit =>
+      h.kind === 'time' && (!h.bare || (day !== undefined && day.kind === 'day' && touches(day, h)))
+  );
   const out = (d: Date, s: Span) => ({
     remindAt: toLocalIso(d),
     match: text.slice(s.start, s.end).trim(),
   });
 
   if (day?.kind === 'at') return out(day.at, day);
-  if (day && time) {
+  if (day && time && touches(day, time)) {
     const [a, b] = day.start < time.start ? [day, time] : [time, day];
-    if (/^[\s,]*$/.test(text.slice(a.end, b.start)))
-      return out(at(day.date, time.time), { start: a.start, end: b.end });
+    return out(at(day.date, time.time), { start: a.start, end: b.end });
   }
-  if (day) return out(at(day.date, day.time ?? DEFAULT_TIME), day);
+  if (day) {
+    // Jour sans heure dite (9 h, ou l'heure du moment : « ce matin » à 9 h) : aujourd'hui, une fois cette heure
+    // passée, le rappel partirait aussitôt. Il tombe alors à l'heure pile suivante (« aujourd'hui » à 15 h 20 : 16 h).
+    let d = at(day.date, day.time ?? DEFAULT_TIME);
+    if (d <= now)
+      d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours() + 1);
+    return out(d, day);
+  }
   if (time) {
     let d = at(now, time.time);
     if (d <= now) d = at(addDays(now, 1), time.time);
