@@ -1029,6 +1029,10 @@ export function NovaStudio() {
       const reader = resp.body.getReader();
       const dec = new TextDecoder();
       let buf = '';
+      // Texte de la réponse tel qu'affiché, et sa part écrite aux étapes déjà finies (avant les appels d'outils) :
+      // une bascule en cours d'étape n'efface que l'étape en cours, comme le backend (full + content).
+      let shown = '';
+      let stepBase = '';
 
       while (true) {
         const { done, value } = await reader.read();
@@ -1054,12 +1058,15 @@ export function NovaStudio() {
               )
             );
           } else if (ev.type === 'fallback') {
+            const kept = stepBase;
+            const partial = shown.slice(kept.length);
+            shown = kept;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
                   ? {
                       ...m,
-                      content: '',
+                      content: kept,
                       engine: ev.to,
                       tools: m.tools,
                       // Le début abandonné reste consultable (replié), au lieu de disparaître sans trace.
@@ -1067,7 +1074,7 @@ export function NovaStudio() {
                         from: String(ev.from ?? ''),
                         to: String(ev.to ?? ''),
                         reason: String(ev.reason ?? ''),
-                        partial: m.content,
+                        partial,
                       },
                     }
                   : m
@@ -1075,6 +1082,7 @@ export function NovaStudio() {
             );
             toast.warning(`Bascule ${ev.from} → ${ev.to}`);
           } else if (ev.type === 'token') {
+            shown += String(ev.text ?? '');
             setMessages((prev) =>
               prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + ev.text } : m))
             );
@@ -1083,11 +1091,15 @@ export function NovaStudio() {
             // Gemini : le texte écrit avant un appel d'outil devient une note du récit (reply_reset vide la
             // réponse) ; en fin de tour, reply_set remet la réponse quand c'est un texte déjà passé en note.
             const text = ev.type === 'reply_set' ? String(ev.text ?? '') : '';
+            shown = text;
+            stepBase = '';
             setMessages((prev) =>
               prev.map((m) => (m.id === assistantId ? { ...m, content: text } : m))
             );
             followBottom();
           } else if (ev.type === 'tool') {
+            // Appel d'outil : l'étape écrite jusque-là est finie (le backend la garde, suivie d'une ligne vide).
+            stepBase = shown && !shown.endsWith('\n\n') ? `${shown}\n\n` : shown;
             setMessages((prev) =>
               prev.map((m) => {
                 if (m.id !== assistantId) return m;

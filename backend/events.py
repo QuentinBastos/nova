@@ -20,6 +20,11 @@ progress_sink: contextvars.ContextVar[Sender | None] = contextvars.ContextVar("p
 # Conversation du tour en cours : chaque demande de validation la porte, pour qu'une réponse donnée dans une
 # conversation (un « oui » à la voix) ne valide jamais l'action d'une autre.
 current_conversation: contextvars.ContextVar[str | None] = contextvars.ContextVar("current_conversation", default=None)
+# Mode de permission du Studio (ask, auto, unrestricted) au moment où l'assistant lance un outil : une délégation
+# à Claude Code ou à Gemini CLI le suit (en Demander, leurs éditions passent aussi par la validation). Hors tour
+# (serveur MCP autonome) : None, l'outil garde son réglage de la configuration.
+current_permission_mode: contextvars.ContextVar[str | None] = contextvars.ContextVar("current_permission_mode",
+                                                                                     default=None)
 
 
 async def report_progress(event: dict[str, Any]) -> None:

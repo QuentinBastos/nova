@@ -74,9 +74,14 @@ async def turn_finished(cid: str, title: str, ticket: int | None, state: str, du
         return
     # Tour lancé par une réponse écrite dans une notification : personne ne regarde le Studio, sa fin est
     # notifiée quelle que soit sa durée (une fois).
-    followed = bool(_memory and _memory.get_meta(cid).get("notify_next"))
+    meta = _memory.get_meta(cid) if _memory else {}
+    followed = bool(meta.get("notify_next"))
     if followed:
         _memory.set_meta(cid, notify_next=None)
+    if meta.get("private"):
+        # Conversation du mode Privé : ni la demande ni la réponse ne partent dans une notification (serveurs de
+        # push, écran verrouillé).
+        title, question = "Conversation privée", "Nova attend ta réponse en mode Privé."
     if ticket is not None:
         if state == "awaiting":
             # La conversation s'ouvre directement : c'est là qu'on répond.

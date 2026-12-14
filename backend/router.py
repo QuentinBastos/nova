@@ -109,6 +109,9 @@ class Router:
         self._sleep_task: asyncio.Task[None] | None = None
         self.sleep_callback: Callable[[], Awaitable[Any]] | None = None
         self.extra_status: Callable[[], dict[str, Any]] | None = None
+        # Choix du Studio réparé par keep_installed_choice (modèle retiré du PC) : main.py le garde en mémoire et
+        # diffuse le nouvel état. Reçoit les champs changés (desktop_model, private_model, mode).
+        self.on_choice_repaired: Callable[[dict[str, Any]], None] | None = None
         self.status_enricher: Callable[[dict[str, Any]], Awaitable[None]] | None = None
 
     def mac_engine(self) -> Engine:
@@ -151,8 +154,9 @@ class Router:
             status = NodeStatus(online, latency, models, error, time.time())
             changed = status.online != cached.online
             self._status[node] = status
-            if node == "desktop" and status.online:
-                self.keep_installed_choice()
+            repaired = self.keep_installed_choice() if node == "desktop" and status.online else {}
+        if repaired and self.on_choice_repaired is not None:
+            self.on_choice_repaired(repaired)
         if changed:
             log.info("Nœud %s : %s", node, "en ligne" if status.online else f"hors ligne ({error})")
         return status
@@ -198,16 +202,22 @@ class Router:
 
     async def desktop_state(self, desk: NodeStatus, force: bool = False) -> dict[str, Any]:
         """État du PC pour l'affichage, sans toucher au routage (qui ne regarde qu'Ollama, check()) :
-        asleep (rien ne répond), no_ollama (Windows répond, pas Ollama), ready (Ollama prêt, modèle choisi pas
-        en mémoire), loaded (modèle choisi en mémoire vidéo)."""
+        asleep (rien ne répond), no_ollama (Windows répond, pas Ollama), ready (Ollama prêt, modèle du mode en
+        cours pas en mémoire), loaded (en mémoire vidéo : le modèle de Nova, ou le modèle Privé en mode Privé).
+        private_loaded : le modèle Privé est en mémoire vidéo."""
         if not self.s.desktop.enabled:
             return {"state": "unconfigured", "power_on": False, "loaded_models": [], "model_loaded": False,
-                    "woken_by_nova": False}
+                    "private_loaded": False, "woken_by_nova": False}
         loaded: list[dict[str, Any]] = []
+        private_loaded = False
         if desk.online:
             power_on = True
             loaded = await self.desktop_loaded(force) or []
             model_loaded = any(llm.same_model(m["name"], self.desktop_model) for m in loaded)
+            private = self.private_model
+            private_loaded = bool(private) and any(llm.same_model(m["name"], private) for m in loaded)
+            if self.mode == Mode.PRIVE:
+                model_loaded = private_loaded
             state = "loaded" if model_loaded else "ready"
         else:
             power_on = await self.power_agent_alive(force)
@@ -217,7 +227,7 @@ class Router:
                 # Le PC dort (ou a été éteint à la main) : le prochain allumage n'est plus celui de Nova.
                 self.desktop_woken_by_nova = False
         return {"state": state, "power_on": power_on, "loaded_models": loaded, "model_loaded": model_loaded,
-                "woken_by_nova": self.desktop_woken_by_nova}
+                "private_loaded": private_loaded, "woken_by_nova": self.desktop_woken_by_nova}
 
     async def desktop_catalog(self) -> dict[str, Any]:
         """Modèles qu'on peut choisir pour le PC : ceux installés dans son Ollama (dernière liste /api/tags, sans
@@ -229,7 +239,9 @@ class Router:
             return {"known": False, "models": []}
         await self.check("desktop")
         tags = llm.cached_tags(d.base_url)
-        configured = [m for m in dict.fromkeys([d.model, *d.alt_models, d.private_model.strip()]) if m]
+        # Plus les choix du Studio : un modèle choisi puis retiré du PC reste visible (pas installé).
+        configured = [m for m in dict.fromkeys([d.model, *d.alt_models, d.private_model.strip(), self.desktop_model,
+                                                self.private_override]) if m]
         out: list[dict[str, Any]] = []
         for entry in tags or []:
             name = str(entry.get("name") or entry.get("model") or "")
@@ -274,16 +286,32 @@ class Router:
             "thinking": bool(caps and "thinking" in caps),
         }
 
-    def keep_installed_choice(self) -> None:
-        """Modèle choisi dans le Studio puis retiré du PC : retour au modèle de la config, dès que la liste du PC
-        le montre absent (jamais d'après la config seule : le PC en veille ne dit rien)."""
+    def keep_installed_choice(self) -> dict[str, Any]:
+        """Modèles choisis dans le Studio (celui de Nova, celui du mode Privé) puis retirés du PC : retour à ceux de
+        la config, dès que la liste du PC les montre absents (jamais d'après la config seule : le PC en veille ne
+        dit rien). Renvoie ce qui a changé (vide : rien), pour le garder en mémoire et le diffuser."""
         d = self.s.desktop
         tags = llm.cached_tags(d.base_url) if d.enabled else None
-        if tags is None or self.desktop_model in {d.model, *d.alt_models}:
-            return
-        if not any(llm.same_model(self.desktop_model, str(m.get("name", ""))) for m in tags):
+        if tags is None:
+            return {}
+
+        def installed(name: str) -> bool:
+            return any(llm.same_model(name, str(m.get("name", ""))) for m in tags or [])
+
+        changed: dict[str, Any] = {}
+        if self.desktop_model not in {d.model, *d.alt_models} and not installed(self.desktop_model):
             log.info("Modèle %s absent du PC : retour à %s", self.desktop_model, d.model)
             self.desktop_model = d.model
+            changed["desktop_model"] = d.model
+        if self.private_override and self.private_override != d.private_model.strip() \
+                and not installed(self.private_override):
+            log.info("Modèle Privé %s absent du PC : retour à celui de la config", self.private_override)
+            self.private_override = ""
+            changed["private_model"] = ""
+            if not self.mode_available(self.mode):   # plus de modèle Privé du tout : le mode disparaît
+                self.mode = Mode.AUTO
+                changed["mode"] = self.mode.value
+        return changed
 
     async def _desktop_free_for_auto(self) -> bool:
         """Mode Auto : le PC ne sert que si son modèle est déjà en mémoire vidéo, ou si Nova l'a lui-même réveillé.
@@ -311,7 +339,7 @@ class Router:
                     "online": mac.online,
                     "latency_ms": mac.latency_ms,
                     "model": self.s.mac.model,
-                    "model_installed": self.s.mac.model in mac.models or not mac.online,
+                    "model_installed": not mac.online or any(llm.same_model(self.s.mac.model, m) for m in mac.models),
                 },
                 "desktop": {
                     "label": self.s.desktop.label,

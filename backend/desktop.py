@@ -165,10 +165,13 @@ class DesktopPower:
         await self.router.broadcast(event)
         await report_progress({"type": "tool_progress", "text": stage})
 
-    async def wake(self, warmup: bool = True) -> dict[str, Any]:
+    async def wake(self, warmup: bool = True, for_task: bool | None = None) -> dict[str, Any]:
         """Réveille le PC. warmup : charge aussi le modèle en mémoire vidéo (réveil pour une tâche qui en a
         besoin) ; l'interrupteur du Studio et « allume le PC » réveillent seulement le PC.
-        Le PC n'est noté « allumé par Nova » (veille automatique permise) que s'il dormait vraiment."""
+        for_task (par défaut : warmup) : le réveil sert une tâche de Nova (outil wake_desktop_pc). Le PC n'est noté
+        « allumé par Nova » (Auto s'en sert, veille automatique permise) que dans ce cas et s'il dormait vraiment :
+        un PC allumé à la main (interrupteur, « allume le PC ») sert peut-être à jouer."""
+        for_task = warmup if for_task is None else for_task
         self.awake_offline_at = None
         if not self.s.enabled:
             return {"ok": False, "error": f"{self.s.label} non configuré (desktop.tailscale_ip vide)"}
@@ -234,7 +237,7 @@ class DesktopPower:
                                                "(à couper) et le câble Ethernet"}
 
                 result: dict[str, Any] = {"ok": True, "boot_s": round(time.monotonic() - started, 1)}
-                if not was_on:
+                if not was_on and for_task:
                     self.router.desktop_woken_by_nova = True
                 if warmup:
                     await self._progress(90, f"Chargement de {self.router.desktop_model} en mémoire vidéo…")

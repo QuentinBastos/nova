@@ -22,7 +22,7 @@ from typing import Any
 from . import ai_sessions
 from .config import expand, settings
 
-# Clés de la conversation qui portent la session et le dossier de chaque IA (comme dans main.py).
+# Clés de la conversation qui portent la session et le dossier de chaque IA (main.py s'en sert aussi).
 SESSION_KEY = {"claude": "claude_session", "codex": "codex_session", "antigravity": "antigravity_session",
                "gemini": "gemini_session"}
 DIR_KEY = {"claude": "claude_project", "codex": "codex_dir", "antigravity": "antigravity_dir", "gemini": "gemini_dir"}
@@ -277,8 +277,10 @@ def _agent_permission(provider: str | None, nova_mode: str) -> str | None:
     if provider == "claude":
         return _claude_permission(nova_mode)
     if provider == "gemini":
-        # Même règle que backend/agent.py (_run_gemini) : Sans limite passe Gemini CLI en yolo.
-        return "yolo" if nova_mode == "unrestricted" else settings.gemini.approval_mode
+        # Même règle que backend/agent.py (_run_gemini) : Sans limite passe en yolo, Demander en default.
+        from mcp_servers.gemini_delegate import approval_for
+
+        return approval_for(nova_mode)
     return None
 
 

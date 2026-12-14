@@ -68,6 +68,23 @@ saved_model = memory.kv_get("desktop_model")
 # disparu du PC, le routeur revient au modèle de la config dès qu'il revoit la liste du PC (keep_installed_choice).
 if isinstance(saved_model, str) and _MODEL_NAME.match(saved_model):
     router.desktop_model = saved_model
+
+
+def _choice_repaired(changed: dict[str, Any]) -> None:
+    """Modèle choisi dans le Studio retiré du PC (router.keep_installed_choice) : le retour à la config est gardé
+    d'un redémarrage à l'autre et montré tout de suite à tous les appareils."""
+    for key, value in changed.items():
+        memory.kv_set(key, value)
+    task = asyncio.create_task(_broadcast_status())
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
+async def _broadcast_status() -> None:
+    await _broadcast_all(await router.status_payload())
+
+
+router.on_choice_repaired = _choice_repaired
 macos_tools.runtime.desktop = desktop
 work.set_default_actor("nova")
 alerts.setup(memory)
@@ -420,7 +437,8 @@ async def websocket(ws: WebSocket) -> None:
             _device_conns.get(dev_id, set()).discard(ws)
         await _close_ws(ws)
         return
-    running: dict[str, asyncio.Task[Any]] = {}
+    # Le WebSocket ne porte que les événements, les validations et les réglages : un tour de chat passe par
+    # /api/chat (garde d'un seul tour par conversation, arrêt, reprise), jamais par ici.
     send_lock = asyncio.Lock()
 
     async def send(event: dict[str, Any]) -> None:
@@ -441,19 +459,7 @@ async def websocket(ws: WebSocket) -> None:
                 await _close_ws(ws)   # appareil retiré : il ne valide plus rien et ne change plus rien
                 break
             kind = data.get("type")
-            if kind == "chat" and (text := str(data.get("text", "")).strip()):
-                if updater.blocking():   # le redémarrage de la fin couperait ce tour
-                    await send({"type": "error", "text": updater.UPDATING})
-                    continue
-                try:
-                    mode = Mode(data.get("mode") or router.mode)
-                except ValueError:
-                    mode = router.mode
-                task = asyncio.create_task(_chat(text, data.get("conversation_id"), mode, send))
-                running["chat"] = task
-            elif kind == "cancel" and (task := running.get("chat")) and not task.done():
-                task.cancel()
-            elif kind in {"confirm", "set_permission"} and settings.security.device_pairing and not dev_id:
+            if kind in {"confirm", "set_permission"} and settings.security.device_pairing and not dev_id:
                 await send({"type": "error", "text": _PAIRED_ONLY})
             elif kind == "confirm":
                 broker.resolve(
@@ -479,8 +485,6 @@ async def websocket(ws: WebSocket) -> None:
         await hub.remove(ws)
         if dev_id:
             _device_conns.get(dev_id, set()).discard(ws)
-        if (task := running.get("chat")) and not task.done():
-            task.cancel()
 
 
 async def _close_ws(ws: WebSocket) -> None:
@@ -502,16 +506,6 @@ async def _drop_device_connections(device_id: str) -> None:
         else:
             await hub.remove(conn)
             await _close_ws(conn)
-
-
-async def _chat(text: str, cid: str | None, mode: Mode, send: Any) -> None:
-    try:
-        await agent.handle(text, cid, mode, send)
-    except asyncio.CancelledError:
-        await send({"type": "cancelled"})
-    except Exception as exc:  # noqa: BLE001
-        log.exception("Échec du tour de chat")
-        await send({"type": "error", "text": f"Erreur interne : {exc}"})
 
 
 async def _set_mode(value: str) -> None:
@@ -945,6 +939,9 @@ async def chat_reply(cid: str, body: ReplyBody) -> dict[str, Any]:
     if running is not None and not running.done():
         raise HTTPException(409, "Un tour est déjà en cours dans cette conversation")
 
+    # Conversation du mode Privé : la réponse y reste, quel que soit le mode choisi depuis.
+    mode = Mode.PRIVE if memory.get_meta(cid).get("private") and router.mode_available(Mode.PRIVE) else router.mode
+
     async def ignore(_ev: dict[str, Any]) -> None:
         return None
 
@@ -958,7 +955,7 @@ async def chat_reply(cid: str, body: ReplyBody) -> dict[str, Any]:
         memory.set_meta(cid, notify_next=True)
         broker.listeners.append(ask_on_phone)
         try:
-            await agent.handle(text, cid, router.mode, ignore)
+            await agent.handle(text, cid, mode, ignore)
         except asyncio.CancelledError:
             pass
         except Exception:  # noqa: BLE001
@@ -1474,18 +1471,15 @@ _RESUME_KEY = "ai_resume_queue"
 _RESUME_TEXT = ("La limite d'utilisation est levée : reprends là où tu t'étais arrêté et termine la tâche en cours. "
                 "Dis d'abord en une phrase où tu en es.")
 _AI_NAMES = ai_sessions.NAMES
-# Clés de la conversation de Nova qui portent la session de chaque IA, et son dossier.
-_SESSION_KEY = {"claude": "claude_session", "codex": "codex_session", "antigravity": "antigravity_session",
-                "gemini": "gemini_session"}
-_DIR_KEY = {"claude": "claude_project", "codex": "codex_dir", "antigravity": "antigravity_dir", "gemini": "gemini_dir"}
+# Clés de la conversation de Nova qui portent la session de chaque IA, et son dossier (session_info.py).
+_SESSION_KEY = session_info.SESSION_KEY
+_DIR_KEY = session_info.DIR_KEY
 
 
 def _conversation_ai(meta: dict[str, Any]) -> str:
-    """IA de la conversation : celle de la limite atteinte, sinon la première qui y a une session."""
-    lim = meta.get("limit") or {}
-    if lim.get("provider") in _SESSION_KEY:
-        return str(lim["provider"])
-    return next((p for p, k in _SESSION_KEY.items() if meta.get(k)), "claude")
+    """IA de la conversation : celle de la limite atteinte, sinon celle qui y a une session (ou un dossier) ;
+    Claude par défaut."""
+    return session_info.conversation_ai(meta) or "claude"
 
 
 class AiSessionRef(BaseModel):

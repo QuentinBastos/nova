@@ -53,6 +53,12 @@ def world(monkeypatch):
 
     monkeypatch.setattr(llm, "ping", ping)
     monkeypatch.setattr(llm, "stream_chat", stream_chat)
+    # Agent d'alimentation du PC (Windows allumé) : muet par défaut, comme un PC en veille.
+    state.power = False
+
+    async def power_agent_alive(_self, force=False):
+        return state.power
+    monkeypatch.setattr(Router, "power_agent_alive", power_agent_alive)
 
     # Aucune IA cloud ne doit jamais être appelée en mode Privé.
     async def interdit(*_a, **_k):
@@ -154,6 +160,42 @@ def test_pc_hors_ligne_jamais_de_bascule(tmp_path, world):
     assert "\u2014" not in text
     assert _done(events)["offer_wake"] is True
     assert any(e["type"] == "desktop_offline" for e in events)
+
+
+def test_pc_lent_pas_en_veille_ne_propose_pas_le_reveil(tmp_path, world):
+    """Un premier jeton trop lent marque le PC hors ligne en cache : le tour suivant le sonde vraiment."""
+    agent = _agent(tmp_path, _settings())
+    agent.router.mark_offline("desktop", "délai dépassé")
+    events = _turn(agent, "Raconte-moi une histoire.")
+    assert len(world.calls) == 1 and world.calls[0].engine.model == PRIVATE
+    assert not _done(events).get("offer_wake")
+
+
+def test_pc_allume_sans_ollama_ne_propose_pas_le_reveil(tmp_path, world):
+    world.online["pc.test"] = False
+    world.power = True
+    agent = _agent(tmp_path, _settings())
+    events = _turn(agent, "Raconte-moi une histoire.")
+    assert world.calls == [] and "allumé" in _text(events) and not _done(events).get("offer_wake")
+    assert not any(e["type"] == "desktop_offline" for e in events)
+
+
+def test_panne_pc_allume_sans_offre_de_reveil(tmp_path, world):
+    world.fail = EngineError("délai dépassé")
+    agent = _agent(tmp_path, _settings())
+    events = _turn(agent, "Raconte-moi une histoire.")
+    assert _done(events)["offer_wake"] is False
+
+
+def test_conversation_marquee_privee(tmp_path, world):
+    agent = _agent(tmp_path, _settings())
+    events: list[dict] = []
+
+    async def send(ev):
+        events.append(ev)
+
+    cid = asyncio.run(agent.handle("Bonjour", None, Mode.PRIVE, send))
+    assert agent.memory.get_meta(cid)["private"] is True
 
 
 def test_panne_en_cours_de_reponse_sans_bascule(tmp_path, world):

@@ -205,7 +205,14 @@ async def _stream_once(
                     raise EngineError(f"{engine.label} ne répond plus (délai dépassé)") from exc
                 if not line.strip():
                     continue
-                data = json.loads(line)
+                try:
+                    data = json.loads(line)
+                except ValueError as exc:
+                    # Ligne tronquée ou illisible (Ollama coupé en pleine réponse, proxy) : panne du moteur, avec
+                    # bascule et message, jamais une exception qui casse le tour.
+                    raise EngineError(f"{engine.label} : réponse illisible ({line.strip()[:80]})") from exc
+                if not isinstance(data, dict):
+                    raise EngineError(f"{engine.label} : réponse illisible ({line.strip()[:80]})")
                 if "error" in data:
                     raise EngineError(f"{engine.label} : {data['error']}")
                 first = False

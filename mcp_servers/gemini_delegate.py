@@ -15,7 +15,7 @@ from pydantic import Field
 from backend import ai_sessions
 from backend.agent_events import GeminiStreamAdapter, feed
 from backend.config import expand, settings
-from backend.events import report_progress
+from backend.events import current_permission_mode, report_progress
 from mcp_servers.claude_delegate import _RUNNING, _save_running, _stop_tree
 from mcp_servers.registry import build_fastmcp, tool
 
@@ -48,6 +48,18 @@ def _failed(error: str, session_id: str | None, model: str | None) -> dict[str, 
     if (limit := ai_sessions.gemini_limit(error)):
         out["limit"] = limit
     return out
+
+
+def approval_for(studio_mode: str) -> str:
+    """Mode de validation de Gemini CLI selon le mode du Studio : Sans limite passe en yolo ; Demander n'accepte
+    aucune modification d'office (default, ou plan s'il est configuré, plus strict) ; Auto garde la configuration
+    (gemini.approval_mode, auto_edit par défaut)."""
+    configured = settings.gemini.approval_mode
+    if studio_mode == "unrestricted":
+        return "yolo"
+    if studio_mode == "ask":
+        return "plan" if configured == "plan" else "default"
+    return configured
 
 
 async def run_gemini(
@@ -224,7 +236,10 @@ async def delegate_to_gemini(
         if event.get("kind") == "tool":   # les événements « session » et « agent » n'ont pas de texte à montrer
             await report_progress({"type": "tool_progress", "text": event["text"]})
 
-    return await run_gemini(working_dir, task, on_event=forward)
+    # Mode du Studio au moment de l'appel (agent.py le pose) : en Demander, Gemini ne modifie rien sans validation.
+    studio = current_permission_mode.get()
+    return await run_gemini(working_dir, task, on_event=forward,
+                            approval_mode=approval_for(studio) if studio else None)
 
 
 if __name__ == "__main__":

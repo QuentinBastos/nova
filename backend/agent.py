@@ -1,4 +1,5 @@
-"""Agent : pré-filtre (< 50 ms), routage intelligent (Mac / PC Fixe / Claude / Gemini), outils perso, 3 modes de permission."""
+"""Agent : pré-filtre (< 50 ms), routage (Mac / PC à GPU / Claude / Gemini / Codex / Antigravity), mode Privé (modèle
+sans filtre du PC, sans outils), outils perso, 3 modes de permission (Demander, Auto, Sans limite)."""
 
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ from mcp_servers.registry import call as call_tool
 
 from . import agent_events, ai_sessions, awaiting, llm, oskit
 from .config import Settings, expand, settings
-from .events import Sender, current_conversation, progress_sink
+from .events import Sender, current_conversation, current_permission_mode, progress_sink
 from .llm import EngineError
 from .mcp_hub import _CRITICAL, _READ, McpToolSpec, mcp_hub
 from .memory import MemoryStore
@@ -140,9 +141,17 @@ class RuleHit:
     text: str
 
 
-_DURATION = re.compile(r"(\d+(?:[.,]\d+)?)\s*(h|heures?|min(?:utes?)?|mn|s|sec(?:ondes?)?)\b", re.I)
+# « 1h30 » : l'unité est suivie d'un chiffre (pas de \b entre « h » et « 30 »), les 30 sont des minutes (_H_MIN).
+_DURATION = re.compile(r"(\d+(?:[.,]\d+)?)\s*(h|heures?|min(?:utes?)?|mn|s|sec(?:ondes?)?)(?![^\W\d_])", re.I)
+_H_MIN = re.compile(r"(\d+)\s*h\s*(\d{1,2})\b(?!\s*(?:min|mn|s\b|sec))", re.I)
 _TIMER = re.compile(r"^\s*(?:lance\s+|mets\s+|démarre\s+)?(?:un\s+)?(?:minuteur|timer|chrono)\b|^\s*rappelle[- ]moi\s+dans\b", re.I)
-_NOTE = re.compile(r"^\s*(?:note(?:\s+rapide)?|prends?\s+note|retiens)\s*(?:que|:|-|–)?\s*(?P<text>.+)", re.I | re.S)
+# « note : … », « note que … », « prends note que … », « retiens que … » : le mot seul suivi d'un séparateur
+# (deux-points, tiret entre espaces) ou de « que ». Pas « notes de réunion », « Notebook : », « retiens-tu ce
+# que… » ni « note la date ? » (ceux-là vont au modèle).
+_NOTE = re.compile(
+    r"^\s*(?:note(?:\s+rapide)?|prends?\s+note|retiens)(?:\s*:|\s+[\-–]\s|\s+que\b|\s+qu['’])\s*(?P<text>.+)",
+    re.I | re.S,
+)
 _TIME = re.compile(r"^\s*(?:quelle\s+heure(?:\s+est[- ]il)?|il\s+est\s+quelle\s+heure|l'heure)\s*\??\s*$", re.I)
 _DATE = re.compile(r"^\s*(?:quel\s+jour(?:\s+sommes[- ]nous|\s+on\s+est)?|quelle\s+(?:est\s+la\s+)?date(?:\s+d'aujourd'hui)?|on\s+est\s+le\s+combien)\s*\??\s*$", re.I)
 _PC = r"(?:le\s+|mon\s+|l['’]\s*)?(?:pc|ordi(?:nateur)?)(?:\s+fixe)?"
@@ -157,6 +166,10 @@ _CLIPBOARD = re.compile(r"^\s*(?:lis|lire|montre|affiche|qu'y a-t-il dans|que co
 
 def _seconds(text: str) -> int | None:
     total = 0.0
+    # « 1h30 », « 2 h 15 » : heures et minutes sans unité après les minutes.
+    for hours, minutes in _H_MIN.findall(text):
+        total += int(hours) * 3600 + int(minutes) * 60
+    text = _H_MIN.sub(" ", text)
     for value, unit in _DURATION.findall(text):
         v = float(value.replace(",", "."))
         unit = unit.lower()
@@ -251,9 +264,16 @@ _GEMINI_INTENT = re.compile(
     re.I,
 )
 # Ce qui demande un navigateur ou des réseaux sociaux : seul Claude a le navigateur (Playwright, connecté à Instagram).
+# Une adresse compte avec son protocole, « www. », un chemin (« github.com/x »), ou un nom en .com, .io, .net ;
+# .fr et .org sont aussi des fins de fichiers (« rapport.fr.pdf », « README.org ») : comptés seulement quand la
+# phrase parle d'un site (« va sur lemonde.fr »). Jamais un nom suivi d'une autre extension, ni « Safari.app ».
+_HOST = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)*"
 _WEB_INTENT = re.compile(
     r"\b(insta(?:gram)?|tiktok|facebook|linkedin|youtube|twitter|threads|reels?|stories|abonn[ée]s|followers|"
-    r"publications?|posts?|navigue\w*|navigateur|site\s+web|sur\s+le\s+site|page\s+web)\b|https?://|\bwww\.|\b\w+\.(?:com|fr|io|app|net|org)\b",
+    r"publications?|posts?|navigue\w*|navigateur|site\s+web|sur\s+le\s+site|page\s+web)\b|https?://|\bwww\.|"
+    rf"\b{_HOST}\.(?:com|io|net)\b(?!\.\w)|"
+    rf"\b{_HOST}\.(?:com|io|net|fr|org)/|"
+    rf"\b(?:sur|site|visite|consulte\s+le\s+site)\s+{_HOST}\.(?:fr|org)\b(?!\.\w)",
     re.I,
 )
 # Comparé au texte passé par plain() (minuscules, sans accents) : « dossier medical » tapé au téléphone compte.
@@ -612,7 +632,8 @@ class Agent:
             if state in {"pending", "running"}:
                 await self._set_activity(cid, {"label": _tool_label(ev.get("name", ""), ev.get("args") or {}), "stage": "tool"})
             elif state == "progress" and ev.get("text"):
-                await self._set_activity(cid, {"label": f"Claude : {ev['text'][:120]}", "stage": "tool"})
+                who = ai_sessions.NAMES.get(str(ev.get("name") or ""), "Claude")
+                await self._set_activity(cid, {"label": f"{who} : {ev['text'][:120]}", "stage": "tool"})
             elif state in {"done", "denied"}:
                 await self._set_activity(cid, {"label": f"{engine or 'Nova'} prépare la réponse", "stage": "thinking"})
         elif kind == "token" and self.activity.get(cid, {}).get("stage") != "writing":
@@ -621,17 +642,17 @@ class Agent:
     async def _handle(
         self,
         text: str,
-        conversation_id: str | None,
+        cid: str,
         mode: Mode,
         send: Sender,
         history: list[dict[str, Any]] | None = None,
         spoken: bool = False,
     ) -> str:
+        """Un tour, dans la conversation `cid` (créée par handle). Modes : Privé (modèle sans filtre du PC, rien
+        d'autre) ; Claude, Gemini, Codex, Antigravity (délégation directe à l'IA de code, Claude si elle est
+        coupée) ; Auto (règles locales, puis intention cloud, puis PC ou Mac, Claude si l'IA locale est coupée) ;
+        Mac seulement et PC GPU (règles locales puis modèle local avec ses outils)."""
         text = text.strip()
-        first_user = next((m.get("content") for m in history or [] if m.get("role") == "user" and m.get("content")), None)
-        cid = self.memory.ensure_conversation(
-            conversation_id, first_user if isinstance(first_user, str) else text, create_with_id=history is not None
-        )
         self.memory.add_message(cid, "user", text)
         msg_id = uuid.uuid4().hex[:10]
         started = time.perf_counter()
@@ -653,7 +674,19 @@ class Agent:
         # Mode Privé : modèle sans filtre du PC, conversation seule. Rien ici ne l'envoie ailleurs : ni les règles
         # locales (sauf réveil et veille du PC), ni l'intention cloud, ni « @claude », ni une bascule.
         if mode == Mode.PRIVE:
+            # La conversation est marquée : ses échanges privés ne repartent jamais vers un autre mode (historique
+            # du modèle local qui peut déléguer, IA en ligne), et ses notifications restent sans texte.
+            self.memory.set_meta(cid, private=True)
             await self._run_private(text, cid, msg_id, send, finish, history, spoken)
+            return cid
+        if self.memory.get_meta(cid).get("private"):
+            # Le mode est global : un autre mode choisi entre-temps ne reprend pas une conversation privée.
+            reply = (f"Cette conversation a des échanges en mode Privé : elle reste sur {self.s.desktop.label}. "
+                     "Repasse en mode Privé pour la continuer, ou ouvre une nouvelle conversation pour un autre "
+                     "mode. Rien n'a été envoyé.")
+            await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Privé"})
+            await send({"type": "token", "message_id": msg_id, "text": reply})
+            await finish(reply, "Privé")
             return cid
 
         # Étape A : règles locales rapides.
@@ -711,12 +744,15 @@ class Agent:
                 await send({"type": "token", "message_id": msg_id, "text": reply})
                 await finish(reply, "Routeur")
                 return cid
-            await self._run_claude(text, cid, msg_id, explicit=True, send=send, finish=finish)
+            # Bascule implicite : en Demander, « Déléguer à Claude Code ? » est posé comme pour toute délégation
+            # que l'utilisateur n'a pas demandée ; en Auto et Sans limite, Claude prend le relais directement.
+            await self._run_claude(text, cid, msg_id, explicit=self.permission_mode != "ask", send=send,
+                                   finish=finish)
             return cid
 
         if route.desktop_offline:
-            reply = (f"{self.s.desktop.label} est hors ligne. Tu peux le réveiller via le switch Wake-on-LAN, "
-                     "ou passer en mode Auto / Mac / Claude / Gemini.")
+            reply = (f"{self.s.desktop.label} est hors ligne. Tu peux le réveiller avec son interrupteur dans le "
+                     "Studio (ou « réveille le PC »), ou passer en mode Auto / Mac / Claude / Gemini.")
             await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Routeur"})
             await send({"type": "token", "message_id": msg_id, "text": reply})
             await send({"type": "desktop_offline"})
@@ -760,7 +796,14 @@ class Agent:
                 return
 
         route = await self.router.route(Mode.PRIVE)
+        if not route.engines and (await self.router.check("desktop", force=True)).online:
+            # Hors ligne en cache seulement (un premier jeton trop lent marque le PC hors ligne) : il répond.
+            route = await self.router.route(Mode.PRIVE)
         if not route.engines:
+            if not await self._desktop_asleep():
+                await say(f"{label} est allumé mais son IA ne répond pas pour l'instant. Le mode Privé ne passe que "
+                          "par lui : rien n'a été envoyé à un autre moteur. Renvoie ton message dans un moment.")
+                return
             await send({"type": "desktop_offline", "private": True})
             await say(f"{label} est en veille ou injoignable. Le mode Privé ne passe que par lui : rien n'a été "
                       "envoyé à un autre moteur. Réveille-le (bouton ci-dessous, interrupteur du PC ou "
@@ -782,7 +825,8 @@ class Agent:
                     if ev.chunk.done:
                         tps = ev.chunk.tokens_per_s
         except EngineError as exc:
-            offline = not (await self.router.check("desktop")).online
+            # Un premier jeton trop lent marque le PC hors ligne : « Réveille-le » seulement s'il dort vraiment.
+            offline = await self._desktop_asleep()
             note = (f"{label} n'a pas pu répondre en mode Privé ({exc}). Rien n'a été envoyé à un autre moteur."
                     + (" Réveille-le puis renvoie ton message." if offline else ""))
             sep = "\n\n" if content else ""
@@ -790,6 +834,13 @@ class Agent:
             await finish(content + sep + note, engine.label, engine.model, offer_wake=offline)
             return
         await finish(content, engine.label, engine.model, tps)
+
+    async def _desktop_asleep(self) -> bool:
+        """Le PC dort-il vraiment ? Sondages forcés (le cache peut le dire hors ligne après un premier jeton trop
+        lent) : ni Ollama ni l'agent d'alimentation ne répondent."""
+        if (await self.router.check("desktop", force=True)).online:
+            return False
+        return not await self.router.power_agent_alive(force=True)
 
     async def _private_context(
         self,
@@ -996,11 +1047,17 @@ class Agent:
                 await send({"type": "tool", "message_id": msg_id, "name": "gemini", "state": "progress", "text": event["text"]})
 
         task = re.sub(_EXPLICIT_GEMINI, " ", text).strip() or text
-        approval = "yolo" if self.permission_mode == "unrestricted" else self.s.gemini.approval_mode
+        # En Demander, Gemini ne modifie rien d'office (default) ; Sans limite passe en yolo.
+        approval = gemini_delegate.approval_for(self.permission_mode)
+        # Comme pour Claude : la session ne reprend que dans son dossier (une session reprise ailleurs échoue).
+        same_dir = meta.get("gemini_dir") == workdir
         result = await gemini_delegate.run_gemini(
-            workdir, task, session_id=meta.get("gemini_session"), approval_mode=approval, on_event=on_event
+            workdir, task, session_id=meta.get("gemini_session") if same_dir else None, approval_mode=approval,
+            on_event=on_event,
         )
-        if result.get("session_id"):
+        # Un échec garde la session d'avant et son dossier : l'ancienne session notée avec le nouveau dossier
+        # ferait échouer chaque suite. (Une session neuve, elle, est notée dès son départ par on_event.)
+        if result.get("ok") and result.get("session_id"):
             self.memory.set_meta(cid, gemini_session=result["session_id"], gemini_dir=workdir)
         for event in trace.finalize(bool(result.get("ok"))):
             await send({"type": "agent_event", "message_id": msg_id, "event": event})
@@ -1148,7 +1205,6 @@ class Agent:
         messages = await self._context(text, cid, first.label, smallest_ctx, history, spoken)
         tools = self.tools()
         tool_ctx = {
-            "explicit_claude": False,
             "permission_mode": self.permission_mode,
             "confirm_critical_external": self.confirm_critical_external,
             "session_allowed_tools": self._session_allowed.setdefault(cid, set()),
@@ -1237,7 +1293,13 @@ class Agent:
             except Exception as exc:  # noqa: BLE001
                 result = json.dumps({"error": f"{type(exc).__name__} : {exc}"}, ensure_ascii=False)
         else:
-            result = await call_tool(name, args)
+            # delegate_to_claude_code et delegate_to_gemini suivent le mode du Studio (Demander : leurs éditions
+            # passent aussi par la validation).
+            mode_token = current_permission_mode.set(self.permission_mode)
+            try:
+                result = await call_tool(name, args)
+            finally:
+                current_permission_mode.reset(mode_token)
         await send({
             "type": "tool", "message_id": msg_id, "name": name, "state": "done",
             "ms": int((time.perf_counter() - started) * 1000), "preview": result[:400],

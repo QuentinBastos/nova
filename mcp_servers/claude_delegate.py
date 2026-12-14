@@ -23,7 +23,7 @@ from pydantic import Field
 from backend import ai_sessions
 from backend.agent_events import ClaudeStreamAdapter, feed
 from backend.config import expand, settings
-from backend.events import report_progress
+from backend.events import current_permission_mode, report_progress
 from mcp_servers.registry import build_fastmcp, tool
 
 GROUP = "claude"
@@ -394,8 +394,6 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
 
 
 def _confirm_delegation(args: dict[str, Any], ctx: dict[str, Any]) -> str | None:
-    if ctx.get("explicit_claude"):
-        return None
     return f"Laisser Claude Code modifier {args.get('project_path') or settings.claude.default_project}"
 
 
@@ -411,7 +409,9 @@ async def delegate_to_claude_code(
         if event.get("text"):  # les événements « session » et « agent » n'ont pas de texte à montrer
             await report_progress({"type": "tool_progress", "text": event["text"]})
 
-    return await run_claude(project_path, task, on_event=forward)
+    # Mode du Studio au moment de l'appel (agent.py le pose) : en Demander, Claude Code ne modifie rien sans
+    # validation, même lancé par l'assistant local.
+    return await run_claude(project_path, task, on_event=forward, studio_mode=current_permission_mode.get() or "auto")
 
 
 if __name__ == "__main__":

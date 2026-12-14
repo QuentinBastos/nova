@@ -247,9 +247,21 @@ def _waking(tmp_path, monkeypatch, *, was_on):
 
 
 def test_reveil_depuis_la_veille_note_nova(tmp_path, monkeypatch):
+    """Réveil pour une tâche (préchauffage, ou outil wake_desktop_pc) : le PC est noté allumé par Nova."""
+    router, power, warmups = _waking(tmp_path, monkeypatch, was_on=False)
+    result = asyncio.run(power.wake(warmup=True))
+    assert result["ok"] and router.desktop_woken_by_nova is True and warmups == ["gemma4:26b"]
+    router, power, warmups = _waking(tmp_path, monkeypatch, was_on=False)
+    result = asyncio.run(power.wake(warmup=False, for_task=True))
+    assert result["ok"] and router.desktop_woken_by_nova is True and warmups == []
+
+
+def test_allumage_a_la_main_pas_note_nova(tmp_path, monkeypatch):
+    """Interrupteur du Studio ou « allume le PC » (warmup=False) : allumé pour jouer peut-être, Auto ne charge pas
+    son modèle et la veille automatique ne le vise pas."""
     router, power, warmups = _waking(tmp_path, monkeypatch, was_on=False)
     result = asyncio.run(power.wake(warmup=False))
-    assert result["ok"] and router.desktop_woken_by_nova is True and warmups == []
+    assert result["ok"] and router.desktop_woken_by_nova is False and warmups == []
 
 
 def test_reveil_pour_une_tache_charge_le_modele(tmp_path, monkeypatch):

@@ -575,31 +575,23 @@ def test_quand_meme_attend_que_tout_soit_arrete(launched):
     assert launched == []
 
 
-def test_websocket_refuse_un_tour_pendant_la_mise_a_jour(client, monkeypatch, data_dir):
-    """Chat du WebSocket (clients natifs, appareils appairés) : refusé aussi, avec la raison."""
-    import time
-
+def test_websocket_ne_lance_aucun_tour(client, monkeypatch):
+    """Le WebSocket ne porte pas de chat (tour sans la garde d'un seul tour par conversation) : un message
+    « chat » y est ignoré, le tour passe par /api/chat."""
     from backend import main
 
     # Sans le faux Popen de `launched` : l'ouverture du WebSocket lance de vrais sous-processus (état des modes).
     monkeypatch.setattr(main, "_native_local", lambda conn: True)
-    status = data_dir / "update-status.json"
-    status.write_text(json.dumps({"state": "running", "at": time.time()}), encoding="utf-8")
 
     async def handle(*a, **k):
-        pytest.fail("tour lancé pendant la mise à jour")
+        pytest.fail("tour lancé par le WebSocket")
 
     monkeypatch.setattr(main.agent, "handle", handle)
-    seen = []
-    try:
-        with client.websocket_connect("/ws") as ws:
-            ws.send_json({"type": "chat", "text": "Bonjour"})
-            ws.send_json({"type": "ping"})
-            while (event := ws.receive_json()).get("type") != "pong":
-                seen.append(event)
-    finally:
-        status.unlink(missing_ok=True)
-    assert {"type": "error", "text": updater.UPDATING} in seen
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "chat", "text": "Bonjour"})
+        ws.send_json({"type": "ping"})
+        while ws.receive_json().get("type") != "pong":
+            pass
 
 
 def test_travail_refuse_des_le_debut_du_lancement(client, launched, monkeypatch):

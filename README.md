@@ -306,9 +306,15 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
     d'extraits de la mémoire ni de préchauffage vocal. Les messages sont enregistrés dans la base des
     conversations de la machine maison, comme les autres. Le modèle se charge à la première question privée (« Charger le modèle »
     charge le modèle habituel du PC) et Ollama libère la mémoire vidéo de l'autre s'ils ne tiennent pas ensemble.
-    Changer de mode au milieu d'une conversation privée garde son historique pour les modèles locaux qui
-    suivent (Claude et les autres IA de code ne reçoivent que le message envoyé). Le mode choisi est retenu
-    comme les autres : la voix et les réponses depuis une notification passent alors aussi par le mode Privé.
+    Le mode choisi est retenu comme les autres : la voix et les réponses depuis une notification passent alors
+    aussi par le mode Privé.
+  - **Conversation privée** : une conversation qui a eu un tour en mode Privé le reste. Un autre mode choisi
+    ensuite (Auto, Mac, PC GPU, une IA de code, réponse revenue à une IA en attente) n'y répond pas : Nova le dit,
+    sans rien envoyer, et propose de repasser en Privé ou d'ouvrir une nouvelle conversation (son historique ne
+    part ainsi ni vers une IA en ligne, ni vers un modèle local qui pourrait déléguer). Ses notifications ne
+    portent aucun texte de la conversation, et une réponse écrite depuis une notification y reste en mode Privé.
+    PC lent plutôt qu'en veille (premier mot trop long à venir) : Nova le sonde avant de proposer « Réveiller le
+    PC », et ne le propose que si le PC dort vraiment.
 - **Mémoire** : un dossier (`~/NovaMemory`) indexé, partagé avec Claude et Gemini.
 - **Partager vers Nova** (Android) : depuis n'importe quelle appli, « Partager » un lien ou un texte vers Nova
   pour en faire une tâche, une note dans la mémoire ou une demande. Réinstalle l'appli après une mise à jour
@@ -352,7 +358,8 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   main ne charge pas le modèle) ; à côté, « Charger le modèle » ou « Libérer la mémoire vidéo » (le PC reste
   allumé, pour jouer). Éteindre un PC que Nova n'a pas allumé, ou sans modèle chargé, demande confirmation, et
   la veille automatique après une grosse tâche (réglage `router.auto_sleep_after_heavy_task`) ne vise que le PC
-  que Nova a lui-même sorti de veille : jamais un PC déjà allumé avant (quelqu'un joue peut-être dessus).
+  que Nova a lui-même sorti de veille pour une tâche : jamais un PC déjà allumé avant, ni un PC allumé à la main
+  (interrupteur, « allume le PC ») : quelqu'un joue peut-être dessus.
   - **Modèles du PC** : sous la ligne du PC, « Modèle de Nova » et « Modèle Privé » ouvrent la liste des modèles
     vraiment installés dans l'Ollama du PC (plus ceux de la config), avec leur taille et ce qu'ils savent faire
     (« Images », « Outils ») ; les modèles de plongements (comme `bge-m3`) n'y sont pas. Le modèle de Nova (mode
@@ -361,7 +368,7 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
     passe avant `desktop.private_model`, et « Celui de la config » y revient. Tant que le PC n'a pas répondu
     depuis le démarrage de Nova, seuls les modèles de la config sont proposés.
   - **Mode Auto et jeu** : en Auto, Nova ne passe par le PC que si son modèle est déjà en mémoire vidéo, ou si
-    c'est Nova qui a sorti le PC de veille. Un PC allumé à la main sans le modèle chargé (« Allumé · modèle pas
+    c'est Nova qui a sorti le PC de veille pour une tâche (pas l'interrupteur ni « allume le PC »). Un PC allumé à la main sans le modèle chargé (« Allumé · modèle pas
     chargé » ou « IA coupée ») sert peut-être à jouer : Auto fait comme s'il n'était pas là et répond avec le Mac
     (ou Claude si l'IA du Mac est coupée), sans charger 20 Go en mémoire vidéo en pleine partie. Choisir
     « PC GPU » dans le Cerveau utilise toujours le PC (et y charge le modèle) ; « Charger le modèle » le rend
@@ -369,6 +376,11 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
 - **Modes de permission** : *Demander* (tout est validé), *Auto* (lecture et rangement libres, le reste validé),
   *Sans limite* (avec confirmation des actions critiques externes, réglable). Mots de passe, fiches de paie et
   banque ne partent jamais dans le cloud sans demande explicite (`@claude`, `@gemini`, mode Claude ou Gemini).
+  Le mode vaut aussi pour Claude Code et Gemini CLI quand l'assistant local leur délègue une tâche : en
+  *Demander*, Claude Code passe en `default` (ses éditions sont validées) et Gemini CLI en `default` (ou `plan`
+  s'il est configuré), au lieu de `gemini.approval_mode` ; *Sans limite* passe Gemini en `yolo`. En *Demander*
+  toujours, une délégation que tu n'as pas demandée (Claude quand l'IA du Mac est coupée, une intention
+  repérée en Auto) passe par « Déléguer à … ? ».
 - **Actions de Claude Code** lancé par Nova : validées dans le Studio selon le même mode. En *Auto*, Claude
   demande ta validation pour ouvrir une adresse (WebFetch, navigateur Playwright), pour toute autre action du
   navigateur Playwright que lire la page (capture, console, liste des onglets : un code lancé dans la page ou un
@@ -537,7 +549,7 @@ Réglages > Entretien :
   sur un autre appareil n'est ni annulée ni effacée). Après un redémarrage du backend,
   l'attente laisse 3 minutes à une conversation vocale en cours pour se montrer avant de partir.
   **Mettre à jour quand même** : Nova arrête d'abord les tâches comme le bouton « Arrêter » (toutes : Studio,
-  appareils appairés, clients de `/ws`, `/v1` et `/ollama`, tours de la voix), puis lance ; si l'une ne s'est
+  appareils appairés, clients de `/v1` et `/ollama`, tours de la voix), puis lance ; si l'une ne s'est
   pas arrêtée au bout de 15 s, ou si le dépôt de Nova a des modifications non commitées (avant ou après
   l'arrêt, une session qui y travaillait par exemple), rien n'est lancé, pour ne rien perdre. Ce bouton n'est pas proposé pendant une
   reconstruction de Nova Studio, et la fenêtre ne se ferme pas pendant l'arrêt des tâches. **Annuler** ne fait
@@ -546,7 +558,7 @@ Réglages > Entretien :
 - **Pendant la mise à jour**, dès que son lancement commence (arrêt des tâches de « quand même »
   compris) et jusqu'à la relance des services, Nova refuse le travail nouveau, que ce redémarrage couperait : un message du Studio
   revient dans le champ (« Nova se met à jour… »), une réponse depuis une notification ou un appareil appairé
-  (WebSocket `/ws`, `/v1`, `/ollama`) est refusée, l'agent vocal le dit, une session à relancer après une
+  (`/v1`, `/ollama`) est refusée, l'agent vocal le dit, une session à relancer après une
   limite attend la nouvelle version, et « Reconstruire Nova Studio » est refusé (la mise à jour change ses
   sources, et la reconstruit elle-même à la fin si besoin). `update.sh` écrit son pid dans `~/.nova/update-status.json` : tué en
   route sans finir (redémarrage du service, manque de mémoire, coupure de courant : un état écrit avant le

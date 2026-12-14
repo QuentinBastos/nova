@@ -62,14 +62,17 @@ export interface StatusPayload {
       wol_configured?: boolean;
       /** Dernier réveil : le PC répond sur le réseau de la maison mais pas sur Tailscale. */
       awake_offline?: boolean;
-      /** asleep : rien ne répond ; no_ollama : Windows répond, pas Ollama ; ready : Ollama prêt, modèle choisi
-       *  pas en mémoire vidéo ; loaded : modèle choisi en mémoire vidéo. */
+      /** asleep : rien ne répond ; no_ollama : Windows répond, pas Ollama ; ready : Ollama prêt, modèle du mode
+       *  en cours pas en mémoire vidéo ; loaded : en mémoire vidéo (modèle de Nova, ou modèle Privé en mode
+       *  Privé). */
       state?: 'unconfigured' | 'asleep' | 'no_ollama' | 'ready' | 'loaded';
       /** Le PC est allumé (Ollama ou l'agent d'alimentation répond), qu'Ollama tourne ou non. */
       power_on?: boolean;
       /** Modèles en mémoire vidéo et leur place (octets). */
       loaded_models?: { name: string; vram_bytes: number }[];
       model_loaded?: boolean;
+      /** Le modèle Privé est en mémoire vidéo. */
+      private_loaded?: boolean;
       /** Nova a lui-même sorti le PC de veille : sinon quelqu'un s'en sert peut-être (jeu). */
       woken_by_nova?: boolean;
     };

@@ -640,7 +640,8 @@ def create_timer(
 @tool(group=GROUP)
 async def wake_desktop_pc(warmup: Annotated[bool, Field(description="Charger le modèle en VRAM après le réveil")] = True) -> dict[str, Any]:
     """Réveille le PC à GPU par Wake-on-LAN, attend qu'Ollama réponde puis préchauffe le modèle (warmup)."""
-    return await runtime.desktop_power().wake(warmup=warmup)
+    # Réveil demandé par l'assistant pour une tâche, même sans préchauffage : Auto peut se servir du PC.
+    return await runtime.desktop_power().wake(warmup=warmup, for_task=True)
 
 
 @tool(group=GROUP, risk="write_local", confirm=True)
