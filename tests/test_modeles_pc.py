@@ -51,7 +51,9 @@ class FakeOllama:
 
 
 @pytest.fixture
-def pc(monkeypatch):
+def pc(monkeypatch, tmp_path):
+    # Liste des modèles vue au dernier passage du PC : propre à chaque test.
+    monkeypatch.setattr(Router, "_catalog_file", lambda _self: tmp_path / "desktop_models.json")
     fake = FakeOllama()
     monkeypatch.setattr(llm, "_client", httpx.AsyncClient(transport=httpx.MockTransport(fake.handler)))
     monkeypatch.setattr(llm, "_tags", {})
@@ -111,6 +113,17 @@ def test_catalogue_pc_jamais_joint_donne_la_config(pc):
     cat = asyncio.run(_router(alt_models=["qwen3:8b"]).desktop_catalog())
     assert not cat["known"]
     assert [(m["name"], m["installed"]) for m in cat["models"]] == [("gemma4:26b", None), ("qwen3:8b", None)]
+
+
+def test_pc_en_veille_garde_la_liste_vue_a_son_dernier_passage(pc):
+    asyncio.run(_router().desktop_catalog())          # le PC répond : sa liste est gardée
+    pc.online = False
+    llm._tags.clear()                                 # Nova redémarré, PC en veille depuis
+    router = _router()
+    cat = asyncio.run(router.desktop_catalog())
+    assert cat["known"] and cat["seen_at"]
+    assert [(m["name"], m["installed"], m["vision"]) for m in cat["models"]] == [
+        (HF, True, False), ("gemma4:26b", True, True)]
 
 
 def test_modele_de_la_config_absent_du_pc_reste_propose(pc):

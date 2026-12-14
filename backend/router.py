@@ -265,10 +265,47 @@ class Router:
                 continue
             details = entry.get("details") if isinstance(entry.get("details"), dict) else {}
             out.append(self._catalog_item(name, True, caps, entry.get("size"), details))
+        seen_at: float | None = None
+        if tags is not None:
+            self._save_catalog(out)
+        else:
+            # PC en veille depuis le démarrage de Nova : la liste vue à son dernier passage, pour choisir quand même
+            # (un modèle retiré depuis est remplacé par keep_installed_choice dès que le PC répond).
+            out, seen_at = self._load_catalog()
         for name in configured:
-            if tags is None or not any(llm.same_model(name, m["name"]) for m in out):
-                out.append(self._catalog_item(name, None if tags is None else False, None, None, {}))
-        return {"known": tags is not None, "models": out}
+            if not any(llm.same_model(name, m["name"]) for m in out):
+                known = tags is not None or seen_at is not None
+                out.append(self._catalog_item(name, False if known else None, None, None, {}))
+        return {"known": tags is not None or seen_at is not None, "models": out, "seen_at": seen_at}
+
+    def _catalog_file(self) -> Any:
+        return self.s.data_path / "desktop_models.json"
+
+    def _save_catalog(self, models: list[dict[str, Any]]) -> None:
+        import json
+
+        try:
+            path = self._catalog_file()
+            data = json.dumps({"at": time.time(), "models": models}, ensure_ascii=False)
+            if path.is_file():
+                old = json.loads(path.read_text(encoding="utf-8"))
+                if old.get("models") == models and time.time() - float(old.get("at", 0)) < 3600:
+                    return   # inchangée et récente : pas d'écriture à chaque affichage
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(data, encoding="utf-8")
+            os.replace(tmp, path)
+        except (OSError, ValueError) as exc:
+            log.debug("Liste des modèles du PC non gardée : %s", exc)
+
+    def _load_catalog(self) -> tuple[list[dict[str, Any]], float | None]:
+        import json
+
+        try:
+            data = json.loads(self._catalog_file().read_text(encoding="utf-8"))
+            models = [m for m in data.get("models", []) if isinstance(m, dict) and m.get("name")]
+            return (models, float(data["at"])) if models else ([], None)
+        except (OSError, ValueError, KeyError, TypeError):
+            return [], None
 
     def _catalog_item(self, name: str, installed: bool | None, caps: list[str] | None, size: Any,
                       details: dict[str, Any]) -> dict[str, Any]:

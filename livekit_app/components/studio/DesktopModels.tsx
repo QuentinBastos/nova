@@ -32,6 +32,7 @@ export type DesktopModel = {
 
 type Catalog = {
   known: boolean;
+  seen_at?: number | null;
   models: DesktopModel[];
   model: string;
   config_model: string;
@@ -230,6 +231,18 @@ function ModelSheet({ kind, onClose }: { kind: Kind; onClose: () => void }) {
         </p>
       )}
       {failed && <p className="text-sys-red text-[13px]">Impossible de lire les modèles du PC.</p>}
+      {catalog?.seen_at && (
+        <p className="text-label-2 text-[13px]">
+          Le PC ne répond pas : liste de ses modèles vue{' '}
+          {new Date(catalog.seen_at * 1000).toLocaleString('fr-FR', {
+            day: 'numeric',
+            month: 'short',
+            hour: '2-digit',
+            minute: '2-digit',
+          })}
+          . Le choix servira à son réveil.
+        </p>
+      )}
       {catalog && !catalog.known && (
         <p className="text-label-2 text-[13px]">
           Le PC n&apos;a pas encore répondu depuis le démarrage de Nova : seuls les modèles de la
