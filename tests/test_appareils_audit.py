@@ -84,7 +84,8 @@ def test_abonnements_ecrits_a_cote_puis_renommes(monkeypatch, data_dir):
     monkeypatch.setattr(push, "_subs_path", lambda: path)
     push._save([{"endpoint": "https://push.example/1", "keys": {}}])
     assert push._load() == [{"endpoint": "https://push.example/1", "keys": {}}]
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    if os.name != "nt":   # Windows n'a pas les droits Unix
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert not path.with_suffix(".tmp").exists()
 
 
