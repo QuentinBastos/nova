@@ -51,15 +51,22 @@ def _failed(error: str, session_id: str | None, model: str | None) -> dict[str, 
 
 
 def approval_for(studio_mode: str) -> str:
-    """Mode de validation de Gemini CLI selon le mode du Studio : Sans limite passe en yolo ; Demander n'accepte
-    aucune modification d'office (default, ou plan s'il est configuré, plus strict) ; Auto garde la configuration
-    (gemini.approval_mode, auto_edit par défaut)."""
-    configured = settings.gemini.approval_mode
-    if studio_mode == "unrestricted":
-        return "yolo"
-    if studio_mode == "ask":
-        return "plan" if configured == "plan" else "default"
-    return configured
+    """Mode de validation de Gemini CLI selon le mode du Studio : Sans limite passe en yolo ; Demander et Auto
+    gardent la configuration (gemini.approval_mode, auto_edit par défaut). En headless, « default » ne laisse
+    Gemini rien modifier (personne pour répondre à ses demandes) : en Demander, c'est la délégation elle-même qui
+    passe par « Déléguer à Gemini CLI ? » (delegation_reason)."""
+    return "yolo" if studio_mode == "unrestricted" else settings.gemini.approval_mode
+
+
+def delegation_reason(working_dir: str) -> str:
+    """Question posée en mode Demander avant de confier une tâche à Gemini CLI."""
+    where = working_dir or settings.gemini.default_project
+    return f"Déléguer à Gemini CLI dans {where} (ses modifications ne sont pas validées une à une)"
+
+
+def _confirm_delegation(args: dict[str, Any], ctx: dict[str, Any]) -> str | None:
+    # Seulement en Demander : en Auto, Gemini travaille dans son mode configuré comme quand tu le choisis.
+    return delegation_reason(str(args.get("working_dir") or "")) if ctx.get("permission_mode") == "ask" else None
 
 
 async def run_gemini(
@@ -224,7 +231,7 @@ async def run_gemini(
     }
 
 
-@tool(group=GROUP, risk="write_local")
+@tool(group=GROUP, risk="write_local", confirm=_confirm_delegation)
 async def delegate_to_gemini(
     task: Annotated[str, Field(description="Consigne complète pour Gemini CLI (recherche web, analyse, marketing, synthèse)")],
     working_dir: Annotated[str, Field(description="Dossier de travail optionnel")] = "",
@@ -236,7 +243,8 @@ async def delegate_to_gemini(
         if event.get("kind") == "tool":   # les événements « session » et « agent » n'ont pas de texte à montrer
             await report_progress({"type": "tool_progress", "text": event["text"]})
 
-    # Mode du Studio au moment de l'appel (agent.py le pose) : en Demander, Gemini ne modifie rien sans validation.
+    # Mode du Studio au moment de l'appel (agent.py le pose) : Sans limite passe Gemini en yolo. En Demander, la
+    # délégation a déjà été validée (_confirm_delegation).
     studio = current_permission_mode.get()
     return await run_gemini(working_dir, task, on_event=forward,
                             approval_mode=approval_for(studio) if studio else None)

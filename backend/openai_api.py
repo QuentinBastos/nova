@@ -7,9 +7,11 @@
 
 Confirmations de sécurité à la voix : quand une action sensible attend une réponse, le tour en cours
 se termine sur la question (« … Tu confirmes ? ») et reste suspendu ; le tour suivant, s'il commence
-par « oui » ou « non », tranche et fait entendre la suite. Toute autre phrase vaut refus. Une demande en
-attente n'est tranchée que par l'appelant qui l'a fait naître (même clé API, ou client natif de la machine
-maison) : une autre clé ne valide jamais la demande de la session vocale.
+par « oui » ou « non », tranche et fait entendre la suite. Toute autre phrase vaut refus. Seul l'agent vocal
+de la machine maison (jeton ~/.nova/voice_token) tranche ainsi, et seulement les demandes de sa conversation
+qui ne perdent pas de données et ne sont pas des actions externes critiques : celles-là se valident dans le
+Studio. Une clé API ou un client sans jeton ne tranche jamais rien : sa demande part sur les appareils appairés
+(Studio, notifications), comme pour /ollama, et le tour attend la réponse.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from . import updater
-from .ollama_api import VIRTUAL_MODELS, _mode_for, caller_of, read_json, remember_shown, resolve_conversation
+from .ollama_api import VIRTUAL_MODELS, _mode_for, device_of, read_json, remember_shown, resolve_conversation
 from .voice import suffix_for
 from .spoken import MODE_NAMES, MODE_SWITCH, NO, approves, plain
 
@@ -48,7 +50,7 @@ class Turn:
         self.conversation_id: str | None = None
 
 
-# Tours suspendus sur une question, par (appelant, session) : "" est le client natif de la machine maison.
+# Tours suspendus sur une question, par (appelant, session) : seul l'agent vocal en suspend.
 _suspended: dict[tuple[str, str], Turn] = {}
 
 # Conversation vocale (agent LiveKit) : le backend ne voit ni le début ni la fin de l'appel, seulement ses
@@ -108,7 +110,8 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
         """Appelé au début d'un appel vocal : charge Whisper et Kokoro, et met en cache le préfixe
         du prompt sur le moteur du mode courant. Le premier tour ne paie ni chargement ni relecture."""
         started = time.perf_counter()
-        _saw_voice()
+        if (device := device_of(request)) and device.get("kind") == "voice":
+            _saw_voice()
         body = await read_json(request) if int(request.headers.get("content-length") or 0) else {}
         results = await asyncio.gather(voice.preload(),
                                        agent.prime(router.mode, spoken=True, greeting=body.get("greeting")),
@@ -129,13 +132,16 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
             return JSONResponse({"error": {"message": "aucun message utilisateur"}}, status_code=400)
         text = user_turns[-1]["content"].strip()
         # Un appareil appairé (clé API) a ses propres discussions : il ne choisit pas sa session (celle de la
-        # voix, livekit-<salle>, ne lui est jamais ouverte). Seul le client natif local (agent vocal) la nomme.
-        caller = caller_of(request)
-        named = "" if caller else (request.headers.get("x-nova-session") or "")
+        # voix, livekit-<salle>-<appel>, ne lui est jamais ouverte). Seul l'agent vocal (jeton
+        # ~/.nova/voice_token) la nomme, change le mode à la voix et répond « oui » ou « non » à une validation.
+        device = device_of(request)
+        caller = str(device["id"]) if device else ""
+        voice_agent = bool(device) and device.get("kind") == "voice"
+        named = (request.headers.get("x-nova-session") or "") if voice_agent else ""
         session = named or resolve_conversation(messages, agent.memory, caller)
         key = (caller, session)
         spoken = request.headers.get("x-nova-spoken", "0") == "1"
-        if spoken and not caller:
+        if spoken and voice_agent:
             _saw_voice()
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
 
@@ -159,9 +165,9 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
                     pass
 
             # Changement de mode à la voix : l'ordre seul (« passe en mode mac »), jamais une phrase ordinaire
-            # qui le contient, seulement dit à voix haute (x-nova-spoken) et du client natif local (une clé API
+            # qui le contient, seulement dit à voix haute (x-nova-spoken) et par l'agent vocal (une clé API
             # choisit son modèle, elle ne change pas le mode du Studio). Retenu comme le choix fait dans le Studio.
-            if spoken and not caller and (m := MODE_SWITCH.match(said)):
+            if spoken and voice_agent and (m := MODE_SWITCH.match(said)):
                 router.mode = MODE_NAMES.get(m.group(1), router.mode)
                 agent.memory.kv_set("mode", router.mode.value)
                 await router.broadcast(await router.status_payload())
@@ -175,9 +181,10 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
 
             async def on_broker(event: dict[str, Any]) -> None:
                 # Seulement les demandes de CE tour : une session Claude lancée ailleurs (ticket, autre écran)
-                # se valide dans le Studio, jamais par un « oui » dit à la voix.
+                # se valide dans le Studio, jamais par un « oui » dit à la voix. Pour un autre appelant que l'agent
+                # vocal, la demande est seulement annoncée : elle se valide sur les appareils appairés.
                 if event.get("type") == "confirm_request" and event.get("conversation_id") == turn.conversation_id:
-                    await turn.queue.put(event)
+                    await turn.queue.put({**event, "_answerable": voice_agent and _voice_can_answer(event)})
 
             async def run() -> None:
                 broker.listeners.append(on_broker)
@@ -189,7 +196,7 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
                     log.exception("Tour vocal en échec")
                     await turn.queue.put({"type": "token", "text": f" Erreur : {exc}"})
                 finally:
-                    if spoken and not caller:
+                    if spoken and voice_agent:
                         _saw_voice()   # le silence de l'appel se compte depuis la fin de la réponse
                     if on_broker in broker.listeners:
                         broker.listeners.remove(on_broker)
@@ -240,11 +247,15 @@ async def _drain(turn: Turn, key: tuple[str, str]) -> AsyncIterator[str]:
                 # déjà dit. Un paragraphe le sépare de la suite.
                 yield "\n\n"
             elif kind == "confirm_request":
-                turn.confirm_id = event["id"]
-                _suspended[key] = turn
                 args = event.get("args") or {}
                 detail = args.get("command") or args.get("task") or args.get("path") or ""
                 detail = f" : {detail}" if detail and len(str(detail)) < 120 else ""
+                if not event.get("_answerable"):
+                    # Validée dans le Studio (ou sur le téléphone) : le tour attend la réponse puis continue.
+                    yield f" {event.get('reason')}{detail}. À valider dans le Studio."
+                    continue
+                turn.confirm_id = event["id"]
+                _suspended[key] = turn
                 yield f" {event.get('reason')}{detail}. Tu confirmes ?"
                 return
     except asyncio.CancelledError:
@@ -252,6 +263,12 @@ async def _drain(turn: Turn, key: tuple[str, str]) -> AsyncIterator[str]:
         if _suspended.get(key) is not turn and turn.task and not turn.task.done():
             turn.task.cancel()
         raise
+
+
+def _voice_can_answer(event: dict[str, Any]) -> bool:
+    """Un « oui » dit à la voix peut trancher cette demande : ni perte de données, ni action externe critique, ni
+    saisie (mot de passe d'un serveur MCP)."""
+    return not event.get("destructive") and event.get("risk") != "external_critical" and not event.get("fields")
 
 
 def _flatten(message: dict[str, Any]) -> dict[str, Any]:

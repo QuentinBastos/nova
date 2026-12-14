@@ -273,9 +273,6 @@ catch { Warn "identité des notifications non enregistrée : $($_.Exception.Mess
 # ---------------------------------------------------------------- interface
 Step "Construction de l'interface"
 Set-Location (Join-Path $Repo 'livekit_app')
-if (-not (Test-Path '.env.local')) {
-    Set-Content -Path '.env.local' -Value "LIVEKIT_URL=ws://127.0.0.1:7880`nLIVEKIT_API_KEY=devkey`nLIVEKIT_API_SECRET=secret`nAGENT_NAME=" -Encoding UTF8
-}
 # npx.cmd et non npx : PowerShell choisirait npx.ps1, refusé par la politique d'exécution par défaut (Restricted)
 # quand le script tourne en une ligne, sans -ExecutionPolicy Bypass. (Volta, lui, ne fournit qu'un npx.exe.)
 $Npx = if (Get-Command npx.cmd -ErrorAction SilentlyContinue) { 'npx.cmd' } else { 'npx' }
@@ -381,8 +378,51 @@ if ($Voice) {
     } else {
         Warn 'uv sync de voice_agent a échoué : agent vocal indisponible'
     }
-    if ($VoiceWasRunning) { Start-ScheduledTask -TaskPath '\Nova\' -TaskName 'voice' -ErrorAction SilentlyContinue }
     Set-Location $Repo
+
+    Step 'Voix : clés LiveKit'
+    # Clés propres à la machine, jamais les clés publiques « devkey/secret » du mode --dev (n'importe quel programme
+    # de la machine ouvrirait une salle où l'agent vocal le suit). Gardées si déjà là (~/.nova/livekit.keys), sinon
+    # tirées au hasard. Le serveur lit ~/.nova/livekit.yaml (scripts\windows\nova-service.ps1), l'agent vocal
+    # voice_agent\.env ; AGENT_NAME=nova : l'agent ne rejoint que les salles dont le jeton le demande.
+    $NovaData = Join-Path $env:USERPROFILE '.nova'
+    $LkKeys = Join-Path $NovaData 'livekit.keys'
+    $LkConf = Join-Path $NovaData 'livekit.yaml'
+    New-Item -ItemType Directory -Force -Path $NovaData | Out-Null
+    if (-not ((Test-Path -LiteralPath $LkKeys) -and ([string](Get-Content -LiteralPath $LkKeys -Raw)).Trim())) {
+        $Bytes = New-Object byte[] 38
+        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($Bytes)
+        $Hex = -join ($Bytes | ForEach-Object { $_.ToString('x2') })
+        Set-Content -LiteralPath $LkKeys -Value ('API' + $Hex.Substring(0, 12) + ' ' + $Hex.Substring(12, 64)) -Encoding ASCII
+    }
+    $LkPair = ([string](Get-Content -LiteralPath $LkKeys -Raw)).Trim() -split '\s+'
+    $LkKey = $LkPair[0]; $LkSecret = $LkPair[1]
+    if (-not (Test-Path -LiteralPath $LkConf)) {
+        $Yaml = @(
+            '# Écrit par scripts/install.ps1 : serveur LiveKit de la machine seule, clés propres à la machine.',
+            'port: 7880', 'bind_addresses: ["127.0.0.1"]', 'rtc:', '  tcp_port: 7881', '  port_range_start: 50000',
+            '  port_range_end: 60000', '  use_external_ip: false', '  node_ip: 127.0.0.1', 'keys:',
+            "  ${LkKey}: $LkSecret", 'logging:', '  level: info')
+        [IO.File]::WriteAllLines($LkConf, [string[]]$Yaml)   # UTF-8 sans BOM
+    }
+    $VoiceEnv = Join-Path $Repo 'voice_agent\.env'
+    # Nom de l'agent : celui déjà choisi (même vide) ; vide pour un .env d'avant sans nom ; « nova » sinon.
+    $AgentName = 'nova'
+    if (Test-Path -LiteralPath $VoiceEnv) {
+        $Line = Get-Content -LiteralPath $VoiceEnv | Where-Object { $_ -match '^AGENT_NAME=' } | Select-Object -Last 1
+        $AgentName = if ($Line) { $Line.Substring(11) } else { '' }
+    }
+    foreach ($EnvFile in $VoiceEnv, (Join-Path $Repo 'livekit_app\.env.local')) {
+        $Values = [ordered]@{ LIVEKIT_URL = 'ws://127.0.0.1:7880'; LIVEKIT_API_KEY = $LkKey
+                              LIVEKIT_API_SECRET = $LkSecret; AGENT_NAME = $AgentName }
+        $Kept = @(if (Test-Path -LiteralPath $EnvFile) {
+            Get-Content -LiteralPath $EnvFile | Where-Object { $_ -notmatch '^(LIVEKIT_URL|LIVEKIT_API_KEY|LIVEKIT_API_SECRET|AGENT_NAME)=' }
+        })
+        # ASCII : sans l'en-tête BOM de Windows PowerShell 5.1, que python-dotenv lirait dans le premier nom.
+        Set-Content -LiteralPath $EnvFile -Encoding ASCII -Value ($Kept + @($Values.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }))
+    }
+    Ok "clés LiveKit : $LkKeys"
+    if ($VoiceWasRunning) { Start-ScheduledTask -TaskPath '\Nova\' -TaskName 'voice' -ErrorAction SilentlyContinue }
 }
 
 # ---------------------------------------------------------------- tâches planifiées
@@ -418,7 +458,7 @@ if (-not $NoService) {
     Write-Host "    cd '$Repo\livekit_app' ; `$env:NOVA_UI_HOST='127.0.0.1' ; node node_modules\next\dist\bin\next start -H 127.0.0.1 -p 8430"
     if ($Voice) {
         Write-Host '  Voix (serveur LiveKit local, puis agent vocal) :'
-        Write-Host "    & '$LiveKitExe' --dev --bind 127.0.0.1 --node-ip 127.0.0.1"
+        Write-Host "    & '$LiveKitExe' --config '$env:USERPROFILE\.nova\livekit.yaml'"
         Write-Host "    cd '$Repo\voice_agent' ; uv run python agent.py start"
         Write-Host '  (sans tâche planifiée, le panneau Machines n''a pas d''interrupteur Voix ; la dictée marche sans eux)'
     }

@@ -62,7 +62,11 @@ while ($true) {
     } elseif ($Name -eq 'livekit') {
         Set-Location $Repo
         $Server = Join-Path $env:LOCALAPPDATA 'Nova\bin\livekit-server.exe'
-        Write-ToLog { & $Server --dev --bind 127.0.0.1 --node-ip 127.0.0.1 }
+        # Clés propres à la machine (~/.nova/livekit.yaml, écrit par install.ps1 -Voice). Le mode --dev, aux clés
+        # publiques, ne sert plus qu'à une voix installée avant : relancer install.ps1 -Voice la passe aux clés.
+        $Conf = Join-Path $env:USERPROFILE '.nova\livekit.yaml'
+        if (Test-Path -LiteralPath $Conf) { Write-ToLog { & $Server --config $Conf } }
+        else { Write-ToLog { & $Server --dev --bind 127.0.0.1 --node-ip 127.0.0.1 } }
     } else {
         Set-Location (Join-Path $Repo 'voice_agent')
         # Chemin complet de agent.py : nova-stop.ps1 reconnaît ainsi l'agent de ce dépôt, et lui seul.

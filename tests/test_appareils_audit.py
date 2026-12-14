@@ -111,6 +111,19 @@ def test_fcm_sans_appairage_remplace_la_releve(monkeypatch, data_dir):
     assert push.active_count() == 1
 
 
+def test_abonnement_app_garde_quand_l_appairage_revient(monkeypatch, data_dir):
+    """Abonnement FCM ou relève pris appairage coupé (app-<installation>) : gardé en filet quand l'appairage est
+    remis, comme un abonnement sans device_id ; celui d'un appareil retiré, lui, ne reçoit plus rien."""
+    monkeypatch.setattr(push, "_subs_path", lambda: data_dir / "subs-app-filet.json")
+    push._save([{"endpoint": "fcm:jeton", "device_id": "app-0f1e2d3c-4b5a", "keys": {}},
+                {"endpoint": "https://push.example/ancien", "keys": {}},
+                {"endpoint": "https://push.example/retire", "device_id": "abcdef012345", "keys": {}}])
+    monkeypatch.setattr(settings.security, "device_pairing", True)
+    kept = [s["endpoint"] for s in push._paired(push._load())]
+    assert kept == ["fcm:jeton", "https://push.example/ancien"]
+    assert push.active_count() == 0   # aucun appareil appairé connu derrière ces filets
+
+
 def test_nombre_d_appareils_sans_anciens_ni_retires(monkeypatch, data_dir):
     monkeypatch.setattr(push, "_subs_path", lambda: data_dir / "subs-compte.json")
     monkeypatch.setattr(settings.security, "device_pairing", True)

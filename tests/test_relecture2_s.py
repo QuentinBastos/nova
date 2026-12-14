@@ -27,7 +27,7 @@ def _decider(mode: str = "auto", cwd: str | None = None, answer=None):
     asked: list[str] = []
     answer = answer or SimpleNamespace(approved=False)
 
-    async def ask(name, args, reason, risk="", conversation_id=None):
+    async def ask(name, args, reason, risk="", conversation_id=None, **_k):
         asked.append(reason)
         return answer
 

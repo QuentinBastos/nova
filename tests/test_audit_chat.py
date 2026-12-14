@@ -80,15 +80,19 @@ def test_delegation_a_claude_hors_tour_garde_la_config(monkeypatch):
 
 
 def test_validation_de_gemini_selon_le_mode(monkeypatch):
+    # Demander garde le mode configuré (en headless, « default » ne laisserait Gemini rien modifier) : c'est la
+    # délégation qui est validée.
     monkeypatch.setattr(settings.gemini, "approval_mode", "auto_edit")
-    assert gemini_delegate.approval_for("ask") == "default"
+    assert gemini_delegate.approval_for("ask") == "auto_edit"
     assert gemini_delegate.approval_for("auto") == "auto_edit"
     assert gemini_delegate.approval_for("unrestricted") == "yolo"
     monkeypatch.setattr(settings.gemini, "approval_mode", "plan")
-    assert gemini_delegate.approval_for("ask") == "plan"   # plus strict que default : gardé
+    assert gemini_delegate.approval_for("ask") == "plan"
 
 
-def test_delegation_a_gemini_en_demander_sans_edition_d_office(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("mode", "approve", "asked_n", "ran"), [
+    ("ask", True, 1, True), ("ask", False, 1, False), ("auto", True, 0, True)])
+def test_outil_de_delegation_a_gemini_valide_en_demander(tmp_path, monkeypatch, mode, approve, asked_n, ran):
     seen: dict = {}
 
     async def run_gemini(workdir, task, *, session_id=None, model=None, approval_mode=None, on_event=None):
@@ -96,12 +100,17 @@ def test_delegation_a_gemini_en_demander_sans_edition_d_office(tmp_path, monkeyp
         return {"ok": True, "result": "fait"}
     monkeypatch.setattr(gemini_delegate, "run_gemini", run_gemini)
     monkeypatch.setattr(settings.gemini, "approval_mode", "auto_edit")
-    agent = _agent(tmp_path)
-    agent.permission_mode = "ask"
-    ctx = {"permission_mode": "ask", "confirm_critical_external": True, "session_allowed_tools": set()}
+    asked: list = []
+    agent = _agent(tmp_path, approve=approve, asked=asked)
+    agent.permission_mode = mode
+    ctx = {"permission_mode": mode, "confirm_critical_external": True, "session_allowed_tools": set()}
     _, send = _sink()
     asyncio.run(agent._execute_tool("delegate_to_gemini", {"task": "x"}, ctx, "m1", send))
-    assert seen["approval"] == "default"
+    assert len(asked) == asked_n and ("approval" in seen) == ran
+    if asked:
+        assert asked[0][1].startswith("Déléguer à Gemini CLI")
+    if ran:
+        assert seen["approval"] == "auto_edit"
 
 
 def _gemini_agent(tmp_path, monkeypatch, result, calls):
@@ -112,13 +121,34 @@ def _gemini_agent(tmp_path, monkeypatch, result, calls):
     return _agent(tmp_path)
 
 
-def test_gemini_en_demander_passe_en_default(tmp_path, monkeypatch):
+def test_gemini_en_demander_valide_la_delegation(tmp_path, monkeypatch):
+    """Mode Gemini choisi en Demander : « Déléguer à Gemini CLI ? » d'abord, puis le mode configuré."""
     calls: list = []
+    monkeypatch.setattr(settings.gemini, "approval_mode", "auto_edit")
     agent = _gemini_agent(tmp_path, monkeypatch, {"ok": True, "result": "ok"}, calls)
+    asked: list = []
+
+    async def ask(tool, args, reason, risk="write_local", **_k):
+        asked.append(reason)
+        return ConfirmDecision(True)
+    agent.broker = SimpleNamespace(broadcast=_noop, ask=ask)
     agent.permission_mode = "ask"
     _, send = _sink()
     asyncio.run(agent.handle("cherche", None, Mode.GEMINI, send))
-    assert calls[0]["approval"] == "default"
+    assert asked and asked[0].startswith("Déléguer à Gemini CLI") and calls[0]["approval"] == "auto_edit"
+
+
+def test_gemini_en_demander_refuse(tmp_path, monkeypatch):
+    calls: list = []
+    agent = _gemini_agent(tmp_path, monkeypatch, {"ok": True, "result": "ok"}, calls)
+
+    async def ask(tool, args, reason, risk="write_local", **_k):
+        return ConfirmDecision(False)
+    agent.broker = SimpleNamespace(broadcast=_noop, ask=ask)
+    agent.permission_mode = "ask"
+    events, send = _sink()
+    asyncio.run(agent.handle("cherche", None, Mode.GEMINI, send))
+    assert not calls and any("annulée" in str(e.get("text", "")) for e in events)
 
 
 # ---------------------------------------------------------------- 3 : session de Gemini et dossier
@@ -148,7 +178,8 @@ def test_gemini_reprend_sa_session_dans_son_dossier(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- 4 : adresses web
 @pytest.mark.parametrize("text", [
     "ouvre Safari.app", "résume README.org", "relis rapport.fr.pdf", "lis notes.com.txt",
-    "range le fichier config.io.json",
+    "range le fichier config.io.json", "ouvre README.org", "résume rapport.fr.pdf", "lis le fichier todo.org",
+    "regarde le résumé de rapport.fr.docx",
 ])
 def test_noms_de_fichiers_et_d_applis_ne_sont_pas_des_sites(text):
     assert classify_cloud_intent(text, True, True) == (None, False)
@@ -157,6 +188,8 @@ def test_noms_de_fichiers_et_d_applis_ne_sont_pas_des_sites(text):
 @pytest.mark.parametrize("text", [
     "va sur lemonde.fr", "https://github.com", "regarde github.com/anthropics", "cherche sur amazon.com un casque",
     "visite wikipedia.org", "ouvre le site lemonde.fr", "regarde www.service-public.fr",
+    "résume l'article de lemonde.fr", "ouvre leboncoin.fr", "que dit wikipedia.org sur Paris",
+    "lis la une de lemonde.fr", "consulte leboncoin.fr", "regarde wikipedia.org",
 ])
 def test_vrais_sites_vont_a_claude(text):
     assert classify_cloud_intent(text, True, True) == ("claude", True)
@@ -165,7 +198,7 @@ def test_vrais_sites_vont_a_claude(text):
 # ---------------------------------------------------------------- 5 : règles locales
 @pytest.mark.parametrize("text", [
     "notes de réunion du lundi : qui fait quoi ?", "Notebook : c'est quoi ?", "retiens-tu ce que je t'ai dit ?",
-    "note la date ?",
+    "note la date ?", "note de frais du mois", "Notes, idées en vrac", "retiens-moi ça ?",
 ])
 def test_phrases_qui_ne_sont_pas_des_notes(monkeypatch, text):
     monkeypatch.setattr(agent_mod.macos_tools, "quick_note", lambda t: pytest.fail(f"note écrite : {t}"))
@@ -178,6 +211,10 @@ def test_phrases_qui_ne_sont_pas_des_notes(monkeypatch, text):
     ("prends note que la clé est chez Paul", "la clé est chez Paul"),
     ("retiens qu'il pleut demain", "il pleut demain"),
     ("note rapide - rappeler Léa", "rappeler Léa"),
+    # Dictées à la voix : sans deux-points, avec une virgule.
+    ("note acheter du pain", "acheter du pain"),
+    ("Note, appeler Paul", "appeler Paul"),
+    ("retiens le code 1234", "le code 1234"),
 ])
 def test_notes_rapides(monkeypatch, tmp_path, text, saved):
     written: list[str] = []

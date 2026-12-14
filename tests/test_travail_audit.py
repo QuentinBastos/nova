@@ -7,6 +7,7 @@ import json
 import shutil
 import sqlite3
 import subprocess
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -101,8 +102,15 @@ def test_todo_donnees_verifiees(todo_vide):
     assert c.post("/api/todos", json={"title": "x", "due": "2026-13-45"}).status_code == 400
     assert c.post("/api/todos", json={"title": "x", "priority": "urgente"}).status_code == 400
     assert c.post("/api/todos", json={"title": "   "}).status_code == 400
-    assert c.post("/api/todos", json={"title": "x" * 20000}).status_code == 422
-    assert c.post("/api/todos", json={"title": "x", "notes": "n" * 20001}).status_code == 422
+    # Trop long : 400 avec une raison lisible (le Studio affiche le detail), plus un 422 de pydantic.
+    r = c.post("/api/todos", json={"title": "x" * 20000})
+    assert r.status_code == 400 and r.json()["detail"].startswith("Titre trop long")
+    r = c.post("/api/todos", json={"title": "x", "notes": "n" * 20001})
+    assert r.status_code == 400 and r.json()["detail"].startswith("Notes trop longues")
+    r = c.post("/api/todos", json={"title": "x", "project": "p" * 100})
+    assert r.status_code == 400 and "trop long" in r.json()["detail"]
+    r = c.post("/api/todos", json={"title": "x", "priority": "u" * 5000})
+    assert r.status_code == 400 and len(r.json()["detail"]) < 200
     assert c.post("/api/todos", json={"title": "x", "remind_at": "0002-12-14T09:00"}).status_code == 400
     t = c.post("/api/todos", json={"title": "  Payer  ", "due": "2026-12-15 18:00", "remind_at": "20261210"}).json()
     assert (t["title"], t["due"], t["remind_at"]) == ("Payer", "2026-12-15", "2026-12-10T09:00")
@@ -276,11 +284,18 @@ def test_pieces_jointes_ticket_verifie_et_auteur(monkeypatch):
     monkeypatch.setattr(type(settings.work), "enabled", property(lambda self: True), raising=False)
 
     async def ticket_get(n):
+        if n == 9:
+            raise RuntimeError("gh : délai dépassé (GitHub ne répond pas)")
         if n != 7:
-            raise RuntimeError("introuvable")
+            raise work.TicketNotFound("introuvable")
         return {"number": n}
     monkeypatch.setattr(work, "ticket_get", ticket_get)
     assert c.post("/api/tickets/8/files", files={"file": ("a.txt", b"x", "text/plain")}).status_code == 404
+    # GitHub injoignable : pas « introuvable », 502 (envoi depuis le Studio et depuis le partage).
+    r = c.post("/api/tickets/9/files", files={"file": ("a.txt", b"x", "text/plain")})
+    assert r.status_code == 502 and "GitHub injoignable" in r.json()["detail"]
+    r = c.post("/api/share/files/abcdef0123456789/ticket", json={"number": 9})
+    assert r.status_code == 502
     actors = []
     monkeypatch.setattr(sharing, "to_ticket", lambda fid, n: actors.append(work.current_actor()) or {"name": "a"})
 
@@ -341,3 +356,47 @@ console.log(JSON.stringify({
         "a2h": "2026-12-15T02:00", "demain2h": "2026-12-15T02:00", "h14": "2026-12-14T14:00",
         "bucket": "bientot", "bucketJour": "aujourdhui", "bloque": True, "enCours": False,
     }
+
+
+@pytest.mark.parametrize(("error", "missing"), [
+    ("gh: Could not resolve to an Issue with the number of 999. (repository.issue)", True),
+    ("NOT_FOUND", True),
+    ("gh : délai dépassé (GitHub ne répond pas)", False),
+    ("HTTP 401: Bad credentials", False),
+])
+def test_ticket_absent_ou_github_injoignable(monkeypatch, error, missing):
+    """Un ticket vraiment absent lève TicketNotFound ; une panne de GitHub reste une erreur ordinaire."""
+    monkeypatch.setattr(type(settings.work), "enabled", property(lambda self: True), raising=False)
+
+    async def graphql(*a, **k):
+        raise RuntimeError(error)
+    monkeypatch.setattr(work, "_graphql", graphql)
+    with pytest.raises(RuntimeError) as info:
+        asyncio.run(work.ticket_get(999))
+    assert isinstance(info.value, work.TicketNotFound) is missing
+
+
+# ---------------------------------------------------------------- R7. limite de nouveau atteinte : pas « a échoué »
+@pytest.mark.parametrize(("before", "expected"), [(None, "limit"), ({"provider": "claude", "at": 1.0}, "limit_again")])
+def test_tour_arrete_par_sa_limite(monkeypatch, before, expected):
+    from backend import main
+
+    cid = main.memory.ensure_conversation(None, "Ticket 13")
+    main.memory.set_meta(cid, ticket=13, limit=before)
+    calls = []
+
+    async def _handle(text, conv_id, mode, send, history, spoken):
+        main.memory.set_meta(conv_id, ai_ok=False, limit={"provider": "claude", "at": time.time()})
+    monkeypatch.setattr(main.agent, "_handle", _handle)
+    monkeypatch.setattr(main.agent, "on_turn_finished", lambda *a: calls.append(a))
+    asyncio.run(main.agent.handle("reprends", cid, main.Mode("claude"), lambda ev: asyncio.sleep(0)))
+    assert calls[0][3] == expected
+    sent = []
+
+    async def notify(title, body, url, tag, reply=None):
+        sent.append(title)
+    monkeypatch.setattr(alerts, "_notify", notify)
+    monkeypatch.setattr(alerts, "get_settings", lambda: {"agents": True, "morning_time": ""})
+    asyncio.run(alerts.turn_finished(cid, "Ticket", 13, expected, 50))
+    assert sent == [f"Claude {'a de nouveau atteint' if before else 'a atteint'} sa limite sur le ticket #13"]
+    main.memory.delete_conversation(cid)

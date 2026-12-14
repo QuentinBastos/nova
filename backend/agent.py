@@ -26,7 +26,7 @@ from mcp_servers import (  # noqa: F401 - enregistre les outils maison dans REGI
     macos_tools,
     work_tools,
 )
-from mcp_servers.claude_delegate import DATA_RULE
+from mcp_servers.claude_delegate import _SHELL_RC_FILES, DATA_RULE
 from mcp_servers.registry import _OVERWRITE_TOOLS, REGISTRY, _is_destructive_shell, parse_args
 from mcp_servers.registry import call as call_tool
 
@@ -75,7 +75,8 @@ class ConfirmBroker:
                 log.exception("Écouteur de confirmation en échec")
 
     async def ask(self, tool: str, args: dict[str, Any], reason: str, risk: str = "write_local",
-                  fields: list[dict[str, Any]] | None = None, conversation_id: str | None = None) -> ConfirmDecision:
+                  fields: list[dict[str, Any]] | None = None, conversation_id: str | None = None,
+                  destructive: bool = False) -> ConfirmDecision:
         cid = uuid.uuid4().hex[:10]
         conversation_id = conversation_id or current_conversation.get()
         fut: asyncio.Future[ConfirmDecision] = asyncio.get_running_loop().create_future()
@@ -89,6 +90,8 @@ class ConfirmBroker:
             "risk": risk,
             "timeout_s": self.timeout_s,
             "conversation_id": conversation_id,
+            # Perte de données : à valider dans le Studio, jamais d'un « oui » dit à la voix (openai_api).
+            **({"destructive": True} if destructive else {}),
             **({"fields": fields} if fields else {}),
         }
         self._requests[cid] = (request, time.monotonic())
@@ -145,11 +148,14 @@ class RuleHit:
 _DURATION = re.compile(r"(\d+(?:[.,]\d+)?)\s*(h|heures?|min(?:utes?)?|mn|s|sec(?:ondes?)?)(?![^\W\d_])", re.I)
 _H_MIN = re.compile(r"(\d+)\s*h\s*(\d{1,2})\b(?!\s*(?:min|mn|s\b|sec))", re.I)
 _TIMER = re.compile(r"^\s*(?:lance\s+|mets\s+|démarre\s+)?(?:un\s+)?(?:minuteur|timer|chrono)\b|^\s*rappelle[- ]moi\s+dans\b", re.I)
-# « note : … », « note que … », « prends note que … », « retiens que … » : le mot seul suivi d'un séparateur
-# (deux-points, tiret entre espaces) ou de « que ». Pas « notes de réunion », « Notebook : », « retiens-tu ce
-# que… » ni « note la date ? » (ceux-là vont au modèle).
+# « note : … », « Note, … », « note que … », « prends note que … », « retiens que … » : le mot seul en tête du
+# message suivi d'un séparateur (deux-points, virgule, tiret entre espaces) ou de « que ». Dicté sans
+# ponctuation (« note acheter du pain », « retiens le code 1234 ») : le texte qui suit, sauf une question
+# (« note la date ? ») ou « note de … » (« note de frais »). Pas « notes de réunion », « Notebook : », ni
+# « retiens-tu ce que… » (ceux-là vont au modèle).
 _NOTE = re.compile(
-    r"^\s*(?:note(?:\s+rapide)?|prends?\s+note|retiens)(?:\s*:|\s+[\-–]\s|\s+que\b|\s+qu['’])\s*(?P<text>.+)",
+    r"^\s*(?:note(?:\s+rapide)?|prends?\s+note|retiens)"
+    r"(?:\s*[:,]|\s+[\-–]\s|\s+que\b|\s+qu['’]|\s+(?!(?:de|du|des|d['’])\b)(?!.*\?\s*$)(?=\w))\s*(?P<text>.+)",
     re.I | re.S,
 )
 _TIME = re.compile(r"^\s*(?:quelle\s+heure(?:\s+est[- ]il)?|il\s+est\s+quelle\s+heure|l'heure)\s*\??\s*$", re.I)
@@ -265,15 +271,19 @@ _GEMINI_INTENT = re.compile(
 )
 # Ce qui demande un navigateur ou des réseaux sociaux : seul Claude a le navigateur (Playwright, connecté à Instagram).
 # Une adresse compte avec son protocole, « www. », un chemin (« github.com/x »), ou un nom en .com, .io, .net ;
-# .fr et .org sont aussi des fins de fichiers (« rapport.fr.pdf », « README.org ») : comptés seulement quand la
-# phrase parle d'un site (« va sur lemonde.fr »). Jamais un nom suivi d'une autre extension, ni « Safari.app ».
+# .fr et .org sont aussi des fins de fichiers (« rapport.fr.pdf », « README.org ») : comptés seulement juste après
+# un verbe ou un mot qui vise un site (« ouvre leboncoin.fr », « résume l'article de lemonde.fr », « que dit
+# wikipedia.org ») et écrits en minuscules comme une adresse (« README.org » est un fichier). Jamais un nom suivi
+# d'une autre extension, ni « Safari.app ».
 _HOST = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)*"
+_SITE_BEFORE = (r"ouvre[rsz]?|va|vas|aller|allez|r[ée]sume[rsz]?|lis|lire|lisez|regarde[rsz]?|consulte[rsz]?|"
+                r"visite[rsz]?|dit|disent|sur|de|du|des|site")
 _WEB_INTENT = re.compile(
     r"\b(insta(?:gram)?|tiktok|facebook|linkedin|youtube|twitter|threads|reels?|stories|abonn[ée]s|followers|"
     r"publications?|posts?|navigue\w*|navigateur|site\s+web|sur\s+le\s+site|page\s+web)\b|https?://|\bwww\.|"
     rf"\b{_HOST}\.(?:com|io|net)\b(?!\.\w)|"
     rf"\b{_HOST}\.(?:com|io|net|fr|org)/|"
-    rf"\b(?:sur|site|visite|consulte\s+le\s+site)\s+{_HOST}\.(?:fr|org)\b(?!\.\w)",
+    rf"\b(?:{_SITE_BEFORE})\s+(?:le\s+site\s+)?(?-i:{_HOST})\.(?:fr|org)\b(?!\.\w)",
     re.I,
 )
 # Comparé au texte passé par plain() (minuscules, sans accents) : « dossier medical » tapé au téléphone compte.
@@ -577,9 +587,15 @@ class Agent:
             if ticket is not None:
                 self.memory.set_meta(cid, ticket_state=state, ticket_ended=time.time())
             await self._set_activity(cid, {"active": False})
+            # Limite d'utilisation atteinte pendant ce tour (_limit_reached) : ni fini ni en échec. « De nouveau »
+            # quand le tour reprenait déjà une session arrêtée par sa limite (relance automatique).
+            alert_state = state
+            if state in {"done", "failed"} and \
+                    float((self.memory.get_meta(cid).get("limit") or {}).get("at") or 0) >= started:
+                alert_state = "limit_again" if meta.get("limit") else "limit"
             if self.on_turn_finished is not None:
                 try:
-                    self.on_turn_finished(cid, text, ticket, state, time.time() - started,
+                    self.on_turn_finished(cid, text, ticket, alert_state, time.time() - started,
                                           waiting["text"] if waiting else "")
                 except Exception:  # noqa: BLE001 - une alerte ratée ne touche pas au tour
                     log.exception("alerte de fin de tour")
@@ -1004,10 +1020,13 @@ class Agent:
         meta = self.memory.get_meta(cid)
         workdir = project_path_in(text) or meta.get("gemini_dir") or self.s.gemini.default_project
         await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Gemini CLI", "model": self.s.gemini.model or "gemini"})
-        if not explicit and self.permission_mode == "ask":
+        # Demander : Gemini CLI garde son mode configuré (gemini.approval_mode ; en headless, « default » ne le
+        # laisserait rien modifier) et ses actions ne passent pas une à une par le Studio : c'est la délégation
+        # elle-même qui est validée, même demandée (mode Gemini, @gemini).
+        if self.permission_mode == "ask":
             dec = await self.broker.ask(
                 "delegate_to_gemini", {"working_dir": workdir, "task": text},
-                f"Déléguer à Gemini CLI ({workdir})", risk="write_local",
+                gemini_delegate.delegation_reason(workdir), risk="write_local",
             )
             if not dec.approved:
                 reply = "Délégation à Gemini annulée."
@@ -1047,7 +1066,7 @@ class Agent:
                 await send({"type": "tool", "message_id": msg_id, "name": "gemini", "state": "progress", "text": event["text"]})
 
         task = re.sub(_EXPLICIT_GEMINI, " ", text).strip() or text
-        # En Demander, Gemini ne modifie rien d'office (default) ; Sans limite passe en yolo.
+        # Sans limite passe en yolo ; sinon le mode configuré (en Demander, la délégation a été validée plus haut).
         approval = gemini_delegate.approval_for(self.permission_mode)
         # Comme pour Claude : la session ne reprend que dans son dossier (une session reprise ailleurs échoue).
         same_dir = meta.get("gemini_dir") == workdir
@@ -1279,7 +1298,7 @@ class Agent:
         ctx["confirm_critical_external"] = self.confirm_critical_external
         reason = spec.confirmation_reason(args, ctx)
         if reason:
-            dec = await self.broker.ask(name, args, reason, risk=spec.risk)
+            dec = await self.broker.ask(name, args, reason, risk=spec.risk, destructive=spec.destructive(args, reason))
             if not dec.approved:
                 await send({"type": "tool", "message_id": msg_id, "name": name, "state": "denied"})
                 return json.dumps({"error": "L'utilisateur a refusé cette action."}, ensure_ascii=False)
@@ -1319,6 +1338,7 @@ class Agent:
         url = args.get("url")
         base = _claude_dir(cwd)
         doubt: tuple[str, bool] | None = None
+        protected = False
         if (tool_name in _CLAUDE_READ and (secret := _secret_path_in(args, tool_name, base))) or (
                 tool_name == "Bash" and (secret := _secret_word_in(command, base) or _secret_cd(command, base))):
             # Une clé lue sans validation pourrait partir ensuite dans une adresse web (« cat ~/.ssh/id_ed25519 »).
@@ -1351,6 +1371,12 @@ class Agent:
                 reason = why
             else:
                 reason = doubt[0] if doubt else why
+        elif tool_name in _CLAUDE_WRITE and (target := _write_target(args, base)) is not None and \
+                (why_write := _write_reason(target, base)):
+            # acceptEdits laisse Claude écrire sans rien demander dans son dossier : ce qui sort de ce dossier, ou
+            # vise un fichier qui lance du code ou règle Nova (~/.zshrc, LaunchAgents, .git/hooks…), est validé.
+            risk, reason = "write_local", f"{origin} veut modifier {target} ({why_write})"
+            protected = why_write != _OUTSIDE
         else:
             risk = "write_local"
 
@@ -1362,7 +1388,8 @@ class Agent:
         # pour un secret, ni pour une action externe critique, ni pour une commande destructive, ni pour une commande
         # dont Nova ne peut pas vérifier les chemins (« cat $HOME/.ssh/config », « cd $X && cat config »).
         key = f"{origin}·{tool_name}"
-        lasting = risk not in {"secret", "external_critical"} and not (doubt and not doubt[1])
+        # Un fichier protégé (rc du shell, LaunchAgents, hooks de git…) est validé à chaque fois.
+        lasting = risk not in {"secret", "external_critical"} and not (doubt and not doubt[1]) and not protected
         allowed = self._session_allowed.setdefault(conversation_id, set()) if conversation_id else set()
         if lasting and not destructive and key in allowed:
             return True, ""
@@ -1378,13 +1405,61 @@ class Agent:
         if not needed:
             return True, ""
         dec = await self.broker.ask(f"{origin} · {tool_name}", args, reason or f"{origin} veut lancer {tool_name}", risk=risk,
-                                    conversation_id=conversation_id)
+                                    conversation_id=conversation_id, destructive=destructive)
         if dec.approved and getattr(dec, "always_session", False) and lasting and conversation_id:
             allowed.add(key)
         return dec.approved, "" if dec.approved else "Refusé depuis Nova."
 
 
 _CLAUDE_READ = {"Read", "Glob", "Grep", "LS", "WebSearch", "TodoWrite", "Task", "NotebookRead"}
+# Outils d'édition de fichiers de Claude Code (acceptEdits les laisse écrire sans demander dans son dossier).
+_CLAUDE_WRITE = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+_OUTSIDE = "hors de son dossier de travail"
+# Fichiers lus par le shell à chaque ouverture : y écrire lance du code plus tard, hors de toute validation.
+_SHELL_RC = set(_SHELL_RC_FILES)
+
+
+def _write_target(args: dict[str, Any], base: Path | None) -> Path | None:
+    """Fichier visé par Write, Edit, MultiEdit ou NotebookEdit, liens symboliques suivis (None s'il manque)."""
+    raw = args.get("file_path") or args.get("notebook_path") or args.get("path")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        return _path(raw, base).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return _path(raw, base)
+
+
+def _write_reason(target: Path, base: Path | None) -> str | None:
+    """Pourquoi une écriture de Claude doit être validée même en Auto (None : écriture libre dans son dossier)."""
+    key = _key(target)
+    home = _key(Path.home().resolve())
+    parts = list(key)
+    name = parts[-1] if parts else ""
+    if (name in _SHELL_RC and key[:-1] == home) or key[:len(home) + 2] == (*home, ".config", "fish"):
+        return "fichier de démarrage du shell"
+    if any(key[:len(d)] == d for d in (_key(Path(p).expanduser().resolve()) for p in
+                                       ("~/Library/LaunchAgents", "/Library/LaunchAgents", "/Library/LaunchDaemons"))):
+        return "lancement automatique"
+    if any(parts[i] == ".git" and parts[i + 1] in {"hooks", "config"} for i in range(len(parts) - 1)):
+        return "hooks et réglages de git"
+    if ".claude" in parts[:-1]:
+        return "réglages de Claude"
+    if name == "config.local.yaml":
+        return "réglages de Nova"
+    try:
+        data = _key(Path(settings.data_path).expanduser().resolve())
+    except (OSError, RuntimeError):
+        data = None
+    if data and key[:len(data)] == data:
+        return "données de Nova"
+    if base is None:
+        return None   # dossier inconnu (jamais par /api/agent-permission, qui prend sinon claude.default_project)
+    try:
+        root = _key(base.resolve())
+    except (OSError, RuntimeError):
+        root = _key(base)
+    return None if key[:len(root)] == root and len(key) > len(root) else _OUTSIDE
 # Outils du navigateur Playwright qui ne font que lire la page ouverte : libres en Auto.
 _PLAYWRIGHT_READ = {"browser_snapshot", "browser_take_screenshot", "browser_console_messages",
                     "browser_network_requests", "browser_wait_for", "browser_resize", "browser_close"}

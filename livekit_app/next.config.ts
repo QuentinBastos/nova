@@ -32,8 +32,12 @@ const nextConfig: NextConfig = {
               // glissé dans une réponse ne part donc pas.
               "style-src 'self' 'unsafe-inline'",
               "font-src 'self' data:",
+              // Jamais dans un cadre d'une autre page (clic piégé sur « Valider ») : Nova Studio et Nova.app
+              // ouvrent le Studio comme page principale, pas dans un cadre.
+              "frame-ancestors 'none'",
             ].join('; '),
           },
+          { key: 'X-Frame-Options', value: 'DENY' },
         ],
       },
     ];

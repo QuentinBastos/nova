@@ -68,7 +68,8 @@ async def notify_now(title: str, body: str, url: str, tag: str) -> None:
 async def turn_finished(cid: str, title: str, ticket: int | None, state: str, duration_s: float,
                         question: str = "") -> None:
     """Fin d'un tour : alerte pour une session de ticket, ou pour une tâche longue. `state` « awaiting » : la
-    réponse finit sur une question ou une demande d'accord (`question`), la session attend ta réponse."""
+    réponse finit sur une question ou une demande d'accord (`question`), la session attend ta réponse ; « limit »
+    et « limit_again » : la session s'est arrêtée sur sa limite d'utilisation (de nouveau, après une relance)."""
     if not get_settings()["agents"] or state == "cancelled":
         return
     # Tour lancé par une réponse écrite dans une notification : personne ne regarde le Studio, sa fin est
@@ -87,14 +88,17 @@ async def turn_finished(cid: str, title: str, ticket: int | None, state: str, du
             await _notify(f"Claude attend ta réponse sur le ticket #{ticket}", _short(question or title, 140),
                           f"/?c={cid}", f"ticket-{ticket}", reply=cid)
             return
-        what = {"done": "a fini", "failed": "a échoué sur", "interrupted": "s'est arrêté sur"}.get(state, "a fini")
+        what = {"done": "a fini", "failed": "a échoué sur", "interrupted": "s'est arrêté sur",
+                "limit": "a atteint sa limite sur",
+                "limit_again": "a de nouveau atteint sa limite sur"}.get(state, "a fini")
         await _notify(f"Claude {what} le ticket #{ticket}", _short(title, 120), f"/?ticket={ticket}", f"ticket-{ticket}")
     elif duration_s >= LONG_TASK_S or followed:
         if state == "awaiting":
             await _notify("Tâche en attente de ta réponse", _short(question or title, 140), f"/?c={cid}",
                           f"conv-{cid}", reply=cid)
             return
-        verdict = "Tâche finie" if state == "done" else "Tâche en échec"
+        verdict = {"done": "Tâche finie", "limit": "Tâche arrêtée par une limite d'utilisation",
+                   "limit_again": "Tâche de nouveau arrêtée par une limite d'utilisation"}.get(state, "Tâche en échec")
         await _notify(verdict, f"{_short(title, 100)} ({int(duration_s // 60)} min)", f"/?c={cid}", f"conv-{cid}")
 
 

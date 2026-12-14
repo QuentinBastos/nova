@@ -214,6 +214,30 @@ def test_veille_auto_annulee_si_le_pc_est_vu_endormi_entre_temps(pc, tmp_path, m
     assert router.desktop_woken_by_nova is False
 
 
+def test_veille_auto_apres_un_allumage_depuis_le_studio(tmp_path, monkeypatch):
+    """PC allumé depuis le Studio ou par « réveille le PC » puis servi : il se rendort seul comme après une tâche."""
+    router, power, _ = _waking(tmp_path, monkeypatch, was_on=False)
+    assert asyncio.run(power.wake(warmup=False))["ok"]
+    slept = []
+
+    async def sleep_cb():
+        slept.append(True)
+    router.sleep_callback = sleep_cb
+    router.auto_sleep = True
+    monkeypatch.setattr(router.s.router, "auto_sleep_idle_s", 0)
+
+    async def broadcast(_e):
+        return None
+    monkeypatch.setattr(router, "broadcast", broadcast)
+
+    async def go():
+        router._desktop_begin()
+        router._desktop_end(10_000)
+        await router._sleep_task
+    asyncio.run(go())
+    assert slept == [True]
+
+
 def _waking(tmp_path, monkeypatch, *, was_on):
     router = _router(tmp_path, monkeypatch)
     router.s.desktop.wol.mac_address = "aa:bb:cc:dd:ee:ff"
@@ -254,14 +278,16 @@ def test_reveil_depuis_la_veille_note_nova(tmp_path, monkeypatch):
     router, power, warmups = _waking(tmp_path, monkeypatch, was_on=False)
     result = asyncio.run(power.wake(warmup=False, for_task=True))
     assert result["ok"] and router.desktop_woken_by_nova is True and warmups == []
+    assert router.desktop_woken_for_task is True
 
 
-def test_allumage_a_la_main_pas_note_nova(tmp_path, monkeypatch):
-    """Interrupteur du Studio ou « allume le PC » (warmup=False) : allumé pour jouer peut-être, Auto ne charge pas
-    son modèle et la veille automatique ne le vise pas."""
+def test_allumage_a_la_main_pas_pour_une_tache(tmp_path, monkeypatch):
+    """Interrupteur du Studio ou « allume le PC » (warmup=False) : allumé par Nova (veille automatique, extinction
+    sans confirmation), mais pour jouer peut-être : Auto ne charge pas son modèle."""
     router, power, warmups = _waking(tmp_path, monkeypatch, was_on=False)
     result = asyncio.run(power.wake(warmup=False))
-    assert result["ok"] and router.desktop_woken_by_nova is False and warmups == []
+    assert result["ok"] and router.desktop_woken_by_nova is True and warmups == []
+    assert router.desktop_woken_for_task is False
 
 
 def test_reveil_pour_une_tache_charge_le_modele(tmp_path, monkeypatch):

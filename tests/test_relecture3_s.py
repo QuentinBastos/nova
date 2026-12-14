@@ -39,7 +39,7 @@ def _decider(mode: str = "auto", cwd: Path | str | None = None, answer=None):
     asked: list[tuple[str, str]] = []
     answer = answer or SimpleNamespace(approved=False)
 
-    async def ask(name, args, reason, risk="", conversation_id=None):
+    async def ask(name, args, reason, risk="", conversation_id=None, **_k):
         asked.append((reason, risk))
         return answer
 

@@ -100,9 +100,13 @@ class Router:
         self._status: dict[str, NodeStatus] = {"mac": NodeStatus(), "desktop": NodeStatus()}
         self._locks = {"mac": asyncio.Lock(), "desktop": asyncio.Lock()}
         self._desktop_active = 0
-        # PC allumé par Nova (réveil réussi depuis la veille) : seule condition pour qu'il le rendorme tout seul.
+        # PC allumé par Nova (réveil réussi depuis la veille, par une tâche, l'interrupteur du Studio ou « réveille
+        # le PC ») : seule condition pour qu'il le rendorme tout seul, et l'éteindre ne demande pas confirmation.
         # Faux quand le PC tournait déjà (quelqu'un joue dessus, peut-être) ; remis à faux à chaque veille.
         self.desktop_woken_by_nova = False
+        # Réveillé pour une tâche de Nova (outil wake_desktop_pc, préchauffage) : Auto peut y charger son modèle.
+        # Un PC allumé à la main depuis le Studio sert peut-être à jouer : Auto ne le prend pas.
+        self.desktop_woken_for_task = False
         # Sondages du PC hors routage, mis en cache comme check() : (valeur, heure du sondage)
         self._power_alive: tuple[bool, float] = (False, 0.0)
         self._desktop_loaded: tuple[list[dict[str, Any]] | None, float] = (None, 0.0)
@@ -170,7 +174,7 @@ class Router:
         self.mark_offline("desktop", "mise en veille demandée")
         self._power_alive = (False, now)
         self._desktop_loaded = ([], now)
-        self.desktop_woken_by_nova = False
+        self.desktop_woken_by_nova = self.desktop_woken_for_task = False
 
     def forget_desktop_loaded(self) -> None:
         """Modèle chargé ou déchargé : le prochain état relit /api/ps."""
@@ -225,7 +229,7 @@ class Router:
             state = "no_ollama" if power_on else "asleep"
             if not power_on:
                 # Le PC dort (ou a été éteint à la main) : le prochain allumage n'est plus celui de Nova.
-                self.desktop_woken_by_nova = False
+                self.desktop_woken_by_nova = self.desktop_woken_for_task = False
         return {"state": state, "power_on": power_on, "loaded_models": loaded, "model_loaded": model_loaded,
                 "private_loaded": private_loaded, "woken_by_nova": self.desktop_woken_by_nova}
 
@@ -314,10 +318,11 @@ class Router:
         return changed
 
     async def _desktop_free_for_auto(self) -> bool:
-        """Mode Auto : le PC ne sert que si son modèle est déjà en mémoire vidéo, ou si Nova l'a lui-même réveillé.
+        """Mode Auto : le PC ne sert que si son modèle est déjà en mémoire vidéo, ou si Nova l'a réveillé pour une
+        tâche.
         Sinon (PC allumé sans le modèle : quelqu'un joue peut-être) Auto fait comme s'il n'était pas là, pour ne
         pas charger 20 Go en mémoire vidéo en pleine partie. Le choix « PC GPU » explicite, lui, le charge."""
-        if self.desktop_woken_by_nova:
+        if self.desktop_woken_for_task:
             return True
         loaded = await self.desktop_loaded()
         return bool(loaded) and any(llm.same_model(m["name"], self.desktop_model) for m in loaded or [])

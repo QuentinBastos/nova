@@ -164,8 +164,21 @@ Journaux : `~/.nova/logs/livekit.log` et `voice.log` (avec `scripts/install_mac.
 Avec `--no-service`, le script affiche les commandes pour la lancer à la main. `voice.stt_device: auto` prend
 le GPU NVIDIA (cuda, avec cuBLAS et cuDNN 9), sinon le GPU Apple, sinon le processeur ; si le GPU échoue, Nova
 repasse seule sur le processeur. Sous Windows, livekit-server peut déclencher une alerte du pare-feu au premier
-lancement : sa signalisation (port 7880) n'écoute que la machine elle-même ; ses ports média (7881 en TCP, 7882
-en UDP) s'ouvrent sur le réseau local, mais sans la signalisation personne ne peut rejoindre une session.
+lancement : sa signalisation (port 7880) n'écoute que la machine elle-même ; ses ports média (7881 en TCP, ports
+UDP à partir de 50000) s'ouvrent sur le réseau local, mais sans la signalisation personne ne peut rejoindre une
+session.
+
+Le serveur LiveKit ne tourne plus en mode `--dev` (clés publiques `devkey`/`secret` : n'importe quel programme de
+la machine y ouvrait une salle où l'agent vocal le suivait). L'installation (`--voice`, `-Voice`, et toujours
+avec `install_mac.sh`) tire des clés propres à la machine dans `~/.nova/livekit.keys` (gardées si elles
+existent, ou reprises de `~/.nova/livekit.yaml` s'il est déjà là), écrit `~/.nova/livekit.yaml` que le serveur
+lit (`--config`), et les recopie dans `voice_agent/.env` et `livekit_app/.env.local`. Une voix installée avant
+garde le mode `--dev` jusqu'à ce que tu relances le script avec `--voice` (ou `-Voice`). L'agent vocal a son
+nom, `AGENT_NAME=nova` pour une nouvelle installation : il ne rejoint que les salles dont le jeton du client le
+demande (`RoomConfiguration` avec l'agent `nova`, ou l'API AgentDispatch) ; un `voice_agent/.env` d'avant sans
+`AGENT_NAME` garde l'envoi automatique dans toutes les salles. Il parle au backend avec son propre jeton,
+`~/.nova/voice_token` (écrit par le backend au démarrage, il n'ouvre que `/v1/`). Une conversation vocale par
+appel (`livekit-<salle>-<appel>`).
 
 Sur macOS, ne mets pas le dossier dans Bureau, Documents ou Téléchargements : macOS y bloque les services.
 
@@ -371,8 +384,9 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   main ne charge pas le modèle) ; à côté, « Charger le modèle » ou « Libérer la mémoire vidéo » (le PC reste
   allumé, pour jouer). Éteindre un PC que Nova n'a pas allumé, ou sans modèle chargé, demande confirmation, et
   la veille automatique après une grosse tâche (réglage `router.auto_sleep_after_heavy_task`) ne vise que le PC
-  que Nova a lui-même sorti de veille pour une tâche : jamais un PC déjà allumé avant, ni un PC allumé à la main
-  (interrupteur, « allume le PC ») : quelqu'un joue peut-être dessus.
+  que Nova a lui-même sorti de veille (pour une tâche, par l'interrupteur ou « réveille le PC ») : jamais un PC
+  déjà allumé avant. Le mode Auto, lui, n'y charge son modèle que si Nova l'a réveillé pour une tâche : un PC
+  allumé à la main (interrupteur, « allume le PC ») sert peut-être à jouer.
   - **Modèles du PC** : sous la ligne du PC, « Modèle de Nova » et « Modèle Privé » ouvrent la liste des modèles
     vraiment installés dans l'Ollama du PC (plus ceux de la config), avec leur taille et ce qu'ils savent faire
     (« Images », « Outils ») ; les modèles de plongements (comme `bge-m3`) n'y sont pas. Le modèle de Nova (mode
@@ -390,10 +404,11 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   *Sans limite* (avec confirmation des actions critiques externes, réglable). Mots de passe, fiches de paie et
   banque ne partent jamais dans le cloud sans demande explicite (`@claude`, `@gemini`, mode Claude ou Gemini).
   Le mode vaut aussi pour Claude Code et Gemini CLI quand l'assistant local leur délègue une tâche : en
-  *Demander*, Claude Code passe en `default` (ses éditions sont validées) et Gemini CLI en `default` (ou `plan`
-  s'il est configuré), au lieu de `gemini.approval_mode` ; *Sans limite* passe Gemini en `yolo`. En *Demander*
-  toujours, une délégation que tu n'as pas demandée (Claude quand l'IA du Mac est coupée, une intention
-  repérée en Auto) passe par « Déléguer à … ? ».
+  *Demander*, Claude Code passe en `default` (ses éditions sont validées). Gemini CLI garde
+  `gemini.approval_mode` (sans personne pour lui répondre, `default` ne le laisserait rien modifier) : en
+  *Demander*, c'est chaque délégation à Gemini, même demandée (mode Gemini, `@gemini`), qui passe par
+  « Déléguer à Gemini CLI ? » ; *Sans limite* le passe en `yolo`. En *Demander* toujours, une délégation à
+  Claude que tu n'as pas demandée (l'IA du Mac coupée, une intention repérée en Auto) passe par « Déléguer à … ? ».
 - **Actions de Claude Code** lancé par Nova : validées dans le Studio selon le même mode. En *Auto*, Claude
   demande ta validation pour ouvrir une adresse (WebFetch, navigateur Playwright), pour toute autre action du
   navigateur Playwright que lire la page (capture, console, liste des onglets : un code lancé dans la page ou un
@@ -401,7 +416,12 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   `host`, `nslookup`, `tailscale`, `git remote show` vers une adresse, `printenv`, `env` et `ps e`, qui peuvent
   emporter des données dans l'adresse demandée ou montrer les clés passées à Claude ; le bac à sable de Nova ne
   coupant pas le réseau, ils sont validés aussi pour son propre `run_shell`), et pour lire un fichier sensible
-  (`.env`, clés SSH, `*.pem`, dossier de données de Nova, `~/.aws`, `~/.gnupg`, `/proc/*/environ`…). Sûr par
+  (`.env`, clés SSH, `*.pem`, dossier de données de Nova, `~/.aws`, `~/.gnupg`, `/proc/*/environ`…), et pour
+  écrire (Write, Edit, MultiEdit, NotebookEdit) hors de son dossier de travail (chemins relatifs et liens
+  symboliques suivis) ou dans un fichier qui lance du code ou règle Nova, même dans son dossier : `~/.zshrc`,
+  `~/.bashrc`, `~/.profile` et les autres fichiers de démarrage du shell, `~/Library/LaunchAgents`, tout
+  `.git/hooks` et `.git/config`, tout dossier `.claude`, `config.local.yaml`, données de Nova (`~/.nova`) ; ces
+  fichiers-là sont validés à chaque fois, sans « Toujours ». Sûr par
   défaut : en Auto, une commande de Claude que Nova ne comprend pas entièrement demande une validation. Seule
   passe sans validation une commande de lecture faite de mots littéraux (ni `$…`, ni `` `…` ``, ni `~nom`, ni
   barre oblique inverse hors du motif de `grep` ou `rg`), sans `cd`, sans variable posée devant, sans autre
@@ -463,11 +483,19 @@ car la commande `e` de GNU sed lance un programme (sauf l'affichage de lignes pa
   Appareils liste les appareils, les renomme et en retire un d'un geste. Retirer un appareil coupe aussi ses
   notifications (un téléphone abonné avant cette version n'y est rattaché qu'à sa prochaine ouverture de la vue
   Todo).
-- **Exceptions** : le navigateur de la machine maison (interface qui n'écoute que sur 127.0.0.1) et les outils
-  locaux (`~/.nova/app_token`). Les clients Ollama / OpenAI distants utilisent une **clé API**
-  (Réglages > Appareils), en `Authorization: Bearer <clé>`. La clé donne accès à l'agent complet (outils, Claude
-  Code avec le modèle `nova-claude`) : ses demandes à valider se tranchent par son propre « oui » ou dans le
-  Studio, jamais pour une autre session (la session vocale lui est fermée).
+- **Exceptions** : le navigateur de la machine maison (interface qui n'écoute que sur 127.0.0.1), les outils
+  locaux (`~/.nova/app_token`) et l'agent vocal (`~/.nova/voice_token`, qui n'ouvre que `/v1/`). Les clients
+  Ollama / OpenAI distants utilisent une **clé API** (Réglages > Appareils), en `Authorization: Bearer <clé>`. La
+  clé donne accès à l'agent complet (outils, Claude Code avec le modèle `nova-claude`) : ses demandes à valider
+  partent sur les appareils appairés (Studio, notifications), jamais tranchées par son propre « oui ». Seul
+  l'agent vocal tranche à la voix les demandes de sa conversation, et jamais une suppression ni une action
+  externe critique (envoi de mail, publication…) : celles-là se valident dans le Studio, le tour attend.
+- **Pages web** : une requête de navigateur (et le WebSocket) n'est acceptée que du Studio lui-même :
+  l'interface de `server.ui_url` (sous 127.0.0.1, localhost ou [::1], même port), son adresse Tailscale
+  (`https://<machine>.<tailnet>.ts.net:8430`, lue dans `tailscale status`) et la coquille de Nova Studio
+  (`tauri://localhost`, `http(s)://tauri.localhost`). Une page d'un autre port de la machine ou d'un autre nœud du
+  tailnet ne peut ni valider une action ni changer le mode de permission. Le Studio ne s'affiche jamais dans un
+  cadre d'une autre page (`frame-ancestors 'none'`, `X-Frame-Options: DENY`).
 - **Réseau** : le backend écoute sur 127.0.0.1:8420, l'interface sur 127.0.0.1:8430. **Ne publie jamais le port
   8430 sur ton réseau local** (pas de `0.0.0.0`, pas de redirection de port sur la box) : passe par Tailscale.
   Si tu mets quand même un autre proxy devant, mets `security.trust_local_browser: false`.

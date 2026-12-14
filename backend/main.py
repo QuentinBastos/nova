@@ -140,6 +140,7 @@ async def lifespan(_: FastAPI):
     write_client_configs()
     try:
         devices.ensure_app_token()
+        devices.ensure_voice_token()
     except Exception:  # noqa: BLE001 - un jeton local en moins ne doit pas empêcher le démarrage
         log.exception("jeton des outils locaux")
     mcp_hub.ask_input = broker.ask_input
@@ -158,6 +159,7 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(updater.pending_forever(lambda: _busy()["text"], alerts.update_blocked,
                                                     settle_s=VOICE_IDLE_S), name="update-pending"),
         asyncio.create_task(mcp_hub.start(), name="mcp"),
+        asyncio.create_task(_refresh_remote_origins(), name="origins"),   # adresse Tailscale du Studio
     ]
     log.info("Nova prêt (mode léger) sur http://%s:%s", settings.server.host, settings.server.port)
     yield
@@ -211,20 +213,66 @@ def _host_name(header: str | None) -> str:
     return value.rsplit(":", 1)[0]
 
 
+# Coquille de Nova Studio (Tauri) : ses pages locales, selon le système (macOS, Windows et Android).
+_SHELL_ORIGINS = {("tauri", "localhost", None), ("http", "tauri.localhost", 80), ("https", "tauri.localhost", 443)}
+# Adresses HTTPS du Studio sur le tailnet (`tailscale serve`, port de l'interface), lues dans `tailscale status`.
+_remote_origins: set[tuple[str, str, int | None]] = set()
+_remote_checked = 0.0
+_REMOTE_RECHECK_S = 30
+
+
+def _origin_key(url: str) -> tuple[str, str, int | None] | None:
+    """(schéma, hôte, port) d'une origine, port par défaut écrit en clair ; None si elle ne se lit pas."""
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port
+    except ValueError:
+        return None
+    scheme, host = parts.scheme.lower(), (parts.hostname or "").lower().rstrip(".")
+    if not scheme or not host:
+        return None
+    return scheme, host, port or {"http": 80, "https": 443}.get(scheme)
+
+
 def _trusted_origin(origin: str | None) -> bool:
-    """Page d'où vient une requête de navigateur : le Studio (Mac, tailnet) ou rien (client natif)."""
+    """Page d'où vient une requête de navigateur : exactement le Studio (l'interface sur la machine, son adresse
+    Tailscale, la coquille de Nova Studio) ou rien (client natif). Une page d'un autre port de la machine ou d'un
+    autre nœud du tailnet ne pilote pas Nova avec le cookie de l'appareil."""
     if not origin:
         return True
-    host = (urlsplit(origin).hostname or "").lower()
-    if not host:
+    key = _origin_key(origin)
+    if key is None:
         return False
-    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".ts.net"):
+    if key in _SHELL_ORIGINS or key in _remote_origins:
         return True
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
+    ui = _origin_key(settings.server.ui_url)
+    if ui is None:
         return False
-    return ip.is_loopback or ip in ipaddress.ip_network("100.64.0.0/10")  # Tailscale
+    loopback = {"localhost", "127.0.0.1", "::1"}
+    # L'interface sous ses noms locaux (127.0.0.1, localhost, [::1]), même schéma et même port.
+    return key == ui or (ui[1] in loopback and key[1] in loopback and key[0] == ui[0] and key[2] == ui[2])
+
+
+async def _refresh_remote_origins() -> None:
+    """Relit l'adresse Tailscale du Studio (au plus toutes les 30 s) : gardée tant que le backend tourne."""
+    global _remote_checked
+    if time.monotonic() - _remote_checked < _REMOTE_RECHECK_S:
+        return
+    _remote_checked = time.monotonic()
+    try:
+        urls = await oskit.remote_urls(settings.server.ui_url)
+    except Exception:  # noqa: BLE001 - Tailscale absent ou muet : rien de plus n'est accepté
+        return
+    _remote_origins.update(k for u in urls if (k := _origin_key(u)))
+
+
+async def _origin_ok(origin: str | None) -> bool:
+    if _trusted_origin(origin):
+        return True
+    if (key := _origin_key(origin or "")) and key[0] == "https" and key[1].endswith(".ts.net"):
+        await _refresh_remote_origins()   # premier appel du téléphone, ou nom Tailscale changé
+        return _trusted_origin(origin)
+    return False
 
 
 @app.middleware("http")
@@ -235,7 +283,7 @@ async def _reject_foreign_pages(request: Request, call_next: Any) -> Any:
     host = _host_name(request.headers.get("host"))
     if host and not _trusted_name(host):
         return JSONResponse({"detail": "Hôte non autorisé"}, status_code=403)
-    if request.method not in {"GET", "HEAD", "OPTIONS"} and not _trusted_origin(request.headers.get("origin")):
+    if request.method not in {"GET", "HEAD", "OPTIONS"} and not await _origin_ok(request.headers.get("origin")):
         return JSONResponse({"detail": "Origine non autorisée"}, status_code=403)
     return await call_next(request)
 
@@ -256,6 +304,13 @@ async def _require_studio_header(request: Request, call_next: Any) -> Any:
 _OPEN_PATHS = {"/", "/api/health", "/api/pair/status", "/api/pair/claim", "/api/pair/local"}
 _NATIVE_DOWNLOAD = "/api/native/download/"
 _API_KEY_PATHS = ("/ollama/", "/v1/")
+# Jetons limités à certaines API : clé API (clients Ollama et OpenAI) et agent vocal (~/.nova/voice_token).
+_LIMITED_KINDS = {"api": _API_KEY_PATHS, "voice": ("/v1/",)}
+
+
+def _kind_allows(device: dict[str, Any], path: str) -> bool:
+    prefixes = _LIMITED_KINDS.get(str(device.get("kind")))
+    return prefixes is None or path.startswith(prefixes)
 _TAILSCALE_HEADERS = ("tailscale-user-login", "tailscale-user-name", "tailscale-headers-info")
 
 
@@ -351,8 +406,9 @@ def _authorized(conn: Any, allow_query: bool = False) -> bool:
         return True
     device = devices.verify(_token_of(conn, allow_query))
     if device is not None:
-        # Une clé API (client Ollama ou OpenAI) n'ouvre que ces API, ni le Studio ni le WebSocket.
-        return device.get("kind") != "api" or conn.url.path.startswith(_API_KEY_PATHS)
+        # Une clé API (client Ollama ou OpenAI) n'ouvre que ces API, ni le Studio ni le WebSocket ; le jeton de
+        # l'agent vocal, que /v1/.
+        return _kind_allows(device, conn.url.path)
     return settings.security.trust_local_clients and _native_local(conn)
 
 
@@ -371,7 +427,7 @@ def _paired(conn: Any, allow_query: bool = False) -> bool:
     if not settings.security.device_pairing:
         return True
     device = devices.verify(_token_of(conn, allow_query))
-    return device is not None and device.get("kind") != "api"
+    return device is not None and device.get("kind") not in _LIMITED_KINDS
 
 
 _PAIRED_ONLY = "Jeton d'appareil requis : seul un appareil appairé valide une action ou change la politique"
@@ -399,9 +455,10 @@ async def _require_device(request: Request, call_next: Any) -> Any:
         return await call_next(request)
     if settings.security.device_pairing:
         device = devices.verify(_token_of(request))
-        if device is not None and device.get("kind") == "api" and not request.url.path.startswith(_API_KEY_PATHS):
-            return JSONResponse({"detail": "Une clé API n'ouvre que les API Ollama (/ollama/) et OpenAI (/v1/)"},
-                                status_code=403)
+        if device is not None and not _kind_allows(device, request.url.path):
+            detail = ("Le jeton de l'agent vocal n'ouvre que l'API OpenAI (/v1/)" if device.get("kind") == "voice"
+                      else "Une clé API n'ouvre que les API Ollama (/ollama/) et OpenAI (/v1/)")
+            return JSONResponse({"detail": detail}, status_code=403)
     if _authorized(request):
         return await call_next(request)
     return JSONResponse({"detail": "Appareil non appairé : entre le code d'appairage", "pairing": True},
@@ -436,7 +493,7 @@ async def websocket(ws: WebSocket) -> None:
     # Une page web ne doit ni lire les demandes de validation ni en approuver : le WebSocket n'est
     # ouvert qu'aux clients natifs (sans Origin) et au Studio.
     host = _host_name(ws.headers.get("host"))
-    if not _trusted_origin(ws.headers.get("origin")) or (host and not _trusted_name(host)):
+    if not await _origin_ok(ws.headers.get("origin")) or (host and not _trusted_name(host)):
         await ws.close(code=1008)
         return
     if not _authorized(ws, allow_query=True):
@@ -1055,7 +1112,7 @@ _SESSION_ENGINES = {"Claude Code", "Codex", "Antigravity", "Gemini CLI"}
 
 def _busy(voice_counts: bool = True) -> dict[str, Any]:
     """Travail que le redémarrage de fin de mise à jour couperait : tours en cours (sessions « Confier à Claude »
-    comprises) et conversation vocale (ses tours portent l'identifiant livekit-<salle>, et elle reste comptée
+    comprises) et conversation vocale (ses tours portent l'identifiant livekit-<salle>-<appel>, et elle reste comptée
     quelques minutes après sa dernière phrase, openai_api.voice_live). Une reconstruction de Nova Studio compte
     aussi : la mise à jour ne part pas pendant ce temps (updater.guards), elle peut seulement l'attendre.
     `voice_counts` : faux pour « quand même », qui coupe l'appel. Relu aussi depuis le fil qui lance update.sh :
@@ -1791,15 +1848,15 @@ async def voice_preload() -> dict[str, Any]:
 
 
 class TodoBody(BaseModel):
-    # Le contenu (titre vide, priorité inconnue, date illisible) est vérifié par work.py, pour les outils MCP aussi :
-    # ici, seulement les tailles.
-    title: str | None = Field(default=None, max_length=work.TITLE_MAX)
-    notes: str | None = Field(default=None, max_length=work.NOTES_MAX)
-    project: str | None = Field(default=None, max_length=work.PROJECT_MAX)
-    priority: str | None = Field(default=None, max_length=20)
-    due: str | None = Field(default=None, max_length=40)
+    # Le contenu (titre vide ou trop long, priorité inconnue, date illisible) est vérifié par work.py, pour les
+    # outils MCP aussi, avec une erreur 400 lisible (une limite ici donnerait un 422 que le Studio n'affiche pas).
+    title: str | None = None
+    notes: str | None = None
+    project: str | None = None
+    priority: str | None = None
+    due: str | None = None
     done: bool | None = None
-    remind_at: str | None = Field(default=None, max_length=40)
+    remind_at: str | None = None
     ticket: int | None = None
     # « Reporter 1 h » d'une notification : l'heure est calculée ici, à l'heure du Mac, et non sur
     # le téléphone (qui peut être réglé sur un autre fuseau).
@@ -2077,13 +2134,16 @@ async def _patch_ticket(number: int, body: TicketPatch) -> dict[str, Any]:
 
 
 async def _require_ticket(number: int) -> None:
-    """Ticket qui n'existe pas (numéro mal tapé) ou tickets désactivés : refusé avant d'écrire le moindre fichier."""
+    """Ticket qui n'existe pas (numéro mal tapé) ou tickets désactivés : refusé avant d'écrire le moindre fichier.
+    404 seulement pour un ticket vraiment absent ; GitHub injoignable (réseau, gh pas connecté) : 502."""
     if not settings.work.enabled:
         raise HTTPException(409, "Tickets désactivés sur cette installation")
     try:
         await work.ticket_get(number)
-    except (RuntimeError, ValueError) as exc:
+    except (work.TicketNotFound, ValueError) as exc:
         raise HTTPException(404, f"Ticket #{number} introuvable : vérifie son numéro.") from exc
+    except RuntimeError as exc:
+        raise HTTPException(502, f"GitHub injoignable, réessaie plus tard ({str(exc)[:200]})") from exc
 
 
 @app.post("/api/tickets/{number}/files")

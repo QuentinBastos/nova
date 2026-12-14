@@ -277,7 +277,7 @@ def _agent_permission(provider: str | None, nova_mode: str) -> str | None:
     if provider == "claude":
         return _claude_permission(nova_mode)
     if provider == "gemini":
-        # Même règle que backend/agent.py (_run_gemini) : Sans limite passe en yolo, Demander en default.
+        # Même règle que backend/agent.py (_run_gemini) : Sans limite passe en yolo, sinon le mode configuré.
         from mcp_servers.gemini_delegate import approval_for
 
         return approval_for(nova_mode)

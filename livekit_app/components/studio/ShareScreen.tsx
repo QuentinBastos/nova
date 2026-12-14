@@ -10,6 +10,9 @@ import { BookmarkPlus, FileText, ListPlus, Loader2, MessageSquare, Paperclip } f
 type Shared = { title: string; text: string; url: string; files: string[] };
 type SharedFile = { id: string; name: string; size: number };
 
+// Longueur maximale des notes d'une tâche (NOTES_MAX de backend/work.py).
+const TODO_NOTES_MAX = 20000;
+
 function readShared(): Shared {
   const p = new URLSearchParams(window.location.search);
   let text = p.get('text') ?? '';
@@ -183,7 +186,8 @@ export function ShareScreen() {
   };
 
   if (!shared) return <div className="min-h-dvh" aria-busy="true" />;
-  const notes = [shared.url, shared.text].filter(Boolean).join('\n\n');
+  // Coupées à la limite du backend (NOTES_MAX de backend/work.py) : un long texte partagé s'ajoute quand même.
+  const notes = [shared.url, shared.text].filter(Boolean).join('\n\n').slice(0, TODO_NOTES_MAX);
   const prompt = [title, shared.url, shared.text && shared.text !== title ? shared.text : '']
     .filter(Boolean)
     .join('\n');

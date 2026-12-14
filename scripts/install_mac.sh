@@ -248,11 +248,64 @@ PLIST
 reload_agent com.nova.agent
 ok "logs : $LOGS/backend.log"
 
+# Clés LiveKit propres à la machine, jamais les clés publiques « devkey/secret » du mode --dev (n'importe quel
+# programme de la machine ouvrirait une salle où l'agent vocal le suit). Gardées si déjà là : celles de
+# ~/.nova/livekit.yaml (écrit par un ancien scripts/remote_access.sh), sinon ~/.nova/livekit.keys, sinon tirées
+# au hasard. Le serveur lit livekit.yaml, l'agent vocal voice_agent/.env (ou livekit.keys) ; AGENT_NAME=nova :
+# l'agent ne rejoint que les salles dont le jeton le demande.
+set_env() {  # fichier, clé, valeur : remplace la ligne « clé=… » (fichier en 600)
+  local tmp
+  touch "$1"; chmod 600 "$1"; tmp="$(mktemp)"
+  grep -v "^$2=" "$1" > "$tmp" || true
+  printf '%s=%s\n' "$2" "$3" >> "$tmp"; cat "$tmp" > "$1"; rm -f "$tmp"
+}
+livekit_keys() {
+  local keys="$DATA/livekit.keys" conf="$DATA/livekit.yaml" key="" secret="" name
+  mkdir -p "$DATA"; chmod 700 "$DATA"
+  if [[ -s "$conf" ]]; then
+    read -r key secret < <(awk '/^keys:/{k=1;next} k&&/^[^ ]/{exit} k&&NF{sub(/:$/,"",$1); print $1, $2; exit}' "$conf")
+    [[ -n "$key" && -n "$secret" ]] || { warn "clés illisibles dans $conf : rien n'est changé"; return 0; }
+    [[ -s "$keys" ]] || (umask 077; printf '%s %s\n' "$key" "$secret" > "$keys")
+  else
+    [[ -s "$keys" ]] || (umask 077; printf 'API%s %s\n' "$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')" \
+      "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" > "$keys")
+    read -r key secret < "$keys"
+    (umask 077; cat > "$conf" <<YAML
+# Écrit par scripts/install_mac.sh : serveur LiveKit de la machine seule, clés propres à la machine.
+port: 7880
+bind_addresses: ["127.0.0.1"]
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 60000
+  use_external_ip: false
+  node_ip: 127.0.0.1
+keys:
+  $key: $secret
+logging:
+  level: info
+YAML
+    )
+  fi
+  chmod 600 "$keys" "$conf"
+  # Nom de l'agent : celui déjà choisi dans voice_agent/.env (même vide) ; vide pour un .env d'avant sans nom
+  # (son client LiveKit compte sur l'envoi automatique de l'agent) ; « nova » pour une nouvelle installation.
+  name="$(sed -n 's/^AGENT_NAME=//p' "$REPO/voice_agent/.env" 2>/dev/null | tail -1)"
+  [[ -s "$REPO/voice_agent/.env" ]] || name=nova
+  for f in "$REPO/voice_agent/.env" "$REPO/livekit_app/.env.local"; do
+    set_env "$f" LIVEKIT_URL ws://127.0.0.1:7880
+    set_env "$f" LIVEKIT_API_KEY "$key"
+    set_env "$f" LIVEKIT_API_SECRET "$secret"
+    set_env "$f" AGENT_NAME "$name"
+  done
+  ok "clés LiveKit : $keys (agent vocal : AGENT_NAME=${name:-vide, toutes les salles})"
+}
+
 step "Interface vocale LiveKit (serveur local, agent vocal, interface)"
 command -v livekit-server >/dev/null || brew install livekit
 command -v pnpm >/dev/null || brew install pnpm
 cd "$REPO/livekit_app"
-[[ -f .env.local ]] || printf 'LIVEKIT_URL=ws://127.0.0.1:7880\nLIVEKIT_API_KEY=devkey\nLIVEKIT_API_SECRET=secret\nAGENT_NAME=\n' > .env.local
+livekit_keys
 pnpm install --frozen-lockfile && pnpm build && ok "livekit_app/.next"
 cd "$REPO/voice_agent"
 uv sync && uv run python agent.py download-files >/dev/null 2>&1; ok "voice_agent/.venv"
@@ -276,10 +329,8 @@ PLIST
   reload_agent "$label"
 }
 # Le port 3000 est souvent pris (Docker) : l'interface écoute sur 127.0.0.1:8430, jamais au-delà du Mac.
-# LiveKit : configuration de ~/.nova/livekit.yaml si un ancien scripts/remote_access.sh l'a écrite (ses clés sont
-# aussi dans voice_agent/.env), sinon le mode développement local.
-LK_ARGS=(--dev --bind 127.0.0.1 --node-ip 127.0.0.1)
-[[ -s "$DATA/livekit.yaml" ]] && LK_ARGS=(--config "$DATA/livekit.yaml")
+# LiveKit : toujours ~/.nova/livekit.yaml (clés propres à la machine, livekit_keys), jamais le mode --dev.
+LK_ARGS=(--config "$DATA/livekit.yaml")
 service_plist com.nova.livekit "$REPO" livekit "$(command -v livekit-server)" "${LK_ARGS[@]}"
 service_plist com.nova.voice "$REPO/voice_agent" voice "$(command -v uv)" run python agent.py start
 service_plist com.nova.ui "$REPO/livekit_app" ui "$(command -v pnpm)" exec next start -H 127.0.0.1 -p 8430

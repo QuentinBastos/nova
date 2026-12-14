@@ -47,10 +47,7 @@ class ToolSpec:
         # L'utilisateur a autorisé cet outil pour toute la session (sauf actions externes critiques).
         # « Toujours » donné pour un « brew install » ne couvre pas un « sudo » ou un « rm -rf » ensuite, ni celui
         # donné pour un déplacement sans risque un lot qui écrase des fichiers (perdus, comme avec « mv »).
-        command = str(args.get("command", "")) if self.name == "run_shell" else ""
-        destructive = bool(custom_reason) and (
-            (self.name == "run_shell" and _is_destructive_shell(str(custom_reason), command))
-            or (self.name in _OVERWRITE_TOOLS and str(custom_reason).startswith("Écraser")))
+        destructive = self.destructive(args, custom_reason)
         if self.name in session_allowed and self.risk != "external_critical" and not destructive:
             return None
 
@@ -75,6 +72,14 @@ class ToolSpec:
         if self.risk in {"secret", "external_critical"}:
             return f"Confirmer l'action ({self.risk}) : {self.name}"
         return None
+
+    def destructive(self, args: dict[str, Any], reason: str | None) -> bool:
+        """La demande perd des données (commande destructive, fichier écrasé) : jamais couverte par « Toujours »,
+        ni validée d'un « oui » dit à la voix."""
+        command = str(args.get("command", "")) if self.name == "run_shell" else ""
+        return bool(reason) and (
+            (self.name == "run_shell" and _is_destructive_shell(str(reason), command))
+            or (self.name in _OVERWRITE_TOOLS and str(reason).startswith("Écraser")))
 
     def openai_schema(self) -> dict[str, Any]:
         schema = self.args_model.model_json_schema()

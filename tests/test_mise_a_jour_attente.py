@@ -286,7 +286,13 @@ def test_voix_vue_au_prechauffage(client, launched, monkeypatch):
     monkeypatch.setattr(main.voice, "preload", nothing)
     monkeypatch.setattr(main.agent, "prime", nothing)
     assert not main._busy()["voice"]
+    from backend import devices
+
+    # Préchauffage d'un autre client (sans le jeton de l'agent vocal) : pas un appel vocal.
     assert client.post("/v1/prime", json={}).status_code == 200
+    assert not main._busy()["voice"]
+    assert client.post("/v1/prime", json={}, headers={"Authorization": f"Bearer {devices.ensure_voice_token()}"}
+                       ).status_code == 200
     assert main._busy()["voice"]
 
 
@@ -305,7 +311,10 @@ def _spoken_turn(client, monkeypatch, **headers):
 def test_voix_vue_a_un_tour_parle_local(client, launched, monkeypatch):
     from backend import main
 
-    _spoken_turn(client, monkeypatch, **{"x-nova-session": "livekit-salon"})
+    from backend import devices
+
+    _spoken_turn(client, monkeypatch, **{"x-nova-session": "livekit-salon",
+                                         "Authorization": f"Bearer {devices.ensure_voice_token()}"})
     assert main._busy()["voice"]
 
 

@@ -257,25 +257,35 @@ def _say(client, messages, **headers):
     return r.json()["choices"][0]["message"]["content"]
 
 
+def _voice() -> dict[str, str]:
+    """En-tête de l'agent vocal (jeton ~/.nova/voice_token)."""
+    return {"Authorization": f"Bearer {devices.ensure_voice_token()}"}
+
+
 def test_oui_sans_en_tete_atteint_la_demande(api):
     client, agent = api
     first = [{"role": "user", "content": "supprime x"}]
-    question = _say(client, first)
+    question = _say(client, first, **_voice())
     assert "Tu confirmes" in question
-    done = _say(client, [*first, {"role": "assistant", "content": question}, {"role": "user", "content": "oui"}])
+    done = _say(client, [*first, {"role": "assistant", "content": question}, {"role": "user", "content": "oui"}],
+                **_voice())
     assert "Fait" in done and len(agent.handled) == 1
 
 
 def test_une_autre_cle_ne_valide_pas_la_session_vocale(api):
     client, agent = api
     token, _ = devices.register("Clé de test", "api")
-    question = _say(client, [{"role": "user", "content": "supprime x"}], **{"x-nova-session": "livekit-salon"})
+    question = _say(client, [{"role": "user", "content": "supprime x"}],
+                    **{"x-nova-session": "livekit-salon", **_voice()})
     assert "Tu confirmes" in question
     other = _say(client, [{"role": "user", "content": "oui"}],
                  **{"x-nova-session": "livekit-salon", "Authorization": f"Bearer {token}"})
     assert "Fait" not in other
     assert agent.handled[-1][1] != "livekit-salon"
-    done = _say(client, [{"role": "user", "content": "oui"}], **{"x-nova-session": "livekit-salon"})
+    # Un client natif sans jeton ne nomme plus la session vocale ni n'y répond.
+    assert "Fait" not in _say(client, [{"role": "user", "content": "oui"}], **{"x-nova-session": "livekit-salon"})
+    assert agent.handled[-1][1] != "livekit-salon"
+    done = _say(client, [{"role": "user", "content": "oui"}], **{"x-nova-session": "livekit-salon", **_voice()})
     assert "Fait" in done
 
 
@@ -286,7 +296,10 @@ def test_phrase_ordinaire_ne_change_pas_le_mode(api):
     # Écrit (sans x-nova-spoken), l'ordre ne change pas le mode : seulement à la voix.
     assert _say(client, [{"role": "user", "content": "Passe en mode Mac."}]) == "Bien reçu."
     assert agent.router.mode == Mode.AUTO
-    assert _say(client, [{"role": "user", "content": "Passe en mode Mac."}], **{"x-nova-spoken": "1"}) == "Mode mac."
+    # À la voix d'un client sans jeton (autre programme de la machine) : pas davantage.
+    assert _say(client, [{"role": "user", "content": "Passe en mode Mac."}], **{"x-nova-spoken": "1"}) == "Bien reçu."
+    assert _say(client, [{"role": "user", "content": "Passe en mode Mac."}],
+                **{"x-nova-spoken": "1", **_voice()}) == "Mode mac."
     assert agent.router.mode == Mode.MAC_ONLY and agent.memory.kv_get("mode") == Mode.MAC_ONLY.value
 
 

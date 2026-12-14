@@ -132,7 +132,7 @@ def _norm_project(project: str) -> str:
 def _norm_priority(priority: str) -> str:
     priority = (priority or "normale").strip().lower()
     if priority not in _PRIO:
-        raise ValueError(f"Priorité inconnue : {priority} (attendu : {', '.join(_PRIO)})")
+        raise ValueError(f"Priorité inconnue : {priority[:40]} (attendu : {', '.join(_PRIO)})")
     return priority
 
 
@@ -148,7 +148,7 @@ def _norm_due(value: str) -> str:
         else:
             d = date.fromisoformat(value)
     except ValueError as exc:
-        raise ValueError(f"Échéance illisible : {value} (attendu AAAA-MM-JJ)") from exc
+        raise ValueError(f"Échéance illisible : {value[:40]} (attendu AAAA-MM-JJ)") from exc
     _year_ok(d.year, value)
     return d.isoformat()
 
@@ -165,7 +165,7 @@ def _norm_remind(value: str) -> str:
         else:
             dt = datetime.fromisoformat(value)
     except ValueError as exc:
-        raise ValueError(f"Rappel illisible : {value} (attendu AAAA-MM-JJ HH:MM)") from exc
+        raise ValueError(f"Rappel illisible : {value[:40]} (attendu AAAA-MM-JJ HH:MM)") from exc
     if dt.tzinfo is not None:
         # « …Z » ou « …+02:00 » : l'instant réel, ramené à l'heure locale de la machine (celle des rappels).
         dt = dt.astimezone().replace(tzinfo=None)
@@ -287,6 +287,14 @@ def _gh() -> str:
     from .oskit import tool_path
 
     return shutil.which("gh", path=tool_path()) or "gh"
+
+
+class TicketNotFound(RuntimeError):
+    """Le ticket n'existe pas dans le dépôt (numéro mal tapé), par opposition à GitHub injoignable."""
+
+
+# Réponse de GitHub pour un numéro qui n'est pas un ticket du dépôt (GraphQL : type NOT_FOUND).
+_NOT_FOUND = re.compile(r"could not resolve to an? (?:issue|issueorpullrequest)|\bnot_found\b", re.I)
 
 
 class TicketsDisabled(RuntimeError):
@@ -732,9 +740,16 @@ async def ticket_get(number: int) -> dict[str, Any]:
       closedByPullRequestsReferences(first:10,includeClosedPrs:true){{nodes{{{_PR}}}}}
       timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],last:20){{nodes{{... on CrossReferencedEvent{{source{{... on PullRequest{{{_PR}}}}}}}}}}}
     }}}}}}"""
-    issue = (await _graphql(q, o=_OWNER, n=_NAME, k=int(number)))["repository"]["issue"]
+    try:
+        issue = (await _graphql(q, o=_OWNER, n=_NAME, k=int(number)))["repository"]["issue"]
+    except TicketsDisabled:
+        raise
+    except RuntimeError as exc:
+        if _NOT_FOUND.search(str(exc)):
+            raise TicketNotFound(f"Ticket {number} introuvable") from exc
+        raise
     if not issue:
-        raise RuntimeError(f"Ticket {number} introuvable")
+        raise TicketNotFound(f"Ticket {number} introuvable")
     out = _board_row(issue)
     out["body"] = issue.get("body", "")
     out["steps"] = parse_steps(out["body"])

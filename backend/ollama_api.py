@@ -83,14 +83,19 @@ def _deep_key(users: list[Any], replies: list[Any], caller: str = "") -> str:
 
 
 def caller_of(request: Request) -> str:
-    """Appareil appairé derrière la requête (clé API, navigateur, app), ou "" pour un client natif de la
-    machine maison sans jeton (agent vocal) et quand l'appairage est coupé. Deux clés différentes ne
+    """Appareil appairé derrière la requête (clé API, navigateur, app, agent vocal), ou "" pour un client natif de
+    la machine maison sans jeton et quand l'appairage est coupé. Deux clés différentes ne
     partagent ainsi jamais une discussion ni une demande en attente."""
+    device = device_of(request)
+    return str(device["id"]) if device else ""
+
+
+def device_of(request: Request) -> dict[str, Any] | None:
+    """Fiche de l'appareil appairé derrière la requête (None sans jeton valable)."""
     auth = request.headers.get("authorization") or ""
     token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
     token = token or (request.headers.get("x-nova-token") or "").strip() or request.cookies.get(devices.COOKIE, "")
-    device = devices.verify(token) if token else None
-    return str(device["id"]) if device else ""
+    return devices.verify(token) if token else None
 
 
 async def read_json(request: Request) -> dict[str, Any]:

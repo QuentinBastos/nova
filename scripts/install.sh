@@ -231,7 +231,6 @@ PY="$REPO/.venv/bin/python"
 # ---------------------------------------------------------------- interface
 step "Construction de l'interface"
 cd "$REPO/livekit_app"
-[[ -f .env.local ]] || printf 'LIVEKIT_URL=ws://127.0.0.1:7880\nLIVEKIT_API_KEY=devkey\nLIVEKIT_API_SECRET=secret\nAGENT_NAME=\n' > .env.local
 npx --yes "$PNPM" install --frozen-lockfile
 npx --yes "$PNPM" build
 ok "livekit_app/.next"
@@ -347,9 +346,63 @@ print(*stt_device(s.voice.stt_device, s.voice.stt_compute_type))' 2>/dev/null ||
   fi
 }
 
+# Clés LiveKit propres à la machine, jamais les clés publiques « devkey/secret » du mode --dev (n'importe quel
+# programme de la machine ouvrirait une salle où l'agent vocal le suit). Gardées si déjà là : celles de
+# ~/.nova/livekit.yaml (écrit par un ancien scripts/remote_access.sh), sinon ~/.nova/livekit.keys, sinon tirées
+# au hasard. Le serveur lit livekit.yaml, l'agent vocal voice_agent/.env (ou livekit.keys) ; AGENT_NAME=nova :
+# l'agent ne rejoint que les salles dont le jeton le demande.
+set_env() {  # fichier, clé, valeur : remplace la ligne « clé=… » (fichier en 600)
+  local tmp
+  touch "$1"; chmod 600 "$1"; tmp="$(mktemp)"
+  grep -v "^$2=" "$1" > "$tmp" || true
+  printf '%s=%s\n' "$2" "$3" >> "$tmp"; cat "$tmp" > "$1"; rm -f "$tmp"
+}
+livekit_keys() {
+  local data="$HOME/.nova" key="" secret="" name
+  local keys="$data/livekit.keys" conf="$data/livekit.yaml"
+  mkdir -p "$data"; chmod 700 "$data"
+  if [[ -s "$conf" ]]; then
+    read -r key secret < <(awk '/^keys:/{k=1;next} k&&/^[^ ]/{exit} k&&NF{sub(/:$/,"",$1); print $1, $2; exit}' "$conf")
+    [[ -n "$key" && -n "$secret" ]] || { warn "clés illisibles dans $conf : rien n'est changé"; return 0; }
+    [[ -s "$keys" ]] || (umask 077; printf '%s %s\n' "$key" "$secret" > "$keys")
+  else
+    [[ -s "$keys" ]] || (umask 077; printf 'API%s %s\n' "$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')" \
+      "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" > "$keys")
+    read -r key secret < "$keys"
+    (umask 077; cat > "$conf" <<YAML
+# Écrit par scripts/install.sh : serveur LiveKit de la machine seule, clés propres à la machine.
+port: 7880
+bind_addresses: ["127.0.0.1"]
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 60000
+  use_external_ip: false
+  node_ip: 127.0.0.1
+keys:
+  $key: $secret
+logging:
+  level: info
+YAML
+    )
+  fi
+  chmod 600 "$keys" "$conf"
+  # Nom de l'agent : celui déjà choisi dans voice_agent/.env (même vide) ; vide pour un .env d'avant sans nom
+  # (son client LiveKit compte sur l'envoi automatique de l'agent) ; « nova » pour une nouvelle installation.
+  name="$(sed -n 's/^AGENT_NAME=//p' "$REPO/voice_agent/.env" 2>/dev/null | tail -1)"
+  [[ -s "$REPO/voice_agent/.env" ]] || name=nova
+  for f in "$REPO/voice_agent/.env" "$REPO/livekit_app/.env.local"; do
+    set_env "$f" LIVEKIT_URL ws://127.0.0.1:7880
+    set_env "$f" LIVEKIT_API_KEY "$key"
+    set_env "$f" LIVEKIT_API_SECRET "$secret"
+    set_env "$f" AGENT_NAME "$name"
+  done
+  ok "clés LiveKit : $keys (agent vocal : AGENT_NAME=${name:-vide, toutes les salles})"
+}
+
 if [[ $WITH_VOICE == 1 ]]; then
   step "Voix locale (Whisper, Kokoro, LiveKit)"
-  if install_voice; then VOICE_READY=1
+  if install_voice && livekit_keys; then VOICE_READY=1
   else warn "voix incomplète : relance le script avec --voice (rien n'est cassé, le reste de Nova fonctionne)"
   fi
 fi
@@ -364,10 +417,8 @@ OLLAMA_SVC=0; OLLAMA_WAS_OFF=0
 if [[ $WITH_OLLAMA == 1 && "$OS" == macos && ! -d /Applications/Ollama.app ]] && command -v ollama >/dev/null; then
   OLLAMA_SVC=1
 fi
-# Serveur LiveKit : configuration de ~/.nova/livekit.yaml si un ancien scripts/remote_access.sh l'a écrite (ses
-# clés sont aussi dans voice_agent/.env), sinon le mode développement local.
-LK_ARGS=(--dev --bind 127.0.0.1 --node-ip 127.0.0.1)
-[[ "$OS" == macos && -s "$HOME/.nova/livekit.yaml" ]] && LK_ARGS=(--config "$HOME/.nova/livekit.yaml")
+# Serveur LiveKit : toujours ~/.nova/livekit.yaml (clés propres à la machine, livekit_keys), jamais le mode --dev.
+LK_ARGS=(--config "$HOME/.nova/livekit.yaml")
 
 if [[ $SERVICES == 1 && "$OS" == macos ]]; then
   step "Services launchd (com.nova.agent, com.nova.ui)"
@@ -482,7 +533,7 @@ After=network-online.target
 [Service]
 WorkingDirectory=$REPO
 Environment="PATH=$SVC_PATH"
-ExecStart="$LK" --dev --bind 127.0.0.1 --node-ip 127.0.0.1
+ExecStart="$LK" --config "$HOME/.nova/livekit.yaml"
 Restart=always
 RestartSec=3
 StandardOutput=append:$LOGS/livekit.log

@@ -213,16 +213,25 @@ _PREFIX_WRITES = ("Bash(gitdiff", "Bash(gitlog", "Bash(gitshow")
 _SECRET_FILES = (".env", ".env.*", "*.env", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "*.pem", "*.key",
                  "*.p12", "*.pfx", ".netrc", ".npmrc", ".pypirc", "credentials", "credentials.json",
                  "config.local.yaml", "power_token", "app_token")
+# Fichiers de démarrage du shell (repris par _SHELL_RC dans backend/agent.py).
+_SHELL_RC_FILES = (".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout", ".bashrc", ".bash_profile", ".bash_login",
+                   ".bash_logout", ".profile", ".kshrc", ".cshrc", ".tcshrc", ".inputrc")
 _SECRET_DIRS = ("~/.ssh", "~/.gnupg", "~/.aws", "~/.config/gh", "~/Library/Keychains", "~/.password-store")
 
 
 def _secret_read_rules() -> list[str]:
-    """Règles « ask » de Claude Code pour la lecture des secrets (Read vaut aussi pour Grep et Glob)."""
+    """Règles « ask » de Claude Code pour la lecture des secrets (Read vaut aussi pour Grep et Glob) et l'écriture
+    des fichiers protégés."""
     data = Path(settings.data_path).expanduser().resolve().as_posix()
     if data[1:3] == ":/":
         data = f"/{data[0].lower()}{data[2:]}"   # Windows : C:/Users/… s'écrit /c/Users/… dans les règles
     rules = [f"Read(**/{name})" for name in _SECRET_FILES] + [f"Read({folder}/**)" for folder in _SECRET_DIRS]
     rules.append(f"Read(/{data}/**)")   # « //chemin » : chemin absolu
+    # Écritures qui lancent du code plus tard ou changent les réglages (Edit vaut pour Write, MultiEdit et
+    # NotebookEdit) : acceptEdits les laisserait passer dans le dossier de travail sans demander à nova-permission.
+    rules += [f"Edit(~/{name})" for name in _SHELL_RC_FILES]
+    rules += ["Edit(~/.config/fish/**)", "Edit(~/Library/LaunchAgents/**)", "Edit(**/.git/hooks/**)",
+              "Edit(**/.git/config)", "Edit(**/.claude/**)", "Edit(**/config.local.yaml)", f"Edit(/{data}/**)"]
     return rules
 
 

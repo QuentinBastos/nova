@@ -101,7 +101,7 @@ def test_fichiers_partages(monkeypatch, data_dir, tmp_path):
 
     async def ticket_get(n):
         if n != 7:
-            raise RuntimeError("issue introuvable")
+            raise work.TicketNotFound("issue introuvable")
         return {"number": n}
 
     monkeypatch.setattr(work, "ticket_get", ticket_get)

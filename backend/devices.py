@@ -5,7 +5,8 @@
   appairé (Réglages > Appareils) ou donné par `python -m backend.devices code` ; il reçoit un jeton gardé
   dans un cookie HttpOnly.
 - Les clients Ollama / OpenAI (Enchanted, scripts) utilisent une clé API : `Authorization: Bearer <clé>`.
-- L'app de la barre des menus et les outils locaux lisent `~/.nova/app_token` (chmod 600).
+- L'app de la barre des menus et les outils locaux lisent `~/.nova/app_token` (chmod 600), l'agent vocal
+  `~/.nova/voice_token` (il n'ouvre que /v1/).
 
 Seule l'empreinte SHA-256 des jetons est gardée (`~/.nova/devices.json`) : le fichier ne permet pas de se
 faire passer pour un appareil.
@@ -234,18 +235,31 @@ def claim(code: str, label: str, client: str = "") -> tuple[str, dict[str, Any]]
 
 def ensure_app_token() -> str:
     """Jeton des clients natifs de la machine maison (app de la barre des menus, outils MCP)."""
-    path = _app_token_path()
+    return _ensure_token(_app_token_path(), "App et outils de la machine maison", "app")
+
+
+def ensure_voice_token() -> str:
+    """Jeton de l'agent vocal LiveKit (~/.nova/voice_token) : il n'ouvre que /v1/, et lui seul tranche à la voix
+    (« oui », « non ») les demandes de validation de sa conversation."""
+    return _ensure_token(settings.data_path / "voice_token", "Agent vocal de la machine maison", "voice")
+
+
+def is_voice(device: dict[str, Any] | None) -> bool:
+    return bool(device) and device.get("kind") == "voice"
+
+
+def _ensure_token(path: Path, label: str, kind: str) -> str:
     try:
         _load()
     except DevicesUnreadable:
         return ""   # ne rien réécrire par-dessus un fichier illisible
     try:
         token = path.read_text(encoding="utf-8").strip()
-        if token and verify(token):
+        if token and (device := verify(token)) and device.get("kind") == kind:
             return token
     except OSError:
         pass
-    token, _ = register("App et outils de la machine maison", "app")
+    token, _ = register(label, kind)
     _write_private(path, token + "\n")
     return token
 

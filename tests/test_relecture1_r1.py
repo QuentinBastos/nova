@@ -39,7 +39,7 @@ def _destructive(cmd: str) -> bool:
 def _decider(mode: str, critical: bool = True):
     asked: list[str] = []
 
-    async def ask(name, args, reason, risk="", conversation_id=None):
+    async def ask(name, args, reason, risk="", conversation_id=None, **_k):
         asked.append(reason)
         return SimpleNamespace(approved=False)
 

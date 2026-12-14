@@ -228,10 +228,11 @@ def devices() -> list[dict[str, Any]]:
 
 def active_count() -> int:
     """Abonnements qui reçoivent vraiment : ni ceux d'un appareil retiré, ni, appairage actif, ceux d'avant le
-    rattachement aux appareils (sans « device_id », gardés en filet de secours mais d'aucun appareil connu)."""
+    rattachement aux appareils (sans « device_id » ou « app-<installation> », gardés en filet de secours mais
+    d'aucun appareil connu)."""
     subs = _paired(_load())
     if settings.security.device_pairing:
-        subs = [s for s in subs if s.get("device_id")]
+        subs = [s for s in subs if _device_bound(s)]
     return len(subs)
 
 
@@ -267,10 +268,16 @@ def _paired(subs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     known = _devices.known_ids()
     if known is None:
         return subs
-    # Relève d'une appli quand l'appairage est coupé (« app-<installation> ») : pas un appareil de devices.json.
-    unpaired = not settings.security.device_pairing
-    return [s for s in subs if not s.get("device_id") or s["device_id"] in known
-            or (unpaired and s["device_id"].startswith("app-"))]
+    # Abonnement d'une appli pris quand l'appairage était coupé (« app-<installation> », FCM ou relève) : pas un
+    # appareil de devices.json. Gardé en filet comme ceux sans « device_id » quand l'appairage est remis : l'appli
+    # n'aurait sinon plus aucune notification avant de se réabonner.
+    return [s for s in subs if not _device_bound(s) or s["device_id"] in known]
+
+
+def _device_bound(sub: dict[str, Any]) -> bool:
+    """Abonnement rattaché à un appareil appairé (ni ancien sans « device_id », ni « app-<installation> »)."""
+    device = str(sub.get("device_id") or "")
+    return bool(device) and not device.startswith("app-")
 
 
 def _kind(tag: str, todo_id: int | None) -> str:

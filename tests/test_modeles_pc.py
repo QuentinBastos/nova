@@ -178,8 +178,16 @@ def test_auto_prend_le_pc_quand_le_modele_est_charge(mac_up):
 
 def test_auto_prend_le_pc_reveille_par_nova(mac_up):
     router = _router()
-    router.desktop_woken_by_nova = True
+    router.desktop_woken_by_nova = router.desktop_woken_for_task = True
     assert _auto_engines(router) == ["desktop", "mac"]
+
+
+def test_auto_evite_le_pc_allume_depuis_le_studio(mac_up):
+    """Allumé par Nova depuis le Studio ou « réveille le PC » (pas pour une tâche) : Auto ne le prend pas, mais il
+    reste « allumé par Nova » pour sa veille."""
+    router = _router()
+    router.desktop_woken_by_nova = True
+    assert _auto_engines(router) == ["mac"]
 
 
 def test_auto_sans_mac_ni_pc_libre_passe_au_secours(monkeypatch, pc):
