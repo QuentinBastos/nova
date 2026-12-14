@@ -27,6 +27,7 @@ import {
   type WorkData,
   call,
   fold,
+  requestTodoFocus,
   shortDate,
   ticketBlocked,
   ticketRunning,
@@ -700,7 +701,11 @@ export function WorkStrip({
             {due.slice(0, 4).map((t) => (
               <button
                 key={`t${t.id}`}
-                onClick={() => (t.ticket ? onOpen(t.ticket) : onShowTodo())}
+                onClick={() => {
+                  if (t.ticket) return onOpen(t.ticket);
+                  requestTodoFocus(t.id);
+                  onShowTodo();
+                }}
                 className="hover:bg-cell-hover flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors"
               >
                 <span className="bg-sys-orange/20 text-sys-orange flex h-7 w-7 shrink-0 items-center justify-center rounded-full">

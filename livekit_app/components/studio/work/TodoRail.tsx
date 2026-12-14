@@ -13,6 +13,7 @@ import {
   call,
   pendingDeletes,
   shortDate,
+  takeTodoFocus,
   todoBucket,
 } from './api';
 import { macNow } from './clock';
@@ -79,7 +80,19 @@ export function TodoRail({
   const [when, setWhen] = useState('');
   const [ignored, setIgnored] = useState<string | null>(null);
   const [project, setProject] = useState('');
-  const [open, setOpen] = useState<number | null>(null);
+  const [open, setOpen] = useState<number | null>(() => takeTodoFocus());
+  const focused = useRef(open);
+  useEffect(() => {
+    // Arrivée depuis Aujourd'hui : la tâche touchée est ouverte et montrée, une fois la liste chargée.
+    if (focused.current === null || !todos) return;
+    const id = focused.current;
+    focused.current = null;
+    requestAnimationFrame(() =>
+      document
+        .querySelector(`[data-todo="${id}"]`)
+        ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    );
+  }, [todos]);
 
   // Date repérée dans le titre (« demain 9h », « lundi »…). Le sélecteur manuel l'emporte.
   const detected = useMemo(() => {
@@ -288,7 +301,7 @@ export function TodoRail({
               {g.items.map((t, i) => {
                 const whenTxt = shortDate(t.remind_at || t.due);
                 return (
-                  <li key={t.id} className="group relative">
+                  <li key={t.id} data-todo={t.id} className="group relative">
                     {i > 0 && (
                       <span className="bg-separator pointer-events-none absolute top-0 right-0 left-[52px] h-px lg:left-12" />
                     )}
@@ -458,6 +471,28 @@ function DateField({
   );
 }
 
+const pad = (n: number) => String(n).padStart(2, '0');
+const stamp = (d: Date) =>
+  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+// Reports en un geste, comme dans Rappels d'iOS, à l'heure du Mac (macNow) comme tous les rappels.
+function quickTimes(): { label: string; value: string }[] {
+  const now = macNow();
+  const inHour = new Date(now.getTime() + 3600_000);
+  const out = [{ label: 'Dans 1 h', value: stamp(inHour) }];
+  if (now.getHours() >= 5 && now.getHours() < 17) {
+    const evening = new Date(now);
+    evening.setHours(18, 0, 0, 0);
+    out.push({ label: 'Ce soir 18h', value: stamp(evening) });
+  }
+  const morning = new Date(now);
+  // Après minuit et avant 5 h, « demain matin » se dit de ce matin : on le propose sous ce nom.
+  if (now.getHours() >= 5) morning.setDate(morning.getDate() + 1);
+  morning.setHours(9, 0, 0, 0);
+  out.push({ label: now.getHours() < 5 ? 'Ce matin 9h' : 'Demain 9h', value: stamp(morning) });
+  return out;
+}
+
 function TodoEditor({ todo, onSave }: { todo: Todo; onSave: (b: Partial<Todo>) => void }) {
   const [notes, setNotes] = useState(todo.notes);
   // 16 px au téléphone : en dessous, iOS zoome sur le champ touché.
@@ -483,6 +518,28 @@ function TodoEditor({ todo, onSave }: { todo: Todo; onSave: (b: Partial<Todo>) =
         options={PRIORITIES}
         className="w-max"
       />
+      {!todo.done && (
+        <div
+          className="flex flex-wrap items-center gap-1.5"
+          role="group"
+          aria-label="Reporter le rappel"
+        >
+          <span className={cx(label, 'mr-1')}>Me le rappeler</span>
+          {quickTimes().map((q) => (
+            <button
+              key={q.label}
+              type="button"
+              onClick={() => {
+                onSave({ remind_at: q.value });
+                toast.success(`Rappel : ${shortDate(q.value)}`);
+              }}
+              className="bg-fill-3 text-label hover:bg-fill-2 text-footnote lg:text-caption h-8 rounded-full px-3 font-medium lg:h-7"
+            >
+              {q.label}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <label className={label}>
           <Bell className="h-3.5 w-3.5 lg:h-3 lg:w-3" /> Rappel

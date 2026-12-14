@@ -225,6 +225,17 @@ export function todoBucket(t: Todo): TodoBucket {
 // Texte sans casse ni accents, pour chercher comme on tape au téléphone (« video » trouve « Vidéos »).
 export const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
+// Tâche touchée ailleurs (Aujourd'hui, accueil du chat) : la liste Todo l'ouvre et la montre en arrivant.
+let focusTodo: number | null = null;
+export const requestTodoFocus = (id: number) => {
+  focusTodo = id;
+};
+export const takeTodoFocus = () => {
+  const id = focusTodo;
+  focusTodo = null;
+  return id;
+};
+
 // Délai pour « Annuler » une suppression ou une tâche cochée (8 s : le temps de lire le message).
 export const UNDO_MS = 8000;
 export const pendingDeletes = new Map<number, ReturnType<typeof setTimeout>>();

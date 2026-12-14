@@ -14,6 +14,7 @@ import {
   UNDO_MS,
   type WorkData,
   call,
+  requestTodoFocus,
   shortDate,
   ticketBlocked,
   ticketRunning,
@@ -214,7 +215,10 @@ function TodoRows({
               <div className="min-w-0 flex-1">
                 <button
                   type="button"
-                  onClick={onShowTodo}
+                  onClick={() => {
+                    requestTodoFocus(t.id);
+                    onShowTodo();
+                  }}
                   className={cx(
                     'text-body lg:text-subhead block w-full rounded-[8px] text-left',
                     t.done ? 'text-label-3 line-through' : 'text-label'
