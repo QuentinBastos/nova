@@ -117,7 +117,7 @@ case "${1:-}" in
     exit "$rc"
     ;;
   "") ;;
-  *) say "Usage : $0 [--check]"; exit 2 ;;
+  *) say "Usage : $0 [--check|--hash]"; exit 2 ;;
 esac
 
 [[ -n "${NOVA_MAC_SIGN_IDENTITY:-}" ]] &&

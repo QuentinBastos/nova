@@ -72,4 +72,22 @@ class NovaPushTest {
       assertEquals(url, NovaPush.withoutVoice(url))
     }
   }
+
+  @Test
+  fun nouveauJetonRenvoyeCommeLeStudio() {
+    val body = JSONObject(NovaPush.nativeBody("jeton", "cle", "nova-test", "Appli Nova Studio (Pixel)", "install-1"))
+    assertEquals("fcm", body.getString("mode"))
+    assertEquals("jeton", body.getString("token"))
+    assertEquals("cle", body.getString("key"))
+    assertEquals("nova-test", body.getString("project"))
+    assertEquals("Appli Nova Studio (Pixel)", body.getString("label"))
+    assertEquals("install-1", body.getString("install"))
+  }
+
+  @Test
+  fun nomDeLAbonnementCommeLeStudio() {
+    assertEquals("Appli Nova Studio (Google Pixel 8)", NovaPush.subscriptionLabel("Google Pixel 8"))
+    assertEquals("Appli Nova Studio", NovaPush.subscriptionLabel(""))
+    assertEquals(60, NovaPush.subscriptionLabel("x".repeat(100)).length)
+  }
 }

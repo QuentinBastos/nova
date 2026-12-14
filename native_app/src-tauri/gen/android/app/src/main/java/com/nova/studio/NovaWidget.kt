@@ -53,27 +53,88 @@ class NovaTodayWidget : AppWidgetProvider() {
     }
 
     private fun read(context: Context): Pair<Long, List<Pair<String, String>>>? = try {
-      parse(File(context.dataDir, "today.json").readText(), File(context.dataDir, "server.txt").readText())
+      val offline = try {
+        File(context.dataDir, "offline.json").readText()
+      } catch (_: Exception) {
+        null
+      }
+      parse(File(context.dataDir, "today.json").readText(), File(context.dataDir, "server.txt").readText(), offline)
     } catch (_: Exception) {
       null
     }
 
     /**
      * Copie (texte de today.json) pour l'adresse de Nova enregistrée (texte de server.txt) : heure (secondes) et
-     * tâches (titre, échéance). null : illisible, ou posée par un autre Nova (adresse changée depuis).
+     * tâches (titre, échéance). null : illisible, ou posée par un autre Nova (adresse changée depuis). `offline` :
+     * texte de offline.json (src/offline.rs), dont les tâches cochées hors connexion pour ce Nova sont retirées.
      */
-    internal fun parse(text: String, server: String): Pair<Long, List<Pair<String, String>>>? = try {
+    internal fun parse(text: String, server: String, offline: String? = null): Pair<Long, List<Pair<String, String>>>? =
+      try {
+        val json = JSONObject(text)
+        if (json.optString("server") != server.trim()) {
+          null
+        } else {
+          val done = offline?.let { doneOffline(it, server) }.orEmpty()
+          val list = json.getJSONArray("items")
+          json.optLong("at") to (0 until list.length()).mapNotNull { i ->
+            list.optJSONObject(i)?.takeUnless { it.optLong("id", -1) in done }
+              ?.let { it.optString("title") to it.optString("when") }
+          }.filter { it.first.isNotBlank() }
+        }
+      } catch (_: Exception) {
+        null
+      }
+
+    /** Tâches cochées sur l'écran « Nova injoignable » (offline.json) pour ce Nova, pas encore envoyées. */
+    internal fun doneOffline(text: String, server: String): Set<Long> = try {
       val json = JSONObject(text)
       if (json.optString("server") != server.trim()) {
-        null
+        emptySet()
       } else {
-        val list = json.getJSONArray("items")
-        json.optLong("at") to (0 until list.length()).mapNotNull { i ->
-          list.optJSONObject(i)?.let { it.optString("title") to it.optString("when") }
-        }.filter { it.first.isNotBlank() }
+        val changes = json.getJSONArray("changes")
+        (0 until changes.length()).mapNotNull { changes.optJSONObject(it) }
+          .filter { it.optString("kind") == "done" && it.has("todo") }
+          .map { it.optLong("todo") }.toSet()
       }
     } catch (_: Exception) {
+      emptySet()
+    }
+
+    /** Copie sans la tâche `todo` (faite par « Fait » d'une notification) ; null si elle n'y est pas ou illisible. */
+    internal fun withoutTodo(text: String, todo: Long): String? = try {
+      val json = JSONObject(text)
+      val list = json.getJSONArray("items")
+      val kept = org.json.JSONArray()
+      for (i in 0 until list.length()) {
+        val item = list.opt(i)
+        if (!(item is JSONObject && item.optLong("id", -1) == todo)) kept.put(item)
+      }
+      if (kept.length() == list.length()) null else json.put("items", kept).toString()
+    } catch (_: Exception) {
       null
+    }
+
+    /** « Fait » d'un rappel accepté par Nova : la tâche quitte la copie (écrite à côté puis renommée, comme
+     * update.rs) et les widgets se redessinent, sans attendre la prochaine copie de la page. */
+    fun markDone(context: Context, todo: Long) {
+      val file = File(context.dataDir, "today.json")
+      synchronized(this) {
+        val text = try {
+          file.readText()
+        } catch (_: Exception) {
+          return
+        }
+        val updated = withoutTodo(text, todo) ?: return
+        val part = File(context.dataDir, "today.json.done")
+        try {
+          part.writeText(updated)
+          if (!part.renameTo(file)) part.delete()
+        } catch (_: Exception) {
+          part.delete()
+          return
+        }
+      }
+      refresh(context)
     }
 
     /** « Copie de 14:32 » le jour même, « Copie du 11 déc. » ensuite : les échéances datent de la copie. */

@@ -7,7 +7,7 @@ chaque plateforme le fichier, sa taille et son sha256. Le backend :
 - publie ce manifeste (GET /api/native) : le Studio le compare à l'appli qui l'affiche (window.__novaShell) ;
 - donne un ticket à usage unique (5 min, un seul fichier) pour télécharger un fichier : l'appli (Android,
   Windows) le télécharge elle-même, sans le cookie de l'appareil (src/update.rs), et vérifie le sha256 du manifeste ;
-- lance une reconstruction à la demande (Réglages > Entretien), détachée, avec son propre état.
+- lance une reconstruction à la demande (Réglages > Nova Studio), détachée, avec son propre état.
 Le dépôt GitHub reste privé : aucun jeton ne quitte la machine maison, tout passe par Tailscale.
 """
 

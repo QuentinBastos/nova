@@ -46,7 +46,14 @@ async function copy(text: string) {
 export function DevicesSection({ open }: { open: boolean }) {
   const [list, setList] = useState<Device[] | null>(null);
   const [current, setCurrent] = useState<string | null>(null);
-  const [code, setCode] = useState<{ code: string; until: number; urls: string[] } | null>(null);
+  const [code, setCode] = useState<{
+    code: string;
+    until: number;
+    urls: string[];
+    id?: string;
+  } | null>(null);
+  // Code tué par trop d'erreurs (5 par appareil, 30 en tout) : l'écran le dit au lieu de l'afficher encore.
+  const [exhausted, setExhausted] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [apiKey, setApiKey] = useState<string | null>(null);
   const [armed, setArmed] = useState<string | null>(null);
@@ -81,18 +88,52 @@ export function DevicesSection({ open }: { open: boolean }) {
     if (code && left === 0) setCode(null);
   }, [code, left]);
 
+  // État du code affiché, relu toutes les 3 s : épuisé, il faut en créer un autre ; utilisé, la liste change.
+  const codeId = code?.id;
+  useEffect(() => {
+    if (!codeId) return;
+    const t = setInterval(async () => {
+      try {
+        const r = await fetch(`/backend/api/pair/code/${encodeURIComponent(codeId)}`, {
+          cache: 'no-store',
+        });
+        if (!r.ok) return;
+        const { state } = (await r.json()) as { state: string };
+        if (state === 'exhausted') {
+          setCode(null);
+          setExhausted(true);
+        } else if (state === 'used') {
+          setCode(null);
+          void load();
+        } else if (state !== 'active') {
+          setCode(null);
+        }
+      } catch {
+        /* hors connexion : on réessaie au prochain tour */
+      }
+    }, 3000);
+    return () => clearInterval(t);
+  }, [codeId, load]);
+
   const newCode = async () => {
     if (pending) return;
     setPending('code');
     try {
       const r = await fetch('/backend/api/pair/code', { method: 'POST' });
       if (!r.ok) throw new Error(`Erreur ${r.status}`);
-      const data = (await r.json()) as { code: string; expires_in: number; urls?: string[] };
+      const data = (await r.json()) as {
+        code: string;
+        expires_in: number;
+        urls?: string[];
+        id?: string;
+      };
       setNow(Date.now());
+      setExhausted(false);
       setCode({
         code: data.code,
         until: Date.now() + data.expires_in * 1000,
         urls: data.urls ?? [],
+        id: data.id,
       });
     } catch (e) {
       toast.error(
@@ -228,18 +269,25 @@ export function DevicesSection({ open }: { open: boolean }) {
             )}
           </div>
         ) : (
-          <button
-            type="button"
-            onClick={() => void newCode()}
-            className="text-sys-blue text-body lg:text-subhead flex min-h-11 w-full items-center gap-3 text-left font-semibold"
-          >
-            {pending === 'code' ? (
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-            ) : (
-              <Plus className="h-4 w-4" />
-            )}{' '}
-            {pending === 'code' ? 'Création du code…' : 'Appairer un appareil'}
-          </button>
+          <>
+            {exhausted && (
+              <p className="text-sys-red text-footnote mb-2" role="alert">
+                Code épuisé, génères-en un autre
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => void newCode()}
+              className="text-sys-blue text-body lg:text-subhead flex min-h-11 w-full items-center gap-3 text-left font-semibold"
+            >
+              {pending === 'code' ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+              ) : (
+                <Plus className="h-4 w-4" />
+              )}{' '}
+              {pending === 'code' ? 'Création du code…' : 'Appairer un appareil'}
+            </button>
+          </>
         )}
       </div>
 

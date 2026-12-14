@@ -5,8 +5,9 @@
 //! parlent à l'appli en ouvrant une adresse réservée de leur propre origine, que l'appli intercepte sans la
 //! charger (lib.rs, allow_navigation) :
 //! - `/__nova_shell__/restart` : relance l'appli (Mac, après sa reconstruction par la machine maison) ;
-//! - `/__nova_shell__/install?file=…&sha256=…&ticket=…` (Android) : télécharge l'APK avec le ticket à usage unique
-//!   donné par le backend, vérifie son sha256, puis ouvre l'installateur d'Android (InstallerPlugin.kt) ;
+//! - `/__nova_shell__/install?file=…&sha256=…&ticket=…` (Android et Windows) : télécharge le fichier (APK ou
+//!   installateur Windows) avec le ticket à usage unique donné par le backend, vérifie son sha256, puis ouvre
+//!   l'installateur d'Android (InstallerPlugin.kt) ou celui de Windows ;
 //! - `/__nova_shell__/diagnostic` : ouvre la page « Diagnostic » de l'appli (src/diagnostic.rs), qui ramène à Nova ;
 //! - `/__nova_shell__/notify?n=…` (Windows) : affiche les notifications relevées par la page ; touchée, chacune
 //!   ouvre sa page (src/tray.rs) ;
@@ -27,10 +28,12 @@ pub const BUILD: &str = match option_env!("NOVA_STUDIO_BUILD") {
     Some(b) => b,
     None => "dev",
 };
+#[cfg(any(target_os = "android", windows))]
 const MAX_APK_BYTES: usize = 300 * 1024 * 1024;
 
-/// versionCode Android de cette construction (scripts/build_native.sh), 0 sinon : une mise à jour n'est proposée
-/// que plus haute, Android refusant d'installer une version plus basse.
+/// Numéro de cette construction (100000 + nombre de commits : versionCode Android, posé aussi sur Mac par
+/// scripts/build_native.sh et sur Windows par la CI), 0 sinon. Les empreintes des sources ne s'ordonnent pas : ce
+/// numéro dit si une construction publiée est plus récente (Android refuse d'installer une version plus basse).
 pub const VERSION_CODE: &str = match option_env!("NOVA_STUDIO_VERSION_CODE") {
     Some(c) => c,
     None => "0",
@@ -388,6 +391,7 @@ pub fn run(app: &AppHandle, server: &Url, action: Action) {
     });
 }
 
+#[cfg(any(target_os = "android", windows))]
 async fn download(server: &Url, file: &str, sha256: &str, ticket: &str) -> Result<Vec<u8>, String> {
     use sha2::{Digest, Sha256};
     let mut url = server
@@ -472,10 +476,8 @@ async fn install(app: &AppHandle, server: &Url, file: &str, sha256: &str, ticket
 }
 
 #[cfg(not(any(target_os = "android", windows)))]
-async fn install(_app: &AppHandle, server: &Url, file: &str, sha256: &str, ticket: &str) -> Result<String, String> {
-    // Mac : l'appli se reconstruit sur la machine maison (téléchargement vérifié seulement, pour que l'erreur soit
-    // claire si une page le demande quand même).
-    download(server, file, sha256, ticket).await?;
+async fn install(_app: &AppHandle, _server: &Url, _file: &str, _sha256: &str, _ticket: &str) -> Result<String, String> {
+    // Mac : l'appli se reconstruit sur la machine maison ; rien à télécharger pour rien.
     Err("Mise à jour par téléchargement prévue pour Android et Windows seulement".into())
 }
 

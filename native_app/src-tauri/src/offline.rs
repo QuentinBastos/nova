@@ -176,18 +176,23 @@ pub fn queue_add(app: AppHandle, title: String) -> Result<Vec<Change>, String> {
     update(&app, &current(&app)?, |list| add(list, &title))
 }
 
+/// Tâche cochée hors connexion : le widget « Aujourd'hui » (NovaWidget.kt, qui lit aussi cette file) la retire.
 #[tauri::command]
 pub fn queue_done(app: AppHandle, todo: u64, title: String) -> Result<Vec<Change>, String> {
-    update(&app, &current(&app)?, |list| done(list, todo, &title))
+    let list = update(&app, &current(&app)?, |list| done(list, todo, &title))?;
+    crate::push::today_changed(&app);
+    Ok(list)
 }
 
-/// Tâche décochée, ou tâche ajoutée retirée, avant l'envoi.
+/// Tâche décochée, ou tâche ajoutée retirée, avant l'envoi (le widget remontre une tâche décochée).
 #[tauri::command]
 pub fn queue_remove(app: AppHandle, id: String) -> Result<Vec<Change>, String> {
-    update(&app, &current(&app)?, |list| {
+    let list = update(&app, &current(&app)?, |list| {
         remove(list, &[id]);
         Ok(())
-    })
+    })?;
+    crate::push::today_changed(&app);
+    Ok(list)
 }
 
 #[cfg(test)]

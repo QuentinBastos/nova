@@ -2,6 +2,8 @@ package com.nova.studio
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -60,5 +62,22 @@ class NovaShareTest {
     assertEquals("/share?files=a1,b2", NovaShare.sharePath(listOf("a1", "b2"), " "))
     assertEquals("/share?files=a1&title=Re%C3%A7u+%26+lu", NovaShare.sharePath(listOf("a1"), "Reçu & lu"))
     assertEquals("/share?files=a1&title=" + "x".repeat(300), NovaShare.sharePath(listOf("a1"), "x".repeat(400)))
+  }
+
+  @Test
+  fun ceQuiNEstPasPartiEstNomme() {
+    assertNull(NovaShare.notSentNote(emptyList(), emptyList()))
+    assertEquals("Pas envoyé à Nova : Nova injoignable pour a.pdf, b.jpg.",
+      NovaShare.notSentNote(listOf("a.pdf", "b.jpg"), emptyList()))
+    assertEquals("Pas envoyé à Nova : Nova injoignable pour a.pdf ; refusé par Nova : c.exe.",
+      NovaShare.notSentNote(listOf("a.pdf"), listOf("c.exe")))
+  }
+
+  @Test
+  fun nouvelEssaiTantQuUnFichierNAPasEuDeReponse() {
+    assertTrue(NovaShare.shouldRetry(1, 0))
+    assertTrue(NovaShare.shouldRetry(2, 2))
+    assertFalse(NovaShare.shouldRetry(1, 3))   // réessayé 3 fois : on s'arrête
+    assertFalse(NovaShare.shouldRetry(0, 0))   // tout est parti (ou refusé) : pas d'essai de plus
   }
 }

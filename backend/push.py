@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import threading
 import time
 from pathlib import Path
@@ -70,9 +71,14 @@ def _load() -> list[dict[str, Any]]:
 
 
 def _save(subs: list[dict[str, Any]]) -> None:
+    # Écrit à côté puis renommé, privé dès l'écriture : un arrêt en route ne vide pas les abonnements.
     path = _subs_path()
-    path.write_text(json.dumps(subs, indent=2))
-    path.chmod(0o600)
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(subs, indent=2))
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)
 
 
 def subscribe(subscription: dict[str, Any], label: str = "", device_id: str | None = None) -> dict[str, Any]:
@@ -218,6 +224,15 @@ def unsubscribe(endpoint: str) -> dict[str, Any]:
 
 def devices() -> list[dict[str, Any]]:
     return [{"label": s.get("label", ""), "added_at": s.get("added_at"), "endpoint": s["endpoint"]} for s in _load()]
+
+
+def active_count() -> int:
+    """Abonnements qui reçoivent vraiment : ni ceux d'un appareil retiré, ni, appairage actif, ceux d'avant le
+    rattachement aux appareils (sans « device_id », gardés en filet de secours mais d'aucun appareil connu)."""
+    subs = _paired(_load())
+    if settings.security.device_pairing:
+        subs = [s for s in subs if s.get("device_id")]
+    return len(subs)
 
 
 def _send_one(sub: dict[str, Any], payload: str) -> str:

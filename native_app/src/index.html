@@ -31,7 +31,9 @@
         <h1>Adresse de Nova</h1>
         <p>L'adresse affichée par la machine maison, celle que tu ouvres dans le navigateur.</p>
         <form id="setup-form">
-          <input id="address" type="url" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false"
+          <!-- type="text" : une adresse sans « https:// » (ma-machine.tailnet.ts.net) passe, normalize() de main.js
+            la complète ; type="url" la refusait avant l'envoi. -->
+          <input id="address" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false"
             placeholder="https://ma-machine.ton-tailnet.ts.net:8430" required />
           <p id="setup-error" class="error" role="alert" hidden></p>
           <div class="actions">
@@ -44,7 +46,7 @@
           <p class="help">Celui de Réglages &gt; Appareils, sur un appareil déjà connecté à Nova : adresse et code
             d'appairage d'un coup.</p>
         </div>
-        <p class="help">Sur la machine maison elle-même : http://127.0.0.1:8430</p>
+        <p id="home-hint" class="help">Sur la machine maison elle-même : http://127.0.0.1:8430</p>
         <button class="btn link diagnostic-open" type="button">Diagnostic</button>
       </section>
 

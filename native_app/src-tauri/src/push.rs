@@ -12,7 +12,10 @@
 //! - Sur Mac, Nova.app ouvre la page d'une notification touchée par `nova-studio://open?path=/…` (Info.plist) :
 //!   même chemin, le lien est gardé puis ouvert dans la fenêtre.
 //!
-//! Hors Android : rien (Mac : notifications de Nova.app).
+//! - Sur Windows, une notification touchée (src/tray.rs) garde de même son lien pour open_pending.
+//!
+//! Hors Android, ni enregistrement ni plugin : les notifications du Mac passent par Nova.app, celles de Windows
+//! par la relève de la page (update.rs, « notify ») ; seuls remember et open_pending servent.
 
 use tauri::{AppHandle, Url};
 

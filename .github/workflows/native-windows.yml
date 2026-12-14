@@ -28,6 +28,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # tout l'historique : le numéro de construction compte les commits
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -36,6 +38,9 @@ jobs:
           workspaces: native_app/src-tauri
       # Empreinte des sources de l'appli : la même que celle de la machine maison (git rev-parse HEAD:native_app).
       - run: echo "NOVA_STUDIO_BUILD=$(git rev-parse HEAD:native_app)" >> "$GITHUB_ENV"
+      # Numéro de construction (100000 + nombre de commits, comme le versionCode Android de scripts/build_native.sh) :
+      # l'appli le connaît, la machine maison le publie, et seule une construction plus récente est proposée.
+      - run: echo "NOVA_STUDIO_VERSION_CODE=$((100000 + $(git rev-list --count HEAD)))" >> "$GITHUB_ENV"
       - run: npm ci --no-audit --no-fund
         working-directory: native_app
       - run: npx tauri build --bundles nsis --ci
@@ -47,6 +52,7 @@ jobs:
           [ -f "$exe" ] || { echo "installateur introuvable"; exit 1; }
           cp "$exe" out/nova-studio-windows.exe
           printf '%s' "$NOVA_STUDIO_BUILD" > out/build.txt
+          printf '%s' "$NOVA_STUDIO_VERSION_CODE" > out/version_code.txt
       - uses: actions/upload-artifact@v7
         with:
           name: nova-studio-windows

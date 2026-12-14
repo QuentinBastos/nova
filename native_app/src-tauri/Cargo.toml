@@ -18,10 +18,13 @@ tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
 getrandom = "0.3"
 url = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
+# Mise à jour téléchargée par l'appli (src/update.rs, install) : sha256 du fichier vérifié avant de l'ouvrir.
+[target.'cfg(any(target_os = "android", windows))'.dependencies]
+sha2 = "0.10"
 
 # « Scanner le QR code » de l'écran de démarrage (téléphone seulement ; permission : capabilities/mobile.json).
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]

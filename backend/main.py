@@ -319,6 +319,20 @@ def _home_browser(conn: Any) -> bool:
     )
 
 
+def _pair_client(conn: Any) -> str:
+    """Appareil qui tente un code d'appairage, pour compter ses erreurs à part. Derrière l'interface (Next)
+    ou `tailscale serve`, le backend voit toujours 127.0.0.1 : on prend alors le premier relais de
+    X-Forwarded-For (l'adresse 100.x posée par Tailscale, qui écrase une valeur forgée ; 127.0.0.1 posé par
+    Next pour la machine maison). Cet en-tête n'est cru que d'un relais local : un client joint en direct
+    est compté sous sa propre adresse."""
+    peer = conn.client.host if conn.client else ""
+    if _is_loopback(peer):
+        chain = [h.strip() for h in (conn.headers.get("x-forwarded-for") or "").split(",") if h.strip()]
+        if chain:
+            return chain[0][:64]
+    return peer
+
+
 def _token_of(conn: Any, allow_query: bool = False) -> str | None:
     auth = conn.headers.get("authorization") or ""
     if auth.lower().startswith("bearer "):
@@ -657,9 +671,9 @@ async def pair_local(body: PairBody, request: Request, response: Response) -> di
 @app.post("/api/pair/claim")
 async def pair_claim(body: PairBody, request: Request, response: Response) -> dict[str, Any]:
     """Un appareil entre le code affiché sur un appareil déjà appairé et reçoit son jeton."""
-    got = devices.claim(body.code, body.label or "Appareil", request.client.host if request.client else "")
+    got = devices.claim(body.code, body.label or "Appareil", _pair_client(request))
     if got is None:
-        await asyncio.sleep(1)  # ralentit les essais au hasard (le code meurt aussi après 5 erreurs)
+        await asyncio.sleep(1)  # ralentit les essais au hasard (5 erreurs par appareil, le code meurt après 30)
         raise HTTPException(403, "Code faux ou expiré : affiche un nouveau code sur la machine maison")
     token, device = got
     _set_device_cookie(request, response, token)
@@ -669,8 +683,15 @@ async def pair_claim(body: PairBody, request: Request, response: Response) -> di
 
 @app.post("/api/pair/code")
 async def pair_code() -> dict[str, Any]:
-    """Code à 6 chiffres pour appairer un nouvel appareil (10 minutes, 5 essais), avec l'adresse à ouvrir."""
+    """Code à 6 chiffres pour appairer un nouvel appareil (10 minutes, 5 erreurs par appareil et 30 en
+    tout), avec l'adresse à ouvrir."""
     return {**devices.new_code(), "urls": await oskit.remote_urls(settings.server.ui_url)}
+
+
+@app.get("/api/pair/code/{code_id}")
+async def pair_code_state(code_id: str) -> dict[str, Any]:
+    """État du code affiché (active, used, exhausted, expired, gone) : l'écran dit quand il est épuisé."""
+    return {"state": devices.code_state(code_id)}
 
 
 @app.get("/api/devices")
@@ -2167,7 +2188,7 @@ class PushSubscribe(BaseModel):
 
 @app.get("/api/push/key")
 async def push_key() -> dict[str, Any]:
-    return {"key": push.public_key(), "devices": len(push.devices())}
+    return {"key": push.public_key(), "devices": push.active_count()}
 
 
 @app.post("/api/push/subscribe")
@@ -2186,7 +2207,7 @@ class NativePushBody(BaseModel):
     key: str = Field(default="", max_length=200)
     label: str = Field(default="", max_length=60)
     project: str = Field(default="", max_length=100)   # projet Firebase de la construction de l'appli
-    # Identifiant de l'installation de l'appli (relève) : sert seulement quand l'appairage est coupé.
+    # Identifiant de l'installation de l'appli (FCM et relève) : sert seulement quand l'appairage est coupé.
     install: str = Field(default="", max_length=40)
 
 
@@ -2201,7 +2222,7 @@ async def push_native_subscribe(body: NativePushBody, request: Request) -> dict[
     """L'appli Android Nova Studio s'abonne : jeton FCM et clé de chiffrement de l'appareil, ou relève."""
     if body.mode == "poll":
         try:
-            return push.subscribe_poll(body.label, _poll_device(request, body.install))
+            return push.subscribe_poll(body.label, _app_device(request, body.install))
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
     st = fcm.status()
@@ -2211,13 +2232,16 @@ async def push_native_subscribe(body: NativePushBody, request: Request) -> dict[
         raise HTTPException(409, f"Appli construite pour le projet Firebase {body.project}, machine maison configurée "
                                  f"pour {st['project_id']} : reconstruis l'appli et installe la mise à jour")
     try:
-        return push.subscribe_native(body.token, body.key, body.label, _device_of(request))
+        # Même identifiant qu'en relève (app-<installation> si l'appairage est coupé) : quand l'appli passe de
+        # FCM à la relève ou l'inverse, le nouvel abonnement remplace l'ancien au lieu de doubler les notifications.
+        return push.subscribe_native(body.token, body.key, body.label, _app_device(request, body.install))
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
 
-def _poll_device(request: Request, install: str = "") -> str | None:
-    """File de relève de l'appli : son appareil appairé ; appairage coupé, l'identifiant de son installation."""
+def _app_device(request: Request, install: str = "") -> str | None:
+    """Appareil de l'appli (abonnement FCM ou file de relève) : son appareil appairé ; appairage coupé,
+    l'identifiant de son installation."""
     device = _device_of(request)
     if device or settings.security.device_pairing:
         return device
@@ -2230,7 +2254,7 @@ def _poll_device(request: Request, install: str = "") -> str | None:
 async def push_poll(request: Request, after: int = 0, install: str = "") -> dict[str, Any]:
     """Relève de l'appli Android sans Firebase : ses notifications plus récentes que `after` (le dernier « id »
     reçu par l'appli ; les précédentes quittent la file)."""
-    device = _poll_device(request, install)
+    device = _app_device(request, install)
     return push.queued(device, after) if device else {"messages": [], "last": after}
 
 

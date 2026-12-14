@@ -6,7 +6,9 @@
 // réservée de sa propre origine, que l'appli intercepte (native_app/src-tauri/src/update.rs) :
 // - Android : ticket à usage unique (backend/native.py), puis l'appli télécharge l'APK, vérifie son sha256 et
 //   ouvre l'installateur d'Android ;
-// - Mac : la machine maison reconstruit l'appli en place (scripts/build_native.sh), l'appli propose de se relancer.
+// - Mac : la machine maison reconstruit l'appli en place (scripts/build_native.sh), l'appli propose de se relancer ;
+// - Windows : la CI GitHub construit l'installateur, la machine maison le récupère et le sert comme l'APK ; l'appli
+//   le télécharge, vérifie son sha256 et lance l'installateur.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { AppWindow, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -89,7 +91,22 @@ function shellKey(shell: Shell): string {
   return shell.platform === 'macos' ? 'macos' : shell.platform;
 }
 
-/** Mise à jour proposée à cette appli : une construction différente de la sienne existe pour sa plateforme.
+/** Empreinte des sources d'une construction publiée, sans ses suffixes (« +fcm-… », « +sign-… », « -local »). */
+export function sourceOf(build: string): string {
+  return build.split('+')[0].replace(/-local$/, '');
+}
+
+/** Construction publiée (d'empreinte différente) pas plus ancienne que l'appli : numéro de construction (100000 +
+ *  nombre de commits, posé par scripts/build_native.sh et la CI Windows) au moins égal au sien. Égal : mêmes
+ *  commits reconstruits autrement (construction forcée « -local », autre signature). Les empreintes des sources ne
+ *  se comparent pas (aucun ordre) ; un manifeste d'avant ce numéro (Mac, Windows) : toute construction différente,
+ *  comme avant. Une appli d'avant ce numéro (0) est plus ancienne que toute construction qui le porte. */
+export function newerBuild(p: Platform, shell: Shell): boolean {
+  if (!p.version_code) return true;
+  return p.version_code >= (shell.version_code ?? 0);
+}
+
+/** Mise à jour proposée à cette appli : une construction plus récente que la sienne existe pour sa plateforme.
  *  Android : seulement plus haute (Android refuse d'installer un versionCode plus bas). Mac : seulement pour
  *  l'appli que la machine maison a reconstruite en place (un autre Mac ne change pas en se relançant). */
 export function shellUpdate(m: Manifest | null, shell: Shell | null): Platform | null {
@@ -99,6 +116,7 @@ export function shellUpdate(m: Manifest | null, shell: Shell | null): Platform |
   if (shell.platform === 'android') {
     return (p.version_code ?? 0) > (shell.version_code ?? 0) ? p : null;
   }
+  if (!newerBuild(p, shell)) return null;
   if (shell.platform === 'windows') {
     // Installateur construit par la CI GitHub et récupéré par la machine maison : le même pour tous les PC.
     // Une appli d'avant cette mise à jour ne sait pas l'installer : rien à lui proposer (réinstallation depuis
@@ -258,6 +276,8 @@ export function NativePushRegister({ onOfflineSent }: { onOfflineSent?: () => vo
                   key: data.key,
                   project: data.project ?? '',
                   label,
+                  // Appairage coupé : rattache l'abonnement à cette installation (comme la relève).
+                  install: String(data.install ?? ''),
                 }
           ),
         });
@@ -967,9 +987,10 @@ export function NativeAppSection({ open }: { open: boolean }) {
   // notifications et son « Diagnostic ».
   const builds = m && (m.supported || Object.keys(m.platforms).length > 0) ? m : null;
   if (!builds && !shell) return null;
-  // L'empreinte publiée peut porter un suffixe (« +fcm-… » : projet Firebase de la construction).
+  // L'empreinte publiée peut porter un suffixe (« +fcm-… » : projet Firebase de la construction ; « -local » :
+  // construction forcée avec des modifications non commitées, des mêmes sources).
   const outdated = Object.values(builds?.platforms ?? {}).some(
-    (p) => p.build && p.build.split('+')[0] !== builds?.source_build
+    (p) => p.build && sourceOf(p.build) !== builds?.source_build
   );
   const failed = builds?.status.state === 'failed';
   return (

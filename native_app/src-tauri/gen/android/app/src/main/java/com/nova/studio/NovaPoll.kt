@@ -116,6 +116,8 @@ class NovaActionReceiver : BroadcastReceiver() {
         val reply = NovaHttp.call(context, "POST", "backend/api/todos/$todo/reminder", JSONObject().put("action", action).toString())
         if (reply != null && reply.first in 200..299) {
           NovaPush.cancel(context, tag, id)
+          // La tâche faite quitte aussi le widget « Aujourd'hui » (sa copie ne bouge sinon qu'à l'ouverture de Nova).
+          if (action == "done") NovaTodayWidget.markDone(context, todo.toLong())
         } else {
           // Ne pas laisser croire que c'est fait : la notification le dit, à la place du rappel.
           NovaPush.show(context, JSONObject()

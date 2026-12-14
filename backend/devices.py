@@ -37,7 +37,9 @@ class DevicesUnreadable(RuntimeError):
 
 
 _lock = threading.Lock()
-_code: dict[str, Any] | None = None   # {"code", "expires", "tries"}
+_code: dict[str, Any] | None = None   # {"id", "code", "expires", "tries", "by_client"}
+# Fin du dernier code affiché ({"id", "state"}) : l'écran qui le montre sait s'il a servi ou s'il est épuisé.
+_code_end: dict[str, str] = {}
 
 
 def _store() -> Path:
@@ -173,22 +175,49 @@ def new_code() -> dict[str, Any]:
     """Code à 6 chiffres, valable 10 minutes et 5 essais ; un nouveau code remplace l'ancien."""
     global _code
     code = f"{secrets.randbelow(1_000_000):06d}"
+    code_id = secrets.token_hex(6)
     with _lock:
-        _code = {"code": code, "expires": time.time() + CODE_TTL_S, "tries": 0, "by_client": {}}
-    return {"code": code, "expires_in": CODE_TTL_S}
+        _code = {"id": code_id, "code": code, "expires": time.time() + CODE_TTL_S, "tries": 0,
+                 "by_client": {}}
+        _code_end.clear()
+    return {"code": code, "expires_in": CODE_TTL_S, "id": code_id}
+
+
+def _end_code(state: str) -> None:
+    """Le code courant meurt (sous _lock) : on garde pourquoi, pour l'écran qui l'affiche."""
+    global _code
+    if _code is not None:
+        _code_end.clear()
+        _code_end.update(id=_code["id"], state=state)
+    _code = None
+
+
+def code_state(code_id: str) -> str:
+    """État du code `code_id` : active, used (appareil appairé), exhausted (trop d'erreurs, il en faut un
+    autre), expired, ou gone (remplacé par un code plus récent)."""
+    with _lock:
+        if _code is not None and _code["id"] == code_id:
+            if time.time() > _code["expires"]:
+                _end_code("expired")
+            else:
+                return "active"
+        if _code_end.get("id") == code_id:
+            return _code_end["state"]
+    return "gone"
 
 
 def claim(code: str, label: str, client: str = "") -> tuple[str, dict[str, Any]] | None:
     """Échange un code contre un jeton d'appareil. None si le code est faux, expiré ou épuisé.
 
-    5 erreurs par client (adresse vue par le backend) et 30 au total par code : un appareil qui tente des
+    5 erreurs par client (adresse de l'appareil, voir main._pair_client) et 30 au total par code : un appareil qui tente des
     codes au hasard ne peut ni deviner (30 essais sur un million) ni griller seul le code affiché."""
-    global _code
     code = "".join(ch for ch in code if ch in "0123456789")
     with _lock:
         current = _code
-        if current is None or time.time() > current["expires"]:
-            _code = None
+        if current is None:
+            return None
+        if time.time() > current["expires"]:
+            _end_code("expired")
             return None
         by_client = current["by_client"]
         if by_client.get(client, 0) >= CODE_MAX_TRIES:
@@ -197,9 +226,9 @@ def claim(code: str, label: str, client: str = "") -> tuple[str, dict[str, Any]]
             by_client[client] = by_client.get(client, 0) + 1
             current["tries"] += 1
             if current["tries"] >= CODE_MAX_TRIES_TOTAL:
-                _code = None   # trop d'essais : il faut afficher un nouveau code
+                _end_code("exhausted")   # trop d'essais : il faut afficher un nouveau code
             return None
-        _code = None           # usage unique
+        _end_code("used")                # usage unique
     return register(label, "browser")
 
 

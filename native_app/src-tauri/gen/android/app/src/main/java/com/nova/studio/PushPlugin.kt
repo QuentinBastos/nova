@@ -69,8 +69,7 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
       return
     }
     // Projet Firebase de cette construction : la machine maison refuse un jeton d'un autre projet.
-    val projectRes = activity.resources.getIdentifier("project_id", "string", activity.packageName)
-    val project = if (projectRes != 0) activity.getString(projectRes) else ""
+    val project = NovaPush.firebaseProject(activity)
     // Une seule réponse : le jeton, ou la relève si Firebase échoue ou ne répond pas (sans services Google Play,
     // la demande peut rester sans réponse).
     val answered = AtomicBoolean(false)
@@ -91,6 +90,9 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
       result.put("token", task.result)
       result.put("key", NovaPush.key(activity))
       result.put("project", project)
+      // Appairage coupé sur la machine maison : l'abonnement FCM est rattaché à cette installation, comme la
+      // relève (le passage de l'un à l'autre remplace l'abonnement au lieu de doubler les notifications).
+      result.put("install", NovaPush.installId(activity))
       invoke.resolve(result)
     }
   }
@@ -122,7 +124,7 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
     return NotificationManagerCompat.from(activity).areNotificationsEnabled() && someChannel
   }
 
-  private fun deviceName() = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+  private fun deviceName() = NovaPush.deviceName()
 
   /** Page « Diagnostic » de l'appli (src/diagnostic.rs) : appareil, réseau, notifications. Ni jeton ni clé. */
   @Command
@@ -166,12 +168,12 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve()
   }
 
-  /** Lien de la dernière notification touchée ou du dernier partage (une seule fois). */
+  /** Lien de la dernière notification touchée ou du dernier partage (une seule fois), gardé aussi d'un lancement
+   * à l'autre pour un partage (NovaShare.open). */
   @Command
   fun takeUrl(invoke: Invoke) {
     val result = JSObject()
-    result.put("url", NovaPush.pendingUrl)
-    NovaPush.pendingUrl = null
+    result.put("url", NovaPush.takePending(activity))
     invoke.resolve(result)
   }
 }

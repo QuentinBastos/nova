@@ -444,6 +444,8 @@
   invoke('start').then(function (s) {
     state.platform = s.platform;
     $('scan-block').hidden = !(scanner && s.platform === 'android');
+    // Téléphone : jamais la machine maison, et l'appli refuse http (Tailscale en https seulement).
+    $('home-hint').hidden = s.platform === 'android' || s.platform === 'ios';
     if (params.has('diagnostic')) {
       state.server = s.server;
       state.home = s.home;

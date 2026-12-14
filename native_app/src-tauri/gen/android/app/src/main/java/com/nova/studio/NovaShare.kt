@@ -145,50 +145,89 @@ object NovaShare {
     null
   }
 
-  /** Ouvre la page dans la vue web si elle est à l'écran, sinon au prochain chargement de Nova (src/push.rs). */
-  fun open(server: String, path: String) {
+  /**
+   * Ouvre la page dans la vue web si elle est là. Sinon (appli fermée, processus tué) : la page est gardée pour le
+   * prochain chargement de Nova (NovaPush.setPending, survit au processus) et une notification l'annonce ; touchée,
+   * elle ouvre la page. Sans elle, les fichiers expireraient chez Nova sans avoir été vus.
+   */
+  fun open(context: Context, server: String, path: String) {
     Handler(Looper.getMainLooper()).post {
       val view = webView?.get()
       if (view == null || !view.isAttachedToWindow) {
-        NovaPush.pendingUrl = path
+        NovaPush.setPending(context, path)
+        NovaPush.show(context, JSONObject()
+          .put("title", "Fichiers reçus par Nova")
+          .put("body", "Touche pour les garder dans la mémoire ou les joindre à un ticket (sous 24 h).")
+          .put("url", path)
+          .put("tag", "share-" + path.hashCode())
+          .put("kind", "nova"))
       } else {
         view.loadUrl(server.trimEnd('/') + path)
       }
     }
   }
 
+  /** Après le dernier essai : ce qui n'est pas parti, nommé (null : tout est parti). */
+  fun notSentNote(unreachable: List<String>, refused: List<String>): String? {
+    val parts = listOfNotNull(
+      if (unreachable.isNotEmpty()) "Nova injoignable pour " + unreachable.joinToString(", ") else null,
+      if (refused.isNotEmpty()) "refusé par Nova : " + refused.joinToString(", ") else null,
+    )
+    return if (parts.isEmpty()) null else "Pas envoyé à Nova : " + parts.joinToString(" ; ") + "."
+  }
+
+  /** Nouvel essai tant qu'un fichier n'a pas pu partir faute de réponse de Nova (réessayé 3 fois). */
+  fun shouldRetry(unsent: Int, attempt: Int): Boolean = unsent > 0 && attempt < 3
+
   fun toast(context: Context, text: String) {
     Handler(Looper.getMainLooper()).post { Toast.makeText(context, text, Toast.LENGTH_LONG).show() }
   }
 }
 
-/** Envoi des fichiers copiés : réessayé (3 fois) si Nova ne répond pas, puis la page de partage s'ouvre. */
+/**
+ * Envoi des fichiers copiés : chaque fichier parti (ou refusé) quitte le cache tout de suite, son identifiant est
+ * gardé d'un essai à l'autre ; tant qu'un fichier n'a pas eu de réponse de Nova, seul lui est renvoyé (réessayé 3
+ * fois). Puis la page de partage s'ouvre avec ceux qui sont partis, et un message nomme ceux qui ne le sont pas.
+ */
 class NovaShareWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
   override fun doWork(): Result {
     val context = applicationContext
-    val files = inputData.getStringArray("files").orEmpty().map { File(it) }.filter { it.isFile }
+    val files = inputData.getStringArray("files").orEmpty().map { File(it) }
     val title = inputData.getString("title").orEmpty()
-    val server = NovaPush.server(context) ?: return done(files, Result.failure())
-    val ids = mutableListOf<String>()
-    var unreachable = false
-    for (file in files) {
-      when (val id = NovaShare.send(context, server, file, NovaShare.originalName(file.name))) {
-        null -> unreachable = true
-        "" -> {}
-        else -> ids.add(id)
+    val prefs = context.getSharedPreferences("nova_share", Context.MODE_PRIVATE)
+    val key = id.toString()
+    val ids = prefs.getString("ids-$key", "").orEmpty().split(',').filter { it.isNotEmpty() }.toMutableList()
+    val refused = prefs.getString("refused-$key", "").orEmpty().split('\n').filter { it.isNotEmpty() }.toMutableList()
+    val server = NovaPush.server(context)
+    val unsent = mutableListOf<File>()
+    for (file in files.filter { it.isFile }) {
+      val name = NovaShare.originalName(file.name)
+      when (val got = if (server == null) null else NovaShare.send(context, server, file, name)) {
+        null -> unsent.add(file)
+        "" -> {
+          refused.add(name)
+          file.delete()
+        }
+        else -> {
+          ids.add(got)
+          file.delete()
+        }
       }
     }
-    if (ids.isEmpty() && unreachable && runAttemptCount < 3) return Result.retry()
-    if (ids.isEmpty()) {
-      NovaShare.toast(context, "Envoi impossible : Nova est injoignable, ou a refusé le fichier.")
-      return done(files, Result.failure())
+    if (server != null && NovaShare.shouldRetry(unsent.size, runAttemptCount)) {
+      prefs.edit().putString("ids-$key", ids.joinToString(","))
+        .putString("refused-$key", refused.joinToString("\n")).apply()
+      return Result.retry()
     }
-    NovaShare.open(server, NovaShare.sharePath(ids, title))
-    return done(files, Result.success())
-  }
-
-  private fun done(files: List<File>, result: Result): Result {
-    files.forEach { it.delete() }
-    return result
+    prefs.edit().remove("ids-$key").remove("refused-$key").apply()
+    val note = NovaShare.notSentNote(unsent.map { NovaShare.originalName(it.name) }, refused)
+    unsent.forEach { it.delete() }
+    if (ids.isEmpty() || server == null) {
+      NovaShare.toast(context, note ?: "Envoi impossible : Nova est injoignable, ou a refusé le fichier.")
+      return Result.failure()
+    }
+    note?.let { NovaShare.toast(context, it) }
+    NovaShare.open(context, server, NovaShare.sharePath(ids, title))
+    return Result.success()
   }
 }

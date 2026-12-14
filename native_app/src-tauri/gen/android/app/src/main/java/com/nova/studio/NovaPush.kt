@@ -43,6 +43,51 @@ object NovaPush {
   /** Lien d'une notification touchée, repris par l'appli au retour (PushPlugin.takeUrl). */
   @Volatile var pendingUrl: String? = null
 
+  /** Page de partage gardée 24 h (les fichiers reçus par Nova y expirent) : elle survit au processus tué. */
+  private const val PENDING_TTL_MS = 24L * 3600 * 1000
+
+  /** Garde un lien à ouvrir au prochain chargement de Nova, en mémoire et dans les préférences (processus tué). */
+  fun setPending(context: Context, url: String) {
+    pendingUrl = url
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+      .putString("pendingUrl", url).putLong("pendingAt", System.currentTimeMillis()).apply()
+  }
+
+  /** Lien à ouvrir (une seule fois) : celui en mémoire, sinon celui gardé de moins de 24 h. */
+  fun takePending(context: Context): String? {
+    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val stored = prefs.getString("pendingUrl", null)
+    val fresh = stored?.takeIf { System.currentTimeMillis() - prefs.getLong("pendingAt", 0) < PENDING_TTL_MS }
+    val memory = pendingUrl
+    pendingUrl = null
+    // Un lien plus récent en mémoire (notification touchée) passe d'abord ; la page de partage gardée attend le
+    // chargement suivant.
+    if (memory != null && memory != stored) return memory
+    if (stored != null) prefs.edit().remove("pendingUrl").remove("pendingAt").apply()
+    return memory ?: fresh
+  }
+
+  /** Nom de l'appareil (« Google Pixel 8 »), pour le nom de l'abonnement chez Nova. */
+  fun deviceName() = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+
+  /** Nom de l'abonnement, le même que celui posé par le Studio (NativePushRegister). */
+  fun subscriptionLabel(device: String): String =
+    "Appli Nova Studio${if (device.isNotEmpty()) " ($device)" else ""}".take(60)
+
+  /** Projet Firebase de cette construction ("" sans google-services.json). */
+  fun firebaseProject(context: Context): String {
+    val res = context.resources.getIdentifier("project_id", "string", context.packageName)
+    return if (res != 0) context.getString(res) else ""
+  }
+
+  fun mode(context: Context): String =
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("mode", "") ?: ""
+
+  /** Corps de POST /api/push/native en mode FCM, le même que celui du Studio (NativeAppSection.tsx). */
+  fun nativeBody(token: String, key: String, project: String, label: String, install: String): String =
+    JSONObject().put("mode", "fcm").put("token", token).put("key", key).put("project", project)
+      .put("label", label).put("install", install).toString()
+
   /** Adresse de Nova (« https://…:8430/ »), donnée par l'appli à l'enregistrement (PushPlugin.register). */
   fun setServer(context: Context, server: String) {
     context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("server", withSlash(server)).apply()
@@ -313,6 +358,37 @@ class NovaMessagingService : FirebaseMessagingService() {
   }
 
   override fun onNewToken(token: String) {
-    // Le Studio renvoie le nouveau jeton à Nova à sa prochaine ouverture (PushPlugin.register).
+    // Jeton changé par Firebase : Nova retire l'ancien au premier envoi refusé. Le nouveau lui est renvoyé tout de
+    // suite (ou dès que le réseau revient), sans attendre la prochaine ouverture de l'appli : sinon le téléphone
+    // reste muet jusque-là. Seulement si l'appli est en mode FCM et connaît l'adresse de Nova.
+    if (NovaPush.mode(this) != "fcm" || NovaPush.server(this) == null) return
+    val request = androidx.work.OneTimeWorkRequest.Builder(NovaTokenWorker::class.java)
+      .setConstraints(androidx.work.Constraints.Builder()
+        .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build())
+      .setInputData(androidx.work.Data.Builder().putString("token", token).build())
+      .build()
+    androidx.work.WorkManager.getInstance(this)
+      .enqueueUniqueWork("nova-token", androidx.work.ExistingWorkPolicy.REPLACE, request)
+  }
+}
+
+/** Nouveau jeton FCM envoyé à Nova (POST /api/push/native), avec la clé, le cookie d'appairage et l'adresse gardés
+ * par l'appli. Réessayé si Nova ne répond pas (Tailscale coupé, machine maison éteinte). */
+class NovaTokenWorker(context: android.content.Context, params: androidx.work.WorkerParameters) :
+  androidx.work.Worker(context, params) {
+  override fun doWork(): Result {
+    val context = applicationContext
+    val token = inputData.getString("token").orEmpty()
+    if (token.isEmpty() || NovaPush.mode(context) != "fcm") return Result.success()
+    val body = NovaPush.nativeBody(token, NovaPush.key(context), NovaPush.firebaseProject(context),
+      NovaPush.subscriptionLabel(NovaPush.deviceName()), NovaPush.installId(context))
+    val reply = NovaHttp.call(context, "POST", "backend/api/push/native", body)
+    return when {
+      reply != null && reply.first in 200..299 -> Result.success()
+      // Refus définitif (appareil retiré, projet Firebase différent) : la prochaine ouverture de l'appli le dira.
+      reply != null && reply.first in 400..499 && reply.first != 408 && reply.first != 429 -> Result.failure()
+      runAttemptCount < 8 -> Result.retry()
+      else -> Result.failure()
+    }
   }
 }

@@ -4,7 +4,7 @@
 #   ./scripts/build_native.sh --force    même sans changement (ou avec des modifications non commitées)
 # - Android : APK de version finale, signé par la clé de NOVA_ANDROID_KEYSTORE ou, sans elle, par la clé de
 #   développement de cette machine (~/.android/debug.keystore) ; versionCode = 100000 + nombre de commits.
-#   L'appli le télécharge et l'installe depuis Réglages > Entretien (backend/native.py, src/update.rs). Avec
+#   L'appli le télécharge et l'installe depuis Réglages > Nova Studio (backend/native.py, src/update.rs). Avec
 #   <données>/firebase/google-services.json (ou NOVA_GOOGLE_SERVICES), l'APK reçoit les notifications (fcm.py).
 # - Mac : si Nova Studio est installée dans Applications, elle est reconstruite puis mise à sa place (l'ancienne
 #   gardée en « .old ») ; l'appli ouverte propose de se relancer. Signée par l'identité de NOVA_MAC_SIGN_IDENTITY
@@ -12,7 +12,9 @@
 # - Windows : l'installateur se construit dans la CI GitHub (.github/workflows/native-windows.yml) ; avec gh
 #   connecté, il est récupéré ici pour les mêmes sources (en attendant la CI au besoin), puis servi comme l'APK.
 # Manifeste dans <données>/native/manifest.json, état dans build-status.json, journal dans logs/native.log.
-# Lancé par update.sh après une mise à jour qui touche native_app/, ou par Réglages > Entretien.
+# Lancé par update.sh après une mise à jour qui touche native_app/, ou par Réglages > Nova Studio.
+# Mac et Windows portent aussi un numéro de construction (« version_code », 100000 + nombre de commits, comme
+# Android) : les empreintes des sources ne s'ordonnent pas, ce numéro dit laquelle est la plus récente.
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -201,7 +203,7 @@ mac() {
     return 1
   fi
   echo "signature Mac : ${MAC_SIGN/#-/ad hoc}"
-  (cd native_app && NOVA_STUDIO_BUILD="$BUILD_MAC" npx tauri build --bundles app \
+  (cd native_app && NOVA_STUDIO_BUILD="$BUILD_MAC" NOVA_STUDIO_VERSION_CODE="$CODE" npx tauri build --bundles app \
     --config "{\"bundle\":{\"macOS\":{\"signingIdentity\":\"$MAC_SIGN\"}}}") || return 1
   built="native_app/src-tauri/target/release/bundle/macos/Nova Studio.app"
   [[ -d "$built" ]] || { echo "appli construite introuvable : $built"; return 1; }
@@ -212,7 +214,7 @@ mac() {
     [[ -d "$dest" ]] || mv "$dest.old" "$dest"
     return 1
   fi
-  MAC_JSON="{\"build\": \"$BUILD_MAC\", \"version\": \"$VERSION\", \"installed\": \"$dest\", \"at\": $(date +%s)}"
+  MAC_JSON="{\"build\": \"$BUILD_MAC\", \"version\": \"$VERSION\", \"version_code\": $CODE, \"installed\": \"$dest\", \"at\": $(date +%s)}"
   DONE+=("Mac")
 }
 
@@ -242,7 +244,7 @@ print(state)' "$BUILD" "${1:-0}"
 }
 
 windows() {
-  local found="" waited=0 newer=0 dispatched="" dir out sum size
+  local found="" waited=0 newer=0 dispatched="" dir out sum size code=""
   if [[ -z "$WINDOWS_READY" ]]; then
     SKIPPED+=("Windows (gh non connecté à GitHub, ou modifications non commitées)")
     return 0
@@ -281,6 +283,8 @@ windows() {
     touch "$OUT/windows-pending"
     return 0
   fi
+  # Numéro de construction posé par la CI dans l'appli (version_code.txt) ; absent d'un installateur plus ancien.
+  code="$(tr -cd '0-9' 2>/dev/null < "$dir/version_code.txt")"
   out="$OUT/nova-studio-windows.exe"
   if ! { cp "$dir/nova-studio-windows.exe" "$out.tmp" && mv "$out.tmp" "$out"; }; then
     rm -rf "$dir"
@@ -289,7 +293,7 @@ windows() {
   rm -rf "$dir" "$OUT/windows-pending"
   sum="$(shasum -a 256 "$out" | cut -d ' ' -f 1)"
   size="$(wc -c < "$out" | tr -d ' ')"
-  WINDOWS_JSON="{\"build\": \"$BUILD\", \"version\": \"$VERSION\", \"file\": \"nova-studio-windows.exe\", \"size\": $size, \"sha256\": \"$sum\", \"at\": $(date +%s)}"
+  WINDOWS_JSON="{\"build\": \"$BUILD\", \"version\": \"$VERSION\",${code:+ \"version_code\": $code,} \"file\": \"nova-studio-windows.exe\", \"size\": $size, \"sha256\": \"$sum\", \"at\": $(date +%s)}"
   DONE+=("Windows")
 }
 
