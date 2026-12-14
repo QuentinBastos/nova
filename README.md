@@ -462,7 +462,11 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   `sort --compress-program` ; sous Windows, `robocopy` avec `/MIR`, `/PURGE`, `/MOV` ou `/MOVE`, appel
   `& $variable`, `[IO.File]::Write…`), l'écrasement de fichiers par un rangement en lot de Nova
   (`files_move_batch`) et celui d'une note de la mémoire (`memory_write` en mode `overwrite`, par Nova comme par
-  Claude) sont validés même en *Sans limite*, avec la confirmation des actions critiques.
+  Claude) sont validés même en *Sans limite*, avec la confirmation des actions critiques. Une commande qui
+  s'adresse à Nova lui-même (adresse locale sur les ports du backend ou du Studio, routes d'appairage, de
+  validation ou de configuration, jetons de `~/.nova`) l'est aussi, à chaque fois : un modèle ne se fabrique
+  pas de jeton d'appareil pour valider ses propres actions. Pour la même raison, créer un code d'appairage ou
+  une clé API, renommer ou retirer un appareil et changer la configuration demandent un appareil appairé.
 - **Compatible Ollama et OpenAI** : `/ollama/api/*` et `/v1/*` pour d'autres clients (Enchanted, scripts), avec
   une clé API.
 

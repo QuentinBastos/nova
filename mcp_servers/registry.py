@@ -179,6 +179,40 @@ def _prog_destructive(prog: str, args: list[str]) -> bool:
     return False
 
 
+NOVA_API_REASON = ("Commande qui s'adresse à Nova lui-même (appairage, validations, réglages) : "
+                   "validation obligatoire, à chaque fois")
+
+
+def _nova_ports() -> set[int]:
+    from urllib.parse import urlsplit
+
+    from backend.config import settings
+
+    ports = {int(settings.server.port), 8420, 8430}
+    try:
+        ports.add(urlsplit(settings.server.ui_url).port or 8430)
+    except ValueError:
+        pass
+    return ports
+
+
+_LOOPBACK_HOST = r"(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1\]?|\[?::ffff:127(?:\.\d{1,3}){3}\]?|[\w.-]*\.local|[\w.-]*\.ts\.net)"
+# Jeton ou cookie d'appareil, routes d'appairage, de validation et de politique, quel que soit l'hôte.
+# Une recherche dans le code de Nova (« grep -rn /api/pair backend ») n'est pas un appel : seule une adresse compte.
+_NOVA_API_WORDS = re.compile(r"https?://[^\s'\"]*/api/(?:pair|confirm|permission|agent-permission|agent-question"
+                             r"|setup|devices)\b|nova_device=|\.nova/(?:app|voice|power)_token", re.I)
+
+
+def nova_api_call(command: str) -> bool:
+    """La commande vise l'API de Nova (backend ou Studio de cette machine) ou ses jetons : un appareil s'y
+    fabrique un jeton (/api/pair/local du Studio) puis valide ses propres actions ou change la politique. Jamais
+    couverte par « Toujours », validée même en Sans limite (avec la confirmation des actions critiques)."""
+    if _NOVA_API_WORDS.search(command):
+        return True
+    ports = "|".join(str(p) for p in sorted(_nova_ports()))
+    return re.search(rf"{_LOOPBACK_HOST}\s*[:\s,]\s*['\"]?(?:{ports})\b", command, re.I) is not None
+
+
 def _command_destructive(command: str) -> bool:
     """Lit la commande elle-même, segment par segment : la raison ne nomme que le premier programme qui écrit."""
     import shlex
@@ -187,6 +221,8 @@ def _command_destructive(command: str) -> bool:
 
     from .macos_tools import SEGMENT_SPLIT  # import tardif : macos_tools importe ce module
 
+    if nova_api_call(command):
+        return True
     if oskit.IS_WIN and _WIN_WRITE.search(command):
         return True
     for segment in SEGMENT_SPLIT.split(command):

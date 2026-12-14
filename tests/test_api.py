@@ -6,6 +6,12 @@ from starlette.testclient import TestClient
 from backend import devices
 from backend.main import app
 
+
+def _paired() -> dict[str, str]:
+    """En-têtes d'un appareil appairé : codes, clés, appareils et configuration lui sont réservés."""
+    token, _ = devices.register("Studio de test", "browser")
+    return {"X-Nova": "1", "Authorization": f"Bearer {token}"}
+
 LOCAL = ("127.0.0.1", 50000)
 
 
@@ -43,7 +49,7 @@ def test_cle_api_limitee():
 
 
 def test_code_d_appairage_par_un_appareil(native):
-    code = native.post("/api/pair/code", headers={"X-Nova": "1"}).json()["code"]
+    code = native.post("/api/pair/code", headers=_paired()).json()["code"]
     phone = TestClient(app, client=("100.64.1.2", 50000))
     r = phone.post("/api/pair/claim", json={"code": code, "label": "Téléphone"})
     assert r.status_code == 200 and devices.COOKIE in r.cookies

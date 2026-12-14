@@ -467,6 +467,10 @@ def classify_shell(command: str, sandboxed: bool | None = None, cd_followed: boo
     Claude, voir backend.agent._bash_doubt) : un cd n'est alors pas une raison de valider."""
     from backend import oskit
 
+    from .registry import NOVA_API_REASON, nova_api_call
+
+    if nova_api_call(command):
+        return NOVA_API_REASON
     if oskit.IS_WIN:
         # PowerShell ne se découpe pas comme un shell POSIX : aucune commande n'est jugée sûre d'office.
         # Les suppressions sont signalées comme telles (mot « suppression ») : elles restent validées même en

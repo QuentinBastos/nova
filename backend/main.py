@@ -738,10 +738,16 @@ async def pair_claim(body: PairBody, request: Request, response: Response) -> di
     return {"ok": True, "device": device}
 
 
+_PAIRED_DEVICES = "Jeton d'appareil requis : seul un appareil appairé gère les appareils et les clés"
+
+
 @app.post("/api/pair/code")
-async def pair_code() -> dict[str, Any]:
+async def pair_code(request: Request) -> dict[str, Any]:
     """Code à 6 chiffres pour appairer un nouvel appareil (10 minutes, 5 erreurs par appareil et 30 en
-    tout), avec l'adresse à ouvrir."""
+    tout), avec l'adresse à ouvrir. Réservé à un appareil appairé : sinon une commande lancée sur la machine
+    (run_shell du modèle) se fabriquerait un jeton complet et validerait ses propres actions."""
+    if not _paired(request):
+        raise HTTPException(403, _PAIRED_DEVICES)
     return {**devices.new_code(), "urls": await oskit.remote_urls(settings.server.ui_url)}
 
 
@@ -762,7 +768,9 @@ class RenameBody(BaseModel):
 
 
 @app.patch("/api/devices/{device_id}")
-async def rename_device(device_id: str, body: RenameBody) -> dict[str, Any]:
+async def rename_device(device_id: str, body: RenameBody, request: Request) -> dict[str, Any]:
+    if not _paired(request):
+        raise HTTPException(403, _PAIRED_DEVICES)
     device = devices.rename(device_id, body.label)
     if device is None:
         raise HTTPException(404, "Appareil inconnu")
@@ -770,7 +778,9 @@ async def rename_device(device_id: str, body: RenameBody) -> dict[str, Any]:
 
 
 @app.delete("/api/devices/{device_id}")
-async def revoke_device(device_id: str) -> dict[str, Any]:
+async def revoke_device(device_id: str, request: Request) -> dict[str, Any]:
+    if not _paired(request):
+        raise HTTPException(403, _PAIRED_DEVICES)
     if not devices.revoke(device_id):
         raise HTTPException(404, "Appareil inconnu")
     await _drop_device_connections(device_id)
@@ -783,8 +793,10 @@ class ApiKeyBody(BaseModel):
 
 
 @app.post("/api/devices/api-key")
-async def create_api_key(body: ApiKeyBody) -> dict[str, Any]:
+async def create_api_key(body: ApiKeyBody, request: Request) -> dict[str, Any]:
     """Clé pour un client Ollama ou OpenAI (Authorization: Bearer <clé>), montrée une seule fois."""
+    if not _paired(request):
+        raise HTTPException(403, _PAIRED_DEVICES)
     token, device = devices.register(body.label or "Clé API", "api")
     return {"key": token, "device": device}
 
@@ -876,8 +888,10 @@ async def get_hardware(refresh: bool = False) -> dict[str, Any]:
 
 
 @app.post("/api/setup")
-async def post_setup(body: setup.SetupBody) -> dict[str, Any]:
+async def post_setup(body: setup.SetupBody, request: Request) -> dict[str, Any]:
     """Écrit config.local.yaml puis redémarre le backend (le service le relance avec la nouvelle config)."""
+    if not _paired(request):   # config et clés cloud : pas pour une commande lancée sur la machine
+        raise HTTPException(403, "Jeton d'appareil requis : seul un appareil appairé change la configuration")
     # Modèle Privé identique à celui en service (souvent choisi dans le Studio) : inchangé, il n'est ni
     # recopié dans le fichier ni retiré du Studio.
     effective_private = _private_choice()

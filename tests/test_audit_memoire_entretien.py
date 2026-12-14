@@ -24,6 +24,14 @@ def native():
     return TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420")
 
 
+def _paired() -> dict[str, str]:
+    """En-têtes d'un appareil appairé : codes, clés, appareils et configuration lui sont réservés."""
+    from backend import devices
+
+    token, _ = devices.register("Studio de test", "browser")
+    return {"X-Nova": "1", "Authorization": f"Bearer {token}"}
+
+
 # ---------------------------------------------------------------- mémoire
 @pytest.fixture
 def mem(tmp_path, monkeypatch):
@@ -200,12 +208,12 @@ def test_assistant_n_efface_pas_le_modele_prive_du_studio(native, monkeypatch, t
         # Ancien client : renvoie la valeur pré-remplie telle quelle. Rien n'est effacé.
         body = {"ai": "local", "desktop": {"enabled": True, "tailscale_ip": "100.1.2.3",
                                            "private_model": "hf.co/a/b:Q4"}}
-        assert native.post("/api/setup", json=body, headers={"X-Nova": "1"}).status_code == 200
+        assert native.post("/api/setup", json=body, headers=_paired()).status_code == 200
         assert memory.kv_get("private_model") == "hf.co/a/b:Q4"
         assert "private_model" not in setup._read_yaml(setup.LOCAL_CONFIG_PATH)["desktop"]
         # Autre modèle : il remplace celui du Studio.
         body["desktop"]["private_model"] = "autre:7b"
-        assert native.post("/api/setup", json=body, headers={"X-Nova": "1"}).status_code == 200
+        assert native.post("/api/setup", json=body, headers=_paired()).status_code == 200
         assert memory.kv_get("private_model") == ""
     finally:
         for k, v in previous.items():
@@ -229,7 +237,7 @@ def test_yaml_invalide_rend_un_400(native, monkeypatch, tmp_path):
     local.write_text("mac: [pas fermé\n", encoding="utf-8")
     monkeypatch.setattr(setup, "LOCAL_CONFIG_PATH", local)
     monkeypatch.setattr(setup, "schedule_restart", lambda *a, **k: None)
-    r = native.post("/api/setup", json={"ai": "cloud"}, headers={"X-Nova": "1"})
+    r = native.post("/api/setup", json={"ai": "cloud"}, headers=_paired())
     assert r.status_code == 400 and "YAML" in r.json()["detail"]
 
 

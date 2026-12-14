@@ -13,6 +13,12 @@ from backend import devices, push
 from backend.config import settings
 from backend.main import _pair_client, app
 
+
+def _paired() -> dict[str, str]:
+    """En-têtes d'un appareil appairé : codes, clés, appareils et configuration lui sont réservés."""
+    token, _ = devices.register("Studio de test", "browser")
+    return {"X-Nova": "1", "Authorization": f"Bearer {token}"}
+
 PROXY = ("127.0.0.1", 50000)
 
 
@@ -22,7 +28,7 @@ def native():
 
 
 def _new_code(native) -> dict:
-    r = native.post("/api/pair/code", headers={"X-Nova": "1"})
+    r = native.post("/api/pair/code", headers=_paired())
     assert r.status_code == 200
     return r.json()
 

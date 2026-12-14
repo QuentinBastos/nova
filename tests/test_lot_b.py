@@ -17,6 +17,12 @@ from backend.config import load_settings, settings
 from backend.memory import MemoryStore
 from backend.spoken import MODE_SWITCH, NO, approves, plain
 
+
+def _paired() -> dict[str, str]:
+    """En-têtes d'un appareil appairé : codes, clés, appareils et configuration lui sont réservés."""
+    token, _ = devices.register("Studio de test", "browser")
+    return {"X-Nova": "1", "Authorization": f"Bearer {token}"}
+
 LOCAL = ("127.0.0.1", 50000)
 
 
@@ -57,7 +63,7 @@ def test_appareil_retire_perd_son_websocket(native):
     phone = TestClient(app, client=("100.64.1.2", 50000))
     with phone.websocket_connect(f"/ws?token={token}") as ws:
         ws.receive_json()   # statut
-        assert native.delete(f"/api/devices/{device['id']}").status_code == 200
+        assert native.delete(f"/api/devices/{device['id']}", headers=_paired()).status_code == 200
         assert _coupe(ws)
     assert agent.permission_mode == before
 
@@ -253,7 +259,7 @@ def test_route_de_retrait_efface_les_abonnements(subs, native):
     r = phone.post("/api/push/subscribe", json={"subscription": _sub("https://push/t"), "label": "t"},
                    headers={"Authorization": f"Bearer {token}"})
     assert r.status_code == 200 and push._load()[0]["device_id"] == device["id"]
-    assert native.delete(f"/api/devices/{device['id']}").status_code == 200
+    assert native.delete(f"/api/devices/{device['id']}", headers=_paired()).status_code == 200
     assert push._load() == []
 
 
@@ -288,7 +294,7 @@ def test_assistant_remplace_le_mode_memorise(native, monkeypatch, tmp_path):
     previous = memory.kv_get("mode")
     try:
         assert native.post("/api/mode", json={"mode": "mac_only"}, headers={"X-Nova": "1"}).status_code == 200
-        assert native.post("/api/setup", json={"ai": "cloud"}, headers={"X-Nova": "1"}).status_code == 200
+        assert native.post("/api/setup", json={"ai": "cloud"}, headers=_paired()).status_code == 200
         assert memory.kv_get("mode") == "claude"
     finally:
         memory.kv_set("mode", previous)

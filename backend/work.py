@@ -1013,7 +1013,9 @@ def ticket_files(number: int) -> list[dict[str, Any]]:
 
 
 def _free_name(d: Path, name: str) -> Path:
-    name = _SAFE.sub("_", Path(name).name).strip() or "fichier"
+    name = _SAFE.sub("_", Path(name).name).strip()
+    if name.strip(".") == "":   # « . », « .. » : pas un nom de fichier
+        name = "fichier"
     stem, suffix = Path(name).stem, Path(name).suffix
     if len(suffix.encode()) > 20:  # « extension » démesurée : elle fait partie du nom
         stem, suffix = name, ""
