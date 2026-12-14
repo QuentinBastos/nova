@@ -22,6 +22,14 @@ export GIT_TERMINAL_PROMPT=0   # jamais de demande d'identifiants : personne ne 
 export GIT_OPTIONAL_LOCKS=0    # git status sans verrou : un commit lancé en même temps n'échoue pas
 PNPM="pnpm@9.15.9"
 export PATH="$HOME/.local/bin:$HOME/.local/share/nova/node/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+# node d'un gestionnaire de versions (volta, fnm, nvm) absent du PATH du service qui lance ce script : npx en a besoin.
+if ! command -v node >/dev/null; then
+  for dir in "$HOME/.volta/bin" "$HOME/.local/share/fnm/aliases/default/bin" \
+             "$HOME/Library/Application Support/fnm/aliases/default/bin" \
+             "$(find "$HOME/.nvm/versions/node" -mindepth 2 -maxdepth 2 -name bin 2>/dev/null | sort -V | tail -n 1)"; do
+    if [[ -n "$dir" && -x "$dir/node" ]]; then PATH="$dir:$PATH"; break; fi
+  done
+fi
 cd "$REPO" || exit 1
 
 status() {  # état, message. pid : le backend sait si ce script tourne encore (tué en route, il n'écrit plus rien)
@@ -63,7 +71,12 @@ else
   git fetch -q "$HTTPS" "$BRANCH" || git fetch -q origin "$BRANCH" || {
     status failed "Dépôt injoignable : mise à jour annulée (voir logs/update.log)"; exit 1; }
   if ! git merge --ff-only FETCH_HEAD; then
-    status failed "La version locale a divergé (commits locaux) : mise à jour annulée"
+    # Commits locaux (avance rapide impossible), ou fichier non suivi que la nouvelle version écraserait, etc.
+    if git merge-base --is-ancestor HEAD FETCH_HEAD; then
+      status failed "Mise à jour impossible : git merge a échoué (fichier local en conflit ?), rien n'a changé (voir logs/update.log)"
+    else
+      status failed "La version locale a divergé (commits locaux) : mise à jour annulée (voir logs/update.log)"
+    fi
     exit 1
   fi
 fi
@@ -71,9 +84,14 @@ NEW="$(git rev-parse --short HEAD)"
 
 build() {
   # La voix (faster-whisper) n'est réinstallée que si elle l'était déjà.
-  if .venv/bin/python -c "import faster_whisper" 2>/dev/null; then uv sync --frozen --extra voice; else uv sync --frozen; fi || return 1
+  if .venv/bin/python -c "import faster_whisper" 2>/dev/null; then uv sync --frozen --extra voice; else uv sync --frozen; fi ||
+    { echo "!!! uv sync --frozen a échoué (uv.lock du dépôt incohérent ?)"; return 1; }
   (cd livekit_app && npx --yes "$PNPM" install --frozen-lockfile && npx --yes "$PNPM" build) || return 1
-  if [[ -d voice_agent/.venv ]]; then (cd voice_agent && uv sync) || return 1; fi
+  # --frozen : le uv.lock du dépôt tel quel. Un uv sync qui le réécrirait laisserait une modification locale,
+  # et la mise à jour suivante serait refusée.
+  if [[ -d voice_agent/.venv ]]; then
+    (cd voice_agent && uv sync --frozen) || { echo "!!! voice_agent : uv sync --frozen a échoué (uv.lock du dépôt incohérent ?)"; return 1; }
+  fi
   .venv/bin/python -c "import backend.main" || return 1
 }
 

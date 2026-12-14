@@ -36,6 +36,8 @@ export interface SetupState {
   hardware?: HardwareInfo;
   /** Commande qui lance Claude Code dans le profil propre à Nova (claude.config_dir), avant /login. */
   claude_login?: string;
+  /** Copie de l'ancien config.local.yaml quand il avait des commentaires écrits à la main. */
+  backup_file?: string;
 }
 
 /** Nova lance Claude Code dans son propre profil : un simple « claude » connecterait un autre profil. */
@@ -117,9 +119,9 @@ export function SetupWizard({
   const [ai, setAi] = useState<AiChoice>(() => {
     // Configuration existante : le mode du routeur dit ce qui a été choisi.
     if (!initial.needed && cur.default_mode) {
-      if (cur.default_mode === 'claude') return 'cloud';
+      if (['claude', 'codex', 'antigravity'].includes(cur.default_mode)) return 'cloud';
       if (cur.default_mode === 'mac_only') return 'local';
-      // auto, pc_fixe, gemini : « les deux » ; le backend garde le mode exact s'il va avec ce choix.
+      // auto, pc_fixe, gemini, prive : « les deux » ; le backend garde le mode exact s'il va avec ce choix.
       return 'both';
     }
     return hw && hw.recommendation.model === null && !hw.ollama.installed ? 'cloud' : 'local';
@@ -173,7 +175,11 @@ export function SetupWizard({
             tailscale_ip: deskIp.trim(),
             mac_address: deskMac.trim(),
             model: deskModel.trim(),
-            private_model: deskPrivate.trim(),
+            // Inchangé (souvent choisi dans le Studio) : null, le backend garde le modèle en service.
+            private_model:
+              deskPrivate.trim() === (cur.desktop.private_model ?? '').trim()
+                ? null
+                : deskPrivate.trim(),
           },
           tickets_repo: ticketsOn ? repo.trim() : '',
           tickets_label: ticketsOn ? repoLabel.trim() : '',
@@ -533,6 +539,13 @@ export function SetupWizard({
                 Tout se change ensuite dans config.local.yaml ou en relançant cet assistant depuis
                 les Réglages. Nova redémarre une fois pour prendre la configuration.
               </p>
+              {!initial.needed && (
+                <p className="text-label-2 text-footnote">
+                  Les commentaires écrits à la main dans config.local.yaml ne sont pas recopiés :
+                  l’ancien fichier est alors gardé dans{' '}
+                  {initial.backup_file || 'config.local.yaml.bak'}.
+                </p>
+              )}
             </dl>
           )}
 

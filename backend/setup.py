@@ -156,12 +156,13 @@ def state() -> dict[str, Any]:
     }
 
 
-def build_local(body: SetupBody, current_mode: str = "") -> dict[str, Any]:
+def build_local(body: SetupBody, current_mode: str = "", current_private: str | None = None) -> dict[str, Any]:
     """Traduit les réponses de l'assistant en clés de config.local.yaml (validées ici). `current_mode` : le
-    mode qui tourne vraiment (choisi dans le Studio), à défaut celui du fichier."""
-    out: dict[str, Any] = {"user": {"name": body.user_name.strip()}}
-    if body.machine_label.strip():
-        out["mac"] = {"label": body.machine_label.strip()}
+    mode qui tourne vraiment (choisi dans le Studio), à défaut celui du fichier ; `current_private` : le
+    modèle Privé en service (celui du Studio s'il y en a un), à défaut celui de la config.
+
+    Nom de machine vide : `mac.label` vaut None, que save() retire du fichier (retour au nom par défaut)."""
+    out: dict[str, Any] = {"user": {"name": body.user_name.strip()}, "mac": {"label": body.machine_label.strip() or None}}
     if body.local_model.strip():
         if not _MODEL.match(body.local_model.strip()):
             raise ValueError("Nom de modèle invalide")
@@ -170,9 +171,11 @@ def build_local(body: SetupBody, current_mode: str = "") -> dict[str, Any]:
     # relancer l'assistant sans rien changer ne change pas de mode. Le PC à GPU désactivé ne peut plus
     # servir de mode. Toujours écrit : le backend le reprend aussi comme mode mémorisé.
     current = current_mode or settings.router.default_mode
-    private_after = settings.desktop.private_model if body.desktop.private_model is None else body.desktop.private_model
-    same = {"local": {"mac_only", "pc_fixe", "prive"}, "cloud": {"claude", "gemini"},
-            "both": {"auto", "pc_fixe", "gemini", "prive"}}[body.ai]
+    if current_private is None:
+        current_private = settings.desktop.private_model
+    private_after = current_private if body.desktop.private_model is None else body.desktop.private_model
+    same = {"local": {"mac_only", "pc_fixe", "prive"}, "cloud": {"claude", "gemini", "codex", "antigravity"},
+            "both": {"auto", "pc_fixe", "gemini", "codex", "antigravity", "prive"}}[body.ai]
     if current not in same or (current in {"pc_fixe", "prive"} and not body.desktop.enabled) or (
             current == "prive" and not private_after.strip()):
         current = {"local": "mac_only", "cloud": "claude", "both": "auto"}[body.ai]
@@ -210,15 +213,46 @@ def build_local(body: SetupBody, current_mode: str = "") -> dict[str, Any]:
     return out
 
 
-def save(body: SetupBody, current_mode: str = "") -> dict[str, Any]:
-    updates = build_local(body, current_mode)
+HEADER = ("# Écrit par l'assistant de configuration de Nova. Modifiable à la main ;\n"
+          "# fusionné clé par clé par-dessus config.yaml (modèle : config.example.yaml).\n")
+
+
+def _hand_comments(text: str) -> bool:
+    """Le fichier a des commentaires écrits à la main (autres que l'en-tête de l'assistant) : yaml.safe_dump
+    ne les garde pas, une copie .bak les conserve."""
+    ours = set(HEADER.splitlines())
+    return any("#" in line and line.strip() not in ours for line in text.splitlines())
+
+
+def backup_path() -> Any:
+    return LOCAL_CONFIG_PATH.with_name(LOCAL_CONFIG_PATH.name + ".bak")
+
+
+def save(body: SetupBody, current_mode: str = "", current_private: str | None = None) -> dict[str, Any]:
+    """Fusionne les réponses dans config.local.yaml. ValueError (message lisible, rendu en 400) pour une
+    réponse invalide ou un fichier existant qui n'est pas du YAML valide."""
+    updates = build_local(body, current_mode, current_private)
+    try:
+        previous_text = LOCAL_CONFIG_PATH.read_text(encoding="utf-8") if LOCAL_CONFIG_PATH.is_file() else ""
+        previous = _read_yaml(LOCAL_CONFIG_PATH)
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        where = f" (ligne {mark.line + 1})" if mark is not None else ""
+        raise ValueError(f"{LOCAL_CONFIG_PATH.name} n'est pas du YAML valide{where} : corrige-le ou "
+                         "supprime-le, puis relance l'assistant") from exc
     if _save_cloud(body):
         updates["gemini"] = {"enabled": True}   # une clé API Gemini remplace la connexion par compte
-    merged = deep_merge(_read_yaml(LOCAL_CONFIG_PATH), updates)
-    header = ("# Écrit par l'assistant de configuration de Nova. Modifiable à la main ;\n"
-              "# fusionné clé par clé par-dessus config.yaml (modèle : config.example.yaml).\n")
+    merged = deep_merge(previous, updates)
+    mac = merged.get("mac")
+    if isinstance(mac, dict) and mac.get("label") is None:   # nom de machine effacé : nom par défaut
+        mac.pop("label", None)
+        if not mac:
+            merged.pop("mac")
+    if previous_text and _hand_comments(previous_text):
+        backup_path().write_text(previous_text, encoding="utf-8")
+        log.info("Ancien config.local.yaml (avec ses commentaires) gardé dans %s", backup_path().name)
     tmp = LOCAL_CONFIG_PATH.with_suffix(".yaml.tmp")
-    tmp.write_text(header + yaml.safe_dump(merged, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    tmp.write_text(HEADER + yaml.safe_dump(merged, allow_unicode=True, sort_keys=False), encoding="utf-8")
     os.replace(tmp, LOCAL_CONFIG_PATH)
     log.info("config.local.yaml écrit par l'assistant")
     return merged

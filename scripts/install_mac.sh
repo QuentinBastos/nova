@@ -31,6 +31,13 @@ warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
 # /usr/bin/swiftc existe toujours : c'est un relais de xcrun, présent même sans Outils Xcode (il ouvrirait alors la
 # fenêtre d'installation de macOS). On vérifie le vrai compilateur, sans rien déclencher.
 swift_ok() { xcode-select -p >/dev/null 2>&1 && xcrun --find swiftc >/dev/null 2>&1; }
+# uv sync --frozen : installe exactement le uv.lock du dépôt sans le réécrire (un uv.lock modifié hors de git
+# bloquerait toutes les mises à jour). Repli sur uv sync, qui peut le réécrire, seulement si --frozen échoue.
+uv_sync() {
+  uv sync --frozen "$@" && return 0
+  warn "uv sync --frozen a échoué ($PWD) : nouvel essai avec uv sync, qui peut réécrire uv.lock (git checkout -- uv.lock le remet)"
+  uv sync "$@"
+}
 
 reload_agent() { # $1 = label
   launchctl bootout "gui/$UID_NUM/$1" 2>/dev/null || true
@@ -125,6 +132,9 @@ swift_ok || { echo "Outils Xcode requis : xcode-select --install" >&2; exit 1; }
 command -v claude >/dev/null || [[ -x "$HOME/.local/bin/claude" ]] || warn "CLI claude absente : le mode Claude Code sera indisponible"
 [[ -d /Applications/Tailscale.app ]] || command -v tailscale >/dev/null || warn "Tailscale absent : brew install --cask tailscale (pour le téléphone et un éventuel PC à GPU)"
 ok "brew, uv, node, swiftc"
+# PATH des services : le dossier de node (nvm, fnm, volta, Homebrew) et /usr/local/bin (Mac Intel), comme install.sh.
+NODE_BIN="$(command -v node)"
+SVC_PATH="$HOME/.local/bin:$(dirname "$NODE_BIN"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 # Lecteurs de documents (PDF, scans) : facultatifs, Nova dit seulement qu'elle ne peut pas les lire sans eux.
 if command -v pdftotext >/dev/null && command -v pdftoppm >/dev/null && command -v tesseract >/dev/null \
   && tesseract --list-langs 2>/dev/null | grep -x fra >/dev/null; then
@@ -185,7 +195,7 @@ curl -sf http://127.0.0.1:11434/api/tags >/dev/null && ok "Ollama répond" || wa
 
 step "Environnement Python (uv, Python 3.12)"
 cd "$REPO"
-if [[ $WITH_VOICE == 1 ]]; then uv sync --extra voice; else uv sync; fi
+if [[ $WITH_VOICE == 1 ]]; then uv_sync --extra voice; else uv_sync; fi
 ok ".venv prêt"
 
 if [[ $WITH_MODELS == 1 ]]; then
@@ -210,9 +220,12 @@ if [[ $WITH_VOICE == 1 ]]; then
     fi
     if [[ -s "$KDIR/$f" ]]; then ok "$f"; else warn "$f absent (TTS désactivée)"; fi
   done
-  # Préchargement de Whisper pour que le premier Push-to-Talk ne télécharge rien.
-  .venv/bin/python -c "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8')" \
-    && ok "Whisper small en cache" || warn "Whisper non préchargé"
+  # Préchargement de Whisper (le modèle de la configuration, voice.stt_model) : le premier Push-to-Talk ne
+  # télécharge rien.
+  STT="$(.venv/bin/python -c 'from backend.config import settings; print(settings.voice.stt_model)' 2>/dev/null || true)"
+  STT="${STT:-small}"
+  .venv/bin/python -c "import sys; from faster_whisper import WhisperModel; WhisperModel(sys.argv[1], device='cpu', compute_type='int8')" \
+    "$STT" && ok "Whisper $STT en cache" || warn "Whisper non préchargé (il se téléchargera au premier usage)"
 fi
 
 step "Jeton de veille du PC à GPU (seulement si tu en as un)"
@@ -235,7 +248,7 @@ cat > "$AGENTS/com.nova.agent.plist" <<PLIST
     <string>--port</string><string>8420</string><string>--no-access-log</string>
   </array>
   <key>EnvironmentVariables</key><dict>
-    <key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>PATH</key><string>$SVC_PATH</string>
     <key>PYTHONUNBUFFERED</key><string>1</string>
   </dict>
   <key>RunAtLoad</key><false/><key>KeepAlive</key><true/>
@@ -250,9 +263,10 @@ ok "logs : $LOGS/backend.log"
 
 # Clés LiveKit propres à la machine, jamais les clés publiques « devkey/secret » du mode --dev (n'importe quel
 # programme de la machine ouvrirait une salle où l'agent vocal le suit). Gardées si déjà là : celles de
-# ~/.nova/livekit.yaml (écrit par un ancien scripts/remote_access.sh), sinon ~/.nova/livekit.keys, sinon tirées
-# au hasard. Le serveur lit livekit.yaml, l'agent vocal voice_agent/.env (ou livekit.keys) ; AGENT_NAME=nova :
-# l'agent ne rejoint que les salles dont le jeton le demande.
+# ~/.nova/livekit.yaml (écrit par une installation précédente), sinon ~/.nova/livekit.keys, sinon tirées au
+# hasard. Le serveur lit livekit.yaml, l'agent vocal voice_agent/.env (ou livekit.keys) ; AGENT_NAME=nova :
+# l'agent ne rejoint que les salles dont le jeton le demande. L'interface (livekit_app) ne parle pas à LiveKit :
+# elle n'a pas besoin des clés.
 set_env() {  # fichier, clé, valeur : remplace la ligne « clé=… » (fichier en 600)
   local tmp
   touch "$1"; chmod 600 "$1"; tmp="$(mktemp)"
@@ -292,12 +306,10 @@ YAML
   # (son client LiveKit compte sur l'envoi automatique de l'agent) ; « nova » pour une nouvelle installation.
   name="$(sed -n 's/^AGENT_NAME=//p' "$REPO/voice_agent/.env" 2>/dev/null | tail -1)"
   [[ -s "$REPO/voice_agent/.env" ]] || name=nova
-  for f in "$REPO/voice_agent/.env" "$REPO/livekit_app/.env.local"; do
-    set_env "$f" LIVEKIT_URL ws://127.0.0.1:7880
-    set_env "$f" LIVEKIT_API_KEY "$key"
-    set_env "$f" LIVEKIT_API_SECRET "$secret"
-    set_env "$f" AGENT_NAME "$name"
-  done
+  set_env "$REPO/voice_agent/.env" LIVEKIT_URL ws://127.0.0.1:7880
+  set_env "$REPO/voice_agent/.env" LIVEKIT_API_KEY "$key"
+  set_env "$REPO/voice_agent/.env" LIVEKIT_API_SECRET "$secret"
+  set_env "$REPO/voice_agent/.env" AGENT_NAME "$name"
   ok "clés LiveKit : $keys (agent vocal : AGENT_NAME=${name:-vide, toutes les salles})"
 }
 
@@ -308,7 +320,18 @@ cd "$REPO/livekit_app"
 livekit_keys
 pnpm install --frozen-lockfile && pnpm build && ok "livekit_app/.next"
 cd "$REPO/voice_agent"
-uv sync && uv run python agent.py download-files >/dev/null 2>&1; ok "voice_agent/.venv"
+# Agent vocal : son propre environnement et ses modèles (détection de la parole). Un échec (hors ligne) ne
+# bloque pas la suite : services, Nova.app et le reste s'installent quand même.
+VOICE_PY="$REPO/voice_agent/.venv/bin/python"
+if uv_sync; then
+  if "$VOICE_PY" agent.py download-files > "$LOGS/voice-download.log" 2>&1; then
+    ok "voice_agent/.venv (modèles de l'agent vocal prêts)"
+  else
+    warn "modèles de l'agent vocal non téléchargés (hors ligne ?) : voir $LOGS/voice-download.log, puis relance le script"
+  fi
+else
+  warn "voice_agent : uv sync a échoué, agent vocal indisponible (relance le script)"
+fi
 
 service_plist() {  # label, dossier, journal, programme et arguments…
   local label=$1 dir=$2 log=$3; shift 3
@@ -320,7 +343,7 @@ service_plist() {  # label, dossier, journal, programme et arguments…
   <key>Label</key><string>$label</string>
   <key>WorkingDirectory</key><string>$dir</string>
   <key>ProgramArguments</key><array>$args</array>
-  <key>EnvironmentVariables</key><dict><key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin</string><key>NOVA_UI_HOST</key><string>127.0.0.1</string></dict>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>$SVC_PATH</string><key>NOVA_UI_HOST</key><string>127.0.0.1</string></dict>
   <key>RunAtLoad</key><false/><key>KeepAlive</key><true/>
   <key>StandardOutPath</key><string>$LOGS/$log.log</string>
   <key>StandardErrorPath</key><string>$LOGS/$log.log</string>
@@ -332,8 +355,10 @@ PLIST
 # LiveKit : toujours ~/.nova/livekit.yaml (clés propres à la machine, livekit_keys), jamais le mode --dev.
 LK_ARGS=(--config "$DATA/livekit.yaml")
 service_plist com.nova.livekit "$REPO" livekit "$(command -v livekit-server)" "${LK_ARGS[@]}"
-service_plist com.nova.voice "$REPO/voice_agent" voice "$(command -v uv)" run python agent.py start
-service_plist com.nova.ui "$REPO/livekit_app" ui "$(command -v pnpm)" exec next start -H 127.0.0.1 -p 8430
+# Agent vocal lancé par le Python de son environnement, pas par uv run (qui peut réécrire uv.lock), comme install.sh.
+service_plist com.nova.voice "$REPO/voice_agent" voice "$VOICE_PY" agent.py start
+# Interface lancée par node lui-même (comme install.sh) : rien ne dépend du PATH du service pour le trouver.
+service_plist com.nova.ui "$REPO/livekit_app" ui "$NODE_BIN" "$REPO/livekit_app/node_modules/next/dist/bin/next" start -H 127.0.0.1 -p 8430
 ok "interface : http://127.0.0.1:8430 (⌥Espace)"
 
 build_app
@@ -344,4 +369,4 @@ login_item
 step "Mise en veille initiale des serveurs (pilotage par switch dans Nova.app)"
 "$REPO/scripts/nova_power.sh" off all >/dev/null || true
 ok "Serveurs arrêtés et désactivés au boot (démarrent via Nova.app ou ⌥Espace)"
-printf '\n\033[1;32mNova.app est installée. ⌥Espace pour ouvrir Nova, clic droit sur l icône pour les interrupteurs.\033[0m\n'
+printf "\n\033[1;32mNova.app est installée. ⌥Espace pour ouvrir Nova, clic droit sur l'icône pour les interrupteurs.\033[0m\n"

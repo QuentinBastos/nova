@@ -5,7 +5,9 @@ tous les « Helper » de Chrome comptent pour Chrome, la machine virtuelle de Do
 Fermer = la sortie propre de chaque application (SIGTERM : l'app enregistre et quitte), et pour les
 cas particuliers leur propre commande (`docker desktop stop`, `adb emu kill`, `xcrun simctl shutdown`).
 Linux : mémoire résidente de `ps`, regroupée par exécutable. Windows : `tasklist`, fermeture par `taskkill`
-(sans /F : l'application reçoit la demande de fermeture et peut enregistrer).
+(sans /F : l'application reçoit la demande de fermeture et peut enregistrer ; /F seulement pour un processus
+sans fenêtre qui a refusé cette demande et tourne encore). L'Explorateur, le gestionnaire de fenêtres et les
+processus de Nova (reconnus à leur ligne de commande) ne sont jamais fermés.
 """
 
 from __future__ import annotations
@@ -40,6 +42,11 @@ LINUX_SESSION = {"systemd", "(sd-pam)", "gnome-shell", "gnome-session-binary", "
                  "weston", "dbus-daemon", "dbus-broker", "dbus-broker-launch", "pipewire", "pipewire-pulse",
                  "wireplumber", "pulseaudio", "sshd", "sshd-session", "tmux", "screen", "login", "bash", "zsh", "sh", "dash", "fish"}
 LINUX_SESSION_PREFIXES = ("gsd-", "xdg-", "at-spi", "gvfs", "ibus", "evolution-", "tracker-", "gnome-session")
+# Windows : processus du bureau et de la session (sans .exe, en minuscules), jamais fermés.
+WINDOWS_SESSION = {"explorer", "dwm", "csrss", "winlogon", "wininit", "lsass", "services", "smss", "svchost",
+                   "sihost", "fontdrvhost", "ctfmon", "taskhostw", "runtimebroker", "shellexperiencehost",
+                   "startmenuexperiencehost", "searchhost", "searchapp", "textinputhost", "applicationframehost",
+                   "systemsettings", "securityhealthsystray", "conhost", "openconsole", "windowsterminal"}
 
 
 @dataclass
@@ -117,15 +124,26 @@ def _linux_nova(pid: int) -> bool:
     return any(a.startswith(repo) for a in args)
 
 
+def _windows_nova(pid: int, cmdlines: dict[int, str]) -> bool:
+    """Processus de Nova sous Windows : ce processus-ci, son parent, ou une ligne de commande qui passe par le
+    dépôt (backend, interface Next, voix, LiveKit)."""
+    if pid in {os.getpid(), os.getppid()}:
+        return True
+    return _REPO.rstrip("\\/").lower() in cmdlines.get(pid, "").lower()
+
+
 async def _usage_other(min_mb: float) -> dict[str, Any]:
     """Linux et Windows : mémoire résidente par processus, regroupée par exécutable."""
     used = swap = None
+    cmdlines: dict[int, str] = {}
     if oskit.IS_LINUX:
         mem, info, used, swap = await oskit.linux_processes()
         me = str(os.getuid())
     else:
         mem, info = await oskit.windows_processes()
         me = os.environ.get("USERNAME", "")
+        used = oskit.windows_used_ram_gb()
+        cmdlines = await oskit.windows_command_lines()
     apps: dict[str, AppUsage] = {}
     for pid, mb in mem.items():
         user, path = info.get(pid, ("", ""))
@@ -141,6 +159,11 @@ async def _usage_other(min_mb: float) -> dict[str, Any]:
                 name, kind, protected = "Nova", "process", PROTECTED["Nova"]
             elif short in LINUX_SESSION or short.startswith(LINUX_SESSION_PREFIXES):
                 protected = f"« {short} » fait partie de ta session Linux : le fermer pourrait la couper."
+        elif oskit.IS_WIN and protected is None:
+            if _windows_nova(pid, cmdlines):
+                name, kind, protected = "Nova", "process", PROTECTED["Nova"]
+            elif name.lower() in WINDOWS_SESSION:
+                protected = f"« {name} » fait partie de Windows (bureau, fenêtres) : le fermer couperait ta session."
         app = apps.setdefault(name, AppUsage(name, kind="app" if kind == "process" else kind, protected=protected))
         app.mb += mb
         app.pids.append(pid)
@@ -212,7 +235,7 @@ async def quit_app(name: str) -> dict[str, Any]:
         code, out = await _run("docker", "desktop", "stop", timeout=90)
         if code != 0:
             return {"ok": False, "error": f"docker desktop stop a échoué : {out[-300:]}"}
-        return {"ok": True, "closed": "Docker (machine virtuelle arrêtée)", "freed_gb": freed}
+        return {"ok": True, "closed": "Docker", "detail": "Machine virtuelle arrêtée", "freed_gb": freed}
 
     if app.kind == "emulator":
         adb = os.path.join(HOME, "Library/Android/sdk/platform-tools/adb")
@@ -229,7 +252,7 @@ async def quit_app(name: str) -> dict[str, Any]:
         await _run("/usr/bin/xcrun", "simctl", "shutdown", "all", timeout=60)
         if app.main_pid:
             _signal(app.main_pid, signal.SIGTERM)
-        return {"ok": True, "closed": "Simulateur iOS (appareils arrêtés)", "freed_gb": freed}
+        return {"ok": True, "closed": "Simulateur iOS", "detail": "Appareils arrêtés", "freed_gb": freed}
 
     if app.kind == "process":  # navigateur automatisé : tous ses processus
         for pid in app.pids:
@@ -237,11 +260,7 @@ async def quit_app(name: str) -> dict[str, Any]:
         return {"ok": True, "closed": app.name, "freed_gb": freed}
 
     if oskit.IS_WIN:
-        # Demande de fermeture (comme la croix de la fenêtre) : l'application peut enregistrer.
-        for pid in app.pids:
-            await oskit.run("taskkill", "/PID", str(pid), timeout=15)
-        await asyncio.sleep(2)
-        return {"ok": True, "closed": app.name, "freed_gb": freed}
+        return await _quit_windows(app, freed)
 
     # Application ordinaire : SIGTERM au processus principal, comme « Quitter » (l'app enregistre son état).
     target = [app.main_pid] if app.main_pid else app.pids
@@ -256,6 +275,35 @@ async def quit_app(name: str) -> dict[str, Any]:
         return {"ok": False, "error": f"{app.name} ne s'est pas fermé (fenêtre d'enregistrement ouverte ?).",
                 "freed_gb": 0}
     return {"ok": True, "closed": app.name, "freed_gb": freed}
+
+
+async def _quit_windows(app: AppUsage, freed: float) -> dict[str, Any]:
+    """Demande de fermeture (comme la croix de la fenêtre) : l'application peut enregistrer. Un processus sans
+    fenêtre refuse cette demande (taskkill rend une erreur) : s'il tourne encore, /F. Une application qui a
+    accepté mais reste ouverte (fenêtre d'enregistrement) n'est jamais forcée."""
+    refused: dict[int, str] = {}
+    for pid in app.pids:
+        code, out = await oskit.run("taskkill", "/PID", str(pid), timeout=15, no_window=True)
+        if code != 0:
+            refused[pid] = out.strip()
+    await asyncio.sleep(2)
+    alive = set((await oskit.windows_processes())[0])
+    forced_fail: list[str] = []
+    for pid in refused:
+        if pid in alive:
+            code, out = await oskit.run("taskkill", "/F", "/PID", str(pid), timeout=15, no_window=True)
+            if code != 0:
+                forced_fail.append(out.strip())
+    if refused:
+        await asyncio.sleep(1)
+        alive = set((await oskit.windows_processes())[0])
+    still = [p for p in app.pids if p in alive]
+    if not still:
+        return {"ok": True, "closed": app.name, "freed_gb": freed}
+    if forced_fail:
+        return {"ok": False, "error": f"taskkill n'a pas pu fermer {app.name} : {forced_fail[0][-300:]}", "freed_gb": 0}
+    return {"ok": False, "error": f"{app.name} ne s'est pas fermé (fenêtre d'enregistrement ouverte ?).",
+            "freed_gb": 0}
 
 
 def _signal(pid: int, sig: int) -> None:

@@ -1,6 +1,6 @@
 // Nova : application de la barre des menus macOS (barre de menus, démarrage automatique léger).
 // Aucun serveur IA ou vocal ne démarre au boot : tout se pilote par des interrupteurs dédiés
-// (Studio léger, IA Mac Ollama, Voix LiveKit, PC Fixe WoL/Veille). ⌥Espace ouvre Nova Studio.
+// (Studio léger, IA locale du Mac, Voix LiveKit, PC Fixe WoL/Veille). ⌥Espace ouvre Nova Studio.
 // Compilation : swiftc -parse-as-library -O NovaApp.swift -framework Cocoa -framework Carbon -framework UserNotifications
 
 import Carbon.HIToolbox
@@ -57,6 +57,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var notifyBuffer = Data()
     var lastNotifyStatus = -1
     private var desktopLabel = "PC à GPU"   // nom du PC, lu dans /api/status (config de la machine)
+    private var desktopConfigured = false   // PC à GPU déclaré dans la config (/api/status) : sinon pas de ligne PC
+    /// État des services launchd, relevé en arrière-plan (launchctl print) et lu sur le fil principal.
+    private var serviceStates: [String: ServiceState] = [:]
+    private let launchdQueue = DispatchQueue(label: "com.nova.app.launchd", qos: .utility)
 
     static func main() {
         let app = NSApplication.shared
@@ -85,9 +89,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // l'interrupteur du Studio la ferme.
             adoptedStudioPid = profileChromePID()
         }
-        refreshIcon()
+        refreshServiceStates()
         Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            self?.refreshIcon()
+            self?.refreshServiceStates()
             self?.pollDesktopStatus()
             self?.recheckNotifyAuthorization()
         }
@@ -322,6 +326,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshIcon()
         if event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
             let menu = NSMenu()
+            // Sans cela, AppKit réactive toute entrée qui a une action : isEnabled serait sans effet.
+            menu.autoenablesItems = false
 
             let openItem = NSMenuItem(title: "Ouvrir Nova (⌥Espace)", action: #selector(menuOpenStudio), keyEquivalent: "")
             openItem.target = self
@@ -330,32 +336,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             let studioItem = NSMenuItem(title: "Studio (Backend + WebApp)", action: #selector(menuToggleStudio), keyEquivalent: "")
             studioItem.target = self
-            studioItem.state = groupOn(studioLabels) ? .on : .off
+            studioItem.state = menuState(studioLabels)
             menu.addItem(studioItem)
 
-            let ollamaItem = NSMenuItem(title: "IA Mac (Ollama 12B)", action: #selector(menuToggleOllama), keyEquivalent: "")
-            ollamaItem.target = self
-            ollamaItem.state = groupOn(ollamaLabels) ? .on : .off
-            menu.addItem(ollamaItem)
+            // Service com.nova.ollama (Ollama de Homebrew) : interrupteur. Ollama.app (l'app officielle) se lance
+            // et s'arrête seule, hors de launchd : Nova ne la pilote pas et le dit.
+            let ollamaManaged = ollamaServiceInstalled
+            if ollamaManaged {
+                let ollamaItem = NSMenuItem(title: "IA locale du Mac", action: #selector(menuToggleOllama), keyEquivalent: "")
+                ollamaItem.target = self
+                ollamaItem.state = menuState(ollamaLabels)
+                menu.addItem(ollamaItem)
+            } else if ollamaAppInstalled {
+                let ollamaItem = NSMenuItem(title: "IA locale : Ollama.app (gérée hors de Nova)", action: nil, keyEquivalent: "")
+                ollamaItem.isEnabled = false
+                menu.addItem(ollamaItem)
+            }
 
-            let voiceItem = NSMenuItem(title: "Voix locale (LiveKit + Whisper)", action: #selector(menuToggleVoice), keyEquivalent: "")
+            let voiceItem = NSMenuItem(title: "Voix LiveKit (client externe)", action: #selector(menuToggleVoice), keyEquivalent: "")
             voiceItem.target = self
-            voiceItem.state = groupOn(voiceLabels) ? .on : .off
+            voiceItem.state = menuState(voiceLabels)
             menu.addItem(voiceItem)
 
-            let pcTitle = desktopOnline ? "\(desktopLabel) (En ligne · Mettre en veille)" : "\(desktopLabel) (Réveiller WoL)"
-            let pcItem = NSMenuItem(title: pcTitle, action: #selector(menuToggleDesktop), keyEquivalent: "")
-            pcItem.target = self
-            pcItem.state = desktopOnline ? .on : .off
-            pcItem.isEnabled = groupOn(["com.nova.agent"])
-            menu.addItem(pcItem)
+            if desktopConfigured {
+                let pcTitle = desktopOnline ? "\(desktopLabel) (En ligne · Mettre en veille)" : "\(desktopLabel) (Réveiller WoL)"
+                let pcItem = NSMenuItem(title: pcTitle, action: #selector(menuToggleDesktop), keyEquivalent: "")
+                pcItem.target = self
+                pcItem.state = desktopOnline ? .on : .off
+                pcItem.isEnabled = groupRunning(["com.nova.agent"])
+                menu.addItem(pcItem)
+            }
 
             menu.addItem(.separator())
-            let allOn = NSMenuItem(title: "Tout activer (Mac + Studio + Voix)", action: #selector(menuAllOn), keyEquivalent: "")
+            let allOnTitle = ollamaManaged ? "Tout activer (Studio + IA locale + Voix)" : "Tout activer (Studio + Voix)"
+            let allOn = NSMenuItem(title: allOnTitle, action: #selector(menuAllOn), keyEquivalent: "")
             allOn.target = self
             menu.addItem(allOn)
 
-            let allOff = NSMenuItem(title: "Tout couper (libérer la RAM)", action: #selector(menuAllOff), keyEquivalent: "")
+            let allOffTitle = !ollamaManaged && ollamaAppInstalled
+                ? "Tout couper (sauf Ollama.app)" : "Tout couper (libérer la RAM)"
+            let allOff = NSMenuItem(title: allOffTitle, action: #selector(menuAllOff), keyEquivalent: "")
             allOff.target = self
             menu.addItem(allOff)
 
@@ -398,7 +418,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     // Docker Desktop réserve sa RAM entière (8 Go par défaut) : avec le modèle local (~8 Go), 16 Go
-    // ne suffisent pas. On prévient avant d'allumer l'IA Mac ; Nova passe par Claude si elle reste coupée.
+    // ne suffisent pas. On prévient avant d'allumer l'IA locale du Mac ; Nova passe par Claude si elle reste coupée.
     private func dockerReservedGB() -> Double? {
         let ps = Process()
         ps.executableURL = URL(fileURLWithPath: "/bin/ps")
@@ -424,7 +444,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.alertStyle = .warning
         alert.messageText = "Docker tourne déjà"
         let reserved = gb > 0 ? String(format: "%.0f Go", gb) : "une grosse part"
-        alert.informativeText = "Il réserve \(reserved) de RAM. Avec l'IA Mac (~8 Go), le Mac va saturer et ralentir. "
+        alert.informativeText = "Il réserve \(reserved) de RAM. Avec l'IA locale du Mac (~8 Go), le Mac va saturer et ralentir. "
             + "Coupe Docker d'abord, ou laisse Nova passer par Claude."
         alert.addButton(withTitle: "Laisser coupée")
         alert.addButton(withTitle: "Allumer quand même")
@@ -455,7 +475,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuAllOn() {
-        let labels = confirmDespiteDocker() ? allServiceLabels : allServiceLabels.filter { !ollamaLabels.contains($0) }
+        // Ollama.app n'a pas de service com.nova.ollama : rien à allumer pour elle, pas d'avertissement Docker.
+        let withOllama = ollamaServiceInstalled && confirmDespiteDocker()
+        let labels = withOllama ? allServiceLabels : allServiceLabels.filter { !ollamaLabels.contains($0) }
         setGroup(labels, on: true)
     }
     @objc private func menuAllOff() {
@@ -480,7 +502,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuRestartActive() {
-        for label in allServiceLabels where isRunning(label) {
+        for label in allServiceLabels where serviceStates[label]?.loaded == true {
             let task = Process()
             task.executableURL = URL(fileURLWithPath: "/bin/launchctl")
             task.arguments = ["kickstart", "-k", "\(launchDomain)/\(label)"]
@@ -505,12 +527,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return task.terminationStatus
     }
 
-    private func isRunning(_ label: String) -> Bool {
+    private var ollamaServiceInstalled: Bool {
+        FileManager.default.fileExists(atPath: agentsDir.appendingPathComponent("com.nova.ollama.plist").path)
+    }
+
+    private var ollamaAppInstalled: Bool {
+        FileManager.default.fileExists(atPath: "/Applications/Ollama.app")
+    }
+
+    /// Chargé dans launchd (l'interrupteur est allumé) ; tourne seulement si launchctl print donne un « pid = » :
+    /// un service chargé qui plante en boucle n'a pas de processus.
+    struct ServiceState {
+        var loaded = false
+        var running = false
+    }
+
+    /// launchctl print, hors du fil principal (il peut prendre plusieurs dixièmes de seconde par service).
+    private func readServiceState(_ label: String) -> ServiceState {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        task.arguments = ["print", "\(launchDomain)/\(label)"]
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        task.standardError = FileHandle.nullDevice
+        guard (try? task.run()) != nil else { return ServiceState() }
+        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        task.waitUntilExit()
+        guard task.terminationStatus == 0 else { return ServiceState() }
+        let running = out.split(separator: "\n").contains {
+            $0.trimmingCharacters(in: .whitespaces).hasPrefix("pid = ")
+        }
+        return ServiceState(loaded: true, running: running)
+    }
+
+    private func readAllServiceStates() -> [String: ServiceState] {
+        var states: [String: ServiceState] = [:]
+        for label in allServiceLabels { states[label] = readServiceState(label) }
+        return states
+    }
+
+    /// Relève l'état des services en arrière-plan, puis met à jour l'icône sur le fil principal.
+    private func refreshServiceStates(then done: (() -> Void)? = nil) {
+        launchdQueue.async { [weak self] in
+            guard let self else { return }
+            let states = self.readAllServiceStates()
+            DispatchQueue.main.async {
+                self.serviceStates = states
+                self.refreshIcon()
+                done?()
+            }
+        }
+    }
+
+    private func isLoaded(_ label: String) -> Bool {
         launchctl(["print", "\(launchDomain)/\(label)"]) == 0
     }
 
+    /// Interrupteur allumé (service chargé), d'après le dernier relevé.
     private func groupOn(_ labels: [String]) -> Bool {
-        labels.contains { isRunning($0) }
+        labels.contains { serviceStates[$0]?.loaded == true }
+    }
+
+    /// Au moins un processus qui tourne, d'après le dernier relevé.
+    private func groupRunning(_ labels: [String]) -> Bool {
+        labels.contains { serviceStates[$0]?.running == true }
+    }
+
+    /// Coche : allumé et qui tourne ; tiret : allumé mais sans processus (démarrage, plantage) ; rien : coupé.
+    private func menuState(_ labels: [String]) -> NSControl.StateValue {
+        if groupRunning(labels) { return .on }
+        return groupOn(labels) ? .mixed : .off
     }
 
     private func setGroup(_ labels: [String], on: Bool, then done: (() -> Void)? = nil) {
@@ -521,7 +607,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard FileManager.default.fileExists(atPath: plist) else { continue }
                 if on {
                     launchctl(["enable", "\(launchDomain)/\(label)"])
-                    if !isRunning(label) {
+                    if !isLoaded(label) {
                         launchctl(["bootstrap", launchDomain, plist])
                     }
                 } else {
@@ -531,11 +617,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if !on {
                 for _ in 0..<60 {
-                    if !labels.contains(where: { isRunning($0) }) { break }
+                    if !labels.contains(where: { isLoaded($0) }) { break }
                     Thread.sleep(forTimeInterval: 0.5)
                 }
             }
+            let states = readAllServiceStates()
             DispatchQueue.main.async {
+                self.serviceStates = states
                 self.statusItem.button?.appearsDisabled = false
                 self.refreshIcon()
                 done?()
@@ -555,15 +643,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func refreshIcon() {
-        let studio = groupOn(studioLabels)
-        let ai = groupOn(ollamaLabels) || groupOn(voiceLabels) || desktopOnline
+        let studio = groupRunning(studioLabels)
+        let ai = groupRunning(ollamaLabels) || groupRunning(voiceLabels) || desktopOnline
         statusItem.button?.image = menubarImage(ai: ai, studio: studio)
         let stateDesc = ai ? "Serveurs IA actifs" : (studio ? "Studio léger actif (IA coupée)" : "En veille (0 serveur)")
         statusItem.button?.toolTip = "Nova : \(stateDesc)"
     }
 
     private func pollDesktopStatus() {
-        guard groupOn(["com.nova.agent"]), let req = backendRequest("/api/status") else {
+        guard groupRunning(["com.nova.agent"]), let req = backendRequest("/api/status") else {
             desktopOnline = false
             return
         }
@@ -574,8 +662,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   let desk = nodes["desktop"] as? [String: Any],
                   let online = desk["online"] as? Bool else { return }
             let label = desk["label"] as? String
+            let configured = desk["configured"] as? Bool ?? true
             DispatchQueue.main.async {
                 self?.desktopOnline = online
+                self?.desktopConfigured = configured
                 if let label, !label.isEmpty { self?.desktopLabel = label }
                 self?.refreshIcon()
             }

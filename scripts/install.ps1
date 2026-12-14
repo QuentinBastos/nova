@@ -371,9 +371,17 @@ if ($Voice) {
         Start-Sleep -Seconds 2
     }
     Set-Location (Join-Path $Repo 'voice_agent')
-    if ((Invoke-Native 'uv' @('sync')) -eq 0) {
-        # Modèles de l'agent (détection de voix, fin de tour de parole) téléchargés une fois pour toutes.
-        if ((Invoke-Native 'uv' @('run', 'python', 'agent.py', 'download-files') -Quiet) -eq 0) { Ok 'voice_agent\.venv et modèles' }
+    # --frozen : le uv.lock du dépôt, sans le réécrire (modifié hors de git, il bloquerait les mises à jour).
+    $VoiceSync = Invoke-Native 'uv' @('sync', '--frozen')
+    if ($VoiceSync -ne 0) {
+        Warn 'uv sync --frozen de voice_agent a échoué : nouvel essai avec uv sync, qui peut réécrire uv.lock'
+        $VoiceSync = Invoke-Native 'uv' @('sync')
+    }
+    if ($VoiceSync -eq 0) {
+        # Modèles de l'agent (détection de voix) téléchargés une fois pour toutes, par le python du venv (uv run
+        # peut réécrire uv.lock).
+        $VoicePython = Join-Path $Repo 'voice_agent\.venv\Scripts\python.exe'
+        if ((Invoke-Native $VoicePython @('agent.py', 'download-files') -Quiet) -eq 0) { Ok 'voice_agent\.venv et modèles' }
         else { Warn 'modèles de l''agent vocal non téléchargés (ils le seront au premier démarrage)' }
     } else {
         Warn 'uv sync de voice_agent a échoué : agent vocal indisponible'
@@ -384,7 +392,8 @@ if ($Voice) {
     # Clés propres à la machine, jamais les clés publiques « devkey/secret » du mode --dev (n'importe quel programme
     # de la machine ouvrirait une salle où l'agent vocal le suit). Gardées si déjà là (~/.nova/livekit.keys), sinon
     # tirées au hasard. Le serveur lit ~/.nova/livekit.yaml (scripts\windows\nova-service.ps1), l'agent vocal
-    # voice_agent\.env ; AGENT_NAME=nova : l'agent ne rejoint que les salles dont le jeton le demande.
+    # voice_agent\.env ; AGENT_NAME=nova : l'agent ne rejoint que les salles dont le jeton le demande. L'interface
+    # (livekit_app) ne parle pas à LiveKit : elle n'a pas besoin des clés.
     $NovaData = Join-Path $env:USERPROFILE '.nova'
     $LkKeys = Join-Path $NovaData 'livekit.keys'
     $LkConf = Join-Path $NovaData 'livekit.yaml'
@@ -412,7 +421,7 @@ if ($Voice) {
         $Line = Get-Content -LiteralPath $VoiceEnv | Where-Object { $_ -match '^AGENT_NAME=' } | Select-Object -Last 1
         $AgentName = if ($Line) { $Line.Substring(11) } else { '' }
     }
-    foreach ($EnvFile in $VoiceEnv, (Join-Path $Repo 'livekit_app\.env.local')) {
+    foreach ($EnvFile in @($VoiceEnv)) {
         $Values = [ordered]@{ LIVEKIT_URL = 'ws://127.0.0.1:7880'; LIVEKIT_API_KEY = $LkKey
                               LIVEKIT_API_SECRET = $LkSecret; AGENT_NAME = $AgentName }
         $Kept = @(if (Test-Path -LiteralPath $EnvFile) {

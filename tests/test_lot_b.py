@@ -329,9 +329,10 @@ def test_fichiers_refuses_ne_bloquent_pas_l_indexation(tmp_path, monkeypatch):
     monkeypatch.setattr(llm, "embed", embed)
     store = MemoryStore(tmp_path / "t.sqlite3", mem, "http://127.0.0.1:1", "x")
     res = asyncio.run(store.reindex())
-    assert res["indexed"] == 5 and res["errors"] == 3 and res["files"] == 8
-    indexed = {r["path"] for r in store._q("SELECT path FROM files")}
-    assert indexed == {f"note{i}.md" for i in range(5)}
+    # Texte de tous les fichiers gardé (recherche par mots-clés) ; vecteurs seulement pour ceux acceptés.
+    assert res["indexed"] == 8 and res["errors"] == 3 and res["files"] == 8 and res["pending"] == 3
+    embedded = {r["path"] for r in store._q("SELECT path FROM chunks WHERE embedding IS NOT NULL")}
+    assert embedded == {f"note{i}.md" for i in range(5)}
 
 
 def test_serveur_d_embeddings_eteint_arrete_la_passe(tmp_path, monkeypatch):
@@ -349,7 +350,9 @@ def test_serveur_d_embeddings_eteint_arrete_la_passe(tmp_path, monkeypatch):
 
     monkeypatch.setattr(llm, "embed", embed)
     store = MemoryStore(tmp_path / "t.sqlite3", mem, "http://127.0.0.1:1", "x")
-    assert asyncio.run(store.reindex())["errors"] == 3 and len(calls) == 3
+    # Un seul appel : le serveur est ensuite en pause, le texte des six notes est gardé sans vecteur.
+    res = asyncio.run(store.reindex())
+    assert len(calls) == 1 and res["indexed"] == 6 and res["pending"] == 6 and res["embeddings"] is False
 
 
 # ---------------------------------------------------------------- applications (Linux)

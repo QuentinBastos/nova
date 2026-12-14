@@ -21,11 +21,25 @@ labels_for() {
   esac
 }
 
-is_running() { launchctl print "$DOMAIN/$1" >/dev/null 2>&1; }
+# Chargé dans launchd (interrupteur allumé) ; « tourne » seulement avec un processus (« pid = » dans print) :
+# un service chargé qui plante en boucle n'en a pas.
+is_loaded() { launchctl print "$DOMAIN/$1" >/dev/null 2>&1; }
+is_running() {  # sortie lue en entier : grep -q dans un tube ferait échouer print (SIGPIPE, pipefail)
+  local out
+  out="$(launchctl print "$DOMAIN/$1" 2>/dev/null)" || return 1
+  grep -q '^[[:space:]]*pid = ' <<< "$out"
+}
 
-group_on() {
+group_on() {  # au moins un service qui tourne (status)
   for label in $(labels_for "${1:-all}"); do
     if is_running "$label"; then return 0; fi
+  done
+  return 1
+}
+
+group_loaded() {  # au moins un service chargé (toggle : c'est l'état de l'interrupteur)
+  for label in $(labels_for "${1:-all}"); do
+    if is_loaded "$label"; then return 0; fi
   done
   return 1
 }
@@ -42,7 +56,7 @@ off_labels() {
   done
   for _ in $(seq 1 60); do
     local left=0
-    for label in "${targets[@]}"; do is_running "$label" && left=1; done
+    for label in "${targets[@]}"; do is_loaded "$label" && left=1; done
     (( left )) || break
     sleep 0.5
   done
@@ -54,7 +68,7 @@ on_labels() {
   for label in "${targets[@]}"; do
     [[ -f "$AGENTS/$label.plist" ]] || continue
     launchctl enable "$DOMAIN/$label" 2>/dev/null || true
-    is_running "$label" || launchctl bootstrap "$DOMAIN" "$AGENTS/$label.plist"
+    is_loaded "$label" || launchctl bootstrap "$DOMAIN" "$AGENTS/$label.plist"
   done
   echo on
 }
@@ -72,7 +86,7 @@ case "$cmd" in
     off_labels $(labels_for "$group")
     ;;
   toggle)
-    if group_on "$group"; then
+    if group_loaded "$group"; then
       # shellcheck disable=SC2046
       off_labels $(labels_for "$group")
     else

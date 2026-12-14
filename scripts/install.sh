@@ -59,6 +59,13 @@ step() { printf '\n\033[1;35m▸ %s\033[0m\n' "$*"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
 die()  { printf '\n\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
+# uv sync --frozen : installe exactement le uv.lock du dépôt sans le réécrire (un uv.lock modifié hors de git
+# bloquerait toutes les mises à jour). Repli sur uv sync, qui peut le réécrire, seulement si --frozen échoue.
+uv_sync() {
+  uv sync --frozen "$@" && return 0
+  warn "uv sync --frozen a échoué ($PWD) : nouvel essai avec uv sync, qui peut réécrire uv.lock (git checkout -- uv.lock le remet)"
+  uv sync "$@"
+}
 
 OS="$(uname -s)"
 case "$OS" in
@@ -216,11 +223,11 @@ else
   KEEP_VOICE=0
 fi
 if [[ $WITH_VOICE == 1 || $KEEP_VOICE == 1 ]]; then
-  uv sync --frozen --extra voice 2>/dev/null || uv sync --extra voice
+  uv_sync --extra voice
   ok ".venv prêt (avec la voix)"
   [[ $KEEP_VOICE == 1 ]] && ok "voix déjà installée : gardée (--voice pour la mettre à jour entièrement)"
 else
-  uv sync --frozen 2>/dev/null || uv sync
+  uv_sync
   ok ".venv prêt"
 fi
 mkdir -p "$HOME/.nova" "$HOME/NovaMemory"
@@ -337,9 +344,10 @@ print(*stt_device(s.voice.stt_device, s.voice.stt_compute_type))' 2>/dev/null ||
     livekit_linux || return 1
   fi
 
-  # Agent vocal LiveKit : son propre environnement, et ses modèles (détection de la parole, fin de tour).
-  (cd "$REPO/voice_agent" && { uv sync --frozen 2>/dev/null || uv sync; }) || { warn "voice_agent : uv sync a échoué"; return 1; }
-  if (cd "$REPO/voice_agent" && uv run python agent.py download-files) > "$LOGS/voice-download.log" 2>&1; then
+  # Agent vocal LiveKit : son propre environnement, et ses modèles (détection de la parole).
+  (cd "$REPO/voice_agent" && uv_sync) || { warn "voice_agent : uv sync a échoué"; return 1; }
+  # Python de l'environnement, pas uv run : il peut réécrire uv.lock.
+  if (cd "$REPO/voice_agent" && "$VOICE_PY" agent.py download-files) > "$LOGS/voice-download.log" 2>&1; then
     ok "agent vocal prêt (voice_agent/.venv)"
   else
     warn "modèles de l'agent vocal non téléchargés : voir $LOGS/voice-download.log"; return 1
@@ -348,9 +356,10 @@ print(*stt_device(s.voice.stt_device, s.voice.stt_compute_type))' 2>/dev/null ||
 
 # Clés LiveKit propres à la machine, jamais les clés publiques « devkey/secret » du mode --dev (n'importe quel
 # programme de la machine ouvrirait une salle où l'agent vocal le suit). Gardées si déjà là : celles de
-# ~/.nova/livekit.yaml (écrit par un ancien scripts/remote_access.sh), sinon ~/.nova/livekit.keys, sinon tirées
-# au hasard. Le serveur lit livekit.yaml, l'agent vocal voice_agent/.env (ou livekit.keys) ; AGENT_NAME=nova :
-# l'agent ne rejoint que les salles dont le jeton le demande.
+# ~/.nova/livekit.yaml (écrit par une installation précédente), sinon ~/.nova/livekit.keys, sinon tirées au
+# hasard. Le serveur lit livekit.yaml, l'agent vocal voice_agent/.env (ou livekit.keys) ; AGENT_NAME=nova :
+# l'agent ne rejoint que les salles dont le jeton le demande. L'interface (livekit_app) ne parle pas à LiveKit :
+# elle n'a pas besoin des clés.
 set_env() {  # fichier, clé, valeur : remplace la ligne « clé=… » (fichier en 600)
   local tmp
   touch "$1"; chmod 600 "$1"; tmp="$(mktemp)"
@@ -391,12 +400,10 @@ YAML
   # (son client LiveKit compte sur l'envoi automatique de l'agent) ; « nova » pour une nouvelle installation.
   name="$(sed -n 's/^AGENT_NAME=//p' "$REPO/voice_agent/.env" 2>/dev/null | tail -1)"
   [[ -s "$REPO/voice_agent/.env" ]] || name=nova
-  for f in "$REPO/voice_agent/.env" "$REPO/livekit_app/.env.local"; do
-    set_env "$f" LIVEKIT_URL ws://127.0.0.1:7880
-    set_env "$f" LIVEKIT_API_KEY "$key"
-    set_env "$f" LIVEKIT_API_SECRET "$secret"
-    set_env "$f" AGENT_NAME "$name"
-  done
+  set_env "$REPO/voice_agent/.env" LIVEKIT_URL ws://127.0.0.1:7880
+  set_env "$REPO/voice_agent/.env" LIVEKIT_API_KEY "$key"
+  set_env "$REPO/voice_agent/.env" LIVEKIT_API_SECRET "$secret"
+  set_env "$REPO/voice_agent/.env" AGENT_NAME "$name"
   ok "clés LiveKit : $keys (agent vocal : AGENT_NAME=${name:-vide, toutes les salles})"
 }
 

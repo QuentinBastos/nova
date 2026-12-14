@@ -67,15 +67,26 @@ export function DictateButton({
   const rec = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
   const timer = useRef<number | null>(null);
+  // Demande du micro en cours : un second appui (ou le démarrage sans appui) n'en lance pas une autre.
+  const starting = useRef(false);
+  // Bouton retiré de la page : l'enregistrement en cours est jeté, sans transcription ni texte « non envoyé ».
+  const unmounted = useRef(false);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    unmounted.current = false;
+    return () => {
+      unmounted.current = true;
       if (timer.current) window.clearInterval(timer.current);
-      rec.current?.stream.getTracks().forEach((t) => t.stop());
+      const r = rec.current;
+      if (r) {
+        r.ondataavailable = null;
+        r.onstop = null;
+        if (r.state !== 'inactive') r.stop();
+        r.stream.getTracks().forEach((t) => t.stop());
+      }
       setDictating(false);
-    },
-    []
-  );
+    };
+  }, []);
   useEffect(() => setDictating(state !== 'idle'), [state]);
 
   const supported =
@@ -101,6 +112,7 @@ export function DictateButton({
         throw new Error('la transcription n’est pas installée sur la machine maison');
       if (!r.ok) throw new Error(`erreur ${r.status}`);
       const text = String(((await r.json()) as { text?: string }).text ?? '').trim();
+      if (unmounted.current) return; // plus de champ où écrire : rien n'attend d'être envoyé
       if (text) {
         onText(text);
         // Pas encore envoyé, dès maintenant : la dictée se dit finie (effet ci-dessus) avant que NovaStudio
@@ -115,8 +127,14 @@ export function DictateButton({
   };
 
   const start = async () => {
+    if (starting.current || (rec.current && rec.current.state !== 'inactive')) return;
+    starting.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (unmounted.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg'].find((m) =>
         MediaRecorder.isTypeSupported?.(m)
       );
@@ -140,8 +158,11 @@ export function DictateButton({
         });
       }, 1000);
     } catch {
+      if (unmounted.current) return;
       toast.error('Micro refusé ou indisponible (autorise-le dans le navigateur)');
       setState('idle');
+    } finally {
+      starting.current = false;
     }
   };
 

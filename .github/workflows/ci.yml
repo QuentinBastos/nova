@@ -61,7 +61,6 @@ jobs:
         with:
           node-version: 24
       - run: npx --yes pnpm@9.15.9 install --frozen-lockfile
-      - run: printf 'LIVEKIT_URL=ws://127.0.0.1:7880\nLIVEKIT_API_KEY=devkey\nLIVEKIT_API_SECRET=secret\nAGENT_NAME=\n' > .env.local
       - run: npx tsc --noEmit -p . --incremental false
       - run: npm run lint
       - run: npx --yes pnpm@9.15.9 build

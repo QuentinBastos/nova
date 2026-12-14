@@ -38,6 +38,8 @@ type Health = {
   databases_mb: Record<string, number>;
   backups: { day: string; files: number; size_mb: number; at: number }[];
   backup_late: boolean;
+  /** Dernière sauvegarde ratée (nuit ou bouton), effacée par la suivante réussie. */
+  backup_error?: { error: string; at: number } | null;
 };
 type UpdateInfo = {
   supported: boolean;
@@ -166,13 +168,20 @@ export function MaintenanceSection({ open }: { open: boolean }) {
     setBackingUp(true);
     try {
       const r = await fetch('/backend/api/backup', { method: 'POST' });
-      if (!r.ok) throw new Error(String(r.status));
+      if (!r.ok) {
+        const body = (await r.json().catch(() => null)) as { detail?: unknown } | null;
+        throw new Error(typeof body?.detail === 'string' ? body.detail : 'Sauvegarde impossible');
+      }
       const b = (await r.json()) as { day: string; size_mb: number };
       toast.success(`Sauvegarde du ${b.day} faite (${b.size_mb} Mo)`);
-      void loadHealth();
-    } catch {
-      toast.error('Sauvegarde impossible');
+    } catch (e) {
+      toast.error(
+        e instanceof TypeError
+          ? 'Sauvegarde impossible : Nova est injoignable'
+          : (e as Error).message
+      );
     } finally {
+      void loadHealth();
       setBackingUp(false);
     }
   };
@@ -435,6 +444,16 @@ export function MaintenanceSection({ open }: { open: boolean }) {
                   : 'Aucune encore : la première part cette nuit à 3 h 30'}
                 {health.backup_late && lastBackup ? ' · en retard' : ''}
               </p>
+              {health.backup_error && (
+                <p className="text-sys-orange text-footnote break-words">
+                  Échec le{' '}
+                  {new Date(health.backup_error.at * 1000).toLocaleString('fr-FR', {
+                    dateStyle: 'short',
+                    timeStyle: 'short',
+                  })}{' '}
+                  : {health.backup_error.error}
+                </p>
+              )}
             </div>
             <button
               type="button"

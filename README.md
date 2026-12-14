@@ -156,7 +156,7 @@ Ses services (`nova-livekit` et `nova-voice` en systemd utilisateur, tâches `\N
 sous Windows, `com.nova.livekit` et `com.nova.voice` sur macOS) sont installés éteints. La dictée n'en a pas
 besoin, et le Studio n'a pas de conversation vocale : ils servent à un client LiveKit que tu relies toi-même
 (aucun n'est fourni). Le panneau Machines du Studio affiche une ligne Voix dès qu'elle est installée : son
-interrupteur les allume et les coupe. Sinon : menu « Voix locale » de [Nova.app](#novaapp-macos-facultative) sur
+interrupteur les allume et les coupe. Sinon : menu « Voix LiveKit » de [Nova.app](#novaapp-macos-facultative) sur
 macOS ; à la main, `systemctl --user enable --now nova-livekit nova-voice` sous Linux et, sous Windows,
 `Enable-ScheduledTask -TaskPath \Nova\ -TaskName livekit` puis `Start-ScheduledTask` avec les mêmes options,
 idem pour `voice`.
@@ -172,7 +172,7 @@ Le serveur LiveKit ne tourne plus en mode `--dev` (clés publiques `devkey`/`sec
 la machine y ouvrait une salle où l'agent vocal le suivait). L'installation (`--voice`, `-Voice`, et toujours
 avec `install_mac.sh`) tire des clés propres à la machine dans `~/.nova/livekit.keys` (gardées si elles
 existent, ou reprises de `~/.nova/livekit.yaml` s'il est déjà là), écrit `~/.nova/livekit.yaml` que le serveur
-lit (`--config`), et les recopie dans `voice_agent/.env` et `livekit_app/.env.local`. Une voix installée avant
+lit (`--config`), et les recopie dans `voice_agent/.env` (l'interface n'en a pas besoin). Une voix installée avant
 garde le mode `--dev` jusqu'à ce que tu relances le script avec `--voice` (ou `-Voice`). L'agent vocal a son
 nom, `AGENT_NAME=nova` pour une nouvelle installation : il ne rejoint que les salles dont le jeton du client le
 demande (`RoomConfiguration` avec l'agent `nova`, ou l'API AgentDispatch) ; un `voice_agent/.env` d'avant sans
@@ -215,6 +215,11 @@ l'**assistant** demande :
 4. un récapitulatif. Nova redémarre une fois et le Studio s'ouvre.
 
 Tout se rechange plus tard : Réglages > « Relancer l'assistant de configuration », ou `config.local.yaml`.
+Relancer l'assistant sans toucher à un réglage le garde : le mode en cours (Codex, Antigravity, Privé
+compris) et le modèle Privé choisi dans le Studio. Un nom de machine effacé revient au nom par défaut. L'assistant
+réécrit `config.local.yaml` sans ses commentaires écrits à la main : l'ancien fichier est alors gardé dans
+`config.local.yaml.bak`. Un `config.local.yaml` qui n'est pas du YAML valide est signalé (avec la ligne) au
+lieu d'être écrasé.
 
 ## Utiliser Nova depuis le téléphone
 
@@ -339,7 +344,12 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
     portent aucun texte de la conversation, et une réponse écrite depuis une notification y reste en mode Privé.
     PC lent plutôt qu'en veille (premier mot trop long à venir) : Nova le sonde avant de proposer « Réveiller le
     PC », et ne le propose que si le PC dort vraiment.
-- **Mémoire** : un dossier (`~/NovaMemory`) indexé, partagé avec Claude et Gemini.
+- **Mémoire** : un dossier (`~/NovaMemory`) indexé, partagé avec Claude et Gemini. Recherche sémantique
+  (embeddings `bge-m3` de l'Ollama de la machine maison) ; sans serveur d'embeddings (Ollama coupé, installation
+  cloud), le texte des notes est indexé quand même et la recherche passe par les mots-clés (sans casse ni
+  accents, passages qui ont tous les mots d'abord). Les vecteurs manquants sont calculés dès que le serveur
+  répond de nouveau, et une panne n'est signalée qu'une fois dans le journal (puis son retour). Changer de
+  modèle d'embeddings recalcule les vecteurs tout seul.
 - **Partager vers Nova** (Android) : depuis n'importe quelle appli, « Partager » un lien ou un texte vers Nova
   pour en faire une tâche, une note dans la mémoire ou une demande. Réinstalle l'appli après une mise à jour
   pour qu'Android la propose.
@@ -378,7 +388,10 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   prévient au départ et à la fin) ou de **continuer avec une autre IA** (Claude, Codex, Antigravity), à qui il passe la demande
   de départ, les fichiers déjà modifiés et les derniers échanges.
 - **Machines** : interrupteurs de l'IA locale et de la voix (serveur LiveKit et agent vocal, si installée),
-  réveil et mise en veille du PC à GPU, RAM de la machine et applications qui la tiennent. La ligne du PC
+  réveil et mise en veille du PC à GPU, RAM de la machine et applications qui la tiennent (sous Windows,
+  l'Explorateur, le bureau et les processus de Nova ne sont jamais fermés). Une voix à moitié lancée (LiveKit sans
+  l'agent vocal) ne s'affiche pas comme allumée : l'interrupteur la relance en entier. Le Studio lui-même ne
+  s'éteint pas depuis le Studio (il couperait le backend qui répond). La ligne du PC
   distingue « En veille », « Allumé · IA coupée » (Windows répond, pas Ollama), « Allumé · modèle pas chargé »
   et « Allumé · gemma4:26b chargé (18 Go) ». Son interrupteur ne règle que l'alimentation (un allumage à la
   main ne charge pas le modèle) ; à côté, « Charger le modèle » ou « Libérer la mémoire vidéo » (le PC reste
@@ -620,11 +633,13 @@ Réglages > Entretien :
   mise à jour.
 - **État de santé** : services, erreurs récentes des journaux, quota GitHub, place sur le disque.
 - **Sauvegarde de nuit** à 3 h 30 (ou à la demande) : conversations, todo, appareils, abonnements aux
-  notifications et configuration locale, dans `~/.nova/backups/` (7 jours gardés). Pour restaurer : arrête Nova,
+  notifications, configuration locale, clés cloud (`cloud.env`) et jeton du PC (`power_token`, en 600 comme les
+  autres fichiers), dans `~/.nova/backups/` (7 jours gardés). Une sauvegarde ratée est affichée dans Entretien
+  (erreur et heure) et retentée une heure plus tard ; ses fichiers temporaires sont retirés. Pour restaurer : arrête Nova,
   supprime dans `~/.nova/` les fichiers `nova.sqlite3-wal`, `nova.sqlite3-shm` et `tasks.db-journal`
   s'ils existent (sinon SQLite rejoue sur la copie les écritures d'après la sauvegarde, ou la déclare
-  abîmée), recopie les fichiers du jour voulu dans `~/.nova/` (et `config.local.yaml` dans le dossier de Nova),
-  relance. Si tu as retiré un appareil après la date de la sauvegarde, retire-le de nouveau (Réglages >
+  abîmée), recopie les fichiers du jour voulu dans `~/.nova/` (et `config.local.yaml` dans le dossier de Nova ;
+  `power_token` à l'emplacement de `desktop.power_token_file` s'il n'est pas dans `~/.nova/`), relance. Si tu as retiré un appareil après la date de la sauvegarde, retire-le de nouveau (Réglages >
   Appareils) : `devices.json` le remet dans la liste et son jeton redevient valable.
 
 ## Configuration

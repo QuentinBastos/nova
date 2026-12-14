@@ -784,13 +784,16 @@ export function NovaStudio() {
       return;
     }
     setBusyService(group);
-    const current =
-      group === 'ollama'
-        ? Boolean(status?.services?.ollama?.running)
-        : Boolean(status?.services?.voice?.running);
+    // Allumé seulement si tout le groupe tourne : une voix à moitié lancée (LiveKit sans l'agent) se rallume.
+    // Action explicite (on/off) plutôt que /toggle : le backend ne devine pas à partir d'un état périmé.
+    const current = Boolean(
+      status?.services?.[group]?.all_running ?? status?.services?.[group]?.running
+    );
     want(group, !current);
     try {
-      const r = await fetch(`/backend/api/services/${group}/toggle`, { method: 'POST' });
+      const r = await fetch(`/backend/api/services/${group}/${current ? 'off' : 'on'}`, {
+        method: 'POST',
+      });
       const data = await r.json();
       if (!r.ok) {
         want(group, null);
@@ -1200,6 +1203,9 @@ export function NovaStudio() {
   const macOnline = Boolean(status?.nodes.mac.online);
   // Ollama peut tourner hors launchd (lancé à la main) : il répond, donc l'interrupteur est allumé.
   const ollamaOn = Boolean(status?.services?.ollama?.running) || macOnline;
+  const voiceAll = Boolean(
+    status?.services?.voice?.all_running ?? status?.services?.voice?.running
+  );
   // Ollama installé hors de Nova (appli officielle, conteneur) ou sans gestionnaire de services : pas d'interrupteur.
   const ollamaManaged = status?.services?.ollama?.manageable !== false;
   // Gemini CLI n'accepte plus les comptes Google perso : sans lui, ni badge ni mode Gemini.
@@ -1919,18 +1925,20 @@ export function NovaStudio() {
                     <div className="min-w-0 flex-1">
                       <p className="text-label text-[14px] font-medium lg:text-[13px]">Voix</p>
                       <p className="text-label-2 mt-0.5 text-[12px] leading-snug">
-                        {status.services.voice.running
+                        {voiceAll
                           ? 'Allumée, tient de la RAM'
-                          : 'Éteinte (serveur LiveKit et agent vocal)'}
+                          : status.services.voice.running
+                            ? 'À moitié lancée : rallume-la pour démarrer le reste'
+                            : 'Éteinte (serveur LiveKit et agent vocal)'}
                       </p>
                     </div>
                     <Switch
-                      on={wanted.voice ?? status.services.voice.running}
+                      on={wanted.voice ?? voiceAll}
                       disabled={
                         busyService === 'voice' || status.services.voice.manageable === false
                       }
                       onChange={() => void toggleMacService('voice')}
-                      label={status.services.voice.running ? 'Couper la voix' : 'Allumer la voix'}
+                      label={voiceAll ? 'Couper la voix' : 'Allumer la voix'}
                     />
                   </div>
                 )}

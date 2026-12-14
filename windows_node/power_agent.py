@@ -61,11 +61,14 @@ def require_token(authorization: str = Header(default="")) -> None:
 
 # ---------------------------------------------------------------- détection d'activité d'Ollama
 def ollama_runner_processes() -> list[psutil.Process]:
+    """Processus qui font tourner un modèle : « ollama runner … » (Ollama récent) ou ollama_llama_server /
+    llama-server (anciens). Ni « ollama serve » ni l'icône de la barre des tâches (ollama app.exe) : ils
+    tournent même sans modèle chargé."""
     found = []
     for proc in psutil.process_iter(["name", "cmdline"]):
         name = (proc.info.get("name") or "").lower()
-        cmdline = " ".join(proc.info.get("cmdline") or []).lower()
-        if name.startswith("ollama") and ("runner" in cmdline or "llama" in name):
+        args = [str(a).lower() for a in (proc.info.get("cmdline") or [])[1:]]
+        if name.startswith(("ollama_llama_server", "llama-server")) or (name.startswith("ollama") and "runner" in args):
             found.append(proc)
     return found
 

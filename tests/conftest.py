@@ -8,7 +8,9 @@ from pathlib import Path
 _ROOT = Path(tempfile.mkdtemp(prefix="nova-tests-"))
 (_ROOT / "defaults.yaml").write_text(
     f"data_dir: {_ROOT / 'data'}\nmemory_dir: {_ROOT / 'memoire'}\n"
-    "work:\n  github_repo: ''\n", encoding="utf-8")
+    "work:\n  github_repo: ''\n"
+    # Jeton d'alimentation du PC (copié par la sauvegarde) : jamais celui de ~/.nova.
+    f"desktop:\n  power_token_file: {_ROOT / 'power_token'}\n", encoding="utf-8")
 os.environ["NOVA_CONFIG_DEFAULTS"] = str(_ROOT / "defaults.yaml")
 os.environ["NOVA_CONFIG_LOCAL"] = str(_ROOT / "absent.yaml")
 for var in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "NOVA_ACTOR", "GEMINI_CLI"):

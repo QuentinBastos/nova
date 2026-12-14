@@ -124,12 +124,13 @@ async def memory_search(
     query: Annotated[str, Field(description="Question ou mots-clés")],
     top_k: Annotated[int, Field(ge=1, le=10)] = 5,
 ) -> dict[str, Any]:
-    """Recherche sémantique (RAG bge-m3) dans les notes et documents de ~/NovaMemory."""
+    """Recherche sémantique (RAG bge-m3) dans les notes et documents de ~/NovaMemory ; sans serveur d'embeddings
+    ou sans résultat, recherche par mots-clés (sans casse ni accents)."""
     store = get_store()
     hits = await store.search(query, top_k=top_k, min_score=0.3)
-    if not hits:
-        hits = store.keyword_search(query, limit=top_k)
-    return {"results": hits}
+    if hits:
+        return {"results": hits, "mode": "sémantique"}
+    return {"results": store.keyword_search(query, limit=top_k), "mode": "mots-clés"}
 
 
 def quick_note(text: str) -> Path:

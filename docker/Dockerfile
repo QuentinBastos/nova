@@ -6,7 +6,6 @@ COPY livekit_app/package.json livekit_app/pnpm-lock.yaml ./
 RUN npx --yes pnpm@9.15.9 install --frozen-lockfile
 COPY livekit_app/ ./
 RUN rm -rf .next node_modules/.cache \
- && printf 'LIVEKIT_URL=ws://127.0.0.1:7880\nLIVEKIT_API_KEY=devkey\nLIVEKIT_API_SECRET=secret\nAGENT_NAME=\n' > .env.local \
  && npx --yes pnpm@9.15.9 build
 
 FROM python:3.12-slim-bookworm

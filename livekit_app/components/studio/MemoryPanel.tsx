@@ -75,7 +75,9 @@ export function MemoryPanel() {
       });
       const res = await r.json();
       if (res.ok)
-        toast.success(`${res.closed} fermé`, { description: `~${res.freed_gb} Go libérés` });
+        toast.success(`${res.closed} fermé`, {
+          description: `${res.detail ? `${res.detail}, ` : ''}~${res.freed_gb} Go libérés`,
+        });
       else toast.error(res.error || `Impossible de fermer ${app.name}`);
     } catch {
       toast.error('Backend injoignable');
@@ -86,9 +88,10 @@ export function MemoryPanel() {
   };
 
   if (!data || data.available === false || !data.total_gb) return null;
-  const used = data.used_gb ?? 0;
-  const pct = Math.min(100, (used / data.total_gb) * 100);
-  const tight = pct >= 85 || (data.swap_gb ?? 0) >= 4;
+  // RAM utilisée inconnue (relevé indisponible) : pas de compteur ni de barre plutôt qu'un faux « 0 Go ».
+  const used = data.used_gb;
+  const pct = used == null ? null : Math.min(100, (used / data.total_gb) * 100);
+  const tight = (pct ?? 0) >= 85 || (data.swap_gb ?? 0) >= 4;
 
   return (
     <div ref={rootRef} className="cell rounded-card px-3.5 py-3.5">
@@ -102,18 +105,20 @@ export function MemoryPanel() {
             tight ? 'text-sys-orange font-semibold' : 'text-label-2'
           )}
         >
-          {used} / {data.total_gb} Go
+          {used == null ? `${data.total_gb} Go` : `${used} / ${data.total_gb} Go`}
         </span>
       </div>
-      <div className="bg-fill-2 mt-2.5 h-1.5 overflow-hidden rounded-full">
-        <div
-          className={cx(
-            'h-full rounded-full transition-[width] duration-500',
-            tight ? 'bg-sys-orange' : 'bg-sys-green'
-          )}
-          style={{ width: `${pct}%` }}
-        />
-      </div>
+      {pct != null && (
+        <div className="bg-fill-2 mt-2.5 h-1.5 overflow-hidden rounded-full">
+          <div
+            className={cx(
+              'h-full rounded-full transition-[width] duration-500',
+              tight ? 'bg-sys-orange' : 'bg-sys-green'
+            )}
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+      )}
       {(data.swap_gb ?? 0) >= 1 && (
         <p className="text-label-2 text-footnote lg:text-caption mt-1.5">
           {data.swap_gb} Go déportés sur le disque (swap) : la machine ralentit

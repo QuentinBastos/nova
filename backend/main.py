@@ -852,11 +852,20 @@ async def notify_stream(request: Request) -> StreamingResponse:
     return StreamingResponse(gen(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
 
+def _private_choice() -> str:
+    """Modèle Privé choisi (Studio, sinon config), même quand le PC n'est pas configuré en ce moment."""
+    return (router.private_override or settings.desktop.private_model).strip()
+
+
 @app.get("/api/setup")
 async def get_setup() -> dict[str, Any]:
     """Assistant de premier lancement : faut-il l'afficher, valeurs actuelles et machine détectée."""
     st = setup.state()
     st["current"]["default_mode"] = router.mode.value   # le mode qui tourne (Studio), pas celui du fichier
+    # Modèle Privé en service (choisi dans le Studio, sinon celui du fichier) : relancer l'assistant sans y
+    # toucher ne l'efface pas.
+    st["current"]["desktop"]["private_model"] = _private_choice()
+    st["backup_file"] = setup.backup_path().name
     return {**st, "hardware": await hardware.detect()}
 
 
@@ -869,15 +878,20 @@ async def get_hardware(refresh: bool = False) -> dict[str, Any]:
 @app.post("/api/setup")
 async def post_setup(body: setup.SetupBody) -> dict[str, Any]:
     """Écrit config.local.yaml puis redémarre le backend (le service le relance avec la nouvelle config)."""
+    # Modèle Privé identique à celui en service (souvent choisi dans le Studio) : inchangé, il n'est ni
+    # recopié dans le fichier ni retiré du Studio.
+    effective_private = _private_choice()
+    if body.desktop.private_model is not None and body.desktop.private_model.strip() == effective_private:
+        body.desktop.private_model = None
     try:
-        merged = setup.save(body, current_mode=router.mode.value)
+        merged = setup.save(body, current_mode=router.mode.value, current_private=effective_private)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     # Le mode mémorisé (dernier choix du Studio) est relu au démarrage : il suit le choix de l'assistant.
     mode = (merged.get("router") or {}).get("default_mode")
     if mode in {m.value for m in Mode}:
         memory.kv_set("mode", mode)
-    # Modèle Privé donné dans l'assistant : il remplace celui choisi dans le Studio.
+    # Autre modèle Privé donné dans l'assistant : il remplace celui choisi dans le Studio.
     if body.desktop.private_model is not None:
         memory.kv_set("private_model", "")
     setup.schedule_restart()
@@ -1097,13 +1111,17 @@ async def activity() -> list[dict[str, Any]]:
 @app.get("/api/health/details")
 async def health_details() -> dict[str, Any]:
     """État de santé (Réglages) : services, erreurs récentes, quota GitHub, disque, sauvegardes."""
-    return await maintenance.health()
+    return await maintenance.health(memory)
 
 
 @app.post("/api/backup")
 async def backup_now() -> dict[str, Any]:
     """Sauvegarde immédiate (bouton des Réglages) ; sinon elle part chaque nuit à 3 h 30."""
-    return await asyncio.to_thread(maintenance.backup_now)
+    try:
+        return await asyncio.to_thread(maintenance.backup_now, memory)
+    except Exception as exc:  # noqa: BLE001 - erreur notée par backup_now, montrée telle quelle dans les Réglages
+        log.exception("sauvegarde à la demande")
+        raise HTTPException(500, f"Sauvegarde impossible : {exc}") from exc
 
 
 # Moteurs des IA de code (activité d'un tour) : une session y tourne, pas une simple réponse.
@@ -1377,7 +1395,12 @@ async def toggle_service(group: str, action: str) -> dict[str, Any]:
     state = (await services.group_status())[group]
     if not state.get("manageable", True):
         raise HTTPException(409, f"Interrupteur indisponible : {state.get('detail') or 'service non installé'}")
-    enabled = (not state["running"]) if action == "toggle" else (action == "on")
+    # Groupe à moitié lancé (LiveKit sans l'agent vocal) : « toggle » le rallume en entier.
+    enabled = (not (state.get("all_running") or False)) if action == "toggle" else (action == "on")
+    if group == "studio" and not enabled:
+        # Le groupe Studio comprend ce backend : il s'arrêterait avant l'interface, au milieu de cette requête.
+        raise HTTPException(409, "Le Studio ne s'éteint pas depuis lui-même : il couperait Nova au milieu de la "
+                                 "demande. Utilise Nova.app (Quitter) ou le gestionnaire de services de la machine.")
     res = await services.set_group(group, enabled)
     if not res.get("ok", True):
         raise HTTPException(409, res.get("error") or "Échec de l'interrupteur")

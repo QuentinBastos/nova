@@ -336,8 +336,10 @@ async def service_set(name: str, enabled: bool) -> tuple[bool, str]:
             await run("/bin/launchctl", "enable", f"{domain}/{sid}")
             if not await service_running(name):
                 code, out = await run("/bin/launchctl", "bootstrap", domain, str(plist))
-                if code != 0:
+                # Échec du bootstrap et service toujours arrêté : signalé (le Studio ne dit pas « allumée »).
+                if code != 0 and not await service_running(name):
                     log.warning("bootstrap %s : %s", sid, out)
+                    return False, out.strip()[-200:] or f"launchctl bootstrap a échoué (code {code})"
             return True, ""
         await run("/bin/launchctl", "disable", f"{domain}/{sid}")
         await run("/bin/launchctl", "bootout", f"{domain}/{sid}")
@@ -439,6 +441,44 @@ def shell_argv(command: str, read_only: bool) -> list[str]:
 
 
 # ====================================================================== mémoire
+def windows_used_ram_gb() -> float | None:
+    """RAM utilisée sous Windows (totale moins disponible, GlobalMemoryStatusEx) ; None ailleurs ou en échec."""
+    if not IS_WIN:
+        return None
+    try:
+        class _MemStatus(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+        st = _MemStatus()
+        st.dwLength = ctypes.sizeof(_MemStatus)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):  # type: ignore[attr-defined]
+            return round((st.ullTotalPhys - st.ullAvailPhys) / 1073741824, 1)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+async def windows_command_lines() -> dict[int, str]:
+    """{pid: ligne de commande} des processus Windows (CIM, par PowerShell) ; vide en cas d'échec. tasklist ne
+    donne que le nom de l'image (node.exe, python.exe) : la ligne de commande dit si c'est Nova."""
+    if not IS_WIN:
+        return {}
+    code, out = await run("powershell", "-NoProfile", "-NonInteractive", "-Command",
+                          "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.CommandLine)\" }",
+                          timeout=20, no_window=True)
+    if code != 0:
+        return {}
+    found: dict[int, str] = {}
+    for line in out.splitlines():
+        pid, sep, cmd = line.partition("\t")
+        if sep and pid.strip().isdigit():
+            found[int(pid.strip())] = cmd.strip()
+    return found
+
+
 def total_ram_gb() -> float | None:
     try:
         if IS_MAC or IS_LINUX:

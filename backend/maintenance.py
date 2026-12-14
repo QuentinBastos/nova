@@ -3,7 +3,10 @@
 Sauvegarde : chaque nuit (3 h 30) ou à la demande, une copie cohérente des bases (conversations, todo et
 journal des tickets, par l'API de sauvegarde de SQLite, même pendant l'écriture), des appareils appairés, des
 abonnements aux notifications et de la configuration locale, dans <données>/backups/AAAA-MM-JJ. Les 7
-dernières sont gardées. La mémoire (dossier de notes) n'y est pas : c'est un dossier que tu synchronises déjà.
+dernières sont gardées. Les clés cloud (cloud.env) et le jeton d'alimentation du PC (power_token) y sont aussi,
+en chmod 600 comme la clé VAPID. La mémoire (dossier de notes) n'y est pas : c'est un dossier que tu synchronises
+déjà. Une sauvegarde ratée est notée (erreur et heure, montrées dans Réglages > Entretien) et retentée une heure
+plus tard, pas toutes les 5 minutes.
 
 État de santé : services, dernières erreurs des journaux, quota GitHub, place sur le disque, sauvegardes.
 """
@@ -32,7 +35,10 @@ log = logging.getLogger("nova.maintenance")
 KEEP = 7
 BACKUP_AT = (3, 30)
 _DATABASES = ("nova.sqlite3", "tasks.db")
-_FILES = ("devices.json", "push_subscriptions.json", "vapid_private.pem", "board-cache.json")
+_FILES = ("devices.json", "push_subscriptions.json", "vapid_private.pem", "board-cache.json", "cloud.env")
+RETRY_S = 3600            # sauvegarde de nuit ratée : nouvel essai une heure plus tard
+ERROR_KEY = "backup_error"   # kv : dernière erreur de sauvegarde {"error", "at"}, None après une réussite
+_DEBRIS = re.compile(r"\.(\d{4}-\d{2}-\d{2})\.(tmp|old)")
 
 
 def backups_dir() -> Path:
@@ -51,10 +57,34 @@ def _copy_db(src: Path, dst: Path) -> None:
 _BACKUP_LOCK = threading.Lock()
 
 
-def backup_now() -> dict[str, Any]:
-    """Copie du jour (remplace celle du même jour), puis ne garde que les KEEP plus récentes."""
+def backup_now(memory: Any = None) -> dict[str, Any]:
+    """Copie du jour (remplace celle du même jour), puis ne garde que les KEEP plus récentes. Avec `memory`,
+    la dernière erreur (ou son absence après une réussite) est notée pour Réglages > Entretien."""
     with _BACKUP_LOCK:
-        return _backup_now()
+        try:
+            result = _backup_now()
+        except Exception as exc:
+            if memory is not None:
+                memory.kv_set(ERROR_KEY, {"error": f"{type(exc).__name__}: {exc}"[:300], "at": time.time()})
+            raise
+    if memory is not None:
+        memory.kv_set(ERROR_KEY, None)
+    return result
+
+
+def _prune_debris(root: Path, day: str) -> None:
+    """Dossiers .<jour>.tmp / .<jour>.old laissés par une sauvegarde interrompue (arrêt, disque plein) les jours
+    précédents : jamais repris, ils s'accumulaient."""
+    for p in root.iterdir():
+        m = _DEBRIS.fullmatch(p.name)
+        if m and m.group(1) != day:
+            shutil.rmtree(p, ignore_errors=True)
+
+
+def _extra_files() -> list[tuple[Path, str]]:
+    """Fichiers hors de la liste fixe : le jeton d'alimentation du PC (son chemin vient de la config)."""
+    from .config import expand
+    return [(expand(settings.desktop.power_token_file), "power_token")]
 
 
 def _backup_now() -> dict[str, Any]:
@@ -62,9 +92,21 @@ def _backup_now() -> dict[str, Any]:
     root = backups_dir()
     root.mkdir(parents=True, exist_ok=True)
     os.chmod(root, 0o700)
+    _prune_debris(root, day)
     tmp = root / f".{day}.tmp"
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir()
+    try:
+        return _fill_and_publish(root, day, tmp)
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)   # rien de partiel ne reste derrière une sauvegarde ratée
+        previous, final = root / f".{day}.old", root / day
+        if previous.is_dir() and not final.exists():   # échec entre les deux renommages : copie du jour remise
+            previous.rename(final)
+        raise
+
+
+def _fill_and_publish(root: Path, day: str, tmp: Path) -> dict[str, Any]:
     saved: list[str] = []
     for name in _DATABASES:
         src = settings.data_path / name
@@ -79,6 +121,10 @@ def _backup_now() -> dict[str, Any]:
     if LOCAL_CONFIG_PATH.is_file():
         shutil.copy2(LOCAL_CONFIG_PATH, tmp / "config.local.yaml")
         saved.append("config.local.yaml")
+    for src, name in _extra_files():
+        if src.is_file() and name not in saved:
+            shutil.copy2(src, tmp / name)
+            saved.append(name)
     for f in tmp.iterdir():
         os.chmod(f, 0o600)
     final = root / day
@@ -114,17 +160,35 @@ def backups() -> list[dict[str, Any]]:
     return out
 
 
+async def nightly_once(memory: Any, state: dict[str, Any]) -> None:
+    """Un tour de la boucle de nuit. `state` : {"retry_at", "failures"}, gardé d'un tour à l'autre. Après un
+    échec, pas de nouvel essai avant RETRY_S, et une seule trace complète dans le journal par série d'échecs."""
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    target = now.replace(hour=BACKUP_AT[0], minute=BACKUP_AT[1], second=0, microsecond=0)
+    if now < target or memory.kv_get("backup_day") == today or time.time() < state.get("retry_at", 0.0):
+        return
+    try:
+        await asyncio.to_thread(backup_now, memory)
+    except Exception as exc:  # noqa: BLE001 - une sauvegarde ratée ne doit pas tuer la boucle
+        state["failures"] = state.get("failures", 0) + 1
+        state["retry_at"] = time.time() + RETRY_S
+        if state["failures"] == 1:
+            log.exception("sauvegarde de nuit impossible, nouvel essai dans une heure")
+        else:
+            log.warning("sauvegarde de nuit toujours impossible (%s), nouvel essai dans une heure", exc)
+        return
+    state["failures"], state["retry_at"] = 0, 0.0
+    memory.kv_set("backup_day", today)
+
+
 async def backup_forever(memory: Any) -> None:
     """Une sauvegarde par jour à 3 h 30, rattrapée dans la journée si la machine dormait."""
+    state: dict[str, Any] = {}
     while True:
         try:
-            now = datetime.now()
-            today = now.strftime("%Y-%m-%d")
-            target = now.replace(hour=BACKUP_AT[0], minute=BACKUP_AT[1], second=0, microsecond=0)
-            if now >= target and memory.kv_get("backup_day") != today:
-                await asyncio.to_thread(backup_now)
-                memory.kv_set("backup_day", today)
-        except Exception:  # noqa: BLE001 - une sauvegarde ratée ne doit pas tuer la boucle
+            await nightly_once(memory, state)
+        except Exception:  # noqa: BLE001
             log.exception("sauvegarde de nuit")
         await asyncio.sleep(300)
 
@@ -229,7 +293,7 @@ def _git_version() -> str | None:
     return None
 
 
-async def health() -> dict[str, Any]:
+async def health(memory: Any = None) -> dict[str, Any]:
     disk = shutil.disk_usage(settings.data_path)
     sizes = {name: round((settings.data_path / name).stat().st_size / 1e6, 2)
              for name in _DATABASES if (settings.data_path / name).is_file()}
@@ -245,4 +309,5 @@ async def health() -> dict[str, Any]:
         "databases_mb": sizes,
         "backups": last[:KEEP],
         "backup_late": not last or datetime.now() - datetime.fromtimestamp(last[0]["at"]) > timedelta(days=2),
+        "backup_error": memory.kv_get(ERROR_KEY) if memory is not None else None,
     }

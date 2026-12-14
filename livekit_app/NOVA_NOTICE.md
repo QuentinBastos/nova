@@ -1,10 +1,10 @@
 # Interface de Nova : provenance
 
 Base : [livekit-examples/agent-starter-react](https://github.com/livekit-examples/agent-starter-react),
-licence MIT (`LICENSE`, copyright LiveKit, Inc.). Il en reste surtout `components/agents-ui/`,
-`hooks/agents-ui/`, `hooks/` et `components/ui/`, ainsi que la configuration du projet (Next.js,
-Tailwind, ESLint, Prettier). Les composants vocaux du starter (`components/agents-ui/`, `hooks/`)
-ne sont plus utilisés par le Studio.
+licence MIT (`LICENSE`, copyright LiveKit, Inc.). Il en reste la configuration du projet (Next.js,
+Tailwind, ESLint, Prettier), `components/app/` (thème) et `components/ui/sonner.tsx` (notifications
+à l'écran). Les composants vocaux du starter (`components/agents-ui/`, `hooks/`) et les paquets
+LiveKit du navigateur ont été retirés : le Studio ne se connecte pas à LiveKit.
 
 Propre à Nova : `app/` (page, partage, manifeste), `components/studio/` (le Studio : chat,
 tickets, todo, réglages), `middleware.ts`, `public/sw.js` (notifications) et `styles/`.
