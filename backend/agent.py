@@ -779,12 +779,20 @@ class Agent:
             return cid
 
         if route.desktop_offline:
-            reply = (f"{self.s.desktop.label} est hors ligne. Tu peux le réveiller avec son interrupteur dans le "
-                     "Studio (ou « réveille le PC »), ou passer en mode Auto / Mac / Claude / Gemini.")
+            label = self.s.desktop.label
+            if not await self._desktop_asleep():
+                # Allumé (souvent en jeu) mais son IA ne répond pas : le réveiller ne servirait à rien.
+                reply = (f"{label} est allumé mais son IA ne répond pas pour l'instant. Renvoie ton message dans "
+                         "un moment, ou passe en mode Auto, Claude ou Gemini.")
+                asleep = False
+            else:
+                reply = (f"{label} est en veille. Réveille-le (bouton ci-dessous, interrupteur du Studio ou "
+                         "« réveille le PC »), puis renvoie ton message, ou passe en mode Auto, Claude ou Gemini.")
+                asleep = True
             await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Routeur"})
             await send({"type": "token", "message_id": msg_id, "text": reply})
             await send({"type": "desktop_offline"})
-            await finish(reply, "Routeur")
+            await finish(reply, "Routeur", offer_wake=asleep)
             return cid
 
         await self._run_llm(text, cid, msg_id, route, send, finish, history, spoken)

@@ -2150,10 +2150,11 @@ export function NovaStudio() {
                                 {msg.model}
                               </span>
                             )}
-                            {msg.tokens_per_s && <span>{msg.tokens_per_s} tok/s</span>}
-                            {msg.duration_ms && (
+                            {msg.tokens_per_s ? <span>{msg.tokens_per_s} tok/s</span> : null}
+                            {/* 0 ms (réponse du routeur) : rien, et surtout pas un « 0 » affiché seul. */}
+                            {msg.duration_ms ? (
                               <span>{(msg.duration_ms / 1000).toFixed(1)} s</span>
-                            )}
+                            ) : null}
                           </div>
                         )}
 
@@ -2220,7 +2221,7 @@ export function NovaStudio() {
 
                         {msg.agent && <AgentTodos events={msg.agent} live={isLive(msg)} />}
 
-                        {/* Mode Privé, PC en veille : rien n'est parti ailleurs, on propose de le réveiller. */}
+                        {/* Modes Privé et PC GPU, PC en veille : rien n'est parti ailleurs, on propose de le réveiller. */}
                         {msg.offerWake && desk?.configured && !desk.online && (
                           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                             {desk.waking ? (

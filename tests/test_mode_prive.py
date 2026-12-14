@@ -266,3 +266,28 @@ def test_assistant_ecrit_le_modele_prive():
     assert out["desktop"]["private_model"] == "" and out["router"]["default_mode"] == "mac_only"
     with pytest.raises(ValueError):
         setup.build_local(setup.SetupBody(ai="local", desktop={**desk, "private_model": "a b; rm"}))
+
+
+def _turn_mode(agent: Agent, text: str, mode: Mode) -> list[dict]:
+    events: list[dict] = []
+
+    async def send(ev):
+        events.append(ev)
+
+    asyncio.run(agent.handle(text, None, mode, send))
+    return events
+
+
+def test_mode_pc_gpu_pc_en_veille_propose_le_reveil(tmp_path, world):
+    world.online["pc.test"] = False
+    events = _turn_mode(_agent(tmp_path, _settings()), "Bonjour", Mode.PC_FIXE)
+    assert world.calls == []
+    assert "Tour de jeu est en veille" in _text(events) and _done(events)["offer_wake"] is True
+
+
+def test_mode_pc_gpu_pc_allume_sans_ia_ne_propose_pas_le_reveil(tmp_path, world):
+    world.online["pc.test"] = False
+    world.power = True   # Windows allumé (en jeu), Ollama arrêté
+    events = _turn_mode(_agent(tmp_path, _settings()), "Bonjour", Mode.PC_FIXE)
+    assert "allumé mais son IA ne répond pas" in _text(events)
+    assert not _done(events).get("offer_wake")

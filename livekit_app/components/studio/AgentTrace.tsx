@@ -2,7 +2,7 @@
 
 // Ce que fait une IA de code pendant une réponse, à la façon de Claude Code : notes, appels d'outils groupés,
 // sous-agents et tâches de fond, questions, fichiers modifiés, et la liste des tâches épinglée sous la réponse.
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Bot,
   Check,
@@ -448,14 +448,22 @@ export function AgentTimeline({
 export function AgentTodos({ events, live }: { events: AgentEvent[]; live: boolean }) {
   const todos = events.find((e) => e.kind === 'todos');
   const [open, setOpen] = useState<boolean | null>(null);
+  const box = useRef<HTMLDivElement>(null);
   if (todos?.kind !== 'todos' || !todos.items.length) return null;
   const done = todos.items.filter((t) => t.status === 'completed').length;
   const shown = open ?? live;
   return (
-    <div className="cell rounded-[14px] px-3.5">
+    <div ref={box} className="cell scroll-mb-40 rounded-[14px] px-3.5">
       <button
         type="button"
-        onClick={() => setOpen(!shown)}
+        onClick={() => {
+          setOpen(!shown);
+          // Ouverte en bas du fil, la liste passerait sous la zone de saisie : on la montre.
+          if (!shown)
+            requestAnimationFrame(() =>
+              box.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+            );
+        }}
         aria-expanded={shown}
         className="text-label-2 text-caption flex min-h-11 w-full items-center gap-1.5 text-left font-semibold lg:min-h-9"
       >
