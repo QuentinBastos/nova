@@ -1989,6 +1989,21 @@ def _work_error(exc: Exception) -> HTTPException:
     return HTTPException(400, str(exc))
 
 
+async def _check_todo_ticket(number: int | None) -> None:
+    """Ticket lié à une tâche : un numéro qui n'existe pas (mal tapé) est refusé, sinon la pastille « #N » de la
+    tâche mènerait nulle part. GitHub injoignable ou tickets désactivés : accepté (ajout hors connexion)."""
+    if not number or number < 0 or not settings.work.enabled:
+        if number is not None and number < 0:
+            raise HTTPException(400, "Numéro de ticket invalide")
+        return
+    try:
+        await work.ticket_get(number)
+    except work.TicketNotFound as exc:
+        raise HTTPException(400, f"Ticket #{number} introuvable : vérifie son numéro.") from exc
+    except (RuntimeError, ValueError, work.TicketsDisabled):
+        return
+
+
 @app.get("/api/todos")
 async def list_todos(include_done: bool = False, project: str = "") -> list[dict[str, Any]]:
     return work.todo_list(include_done, project)
@@ -1996,6 +2011,7 @@ async def list_todos(include_done: bool = False, project: str = "") -> list[dict
 
 @app.post("/api/todos")
 async def add_todo(body: TodoBody) -> dict[str, Any]:
+    await _check_todo_ticket(body.ticket)
     try:
         item = work.todo_add(body.title or "", body.notes or "", body.project or "perso", body.priority or "normale",
                              body.due or "", body.remind_at or "", body.ticket, body.client_id or "")
@@ -2008,6 +2024,8 @@ async def add_todo(body: TodoBody) -> dict[str, Any]:
 @app.patch("/api/todos/{todo_id}")
 async def patch_todo(todo_id: int, body: TodoBody) -> dict[str, Any]:
     fields = body.model_dump(exclude={"snooze_minutes", "client_id"})
+    # 400 et non 404 : la file hors connexion du Studio prend un 404 pour « tâche déjà supprimée ».
+    await _check_todo_ticket(body.ticket)
     if body.snooze_minutes:
         later = datetime.now() + timedelta(minutes=body.snooze_minutes)
         fields["remind_at"] = later.strftime("%Y-%m-%dT%H:%M")

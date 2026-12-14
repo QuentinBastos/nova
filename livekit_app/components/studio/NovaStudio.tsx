@@ -1801,7 +1801,7 @@ export function NovaStudio() {
           </button>
 
           {machinesOpen && (
-            <div className="mt-2 max-h-[40dvh] space-y-2.5 overflow-y-auto overscroll-contain px-0.5">
+            <div className="mt-2 max-h-[clamp(7rem,calc(100dvh-36rem),40dvh)] space-y-2.5 overflow-y-auto overscroll-contain px-0.5">
               <div className="glass-thin divide-separator rounded-card divide-y overflow-hidden">
                 {/* IA du Mac */}
                 <div className="flex min-h-14 items-center gap-3 px-3.5 py-3">

@@ -11,6 +11,7 @@ import {
   type TicketCard,
   type Todo,
   type TodoBucket,
+  UNDO_MS,
   type WorkData,
   call,
   shortDate,
@@ -178,6 +179,16 @@ function TodoRows({
       return;
     }
     void loadTodos();
+    toast.success(`Fait : ${t.title}`, {
+      duration: UNDO_MS,
+      action: {
+        label: 'Annuler',
+        onClick: () =>
+          void call(`/todos/${t.id}`, { method: 'PATCH', body: JSON.stringify({ done: false }) })
+            .catch((e) => toast.error(`Tâche non rouverte : ${(e as Error).message}`))
+            .finally(() => void loadTodos()),
+      },
+    });
   };
 
   if (rows.length === 0) {

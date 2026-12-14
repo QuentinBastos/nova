@@ -117,3 +117,28 @@ def test_nom_de_fichier_point_point(tmp_path):
     assert work._free_name(tmp_path, "..").name == "fichier"
     assert work._free_name(tmp_path, "../../.").name == "fichier"
     assert work._free_name(tmp_path, ".bashrc").name == ".bashrc"
+
+
+def test_tache_liee_a_un_ticket_absent(native, monkeypatch):
+    from backend import work
+    from backend.config import settings
+
+    async def ticket_get(number):
+        if number == 99999:
+            raise work.TicketNotFound("absent")
+        if number == 7:
+            raise RuntimeError("GitHub injoignable")
+        return {"number": number}
+
+    monkeypatch.setattr(work, "ticket_get", ticket_get)
+    monkeypatch.setattr(settings.work, "github_repo", "a/b")
+    r = native.post("/api/todos", json={"title": "x", "ticket": 99999})
+    assert r.status_code == 400 and "#99999 introuvable" in r.json()["detail"]
+    ok = native.post("/api/todos", json={"title": "x", "ticket": 5}).json()
+    try:
+        r = native.patch(f"/api/todos/{ok['id']}", json={"ticket": 99999})
+        assert r.status_code == 400
+        assert native.patch(f"/api/todos/{ok['id']}", json={"ticket": 7}).status_code == 200   # hors connexion
+        assert native.patch(f"/api/todos/{ok['id']}", json={"ticket": 0}).json()["ticket"] is None   # délié
+    finally:
+        native.delete(f"/api/todos/{ok['id']}")

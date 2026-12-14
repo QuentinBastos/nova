@@ -8,6 +8,7 @@ import {
   HttpError,
   type Todo,
   type TodoBucket,
+  UNDO_MS,
   type WorkData,
   call,
   pendingDeletes,
@@ -34,7 +35,6 @@ const PRIO_DOT: Record<Todo['priority'], string> = {
 };
 const PRIORITIES = (['haute', 'normale', 'basse'] as const).map((p) => ({ id: p, label: p }));
 /** Délai pendant lequel une suppression reste annulable ; le DELETE ne part qu'ensuite. */
-const UNDO_MS = 5000;
 
 /** Case ronde façon Rappels : un cercle, plein et coché une fois fait. */
 function RoundCheck({
@@ -99,14 +99,27 @@ export function TodoRail({
       .sort((a, z) => (a.remind_at || a.due || '9').localeCompare(z.remind_at || z.due || '9')),
   })).filter((g) => g.items.length);
 
-  const patch = async (id: number, body: Partial<Todo>) => {
+  const patch = async (id: number, body: Partial<Todo>): Promise<boolean> => {
     setTodos((prev) => prev?.map((t) => (t.id === id ? { ...t, ...body } : t)) ?? prev);
+    let saved = true;
     try {
       await call(`/todos/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
     } catch (e) {
+      saved = false;
       toast.error(`Tâche non enregistrée : ${(e as Error).message}`);
     }
     void loadTodos();
+    return saved;
+  };
+
+  // Cochée par erreur : « Annuler » la remet à faire, comme la suppression.
+  const toggleDone = async (t: Todo) => {
+    const saved = await patch(t.id, { done: !t.done });
+    if (saved && !t.done)
+      toast.success(`Fait : ${t.title}`, {
+        duration: UNDO_MS,
+        action: { label: 'Annuler', onClick: () => void patch(t.id, { done: false }) },
+      });
   };
 
   const add = async () => {
@@ -283,7 +296,7 @@ export function TodoRail({
                       <span className="pt-px">
                         <RoundCheck
                           done={t.done}
-                          onClick={() => void patch(t.id, { done: !t.done })}
+                          onClick={() => void toggleDone(t)}
                           label={t.title}
                         />
                       </span>
@@ -493,6 +506,7 @@ function TodoEditor({ todo, onSave }: { todo: Todo; onSave: (b: Partial<Todo>) =
       <div className={cx(label, 'flex-wrap')}>
         Projet
         <input
+          key={`p-${todo.project}`}
           defaultValue={todo.project}
           onBlur={(e) =>
             e.target.value &&
@@ -504,6 +518,8 @@ function TodoEditor({ todo, onSave }: { todo: Todo; onSave: (b: Partial<Todo>) =
         />
         Ticket #
         <input
+          // Valeur refusée (ticket introuvable) : le champ revient à celle enregistrée.
+          key={`t-${todo.ticket ?? ''}`}
           defaultValue={todo.ticket ?? ''}
           inputMode="numeric"
           onBlur={(e) => {

@@ -222,6 +222,8 @@ export function todoBucket(t: Todo): TodoBucket {
  * des vues : changer de vue ne perd ni la suppression ni son « Annuler », et les rechargements
  * ne font pas réapparaître la tâche. Si la page se ferme pendant le délai, le DELETE part.
  */
+// Délai pour « Annuler » une suppression ou une tâche cochée (8 s : le temps de lire le message).
+export const UNDO_MS = 8000;
 export const pendingDeletes = new Map<number, ReturnType<typeof setTimeout>>();
 if (typeof window !== 'undefined') {
   const flush = () => {
