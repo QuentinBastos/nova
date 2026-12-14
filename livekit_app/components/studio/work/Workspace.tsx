@@ -706,7 +706,7 @@ export function WorkStrip({
                   <Bell className="h-3.5 w-3.5" />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="text-label text-body lg:text-subhead block truncate">
+                  <span className="text-label text-body lg:text-subhead line-clamp-2 block">
                     {t.title}
                   </span>
                   <span

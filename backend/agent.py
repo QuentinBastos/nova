@@ -15,6 +15,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlparse
 from typing import Any
 
 from mcp_servers import antigravity_delegate, codex_delegate
@@ -748,6 +749,17 @@ class Agent:
                 await self._run_gemini(text, cid, msg_id, explicit=explicit, send=send, finish=finish)
                 return cid
 
+        # Mode Locale choisi alors que l'IA de la machine maison est coupée : on l'allume plutôt que d'échouer.
+        if mode == Mode.MAC_ONLY and not await self._ollama_up():
+            problem = await self._start_local_ai()
+            if problem:
+                reply = (f"L'IA locale ({self.s.mac.label}) est coupée {problem}. Allume-la dans Réglages > "
+                         "Services, ou passe en mode Auto pour que Claude prenne le relais.")
+                await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Routeur"})
+                await send({"type": "token", "message_id": msg_id, "text": reply})
+                await finish(reply, "Routeur")
+                return cid
+
         # Étapes C/D : PC fixe puis Mac local.
         route = await self.router.route(mode)
         if route.local_offline and mode == Mode.AUTO and not await self._ollama_up():
@@ -887,6 +899,30 @@ class Agent:
         """Sonde directe : le statut du routeur peut dater de quelques secondes."""
         online, *_ = await llm.ping(self.s.mac.base_url, 0.5)
         return online
+
+    async def _start_local_ai(self, wait_s: float = 45) -> str:
+        """Allume le service Ollama de la machine maison (interrupteur « IA locale ») et attend qu'il réponde.
+        Rend "" quand il répond, sinon la raison, à la suite de « L'IA locale est coupée … »."""
+        host = (urlparse(self.s.mac.base_url).hostname or "").lower()
+        if host != "localhost" and not host.startswith("127.") and host != "::1":
+            return "et elle tourne sur une autre machine, que Nova ne peut pas allumer"
+        from . import services   # import tardif, comme ailleurs dans Nova pour les interrupteurs
+        await self.router.broadcast({"type": "notice", "level": "info",
+                                     "text": f"J'allume l'IA locale ({self.s.mac.label})…"})
+        try:
+            res = await services.set_group("ollama", True)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Allumage de l'IA locale : %s", exc)
+            return "et je n'ai pas pu l'allumer"
+        if not res.get("ok"):
+            return f"et je n'ai pas pu l'allumer ({res.get('error') or 'service absent'})"
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            if await self._ollama_up():
+                await self.router.broadcast(await self.router.status_payload(force=True))
+                return ""
+            await asyncio.sleep(1)
+        return f"et elle ne répond toujours pas {int(wait_s)} s après son démarrage"
 
     # ------------------------------------------------------------------ Claude Code
     async def _run_claude(self, text: str, cid: str, msg_id: str, explicit: bool, send: Sender, finish: Any) -> None:

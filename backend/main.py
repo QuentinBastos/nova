@@ -1543,7 +1543,8 @@ async def conversation(cid: str) -> dict[str, Any]:
 # ---------------------------------------------------------------- panneau Session du Studio (lecture seule)
 def _session_conversation(cid: str, request: Request) -> dict[str, Any]:
     if not _paired(request):
-        raise HTTPException(403, _PAIRED_ONLY)
+        # Lecture des fichiers et des diffs du projet : réservée aux appareils appairés.
+        raise HTTPException(403, "Jeton d'appareil requis : seul un appareil appairé voit le projet d'une session")
     if len(cid) > 80 or not memory.has_conversation(cid):
         raise HTTPException(404, "Conversation introuvable")
     return memory.get_meta(cid)

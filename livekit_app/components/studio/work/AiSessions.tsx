@@ -327,7 +327,7 @@ function SessionRow({
         )}
       >
         <span className="min-w-0 flex-1">
-          <span className="text-body lg:text-subhead text-label block truncate font-medium">
+          <span className="text-body lg:text-subhead text-label line-clamp-2 block font-medium">
             {s.title}
           </span>
           <span className="text-caption text-label-3 mt-0.5 block truncate">
