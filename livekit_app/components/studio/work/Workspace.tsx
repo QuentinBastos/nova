@@ -26,6 +26,7 @@ import {
   type TicketStatus,
   type WorkData,
   call,
+  fold,
   shortDate,
   ticketBlocked,
   ticketRunning,
@@ -188,11 +189,11 @@ function TicketsViewInner({
   }, [q, known]);
 
   const rows = useMemo(() => {
-    const needle = q.trim().toLowerCase().replace('#', '');
+    const needle = fold(q.trim()).replace('#', '');
     return (board ?? []).filter(
       (t) =>
         (!kind || t.labels.includes(kind)) &&
-        (!needle || t.title.toLowerCase().includes(needle) || String(t.number) === needle)
+        (!needle || fold(t.title).includes(needle) || String(t.number) === needle)
     );
   }, [board, q, kind]);
 

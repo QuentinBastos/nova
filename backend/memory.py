@@ -94,6 +94,9 @@ class MemoryStore:
         self._db = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys=ON")
+        # Recherche des conversations sans casse ni accents (« video » trouve « Vidéos »).
+        self._db.create_function("nova_fold", 1, lambda t: normalize(t) if isinstance(t, str) else t,
+                                 deterministic=True)
         self._db.executescript(SCHEMA)
         # Récit d'une IA de code gardé avec sa réponse (backend/agent_events.py), ajouté aux bases existantes.
         if "agent" not in {r["name"] for r in self._db.execute("PRAGMA table_info(messages)")}:
@@ -182,20 +185,24 @@ class MemoryStore:
         if not q:
             rows = self._q("SELECT id, title, updated_at FROM conversations ORDER BY updated_at DESC LIMIT ?", (limit,))
             return [dict(r) for r in rows]
-        like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        folded = normalize(q)
+        like = "%" + folded.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         rows = self._q(
             "SELECT c.id, c.title, c.updated_at, "
-            "(SELECT m.content FROM messages m WHERE m.conversation_id = c.id AND m.content LIKE ? ESCAPE '\\' "
-            " ORDER BY m.id DESC LIMIT 1) AS hit "
-            "FROM conversations c WHERE c.title LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages m "
-            "WHERE m.conversation_id = c.id AND m.content LIKE ? ESCAPE '\\') ORDER BY c.updated_at DESC LIMIT ?",
+            "(SELECT m.content FROM messages m WHERE m.conversation_id = c.id "
+            " AND nova_fold(m.content) LIKE ? ESCAPE '\\' ORDER BY m.id DESC LIMIT 1) AS hit "
+            "FROM conversations c WHERE nova_fold(c.title) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages m "
+            "WHERE m.conversation_id = c.id AND nova_fold(m.content) LIKE ? ESCAPE '\\') "
+            "ORDER BY c.updated_at DESC LIMIT ?",
             (like, like, like, limit),
         )
         out = []
         for r in rows:
             d = {"id": r["id"], "title": r["title"], "updated_at": r["updated_at"]}
             hit = r["hit"] or ""
-            i = hit.lower().find(q.lower())
+            # Position dans le texte replié ; juste dans l'original tant que le repli garde la longueur (accents).
+            folded_hit = normalize(hit)
+            i = folded_hit.find(folded) if len(folded_hit) == len(hit) else hit.lower().find(q.lower())
             if i >= 0:
                 start = max(0, i - 40)
                 d["excerpt"] = ("…" if start else "") + " ".join(hit[start:i + len(q) + 60].split())
