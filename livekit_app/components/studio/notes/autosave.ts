@@ -20,17 +20,20 @@ export function useAutosave(
 ) {
   const saved = useRef(initialSaved);
   const want = useRef<string | null>(null);
-  const running = useRef<Promise<void> | null>(null);
+  const running = useRef<Promise<boolean> | null>(null);
   const timer = useRef<number | null>(null);
+  // Texte abandonné (« Prendre l'autre version », page reprise d'ailleurs) : cet éditeur n'envoie plus rien.
+  const dropped = useRef(false);
   const cb = useRef({ onSave, onState });
   useEffect(() => {
     cb.current = { onSave, onState };
   });
 
-  const run = useCallback((): Promise<void> => {
+  // Vrai si tout le texte voulu est enregistré, faux si un envoi a raté (le texte reste en attente).
+  const run = useCallback((): Promise<boolean> => {
     if (running.current) return running.current;
-    const loop = async () => {
-      while (want.current !== null && want.current !== saved.current) {
+    const loop = async (): Promise<boolean> => {
+      while (!dropped.current && want.current !== null && want.current !== saved.current) {
         const md = want.current;
         cb.current.onState?.('saving');
         try {
@@ -40,11 +43,12 @@ export function useAutosave(
           cb.current.onState?.('error');
           if (!(e instanceof QuietSaveError))
             toast.error(`Page non enregistrée : ${(e as Error).message}`);
-          return;
+          return false;
         }
       }
       want.current = null;
-      cb.current.onState?.('saved');
+      if (!dropped.current) cb.current.onState?.('saved');
+      return true;
     };
     running.current = loop().finally(() => {
       running.current = null;
@@ -63,6 +67,7 @@ export function useAutosave(
   /** Nouveau texte à l'écran : enregistré après `delay` sans frappe. */
   const schedule = useCallback(
     (md: string) => {
+      if (dropped.current) return;
       want.current = md;
       if (timer.current) window.clearTimeout(timer.current);
       timer.current = null;
@@ -84,8 +89,30 @@ export function useAutosave(
     want.current = null;
   }, []);
 
-  return { schedule, flush, reset, saved };
+  /** Abandonne le texte en attente : rien de cet éditeur ne part plus, même à sa fermeture. */
+  const discard = useCallback(() => {
+    if (timer.current) window.clearTimeout(timer.current);
+    timer.current = null;
+    want.current = null;
+    dropped.current = true;
+  }, []);
+
+  /** Texte voulu pas encore enregistré (en attente, en cours d'envoi ou raté). */
+  const pending = useCallback(
+    (text: string) => !dropped.current && (running.current !== null || text !== saved.current),
+    []
+  );
+
+  return { schedule, flush, reset, discard, pending, saved };
 }
 
-/** Accès de la page à l'éditeur ouvert : son texte exact du moment, et l'envoi de ce qui reste. */
-export type EditorHandle = { text: () => string; flush: () => Promise<void> };
+/**
+ * Accès de la page à l'éditeur ouvert : son texte exact du moment, l'envoi de ce qui reste (faux si raté),
+ * l'abandon du texte en attente, et s'il reste quelque chose à enregistrer.
+ */
+export type EditorHandle = {
+  text: () => string;
+  flush: () => Promise<boolean>;
+  discard: () => void;
+  dirty: () => boolean;
+};

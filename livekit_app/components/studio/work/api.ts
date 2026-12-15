@@ -361,11 +361,14 @@ export function useWorkData(refreshKey: number) {
   // s'applique pendant une écriture (un déplacement de carte), qui le referait revenir en arrière.
   const seq = useRef(0);
   const writing = useRef(0);
+  // Même règle pour la Todo : la réponse d'une lecture plus ancienne ne remet pas une tâche cochée à faire.
+  const todoSeq = useRef(0);
   // Heure de la dernière lecture réussie, par source : affichée quand elle échoue (données d'avant).
   const [boardAt, setBoardAt] = useState<number | null>(null);
   const [todosAt, setTodosAt] = useState<number | null>(null);
 
   const loadTodos = useCallback(async () => {
+    const mine = ++todoSeq.current;
     try {
       // Nova répond de nouveau : d'abord les tâches ajoutées pendant la coupure.
       if (pendingTodos().length) {
@@ -377,6 +380,7 @@ export function useWorkData(refreshKey: number) {
         for (const r of refused) toast.error(`Tâche refusée par Nova : ${r}`);
       }
       const rows = await call<Todo[]>('/todos');
+      if (mine !== todoSeq.current) return;
       setTodos(rows.filter((t) => !pendingDeletes.has(t.id)));
       setTodosError(null);
       setTodosAt(Date.now());

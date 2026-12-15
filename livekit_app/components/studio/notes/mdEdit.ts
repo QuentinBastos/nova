@@ -450,5 +450,6 @@ export function editorToFile(md: string, filesPrefix: string): string {
   return out
     .join('\n')
     .replace(/\u0000\n(?=\n|$)/g, '')
+    .replace(/\u0000$/, '')
     .replace(/\u0000/g, '<br />');
 }

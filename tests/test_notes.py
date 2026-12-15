@@ -359,7 +359,7 @@ def test_sous_pages_sans_boucle(page):
         notes.set_props(a["id"], parent=c["id"], move=True)       # dans sa propre sous-page
     with pytest.raises(ValueError):
         notes.set_props(a["id"], parent=a["id"], move=True)
-    with pytest.raises(notes.NoteNotFound):
+    with pytest.raises(ValueError, match="parente"):
         page("Orpheline", parent="20990101-0000-x-000000")
     assert notes.set_props(c["id"], parent=None, move=True)["parent"] is None
     assert notes.set_props(c["id"], parent=a["id"], move=True)["parent"] == a["id"]
@@ -506,6 +506,7 @@ out.file = [
   m.editorToFile('```html\\n<br />\\n\\n```', P),
   m.editorToFile('a\\n\\n<br />\\n\\nb', P),
   m.editorToFile('![i](' + P + '001.png) [A](?view=notes\\\\&note=1)', P),
+  m.editorToFile('a\\n\\n<br />', P),
 ];
 out.actions = noteActions('- [ ] appeler Léa\\n- [x] fait\\n- idée');
 console.log(JSON.stringify(out));
@@ -540,6 +541,7 @@ console.log(JSON.stringify(out));
     assert r["file"][2] == "```html\n<br />\n\n```"
     assert "<br />" not in r["file"][3]
     assert r["file"][4] == "![i](images/001.png) [A](?view=notes&note=1)"
+    assert r["file"][5] == "a\n\n"                       # ligne vide en fin de page : sans « <br /> »
 
 
 # ---------------------------------------------------------------- robustesse de la file et des écritures

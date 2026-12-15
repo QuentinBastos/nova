@@ -10,6 +10,7 @@
 # trust  : Gemini n'attend pas de validation pour ce serveur (sinon ses appels sont refusés en headless).
 # requires     : fichier qui doit exister, sinon le serveur est ignoré.
 # requires_cmd : commande qui doit être dans le PATH, sinon le serveur est ignoré.
+# enabled: false : serveur coupé sans effacer sa déclaration.
 # Versions npm fixées : npx ne télécharge pas d'office la dernière publication ; on monte de version à la main.
 #
 # Placeholders : {python} = l'interpréteur du backend, {repo} = ce dépôt. ~ est développé.

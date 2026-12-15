@@ -158,7 +158,10 @@ def _check_parent(parent: str | None, moving: str | None = None) -> str | None:
     """Page parente existante, et jamais la page déplacée ni l'une de ses sous-pages (pas de boucle)."""
     if not parent:
         return None
-    _dir(parent)
+    try:
+        _dir(parent)
+    except NoteNotFound:
+        raise ValueError("Page parente introuvable (supprimée ou dans la corbeille)") from None
     seen: set[str] = set()
     cur: str | None = parent
     while cur and cur not in seen:
@@ -507,6 +510,30 @@ def rename(note_id: str, title: str | None, subject: str | None) -> dict[str, An
 
 
 @_locked
+def patch(note_id: str, *, title: str | None = None, subject: str | None = None, favorite: bool | None = None,
+          icon: str | None = None, parent: str | None = None, move: bool = False, actions_seen: bool | None = None,
+          markdown: str | None = None, base_rev: int | None = None) -> dict[str, Any]:
+    """Plusieurs changements d'un coup, tout ou rien : tout est vérifié avant la première écriture (un titre vide,
+    un déplacement impossible ou un texte modifié ailleurs n'applique pas le reste)."""
+    meta = read(note_id)
+    if title is not None and not _clean_title(title):
+        raise ValueError("Titre vide")
+    if move:
+        _check_parent(parent, moving=note_id)
+    if markdown is not None:
+        if len(markdown) > MAX_MARKDOWN:
+            raise ValueError("Notes trop longues")
+        if base_rev is not None and base_rev != int(meta.get("rev") or 0):
+            raise NoteConflict("La page a été modifiée sur un autre appareil")
+        save_markdown(note_id, markdown, base_rev)
+    if title is not None or subject is not None:
+        rename(note_id, title, subject)
+    if favorite is not None or icon is not None or move or actions_seen is not None:
+        set_props(note_id, favorite=favorite, icon=icon, parent=parent, move=move, actions_seen=actions_seen)
+    return read(note_id)
+
+
+@_locked
 def set_props(note_id: str, *, favorite: bool | None = None, icon: str | None = None,
               parent: str | None = None, move: bool = False, actions_seen: bool | None = None) -> dict[str, Any]:
     """Favori, icône (un emoji) et place dans l'arbre (`move` : `parent` vide = à la racine)."""
@@ -529,7 +556,8 @@ def duplicate(note_id: str) -> dict[str, Any]:
     meta = read(note_id)
     if meta["step"] in ("recording", "queued", "transcribing", "writing"):
         raise ValueError("Note en cours : attends la fin pour la dupliquer")
-    title = _clean_title(f"{meta['title']} (copie)")
+    # « (copie) » reste visible même avec un titre au plus long : jamais deux pages au même titre par ce biais.
+    title = (_clean_title(meta["title"])[: TITLE_MAX - 8].rstrip() + " (copie)").strip()
     new_id = f"{datetime.now():%Y%m%d-%H%M}-{_slug(title)}-{secrets.token_hex(3)}"
     src, dst = _dir(note_id), root() / new_id
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns("*.tmp"))

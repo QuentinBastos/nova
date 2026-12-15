@@ -7,6 +7,7 @@ décide en temps réel s'il faut demander validation dans l'interface.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import re
@@ -32,6 +33,9 @@ class ToolSpec:
     confirm: ConfirmRule
     group: str
     risk: RiskLevel = "read"
+    # Lit ou écrit des fichiers (pages de notes, base de la todo) : appelé dans un fil, pour ne jamais figer la
+    # boucle du backend (une page en cours de copie tient le verrou des notes).
+    blocking: bool = False
 
     def confirmation_reason(self, args: dict[str, Any], ctx: dict[str, Any]) -> str | None:
         perm_mode = str(ctx.get("permission_mode", "auto"))
@@ -261,6 +265,7 @@ def tool(
     confirm: ConfirmRule = False,
     risk: RiskLevel = "read",
     name: str | None = None,
+    blocking: bool = False,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     def deco(fn: Callable[..., Any]) -> Callable[..., Any]:
         hints = typing.get_type_hints(fn, include_extras=True)
@@ -271,7 +276,8 @@ def tool(
             fields[pname] = (annotation, default)
         tool_name = name or fn.__name__
         model = create_model(f"{tool_name}_args", **fields)  # type: ignore[call-overload]
-        REGISTRY[tool_name] = ToolSpec(tool_name, inspect.getdoc(fn) or tool_name, fn, model, confirm, group, risk)
+        REGISTRY[tool_name] = ToolSpec(tool_name, inspect.getdoc(fn) or tool_name, fn, model, confirm, group, risk,
+                                     blocking)
         return fn
 
     return deco
@@ -293,7 +299,10 @@ async def call(name: str, args: dict[str, Any]) -> str:
     if spec is None:
         return json.dumps({"error": f"Outil inconnu : {name}"}, ensure_ascii=False)
     try:
-        result = spec.func(**args)
+        if spec.blocking:
+            result = await asyncio.to_thread(spec.func, **args)   # le contexte (conversation, auteur) suit
+        else:
+            result = spec.func(**args)
         if inspect.isawaitable(result):
             result = await result
     except ValidationError as exc:

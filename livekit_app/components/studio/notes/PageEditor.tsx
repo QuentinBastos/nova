@@ -119,7 +119,12 @@ export function PageEditor({
   const { flush } = save;
   useEffect(() => {
     if (!handle) return;
-    handle.current = { text: () => latest.current, flush: () => save.flush() };
+    handle.current = {
+      text: () => latest.current,
+      flush: () => save.flush(),
+      discard: save.discard,
+      dirty: () => save.pending(latest.current),
+    };
     return () => {
       handle.current = null;
     };
@@ -205,7 +210,8 @@ export function PageEditor({
       .filter((p) => p.title.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().includes(q))
       .slice(0, 8);
   }, [menu, pages, selfId]);
-  const count = menu?.kind === 'slash' ? commands.length : linkPages.length + (menu?.query ? 1 : 0);
+  const count =
+    menu?.kind === 'slash' ? commands.length : linkPages.length + (menu?.query.trim() ? 1 : 0);
 
   const uploadImages = async (files: File[], at: [number, number]) => {
     const images = files.filter((f) => f.type.startsWith('image/'));
@@ -246,7 +252,8 @@ export function PageEditor({
         apply(replaceRange(value, from, caret, `${pageLink(p.title, p.id)}¦`));
         return;
       }
-      // Dernière ligne : « Nouvelle page « … » » (créée en sous-page puis liée).
+      // Dernière ligne : « Nouvelle page « … » » (créée en sous-page puis liée), jamais sans titre.
+      if (!menu.query.trim()) return;
       try {
         const sub = await onCreateSubpage(menu.query.trim());
         apply(replaceRange(latest.current, from, caret, `${pageLink(sub.title, sub.id)}¦`));

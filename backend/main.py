@@ -1971,16 +1971,13 @@ async def notes_detail(note_id: str) -> dict[str, Any]:
 @app.patch("/api/notes/{note_id}")
 async def notes_patch(note_id: str, body: NotePatch) -> dict[str, Any]:
     try:
-        if body.title is not None or body.subject is not None:
-            await asyncio.to_thread(notes.rename, note_id, body.title, body.subject)
-        move = "parent" in body.model_fields_set
-        if body.favorite is not None or body.icon is not None or move or body.actions_seen is not None:
-            await asyncio.to_thread(notes.set_props, note_id, favorite=body.favorite, icon=body.icon,
-                                    parent=body.parent, move=move, actions_seen=body.actions_seen)
+        # Tout ou rien : un déplacement refusé ou un texte modifié ailleurs n'applique pas le renommage.
+        meta = await asyncio.to_thread(
+            notes.patch, note_id, title=body.title, subject=body.subject, favorite=body.favorite, icon=body.icon,
+            parent=body.parent, move="parent" in body.model_fields_set, actions_seen=body.actions_seen,
+            markdown=body.markdown, base_rev=body.base_rev)
         if body.markdown is not None:
-            await asyncio.to_thread(notes.save_markdown, note_id, body.markdown, body.base_rev)
             _reindex_notes_soon()
-        meta = await asyncio.to_thread(notes.read, note_id)
     except notes.NoteConflict as exc:
         raise HTTPException(409, str(exc)) from exc
     except (notes.NoteNotFound, ValueError) as exc:
@@ -2286,7 +2283,7 @@ async def add_todo(body: TodoBody) -> dict[str, Any]:
     except ValueError as exc:
         raise _work_error(exc) from exc
     await _work_changed("todo")
-    return _linked([item])[0]
+    return (await asyncio.to_thread(_linked, [item]))[0]
 
 
 @app.patch("/api/todos/{todo_id}")
@@ -2306,7 +2303,7 @@ async def patch_todo(todo_id: int, body: TodoBody) -> dict[str, Any]:
     except ValueError as exc:
         raise _work_error(exc) from exc
     await _work_changed("todo")
-    return _linked([item])[0]
+    return (await asyncio.to_thread(_linked, [item]))[0]
 
 
 class ReminderActionBody(BaseModel):

@@ -117,6 +117,24 @@ function PagePicker({
   );
 }
 
+// Boutons de la barre d'outils de Milkdown 7.25, dans leur ordre d'affichage (toutes les fonctions activées).
+const TOP_BAR_LABELS = [
+  'Gras',
+  'Italique',
+  'Barré',
+  'Code',
+  'Liste à puces',
+  'Liste numérotée',
+  'Liste de cases',
+  'Lien',
+  'Image',
+  'Tableau',
+  'Bloc de code',
+  'Formule',
+  'Citation',
+  'Séparateur',
+];
+
 export function RichEditor({
   noteId,
   initial,
@@ -174,20 +192,35 @@ export function RichEditor({
   // Texte exact du moment : l'éditeur ne prévient de chaque frappe que 200 ms plus tard.
   // Modifiée par la personne depuis l'ouverture : une page seulement consultée n'est jamais réécrite au format
   // de l'éditeur.
+  // L'éditeur ne signale une frappe qu'après 200 ms sans taper : on compare aussi au texte d'ouverture tel que
+  // l'éditeur l'écrit, pour qu'une frappe toute récente ne se perde pas (changement de mode, de page, sortie).
   const touched = useRef(false);
+  const baseline = useRef<string | null>(null);
+  const changed = () => {
+    const crepe = crepeRef.current;
+    if (!crepe) return false;
+    if (!touched.current && baseline.current !== null && crepe.getMarkdown() !== baseline.current)
+      touched.current = true;
+    return touched.current;
+  };
   const current = () => {
     const crepe = crepeRef.current;
-    return crepe && touched.current ? toFile(crepe.getMarkdown()) : initial;
+    return crepe && changed() ? toFile(crepe.getMarkdown()) : initial;
   };
   const flushNow = () => {
-    if (crepeRef.current && touched.current) save.schedule(current());
+    if (changed()) save.schedule(current());
     return save.flush();
   };
   const flushRef = useRef(flushNow);
   flushRef.current = flushNow;
   useEffect(() => {
     if (!handle) return;
-    handle.current = { text: () => current(), flush: () => flushRef.current() };
+    handle.current = {
+      text: () => current(),
+      flush: () => flushRef.current(),
+      discard: save.discard,
+      dirty: () => save.pending(current()),
+    };
     return () => {
       handle.current = null;
     };
@@ -345,6 +378,7 @@ export function RichEditor({
     void crepe.create().then(() => {
       if (!alive) return;
       crepeRef.current = crepe;
+      baseline.current = crepe.getMarkdown();
       crepe.setReadonly(readOnly);
       setReady(true);
       if (autoFocus) crepe.editor.action((ctx) => ctx.get(editorViewCtx).focus());
@@ -352,7 +386,7 @@ export function RichEditor({
     return () => {
       alive = false;
       // Le texte est lu avant de détruire l'éditeur (les dernières frappes n'ont pas encore été signalées).
-      if (crepeRef.current && touched.current) {
+      if (changed()) {
         const text = toFile(crepe.getMarkdown());
         latest.current.onChange?.(text);
         save.schedule(text);
@@ -368,6 +402,46 @@ export function RichEditor({
   useEffect(() => {
     crepeRef.current?.setReadonly(readOnly);
   }, [readOnly]);
+
+  // Barre d'outils de Milkdown : boutons sans nom et seulement à la souris. On les nomme en français (lecteur
+  // d'écran, bulle au survol) et Entrée ou Espace les déclenchent, comme un clic.
+  useEffect(() => {
+    const el = root.current;
+    if (!el || !ready) return;
+    const label = () => {
+      const bar = el.querySelector('.milkdown-top-bar');
+      if (!bar) return;
+      const heading = bar.querySelector<HTMLButtonElement>('.top-bar-heading-button');
+      if (heading && !heading.title) {
+        heading.title = 'Style du texte';
+        heading.setAttribute('aria-label', 'Style du texte');
+      }
+      bar.querySelectorAll<HTMLButtonElement>('.top-bar-item').forEach((b, i) => {
+        const name = TOP_BAR_LABELS[i];
+        if (name && b.title !== name) {
+          b.title = name;
+          b.setAttribute('aria-label', name);
+        }
+      });
+    };
+    label();
+    const seen = new MutationObserver(label);
+    seen.observe(el, { childList: true, subtree: true });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const b = (e.target as HTMLElement).closest?.(
+        '.milkdown-top-bar .top-bar-item, .milkdown-top-bar .top-bar-heading-button, .milkdown-top-bar .top-bar-heading-option'
+      );
+      if (!b) return;
+      e.preventDefault();
+      b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+    };
+    el.addEventListener('keydown', onKey);
+    return () => {
+      seen.disconnect();
+      el.removeEventListener('keydown', onKey);
+    };
+  }, [ready]);
 
   // Quitter la page ou l'appli : ce qui reste part tout de suite.
   useEffect(() => {

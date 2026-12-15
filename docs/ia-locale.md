@@ -139,3 +139,35 @@ fichier, puis relance Nova.
 - **Mac de 16 Go ou plus, ou PC avec une carte de 12 Go** : « Les deux ». Local par défaut, Claude pour le code.
 - **Petite machine (8 Go), Raspberry Pi, vieux portable** : « Cloud ». La machine sert de maison, Claude réfléchit.
 - **Tout privé, rien dans le cloud** : « Locale », et rien d'autre à installer.
+
+## 6. Brancher un connecteur (MCP) sur l'IA locale
+
+Un serveur MCP n'est pas lié à un modèle : c'est un petit programme qui expose des outils, et c'est le client
+qui les passe au modèle. Pour l'IA locale, ce client est Nova lui-même ([`backend/mcp_hub.py`](../backend/mcp_hub.py)) :
+il lance les serveurs déclarés dans [`mcp.yaml`](../mcp.yaml) avec `targets: [local]` et montre leurs outils au
+modèle d'Ollama (ou du PC à GPU). Les appels ne sortent pas de la machine ; seul ce que fait le serveur lui-même
+peut aller sur internet.
+
+N'importe quel serveur MCP qui se lance en ligne de commande (stdio) convient, par exemple ceux de
+[l'annuaire officiel](https://github.com/modelcontextprotocol/servers). Un exemple, pour lire un dossier :
+
+```yaml
+servers:
+  documents:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem@2.4.3", "~/Documents"]
+    targets: [local]                          # local, claude, gemini : qui y a accès
+    expose: [list_directory, read_text_file]  # les seuls outils montrés au modèle local
+    risk: {read_text_file: read}              # sinon déduit du nom (send, delete… = critique)
+```
+
+- **`expose`** compte beaucoup : un modèle de 9 à 12 milliards de paramètres se perd vite dans une longue liste
+  d'outils. Garde les trois ou quatre utiles.
+- Le modèle doit savoir appeler des outils : Gemma 4, Qwen 3 et Llama 3.1 ou plus récents le font.
+- `requires` (un fichier) ou `requires_cmd` (une commande) font ignorer le serveur sur une machine où il ne peut
+  pas marcher ; `enabled: false` le coupe sans l'effacer.
+- Nova lit `mcp.yaml` au démarrage : relance Nova après une modification. Un serveur qui ne démarre pas est noté
+  dans le journal et n'empêche rien.
+
+Les autres clients d'IA locale savent aussi le faire (LM Studio, Open WebUI, Goose…), mais avec Nova, une seule
+liste sert le modèle local, Claude et Gemini.

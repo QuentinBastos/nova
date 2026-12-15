@@ -369,6 +369,8 @@ function ConversationTasks({ cid }: { cid: string }) {
   const [items, setItems] = useState<LinkedTodo[]>([]);
   useEffect(() => {
     let alive = true;
+    // Autre conversation : rien de la précédente ne reste affiché, même si la lecture échoue.
+    setItems([]);
     const load = () =>
       fetch(`/backend/api/todos?include_done=true&conversation=${encodeURIComponent(cid)}`)
         .then((r) => (r.ok ? r.json() : []))

@@ -99,12 +99,36 @@ export function TodoRail({
     if (focused.current === null || !todos) return;
     const id = focused.current;
     focused.current = null;
+    if (!todos.some((t) => t.id === id)) {
+      // Tâche faite depuis plus d'un jour (ouverte depuis une page ou une conversation) : la Todo ne la montre
+      // plus, on le dit et on propose de la remettre à faire.
+      void call<Todo[]>('/todos?include_done=true')
+        .then((rows) => {
+          const t = rows.find((r) => r.id === id);
+          if (!t) toast.error('Cette tâche a été supprimée');
+          else if (t.done)
+            toast(`Déjà faite : ${t.title}`, {
+              action: {
+                label: 'Remettre à faire',
+                onClick: () =>
+                  void call(`/todos/${id}`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({ done: false }),
+                  })
+                    .then(() => loadTodos())
+                    .catch((e: Error) => toast.error(`Tâche non enregistrée : ${e.message}`)),
+              },
+            });
+        })
+        .catch(() => undefined);
+      return;
+    }
     requestAnimationFrame(() =>
       document
         .querySelector(`[data-todo="${id}"]`)
         ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
     );
-  }, [todos]);
+  }, [todos, loadTodos]);
 
   // Date repérée dans le titre (« demain 9h », « lundi »…). Le sélecteur manuel l'emporte.
   const detected = useMemo(() => {
@@ -124,16 +148,22 @@ export function TodoRail({
       .sort((a, z) => (a.remind_at || a.due || '9').localeCompare(z.remind_at || z.due || '9')),
   })).filter((g) => g.items.length);
 
+  // Écritures en cours : la liste n'est relue qu'après la dernière (cocher vite deux tâches ne fait pas
+  // revenir la seconde le temps d'un aller-retour).
+  const inflight = useRef(0);
   const patch = async (id: number, body: Partial<Todo>): Promise<boolean> => {
     setTodos((prev) => prev?.map((t) => (t.id === id ? { ...t, ...body } : t)) ?? prev);
     let saved = true;
+    inflight.current += 1;
     try {
       await call(`/todos/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
     } catch (e) {
       saved = false;
       toast.error(`Tâche non enregistrée : ${(e as Error).message}`);
+    } finally {
+      inflight.current -= 1;
     }
-    void loadTodos();
+    if (inflight.current === 0) void loadTodos();
     return saved;
   };
 
@@ -154,8 +184,11 @@ export function TodoRail({
     // Le titre perd l'expression de date ; s'il ne restait qu'elle, on garde la saisie telle quelle.
     const title = (detected && !when && stripWhen(raw, detected.match)) || raw;
     const pickedWhen = when;
+    const pickedPage = page;
     setDraft('');
     setWhen('');
+    // La page liée vaut pour cette tâche seulement : la suivante n'en hérite pas sans qu'on le voie.
+    setPage(null);
     setIgnored(null);
     try {
       const item = await call<Todo>('/todos', {
@@ -164,7 +197,7 @@ export function TodoRail({
           title,
           project: project || 'perso',
           remind_at: remindAt,
-          note: page?.id ?? '',
+          note: pickedPage?.id ?? '',
         }),
       });
       setTodos((prev) => [...(prev ?? []), item]);
@@ -176,7 +209,7 @@ export function TodoRail({
           title,
           project: project || 'perso',
           remind_at: remindAt,
-          note: page?.id ?? '',
+          note: pickedPage?.id ?? '',
         });
         setPending(pendingTodos());
         toast('Hors connexion : la tâche sera ajoutée dès que Nova répond');
@@ -185,6 +218,7 @@ export function TodoRail({
       // La saisie revient dans le champ (sauf si on a déjà retapé autre chose) pour réessayer.
       setDraft((cur) => cur || raw);
       if (pickedWhen) setWhen((cur) => cur || pickedWhen);
+      if (pickedPage) setPage((cur) => cur ?? pickedPage);
       toast.error(`Ajout impossible : ${(e as Error).message}`);
     }
   };

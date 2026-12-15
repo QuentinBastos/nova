@@ -1197,7 +1197,6 @@ function PageSheet({
   const [todoItems, setTodoItems] = useState<string[] | null>(null);
   const [drawn, setDrawn] = useState(0);
   const plugins = useMemo(() => notesRehypePlugins(window.location.origin), []);
-  const readPlugins = useMemo(() => notesRehypePlugins(window.location.origin, true), []);
 
   const load = useCallback(async () => {
     try {
@@ -1206,8 +1205,14 @@ function PageSheet({
       if (baseRev.current === null) {
         baseRev.current = rev;
         savedMd.current = n.markdown;
-      } else if (rev > baseRev.current && saveStateRef.current === 'saved') {
-        // Modifiée ailleurs (autre appareil, nouvelle rédaction) et rien d'en cours ici : l'éditeur la reprend.
+      } else if (
+        rev > baseRev.current &&
+        saveStateRef.current === 'saved' &&
+        !(handle.current?.dirty() ?? false)
+      ) {
+        // Modifiée ailleurs (autre appareil, nouvelle rédaction) et rien d'en cours ici, frappes toutes récentes
+        // comprises : l'éditeur la reprend, sans rien renvoyer de l'ancien texte.
+        handle.current?.discard();
         baseRev.current = rev;
         savedMd.current = n.markdown;
         liveMd.current = null;
@@ -1330,12 +1335,15 @@ function PageSheet({
   /** Texte exact de l'éditeur, envoyé d'abord (copier, exporter, dupliquer partent de la dernière frappe). */
   const freshMarkdown = async () => {
     const text = handle.current?.text() ?? note.markdown;
-    await handle.current?.flush();
+    if (handle.current && !(await handle.current.flush()))
+      throw new Error('les dernières modifications ne sont pas enregistrées');
     return text;
   };
 
   const reloadFromServer = async () => {
     const n = await call<NoteDetail>(`/notes/${id}`);
+    // Mon texte refusé est abandonné : l'éditeur fermé ne doit pas le renvoyer par-dessus l'autre version.
+    handle.current?.discard();
     baseRev.current = n.rev ?? 0;
     savedMd.current = n.markdown;
     liveMd.current = null;
@@ -1407,10 +1415,10 @@ function PageSheet({
   const reader = (
     <article
       onClickCapture={onReadClick}
-      className="text-label [&_a]:text-sys-blue [&_code]:bg-fill-3 [&_blockquote]:border-sys-blue/60 [&_strong]:text-label [&_input[type=checkbox]]:accent-sys-blue [&_li:has(>input:checked)]:text-label-3 mt-2 max-w-none text-[16px] leading-relaxed [overflow-wrap:anywhere] lg:text-[15px] [&_:is(h1,h2,h3)]:mt-6 [&_:is(h1,h2,h3)]:mb-2 [&_:is(h1,h2,h3)]:font-semibold [&_:is(h1,h2,h3):first-child]:mt-0 [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_code]:rounded-md [&_code]:px-1 [&_h1]:text-[24px] [&_h2]:text-[20px] [&_h3]:text-[17px] [&_img]:my-3 [&_img]:max-h-[60vh] [&_img]:rounded-[14px] [&_input[type=checkbox]]:h-4 [&_input[type=checkbox]]:w-4 [&_input[type=checkbox]]:cursor-pointer [&_input[type=checkbox]]:align-[-2px] [&_li_ol]:pl-5 [&_li_ul]:pl-5 [&_li:has(>input:checked)]:line-through"
+      className="text-label [&_a]:text-sys-blue [&_code]:bg-fill-3 [&_blockquote]:border-sys-blue/60 [&_strong]:text-label [&_input[type=checkbox]]:accent-sys-blue [&_li:has(>input:checked)]:text-label-3 mt-2 max-w-none text-[16px] leading-relaxed [overflow-wrap:anywhere] lg:text-[15px] [&_:is(h1,h2,h3)]:mt-6 [&_:is(h1,h2,h3)]:mb-2 [&_:is(h1,h2,h3)]:font-semibold [&_:is(h1,h2,h3):first-child]:mt-0 [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_code]:rounded-md [&_code]:px-1 [&_h1]:text-[24px] [&_h2]:text-[20px] [&_h3]:text-[17px] [&_img]:my-3 [&_img]:max-h-[60vh] [&_img]:rounded-[14px] [&_input[type=checkbox]]:h-4 [&_input[type=checkbox]]:w-4 [&_input[type=checkbox]]:align-[-2px] [&_li_ol]:pl-5 [&_li_ul]:pl-5 [&_li:has(>input:checked)]:line-through"
     >
       {note.markdown.trim() ? (
-        <Streamdown key={drawn} rehypePlugins={readPlugins}>
+        <Streamdown key={drawn} rehypePlugins={plugins}>
           {md}
         </Streamdown>
       ) : (
@@ -2319,12 +2327,17 @@ function NotesViewInner({
       setHits(null);
       return;
     }
+    // Une réponse arrivée après une nouvelle frappe (ou un champ vidé) est ignorée.
+    let alive = true;
     const t = window.setTimeout(() => {
       call<{ hits: Hit[] }>(`/notes/search?q=${encodeURIComponent(needle)}`)
-        .then((r) => setHits(r.hits))
-        .catch(() => setHits([]));
+        .then((r) => alive && setHits(r.hits))
+        .catch(() => alive && setHits([]));
     }, 220);
-    return () => window.clearTimeout(t);
+    return () => {
+      alive = false;
+      window.clearTimeout(t);
+    };
   }, [q, refresh]);
 
   const all = useMemo(() => list ?? [], [list]);

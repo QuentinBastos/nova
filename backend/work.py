@@ -215,13 +215,14 @@ def todo_add(title: str, notes: str = "", project: str = "perso", priority: str 
     notes, project, priority = _norm_notes(notes), _norm_project(project), _norm_priority(priority)
     due, remind = _norm_due(due), _norm_remind(remind_at)
     note, conversation = _norm_note(note), _norm_conversation(conversation)
+    ticket = _norm_ticket(ticket)
     now = time.time()
     with _db() as con:
         cur = con.execute(
             "INSERT INTO todo (title, notes, project, priority, due, remind_at, ticket, client_id, note, conversation,"
             " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT (client_id) WHERE client_id IS NOT NULL DO NOTHING",
-            (title, notes, project, priority, due, remind, ticket or None, client_id or None, note, conversation,
+            (title, notes, project, priority, due, remind, ticket, client_id or None, note, conversation,
              now, now),
         )
         if cur.rowcount:
@@ -229,6 +230,19 @@ def todo_add(title: str, notes: str = "", project: str = "perso", priority: str 
         else:
             row = con.execute("SELECT * FROM todo WHERE client_id = ?", (client_id,)).fetchone()
     return _row(row)
+
+
+def _norm_ticket(v: Any) -> int | None:
+    """Numéro de ticket (issue GitHub) : entier positif, 0 ou vide = aucun."""
+    if v in (None, ""):
+        return None
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        raise ValueError("Numéro de ticket invalide") from None
+    if n < 0:
+        raise ValueError("Numéro de ticket invalide")
+    return n or None
 
 
 _NORM = {"title": _norm_title, "notes": _norm_notes, "project": _norm_project, "priority": _norm_priority,
@@ -246,7 +260,7 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
             args.append(_norm_remind(v))
         elif k == "ticket":
             sets.append("ticket = ?")
-            args.append(int(v) or None)
+            args.append(_norm_ticket(v))
         elif k == "note":
             sets.append("note = ?")
             args.append(_norm_note(v))

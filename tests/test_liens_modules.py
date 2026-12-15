@@ -172,3 +172,91 @@ def test_ajout_a_une_page_par_le_backend(native, page):
     assert r.status_code == 200
     assert notes.detail(p["id"])["markdown"] == "Lundi\n\nMardi\n"
     assert native.post("/api/notes/20990101-0000-x-000000/append", json={"markdown": "x"}).status_code == 404
+
+
+def test_ajout_incertain_jamais_double(page, monkeypatch):
+    """Nova reçoit l'ajout mais répond trop tard : pas de seconde écriture hors de son verrou."""
+    import urllib.error
+    import urllib.request
+
+    p = page("Devoirs", markdown="début")
+
+    def slow(*_a, **_k):
+        notes.append_markdown(p["id"], "Exercice 4")   # le backend l'a fait…
+        raise urllib.error.URLError(TimeoutError("timed out"))   # … puis la réponse se perd
+
+    monkeypatch.setattr(urllib.request, "urlopen", slow)
+    with pytest.raises(ValueError, match="incertain"):
+        work_tools._append_via_backend(p["id"], "Exercice 4")
+    assert notes.detail(p["id"])["markdown"].count("Exercice 4") == 1
+
+    def refused(*_a, **_k):
+        raise urllib.error.URLError(ConnectionRefusedError(61, "refused"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", refused)
+    work_tools._append_via_backend(p["id"], "Exercice 5")   # Nova coupé : écriture directe
+    assert "Exercice 5" in notes.detail(p["id"])["markdown"]
+
+
+def test_modification_tout_ou_rien(native, page):
+    parent = page("Cours")
+    child = page("Anglais", parent=parent["id"])
+    r = native.patch(f"/api/notes/{parent['id']}", json={"title": "Renommé", "icon": "X", "parent": child["id"]})
+    assert r.status_code == 400
+    meta = notes.read(parent["id"])
+    assert meta["title"] == "Cours" and meta.get("icon") != "X"
+    rev = notes.detail(parent["id"]).get("rev") or 0
+    r = native.patch(f"/api/notes/{parent['id']}",
+                     json={"title": "Autre", "favorite": True, "markdown": "x", "base_rev": rev - 1})
+    assert r.status_code == 409
+    meta = notes.read(parent["id"])
+    assert meta["title"] == "Cours" and not meta.get("favorite")
+    r = native.patch(f"/api/notes/{parent['id']}", json={"title": "Autre", "markdown": "y", "base_rev": rev})
+    assert r.status_code == 200 and r.json()["title"] == "Autre"
+    assert notes.detail(parent["id"])["markdown"].strip() == "y"
+
+
+def test_parent_absent_refuse_en_400(native, page):
+    p = page("Seule")
+    r = native.patch(f"/api/notes/{p['id']}", json={"parent": "20240101-1200-x-abcdef"})
+    assert r.status_code == 400 and "parente" in r.json()["detail"]
+
+
+def test_ticket_negatif_refuse_partout(cleanup_todos):
+    with pytest.raises(ValueError):
+        work.todo_add("t", ticket=-3)
+    item = work.todo_add("t", ticket=0)
+    cleanup_todos.append(item["id"])
+    assert item["ticket"] is None
+    with pytest.raises(ValueError):
+        work.todo_update(item["id"], ticket=-1)
+
+
+def test_copie_d_un_titre_long_garde_copie(page):
+    p = page("x" * 130)
+    c = notes.duplicate(p["id"])
+    try:
+        assert c["title"].endswith(" (copie)") and c["title"] != notes.read(p["id"])["title"]
+        assert len(c["title"]) <= notes.TITLE_MAX
+    finally:
+        notes.delete(c["id"])
+        notes.purge(c["id"])
+
+
+def test_outils_de_fichiers_hors_de_la_boucle(page, monkeypatch):
+    import asyncio
+    import threading
+
+    from mcp_servers import registry
+
+    p = page("Fil")
+    seen: list[bool] = []
+    real = notes.find
+
+    def spy(ref):
+        seen.append(threading.current_thread() is threading.main_thread())
+        return real(ref)
+
+    monkeypatch.setattr(notes, "find", spy)
+    out = asyncio.run(registry.call("note_read", {"page": p["id"]}))
+    assert "Fil" in out and seen == [False]

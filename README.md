@@ -515,7 +515,7 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
 Connecteurs (MCP) : une seule liste, [`mcp.yaml`](mcp.yaml), sert le modèle local, Claude et Gemini (Bitwarden,
 Playwright, Thunderbird, mémoire, todo et tickets). Un serveur dont l'outil requis manque (CLI `bw` pour
 Bitwarden, extension pour Thunderbird) est ignoré ; Bitwarden et Playwright sont téléchargés par npx à la version
-fixée dans `mcp.yaml`.
+fixée dans `mcp.yaml`. Pour en ajouter un au modèle local : [le guide](docs/ia-locale.md#6-brancher-un-connecteur-mcp-sur-lia-locale).
 
 Les outils de travail et de mémoire de Nova servent aussi à **toutes tes sessions Claude Code** (todo, tickets,
 mémoire partagée). Depuis le dossier de Nova :
