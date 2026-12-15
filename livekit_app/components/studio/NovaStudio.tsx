@@ -753,6 +753,13 @@ export function NovaStudio() {
     window.addEventListener('nova:goto', onGoto);
     return () => window.removeEventListener('nova:goto', onGoto);
   }, [openConversation, setView]);
+  // Sauvegarde restaurée (Réglages > Entretien) : la liste des conversations est relue, sinon elle restait
+  // celle d'avant jusqu'au prochain rechargement.
+  useEffect(() => {
+    const onRestored = () => void loadConversations();
+    window.addEventListener('nova:restored', onRestored);
+    return () => window.removeEventListener('nova:restored', onRestored);
+  }, [loadConversations]);
   openConversationRef.current = openConversation;
 
   // Flux SSE temps réel : statut des nœuds, switches et demandes de confirmation synchronisées

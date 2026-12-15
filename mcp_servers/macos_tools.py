@@ -102,6 +102,19 @@ def memory_read(
     return out
 
 
+def _replace_file(target: Path, data: bytes) -> None:
+    """Écrit `data` à la place de `target` par un fichier temporaire (jamais un fichier vidé à moitié), en gardant
+    les droits du fichier remplacé (un fichier en 600 restait lisible par tous après réécriture)."""
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+    try:
+        tmp.write_bytes(data)
+        if target.exists():
+            os.chmod(tmp, target.stat().st_mode & 0o7777)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _memory_name_error(path: str) -> str | None:
     """Noms refusés à l'écriture : vide, dossier (« Notes/ » créait un fichier Notes qui bloquait ensuite
     Notes/idees.md), caractère de contrôle, élément caché (jamais listé ni cherché)."""
@@ -148,12 +161,7 @@ def memory_write(
     else:
         # Fichier temporaire puis remplacement : une erreur (disque plein) ou une lecture pendant l'écriture ne
         # voit jamais un fichier vide.
-        tmp = target.with_name(f".{target.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
-        try:
-            tmp.write_bytes(data)
-            os.replace(tmp, target)
-        finally:
-            tmp.unlink(missing_ok=True)
+        _replace_file(target, data)
     return {"ok": True, "path": path, "bytes": target.stat().st_size}
 
 
@@ -172,7 +180,9 @@ def memory_edit(
         return {"error": f"Fichier introuvable : {path}"}
     if not old_text:
         return {"error": "Passage à remplacer vide : memory_write ajoute à la fin"}
-    text = target.read_text(encoding="utf-8")
+    # newline="" : les fins de ligne du fichier (\r\n d'un fichier Windows) restent telles quelles.
+    with target.open(encoding="utf-8", newline="") as fh:
+        text = fh.read()
     count = text.count(old_text)
     if count != 1:
         return {"error": f"Passage trouvé {count} fois (il en faut exactement une) : rien n'a été modifié"}
@@ -180,12 +190,7 @@ def memory_edit(
         data = text.replace(old_text, new_text).encode("utf-8")
     except UnicodeEncodeError:
         return {"error": "Contenu avec des caractères invalides (UTF-8 impossible) : rien n'a été écrit"}
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
-    try:
-        tmp.write_bytes(data)
-        os.replace(tmp, target)
-    finally:
-        tmp.unlink(missing_ok=True)
+    _replace_file(target, data)
     return {"ok": True, "path": path, "bytes": len(data)}
 
 

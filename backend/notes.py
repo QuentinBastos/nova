@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import settings
+from .texte import printable
 
 log = logging.getLogger("nova.notes")
 
@@ -143,7 +144,7 @@ def _locked(fn: Any) -> Any:
 
 def _clean_title(title: str) -> str:
     """Titre sur une ligne, sans caractère de contrôle (NUL, échappements, séparateurs invisibles)."""
-    text = "".join(c for c in (title or "") if c.isprintable() or c.isspace())
+    text = "".join(c for c in (title or "") if printable(c) or c.isspace())
     return " ".join(text.split())[:TITLE_MAX]
 
 

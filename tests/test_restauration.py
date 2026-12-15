@@ -78,9 +78,11 @@ def test_restauration_complete_et_copie_de_securite(donnees):
         out = maintenance.restore("2020-01-01", ["todo", "conversations", "notes"], store)
 
         today = datetime.now().strftime("%Y-%m-%d")
-        assert out["safety_day"] == today and out["restored"] == ["todo", "conversations", "notes"]
+        # Copie de sécurité à part : la sauvegarde du jour n'est jamais remplacée par une restauration.
+        assert out["safety_day"].startswith(f"{today}-avant-restauration-")
+        assert out["restored"] == ["todo", "conversations", "notes"]
         # Copie de sécurité : l'état d'avant la restauration
-        safety = maintenance.backups_dir() / today
+        safety = maintenance.backups_dir() / out["safety_day"]
         with closing(sqlite3.connect(safety / "tasks.db")) as con:
             assert {r[0] for r in con.execute("SELECT title FROM todo")} == {"ancienne tâche", "nouvelle tâche"}
         assert (safety / "Prises de notes" / "nouvelle" / "note.md").is_file()

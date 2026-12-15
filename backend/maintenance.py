@@ -164,26 +164,32 @@ def _copy_trash(tmp: Path) -> int:
     return count
 
 
-def _backup_now() -> dict[str, Any]:
+SAFETY_KEEP = 3   # copies faites avant une restauration, gardées à part des sauvegardes de nuit
+_SAFETY = re.compile(r"\d{4}-\d{2}-\d{2}-avant-restauration-\d{6}")
+
+
+def _backup_now(name: str | None = None) -> dict[str, Any]:
+    """Copie dans <sauvegardes>/<name> (par défaut le jour, qui remplace celle du même jour)."""
     day = datetime.now().strftime("%Y-%m-%d")
+    name = name or day
     root = backups_dir()
     root.mkdir(parents=True, exist_ok=True)
     os.chmod(root, 0o700)
     _prune_debris(root, day)
-    tmp = root / f".{day}.tmp"
+    tmp = root / f".{name}.tmp"
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir()
     try:
-        return _fill_and_publish(root, day, tmp)
+        return _fill_and_publish(root, day, tmp, name)
     except Exception:
         shutil.rmtree(tmp, ignore_errors=True)   # rien de partiel ne reste derrière une sauvegarde ratée
-        previous, final = root / f".{day}.old", root / day
+        previous, final = root / f".{name}.old", root / name
         if previous.is_dir() and not final.exists():   # échec entre les deux renommages : copie du jour remise
             previous.rename(final)
         raise
 
 
-def _fill_and_publish(root: Path, day: str, tmp: Path) -> dict[str, Any]:
+def _fill_and_publish(root: Path, day: str, tmp: Path, folder: str) -> dict[str, Any]:
     saved: list[str] = []
     for name in _DATABASES:
         src = settings.data_path / name
@@ -211,9 +217,9 @@ def _fill_and_publish(root: Path, day: str, tmp: Path) -> dict[str, Any]:
     trashed = _copy_trash(tmp)
     if trashed:
         saved.append(f"Corbeille des notes ({trashed} fichiers)")
-    final = root / day
+    final = root / folder
     # L'ancienne copie du jour est mise de côté avant d'être supprimée : le dossier du jour ne manque jamais.
-    previous = root / f".{day}.old"
+    previous = root / f".{folder}.old"
     shutil.rmtree(previous, ignore_errors=True)
     if final.exists():
         final.rename(previous)
@@ -223,11 +229,19 @@ def _fill_and_publish(root: Path, day: str, tmp: Path) -> dict[str, Any]:
     # place des vraies copies ; il n'est pas supprimé non plus.
     old = sorted((p for p in root.iterdir() if p.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.name)
                   and p.name <= day), reverse=True)[KEEP:]
+    old += sorted((p for p in root.iterdir() if p.is_dir() and _SAFETY.fullmatch(p.name)),
+                  reverse=True)[SAFETY_KEEP:]
     for p in old:
         shutil.rmtree(p, ignore_errors=True)
     size = sum(f.stat().st_size for f in final.rglob("*") if f.is_file())
-    log.info("sauvegarde %s : %s fichiers, %.1f Mo", day, len(saved), size / 1e6)
-    return {"day": day, "files": saved, "size_mb": round(size / 1e6, 2), "path": str(final)}
+    log.info("sauvegarde %s : %s fichiers, %.1f Mo", folder, len(saved), size / 1e6)
+    return {"day": folder, "files": saved, "size_mb": round(size / 1e6, 2), "path": str(final)}
+
+
+def _label(name: str) -> str:
+    """« 2026-12-15 », ou « 2026-12-15, avant restauration (19 h 15) » pour une copie de sécurité."""
+    m = re.fullmatch(r"(\d{4}-\d{2}-\d{2})-avant-restauration-(\d{2})(\d{2})\d{2}", name)
+    return f"{m.group(1)}, avant restauration ({m.group(2)} h {m.group(3)})" if m else name
 
 
 def backups() -> list[dict[str, Any]]:
@@ -235,10 +249,15 @@ def backups() -> list[dict[str, Any]]:
     if not root.is_dir():
         return []
     out = []
-    for p in sorted((p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")), reverse=True):
+    # Sauvegardes de nuit d'abord (la plus récente en tête), puis les copies faites avant une restauration.
+    dirs = [p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")]
+    dirs = sorted((p for p in dirs if not _SAFETY.fullmatch(p.name)), key=lambda p: p.name, reverse=True) + \
+        sorted((p for p in dirs if _SAFETY.fullmatch(p.name)), key=lambda p: p.name, reverse=True)
+    for p in dirs:
         try:
             files = [f for f in p.rglob("*") if f.is_file()]
-            out.append({"day": p.name, "files": len(files),
+            out.append({"day": p.name, "label": _label(p.name), "safety": bool(_SAFETY.fullmatch(p.name)),
+                        "files": len(files),
                         "size_mb": round(sum(f.stat().st_size for f in files) / 1e6, 2),
                         "at": max((f.stat().st_mtime for f in files), default=p.stat().st_mtime)})
         except FileNotFoundError:  # remplacée ou purgée pendant la lecture
@@ -321,7 +340,7 @@ def restore(day: str, parts: list[str], memory: Any = None) -> dict[str, Any]:
     """Restaure les parties choisies de la sauvegarde `day`. L'état actuel est d'abord sauvegardé (backup_now) :
     la restauration se défait en restaurant cette copie-là. Avec `memory` (le MemoryStore du backend), la base des
     conversations est restaurée par sa propre connexion, et son index relu."""
-    if not isinstance(day, str) or not _DAY.fullmatch(day):
+    if not isinstance(day, str) or not (_DAY.fullmatch(day) or _SAFETY.fullmatch(day)):
         raise RestoreError("Jour de sauvegarde invalide (attendu : AAAA-MM-JJ)")
     if not isinstance(parts, (list, tuple)) or not all(isinstance(p, str) for p in parts):
         raise RestoreError("Parties à restaurer invalides (attendu : une liste de noms)")
@@ -356,7 +375,10 @@ def restore(day: str, parts: list[str], memory: Any = None) -> dict[str, Any]:
                 for d in _NOTES_DIRS:
                     if (source / d).is_dir():
                         shutil.copytree(source / d, staged / d)
-            safety = backup_now(memory)
+            # Copie de sécurité à part (jamais à la place de la sauvegarde du jour, qui peut être celle qu'on
+            # restaure, ou servir à une autre restauration ensuite).
+            with _BACKUP_LOCK:
+                safety = _backup_now(f"{datetime.now():%Y-%m-%d}-avant-restauration-{datetime.now():%H%M%S}")
             restored: list[str] = []
             try:
                 notes_count = _restore_parts(wanted, staged, memory, restored)
@@ -368,7 +390,8 @@ def restore(day: str, parts: list[str], memory: Any = None) -> dict[str, Any]:
             shutil.rmtree(staged, ignore_errors=True)
     log.info("restauration du %s : %s (état d'avant dans %s)", day, ", ".join(restored), safety["day"])
     return {"day": day, "restored": restored, "labels": [PARTS[p] for p in restored],
-            "safety_day": safety["day"], "safety_path": safety["path"], "notes_files": notes_count}
+            "safety_day": safety["day"], "safety_label": _label(safety["day"]), "safety_path": safety["path"],
+            "notes_files": notes_count}
 
 
 def _restore_parts(wanted: list[str], staged: Path, memory: Any, restored: list[str]) -> int | None:
@@ -384,10 +407,11 @@ def _restore_parts(wanted: list[str], staged: Path, memory: Any, restored: list[
         if memory is not None and Path(getattr(memory, "db_path", "")) == db:
             # Par la connexion du backend, qui relâche aussi son index. Dates de sauvegarde gardées : celles de
             # la base restaurée sont fausses aujourd'hui.
-            kept = {k: memory.kv_get(k) for k in ("backup_day", ERROR_KEY)}
+            # Réglages gardés (mode de permission, modèle, réveil…) : seule la conversation revient en arrière,
+            # pas la configuration (une ancienne permission « sans limite » reviendrait au redémarrage).
+            kept = memory.kv_all()
             memory.restore_from(staged / "nova.sqlite3", progress=_waiting(db.name))
-            for k, v in kept.items():
-                memory.kv_set(k, v)
+            memory.kv_replace(kept)
         else:
             _restore_db(staged / "nova.sqlite3", db)
         restored.append("conversations")
@@ -550,7 +574,8 @@ async def health(memory: Any = None) -> dict[str, Any]:
         "github": await github_quota(),
         "disk": {"free_gb": round(disk.free / 1e9, 1), "total_gb": round(disk.total / 1e9, 1)},
         "databases_mb": sizes,
-        "backups": last[:KEEP],
-        "backup_late": not last or datetime.now() - datetime.fromtimestamp(last[0]["at"]) > timedelta(days=2),
+        "backups": [b for b in last if not b["safety"]][:KEEP] + [b for b in last if b["safety"]],
+        "backup_late": not [b for b in last if not b["safety"]]
+        or datetime.now() - datetime.fromtimestamp([b for b in last if not b["safety"]][0]["at"]) > timedelta(days=2),
         "backup_error": memory.kv_get(ERROR_KEY) if memory is not None else None,
     }

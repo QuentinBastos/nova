@@ -66,10 +66,15 @@ export default function RootLayout({ children }: RootLayoutProps) {
           forcedTheme="dark"
           disableTransitionOnChange
         >
+          {/* Avant la page : ses messages du premier chargement (lien vers une conversation supprimée) partaient
+              avant que le Toaster les écoute, et se perdaient. En bas : en haut, ils couvraient le titre de la
+              vue ; au-dessus de la barre d'onglets, présente jusqu'aux grands écrans (pas seulement sous 600 px). */}
+          <Toaster
+            position="bottom-center"
+            offset={{ bottom: 104 }}
+            mobileOffset={{ bottom: 104 }}
+          />
           {children}
-          {/* En bas : en haut, les messages couvraient le titre de la vue (« Todo »). Au téléphone, au-dessus de
-              la barre d'onglets. */}
-          <Toaster position="bottom-center" mobileOffset={{ bottom: 104 }} />
         </ThemeProvider>
       </body>
     </html>

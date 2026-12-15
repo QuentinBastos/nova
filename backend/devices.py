@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import settings
+from .texte import printable
 
 COOKIE = "nova_device"
 CODE_TTL_S = 600
@@ -150,7 +151,7 @@ def known_ids() -> set[str] | None:
 
 def rename(device_id: str, label: str) -> dict[str, Any] | None:
     # Caractères de contrôle retirés (un NUL ou un retour à la ligne cassait l'affichage de la liste).
-    label = "".join(c for c in label if c.isprintable()).strip()[:60]
+    label = "".join(c for c in label if printable(c)).strip()[:60]
     if not label:
         return None
     with _lock:

@@ -145,6 +145,27 @@ class MemoryStore:
         self.kv_set(VERSION_KEY, version)
         self._matrix, self._meta, self._loaded_version = None, [], None
 
+    def kv_all(self) -> dict[str, str]:
+        """Réglages et états gardés dans kv, bruts (restauration : remis tels quels après)."""
+        with self._lock:
+            return {r["key"]: r["value"] for r in self._db.execute("SELECT key, value FROM kv")}
+
+    def kv_replace(self, values: dict[str, str]) -> None:
+        """Remet kv tel qu'il était (sauf la version de l'index, relevée par restore_from)."""
+        with self._lock:
+            version = self._db.execute("SELECT value FROM kv WHERE key = ?", (VERSION_KEY,)).fetchone()
+            self._db.execute("BEGIN")   # connexion en autocommit : une seule transaction pour tout remettre
+            try:
+                self._db.execute("DELETE FROM kv")
+                self._db.executemany("INSERT INTO kv (key, value) VALUES (?, ?)",
+                                     [(k, v) for k, v in values.items() if k != VERSION_KEY])
+                if version is not None:
+                    self._db.execute("INSERT INTO kv (key, value) VALUES (?, ?)", (VERSION_KEY, version["value"]))
+                self._db.execute("COMMIT")
+            except Exception:
+                self._db.execute("ROLLBACK")
+                raise
+
     def _q(self, sql: str, params: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
         with self._lock:
             return self._db.execute(sql, params).fetchall()

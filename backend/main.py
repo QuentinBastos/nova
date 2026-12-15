@@ -1360,7 +1360,10 @@ async def restore_backup(day: str, body: RestoreBody, request: Request) -> dict[
     if not _paired(request):
         raise HTTPException(403, "Jeton d'appareil requis : seul un appareil appairé restaure une sauvegarde")
     try:
-        return await asyncio.to_thread(maintenance.restore, day, body.parts, memory)
+        result = await asyncio.to_thread(maintenance.restore, day, body.parts, memory)
+        if "todo" in result.get("restored", []):
+            await _work_changed("todo")   # Todo et Aujourd'hui relus sur tous les appareils
+        return result
     except maintenance.RestoreError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - message montré tel quel dans les Réglages
@@ -2632,6 +2635,7 @@ async def patch_todo(todo_id: int, body: TodoBody) -> dict[str, Any]:
         later = datetime.now(UTC) + timedelta(minutes=body.snooze_minutes)
         fields["remind_at"] = later.astimezone().strftime("%Y-%m-%dT%H:%M")  # affichage ; l'instant l'emporte
         fields["remind_ts"] = later.timestamp()
+        fields["keep_anchor"] = True   # tâche répétée : seule cette fois est reportée, pas la série
     try:
         item = work.todo_update(todo_id, **fields)
     except work.TodoNotFound as exc:

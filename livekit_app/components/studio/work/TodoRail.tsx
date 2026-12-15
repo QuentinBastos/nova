@@ -190,7 +190,6 @@ export function TodoRail({
     lastToggle.current = clickedAt;
     if (!t.done && t.recur && t.remind_at) {
       // Tâche répétée : elle repart au rappel suivant au lieu d'aller dans « Fait ».
-      const before = { remind_at: t.remind_at, remind_ts: t.remind_ts ?? null };
       try {
         const next = await call<Todo>(`/todos/${t.id}`, {
           method: 'PATCH',
@@ -199,7 +198,21 @@ export function TodoRail({
         setTodos((prev) => prev?.map((x) => (x.id === t.id ? { ...x, ...next } : x)) ?? prev);
         toast.success(`Fait. Prochaine fois : ${shortDate(next.remind_at)}`, {
           duration: UNDO_MS,
-          action: { label: 'Annuler', onClick: () => void patch(t.id, before) },
+          // Le backend remet la fois d'avant (rappel déjà donné compris) : rien n'est renvoyé de l'appareil.
+          action: {
+            label: 'Annuler',
+            onClick: () =>
+              void call<Todo>(`/todos/${t.id}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ done: false }),
+              })
+                .then((back) =>
+                  setTodos(
+                    (prev) => prev?.map((x) => (x.id === t.id ? { ...x, ...back } : x)) ?? prev
+                  )
+                )
+                .catch((e: Error) => toast.error(`Annulation impossible : ${e.message}`)),
+          },
         });
       } catch (e) {
         toast.error(`Tâche non enregistrée : ${(e as Error).message}`);

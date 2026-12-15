@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import settings
+from .texte import printable
 
 REPO = settings.work.github_repo
 STATUS_LABELS = {"en cours": "1D76DB", "bloqué": "B60205"}
@@ -102,6 +103,13 @@ def _db() -> sqlite3.Connection:
         ("remind_ts", "REAL"),
         # Rappel répété (jour, ouvres, semaine, mois, an ; vide = une fois) : cochée, la tâche repart au suivant.
         ("recur", "TEXT NOT NULL DEFAULT ''"),
+        # Début de la série répétée (heure murale) : chaque fois suivante se compte depuis lui, sans dériver
+        # (31 janvier, puis 28 février, puis 31 mars ; un report d'une heure ne décale pas les suivantes).
+        ("recur_anchor", "TEXT NOT NULL DEFAULT ''"),
+        # Dernière fois cochée (epoch) et rappel d'avant (JSON) : un second « Fait » dans la foulée (notification
+        # restée affichée, renvoi réseau) ne saute pas une fois, et « Annuler » remet la fois d'avant.
+        ("recur_done_at", "REAL"),
+        ("recur_prev", "TEXT"),
     ):
         if name not in cols:
             con.execute(f"ALTER TABLE todo ADD COLUMN {name} {ddl}")
@@ -139,7 +147,8 @@ def _db() -> sqlite3.Connection:
 def _row(r: sqlite3.Row) -> dict[str, Any]:
     d = dict(r)
     d["done"] = d.pop("done_at") is not None
-    d.pop("client_id", None)
+    for internal in ("client_id", "recur_anchor", "recur_done_at", "recur_prev"):
+        d.pop(internal, None)
     # Ticket d'un autre dépôt (réglage changé depuis) : ni pastille ni lien, son numéro mènerait au ticket du même
     # numéro du dépôt actuel. Gardé pour l'affichage (« autre/depot#12 »).
     repo = d.pop("ticket_repo", None)
@@ -198,7 +207,7 @@ def _year_ok(y: int, value: str) -> None:
 
 def _norm_title(title: str) -> str:
     # Caractères de contrôle (NUL, retour à la ligne) retirés : ils cassaient l'affichage et les notifications.
-    title = "".join(c if c.isprintable() else " " for c in (title or "")).strip()
+    title = "".join(c if printable(c) else " " for c in (title or "")).strip()
     if not title:
         raise ValueError("Titre vide")
     if len(title) > TITLE_MAX:
@@ -355,33 +364,38 @@ def _norm_recur(v: Any) -> str:
     return v
 
 
-def next_occurrence(remind_at: str, recur: str, now: datetime | None = None) -> str:
-    """Prochaine heure murale d'un rappel répété, strictement après `now` : même heure, jour suivant (ouvrés :
-    sans samedi ni dimanche), semaine, mois (le 31 devient le dernier jour d'un mois plus court, sans dériver :
-    le jour d'origine est gardé d'un mois à l'autre) ou année (29 février : 28 les autres années)."""
+def next_occurrence(remind_at: str, recur: str, now: datetime | None = None, anchor: str | None = None) -> str:
+    """Prochaine heure murale d'un rappel répété, après `now` et après le rappel actuel : la série part de
+    `anchor` (son début ; à défaut, le rappel actuel), même heure, jour suivant (ouvrés : sans samedi ni
+    dimanche), semaine, mois (le 31 devient le dernier jour d'un mois plus court, et redevient le 31 ensuite) ou
+    année (29 février : 28 les autres années). Un rappel reporté (10 h 07 au lieu de 9 h) ne décale pas la suite."""
     import calendar
 
-    start = datetime.fromisoformat(remind_at)
-    now = now or datetime.now()
-    day0 = start.day
-    k = 0
-    cur = start
-    while cur <= now or k == 0:
-        k += 1
-        if recur in ("jour", "ouvres"):
+    start = datetime.fromisoformat(anchor or remind_at)
+    floor = max(now or datetime.now(), datetime.fromisoformat(remind_at))
+    if recur in ("jour", "ouvres"):
+        cur = start
+        if (floor - start).days > 2:   # série ancienne : on saute près du but au lieu d'avancer jour par jour
+            cur = start + timedelta(days=(floor - start).days - 1)
+        while cur <= floor or (recur == "ouvres" and cur.weekday() >= 5):
             cur = cur + timedelta(days=1)
-            while recur == "ouvres" and cur.weekday() >= 5:
-                cur = cur + timedelta(days=1)
-        elif recur == "semaine":
+        return cur.strftime("%Y-%m-%dT%H:%M")
+    if recur == "semaine":
+        k = max(1, (floor - start).days // 7)
+        cur = start + timedelta(weeks=k)
+        while cur <= floor:
+            k += 1
             cur = start + timedelta(weeks=k)
-        else:
-            months = k if recur == "mois" else 12 * k
-            y, m = divmod(start.month - 1 + months, 12)
-            y, m = start.year + y, m + 1
-            cur = start.replace(year=y, month=m, day=min(day0, calendar.monthrange(y, m)[1]))
-        if k > 100_000:
-            break
-    return cur.strftime("%Y-%m-%dT%H:%M")
+        return cur.strftime("%Y-%m-%dT%H:%M")
+    step = 1 if recur == "mois" else 12
+    k = max(1, ((floor.year - start.year) * 12 + floor.month - start.month) // step)
+    while True:
+        y, m = divmod(start.month - 1 + k * step, 12)
+        y, m = start.year + y, m + 1
+        cur = start.replace(year=y, month=m, day=min(start.day, calendar.monthrange(y, m)[1]))
+        if cur > floor:
+            return cur.strftime("%Y-%m-%dT%H:%M")
+        k += 1
 
 
 def todo_add(title: str, notes: str = "", project: str = "perso", priority: str = "normale", due: str = "",
@@ -397,14 +411,19 @@ def todo_add(title: str, notes: str = "", project: str = "perso", priority: str 
     ticket, recur = _norm_ticket(ticket), _norm_recur(recur)
     if recur and not remind:
         raise ValueError("Une tâche répétée a besoin d'un rappel (sa première date)")
+    anchor = remind if recur else ""
+    if recur and rts is not None and rts < time.time() - 60:
+        # Ajout fait hors connexion et envoyé plus tard : la première fois est passée, on part de la suivante.
+        remind, rts = _remind_pair(next_occurrence(remind, recur, anchor=anchor))
     now = time.time()
     with _db() as con:
         cur = con.execute(
             "INSERT INTO todo (title, notes, project, priority, due, remind_at, remind_ts, ticket, ticket_repo,"
-            " client_id, note, conversation, recur, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            " client_id, note, conversation, recur, recur_anchor, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT (client_id) WHERE client_id IS NOT NULL DO NOTHING",
             (title, notes, project, priority, due, remind, rts, ticket, _ticket_repo(ticket), client_id or None,
-             note, conversation, recur, now, now),
+             note, conversation, recur, anchor, now, now),
         )
         if cur.rowcount:
             row = con.execute("SELECT * FROM todo WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -440,6 +459,13 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
     Rappel : `remind_at` (heure murale, ou instant avec décalage) et/ou `remind_ts` (instant exact, epoch)."""
     if not 0 < todo_id <= _SQL_MAX:
         raise TodoNotFound(f"Tâche {todo_id} introuvable")
+    # Report d'une notification : l'heure change pour cette fois, pas le début de la série répétée.
+    keep_anchor = bool(fields.pop("keep_anchor", False))
+    if fields.get("done") is not None and (handled := _recur_done(todo_id, bool(fields["done"]))) is not None:
+        # Tâche répétée cochée ou décochée : son rappel est géré là (un rappel envoyé avec est ignoré).
+        fields = {k: v for k, v in fields.items() if k not in ("done", "remind_at", "remind_ts")}
+        if all(v is None for v in fields.values()):
+            return handled
     sets, args = [], []
     remind_ts = fields.pop("remind_ts", None)
     if remind_ts is not None and fields.get("remind_at") is None:
@@ -453,6 +479,10 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
             sets.append("remind_at = ?, remind_ts = ?, "
                         "reminded = CASE WHEN remind_at IS ? AND remind_ts IS ? THEN reminded ELSE 0 END")
             args.extend([*pair, *pair])
+            if not keep_anchor:
+                # Nouvelle date choisie : la série répétée repart d'elle, et « Annuler » ne vaut plus.
+                sets.append("recur_anchor = CASE WHEN recur != '' THEN ? ELSE recur_anchor END, recur_prev = NULL")
+                args.append(pair[0])
         elif k == "ticket":
             sets.append("ticket = ?, ticket_repo = ?")
             n = _norm_ticket(v)
@@ -464,12 +494,6 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
             sets.append("conversation = ?")
             args.append(_norm_conversation(v))
         elif k == "done":
-            if v and (nxt := _recur_next(todo_id, fields)):
-                # Tâche répétée cochée : elle repart au prochain rappel au lieu d'être faite.
-                pair = _remind_pair(nxt)
-                sets.append("remind_at = ?, remind_ts = ?, reminded = 0, done_at = NULL")
-                args.extend(pair)
-                continue
             sets.append("done_at = ?")
             args.append(time.time() if v else None)
         elif k == "recur":
@@ -479,8 +503,9 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
                     row = con.execute("SELECT remind_at FROM todo WHERE id = ?", (todo_id,)).fetchone()
                 if row is not None and not row["remind_at"]:
                     raise ValueError("Une tâche répétée a besoin d'un rappel (sa première date)")
-            sets.append("recur = ?")
-            args.append(recur)
+            sets.append("recur = ?, recur_anchor = CASE WHEN ? = '' THEN '' ELSE COALESCE(NULLIF(?, ''), remind_at) END")
+            new_remind = _norm_remind(fields["remind_at"]) if fields.get("remind_at") else ""
+            args.extend([recur, recur, new_remind])
         elif k in _NORM:
             sets.append(f"{k} = ?")
             args.append(_NORM[k](v))
@@ -493,18 +518,40 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
     return _row(row)
 
 
-def _recur_next(todo_id: int, fields: dict[str, Any]) -> str | None:
-    """Prochaine heure d'une tâche répétée qu'on coche (avec la répétition et le rappel de cette même modification
-    s'ils changent aussi) ; None pour une tâche simple."""
+RECUR_DEDUP_S = 600
+
+
+def _recur_done(todo_id: int, done: bool) -> dict[str, Any] | None:
+    """Tâche répétée cochée : elle repart à la fois suivante (échéance décalée d'autant) au lieu d'être faite ;
+    décochée juste après (« Annuler ») : la fois d'avant revient, rappel déjà donné compris. Un second « Fait »
+    dans les RECUR_DEDUP_S secondes (notification restée affichée, renvoi réseau) ne saute pas une fois. None :
+    pas une tâche répétée (ou rien à défaire), la modification suit son cours habituel."""
     with _db() as con:
-        row = con.execute("SELECT recur, remind_at FROM todo WHERE id = ?", (todo_id,)).fetchone()
-    if row is None:
-        return None
-    recur = _norm_recur(fields["recur"]) if fields.get("recur") is not None else row["recur"]
-    remind = _norm_remind(fields["remind_at"]) if fields.get("remind_at") else row["remind_at"]
-    if not recur or not remind:
-        return None
-    return next_occurrence(remind, recur)
+        row = con.execute("SELECT * FROM todo WHERE id = ?", (todo_id,)).fetchone()
+        if row is None or not row["recur"] or not row["remind_at"] or row["done_at"] is not None:
+            return None
+        now = time.time()
+        if done:
+            if row["recur_done_at"] and now - row["recur_done_at"] < RECUR_DEDUP_S:
+                return _row(row)
+            nxt = next_occurrence(row["remind_at"], row["recur"], anchor=row["recur_anchor"] or None)
+            wall, ts = _remind_pair(nxt)
+            due = row["due"]
+            if due:
+                shift = (date.fromisoformat(wall[:10]) - date.fromisoformat(row["remind_at"][:10])).days
+                due = (date.fromisoformat(due[:10]) + timedelta(days=shift)).isoformat()
+            prev = json.dumps({"remind_at": row["remind_at"], "remind_ts": row["remind_ts"],
+                               "reminded": row["reminded"], "due": row["due"]})
+            con.execute("UPDATE todo SET remind_at = ?, remind_ts = ?, reminded = 0, due = ?, recur_done_at = ?,"
+                        " recur_prev = ?, updated_at = ? WHERE id = ?", (wall, ts, due, now, prev, now, todo_id))
+        else:
+            if not row["recur_prev"]:
+                return None
+            prev = json.loads(row["recur_prev"])
+            con.execute("UPDATE todo SET remind_at = ?, remind_ts = ?, reminded = ?, due = ?, recur_done_at = NULL,"
+                        " recur_prev = NULL, updated_at = ? WHERE id = ?",
+                        (prev["remind_at"], prev["remind_ts"], prev["reminded"], prev["due"], now, todo_id))
+        return _row(con.execute("SELECT * FROM todo WHERE id = ?", (todo_id,)).fetchone())
 
 
 def todo_pending_reminders() -> list[dict[str, Any]]:
@@ -835,9 +882,14 @@ def invalidate_board() -> None:
 
 def after_restore() -> None:
     """tasks.db vient d'être restaurée (Réglages > Entretien) : les rattachements au dépôt déjà faits dans ce
-    processus sont oubliés (la base restaurée peut dater d'avant), et le tableau est relu."""
+    processus sont oubliés (la base restaurée peut dater d'avant), et le tableau est relu. Les rappels déjà
+    passés de la copie sont marqués donnés : ils étaient en attente le jour de la sauvegarde et partiraient tous
+    d'un coup."""
     _migrated.clear()
     invalidate_board()
+    with _db() as con:
+        con.execute("UPDATE todo SET reminded = 1 WHERE reminded = 0 AND remind_ts IS NOT NULL AND remind_ts <= ?",
+                    (time.time(),))
 
 
 # ---------------------------------------------------------------- qui touche un ticket

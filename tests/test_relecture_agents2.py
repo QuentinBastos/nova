@@ -416,3 +416,113 @@ console.log(JSON.stringify([
         ["2026-12-16T09:30", "ouvres"], ["2026-12-22T09:00", "semaine"], ["2026-12-15T20:00", ""],
         None, ["2027-01-01T09:00", ""], None, None,
     ]
+
+
+# ---------------------------------------------------------------- quatrième tour : relecture des nouveautés
+def test_serie_sans_derive_apres_fin_de_mois_et_report():
+    from datetime import datetime
+
+    # 31 janvier mensuel : 28 février, puis de nouveau le 31 (le début de la série compte, pas la fois d'avant).
+    assert work.next_occurrence("2026-02-28T09:00", "mois", datetime(2026, 2, 28, 10), anchor="2026-01-31T09:00") \
+        == "2026-03-31T09:00"
+    # Rappel quotidien de 9 h reporté à 10 h 07 : la fois suivante reste à 9 h.
+    assert work.next_occurrence("2026-12-15T10:07", "jour", datetime(2026, 12, 15, 10, 30),
+                                anchor="2026-12-10T09:00") == "2026-12-16T09:00"
+    assert work.next_occurrence("2027-02-28T08:00", "an", datetime(2027, 3, 1), anchor="2024-02-29T08:00") \
+        == "2028-02-29T08:00"
+
+
+def test_tache_repetee_fait_deux_fois_annuler_et_echeance():
+    t = work.todo_add(title="Série", remind_at="2099-01-05T09:00", due="2099-01-05", recur="semaine")
+    try:
+        with work._db() as db:
+            db.execute("UPDATE todo SET reminded = 1 WHERE id = ?", (t["id"],))
+        once = work.todo_update(t["id"], done=True)
+        assert once["remind_at"] == "2099-01-12T09:00" and once["due"] == "2099-01-12"
+        twice = work.todo_update(t["id"], done=True)   # notification restée affichée : pas de saut
+        assert twice["remind_at"] == "2099-01-12T09:00"
+        back = work.todo_update(t["id"], done=False)   # « Annuler » : la fois d'avant, rappel déjà donné compris
+        assert back["remind_at"] == "2099-01-05T09:00" and back["due"] == "2099-01-05" and back["reminded"] == 1
+        # Coché avec une date envoyée en même temps : la série l'emporte.
+        with work._db() as db:
+            db.execute("UPDATE todo SET recur_done_at = NULL WHERE id = ?", (t["id"],))
+        mixed = work.todo_update(t["id"], done=True, remind_at="2099-03-01T09:00")
+        assert mixed["remind_at"] == "2099-01-12T09:00"
+        assert "recur_anchor" not in mixed and "recur_prev" not in mixed
+    finally:
+        work.todo_delete(t["id"])
+
+
+def test_report_garde_la_serie():
+    c = _client()
+    t = c.post("/api/todos", json={"title": "Quotidien", "remind_at": "2099-01-05T09:00", "recur": "jour"}).json()
+    try:
+        c.patch(f"/api/todos/{t['id']}", json={"snooze_minutes": 67})
+        with work._db() as db:
+            assert db.execute("SELECT recur_anchor FROM todo WHERE id = ?", (t["id"],)).fetchone()[0] \
+                == "2099-01-05T09:00"
+    finally:
+        c.delete(f"/api/todos/{t['id']}")
+
+
+def test_ajout_hors_connexion_d_une_serie_passee():
+    t = work.todo_add(title="Hors ligne", remind_at="2020-01-06T09:00", recur="semaine")
+    try:
+        assert t["remind_at"] > "2026-01-01" and t["remind_at"].endswith("09:00")
+    finally:
+        work.todo_delete(t["id"])
+
+
+def test_titres_avec_emoji_lies():
+    t = work.todo_add(title="👩‍💻 code 1️⃣")
+    try:
+        assert t["title"] == "👩‍💻 code 1️⃣"
+    finally:
+        work.todo_delete(t["id"])
+    assert notes._clean_title("Projet 👩‍💻") == "Projet 👩‍💻"
+
+
+def test_ecriture_memoire_garde_fins_de_ligne_et_droits(mem):
+    f = mem / "w.md"
+    f.write_bytes(b"un\r\ndeux\r\n")
+    os.chmod(f, 0o600)
+    assert macos_tools.memory_edit("w.md", "deux", "DEUX")["ok"]
+    assert f.read_bytes() == b"un\r\nDEUX\r\n"
+    assert f.stat().st_mode & 0o777 == 0o600
+    macos_tools.memory_write("w.md", "neuf", mode="overwrite")
+    assert f.stat().st_mode & 0o777 == 0o600
+
+
+def test_restauration_garde_la_sauvegarde_du_jour_et_les_reglages(donnees, tmp_path):
+    from backend.memory import MemoryStore
+
+    store = MemoryStore(donnees / "nova.sqlite3", tmp_path / "mem", "http://127.0.0.1:1", "x")
+    store.kv_set("permission_mode", "ask")
+    maintenance._DATABASES = ("nova.sqlite3",)   # remis par le fixture donnees à la fin
+    try:
+        first = maintenance.backup_now(store)
+        store.kv_set("permission_mode", "unrestricted")
+        before = sorted(p.name for p in (Path(first["path"])).rglob("*"))
+        res = maintenance.restore(first["day"], ["conversations"], store)
+        # La sauvegarde restaurée n'a pas été remplacée ; la copie de sécurité est à part.
+        assert sorted(p.name for p in Path(first["path"]).rglob("*")) == before
+        assert res["safety_day"] != first["day"] and "avant-restauration" in res["safety_day"]
+        # Réglage actuel gardé (pas remis à l'ancien).
+        assert store.kv_get("permission_mode") == "unrestricted"
+        listed = maintenance.backups()
+        assert not listed[0]["safety"] and listed[-1]["safety"]
+        assert "avant restauration" in listed[-1]["label"]
+    finally:
+        store.close()
+
+
+def test_restauration_des_taches_ne_relance_pas_les_vieux_rappels():
+    t = work.todo_add(title="Vieux rappel", remind_at="2099-01-05T09:00")
+    try:
+        with work._db() as db:
+            db.execute("UPDATE todo SET remind_ts = 1, reminded = 0 WHERE id = ?", (t["id"],))
+        work.after_restore()
+        with work._db() as db:
+            assert db.execute("SELECT reminded FROM todo WHERE id = ?", (t["id"],)).fetchone()[0] == 1
+    finally:
+        work.todo_delete(t["id"])

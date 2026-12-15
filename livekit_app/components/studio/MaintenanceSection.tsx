@@ -36,7 +36,15 @@ type Health = {
   github: { remaining: number; limit: number; reset_in_min: number } | null;
   disk: { free_gb: number; total_gb: number };
   databases_mb: Record<string, number>;
-  backups: { day: string; files: number; size_mb: number; at: number }[];
+  backups: {
+    day: string;
+    /** « 2026-12-15 », ou « 2026-12-15, avant restauration (19 h 15) » pour une copie de sécurité. */
+    label?: string;
+    safety?: boolean;
+    files: number;
+    size_mb: number;
+    at: number;
+  }[];
   backup_late: boolean;
   /** Dernière sauvegarde ratée (nuit ou bouton), effacée par la suivante réussie. */
   backup_error?: { error: string; at: number } | null;
@@ -189,7 +197,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
     }
   };
 
-  const lastBackup = health?.backups[0];
+  const lastBackup = health?.backups.find((b) => !b.safety);
   return (
     <section aria-labelledby="settings-maint" className="space-y-2">
       <SectionHeader
@@ -485,7 +493,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
               {health.backups.map((b) => (
                 <li key={b.day} className="flex items-center gap-3 px-4 py-2.5">
                   <p className="text-label text-subhead min-w-0 flex-1">
-                    {b.day}{' '}
+                    {b.label ?? b.day}{' '}
                     <span className="text-label-2 text-footnote">
                       {b.size_mb} Mo · {b.files} fichier{b.files > 1 ? 's' : ''}
                     </span>
@@ -520,7 +528,12 @@ const PARTS: { id: string; label: string; detail: string }[] = [
   { id: 'notes', label: 'Notes', detail: 'Prises de notes, avec leur corbeille' },
 ];
 
-type RestoreResult = { labels: string[]; safety_day: string };
+type RestoreResult = {
+  labels: string[];
+  restored: string[];
+  safety_day: string;
+  safety_label?: string;
+};
 
 /** Restaurer une sauvegarde : on choisit les parties (aucune cochée d'office). Les appareils, clés et réglages ne
  *  sont jamais remis (le backend ne le propose pas). */
@@ -549,8 +562,10 @@ function RestoreDialog({
       }
       const res = (await r.json()) as RestoreResult;
       toast.success(`Restauré depuis le ${day} : ${res.labels.join(', ')}`, {
-        description: `L’état d’avant est gardé dans la sauvegarde du ${res.safety_day}.`,
+        description: `L’état d’avant est gardé à part : ${res.safety_label ?? res.safety_day}.`,
       });
+      // Liste des conversations, tâches et notes relues sans recharger la page.
+      window.dispatchEvent(new CustomEvent('nova:restored', { detail: { parts: res.restored } }));
       onClose();
     } catch (e) {
       toast.error(
