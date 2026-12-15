@@ -2,7 +2,7 @@
 
 // Réglages > Entretien : version et mise à jour en un clic (le backend vérifie aussi seul chaque heure),
 // retour à la version précédente, état de santé (services, erreurs récentes, quota GitHub, disque),
-// sauvegardes de nuit. Lancer, attendre la fin du travail et suivre la mise à jour : UpdateFlow.tsx.
+// sauvegardes de nuit et leur restauration (todo, conversations, notes). Lancer, attendre la fin du travail et suivre la mise à jour : UpdateFlow.tsx.
 import { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
@@ -26,7 +26,7 @@ import {
   useUpdateFlow,
   waitingText,
 } from './UpdateFlow';
-import { SectionHeader, cx } from './ui';
+import { ModalDialog, SectionHeader, cx } from './ui';
 
 type Health = {
   version: string | null;
@@ -87,6 +87,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
   const [backingUp, setBackingUp] = useState(false);
   const [confirmRollback, setConfirmRollback] = useState(false);
   const [previous, setPrevious] = useState<UpdateInfo['previous']>(null);
+  const [restoring, setRestoring] = useState<string | null>(null);
 
   const loadHealth = useCallback(async () => {
     try {
@@ -476,8 +477,155 @@ export function MaintenanceSection({ open }: { open: boolean }) {
               {backingUp ? 'En cours…' : 'Sauvegarder'}
             </button>
           </div>
+          {health.backups.length > 0 && (
+            <ul
+              aria-label="Sauvegardes gardées"
+              className="cell rounded-card divide-separator divide-y overflow-hidden"
+            >
+              {health.backups.map((b) => (
+                <li key={b.day} className="flex items-center gap-3 px-4 py-2.5">
+                  <p className="text-label text-subhead min-w-0 flex-1">
+                    {b.day}{' '}
+                    <span className="text-label-2 text-footnote">
+                      {b.size_mb} Mo · {b.files} fichier{b.files > 1 ? 's' : ''}
+                    </span>
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setRestoring(b.day)}
+                    className="text-sys-blue text-subhead shrink-0 font-semibold"
+                  >
+                    Restaurer…
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </>
       )}
+      {restoring && (
+        <RestoreDialog
+          day={restoring}
+          onClose={() => setRestoring(null)}
+          onDone={() => void loadHealth()}
+        />
+      )}
     </section>
+  );
+}
+
+const PARTS: { id: string; label: string; detail: string }[] = [
+  { id: 'todo', label: 'Todo', detail: 'Tâches et journal des tickets' },
+  { id: 'conversations', label: 'Conversations', detail: 'Tout l’historique du chat' },
+  { id: 'notes', label: 'Notes', detail: 'Prises de notes, avec leur corbeille' },
+];
+
+type RestoreResult = { labels: string[]; safety_day: string };
+
+/** Restaurer une sauvegarde : on choisit les parties (aucune cochée d'office). Les appareils, clés et réglages ne
+ *  sont jamais remis (le backend ne le propose pas). */
+function RestoreDialog({
+  day,
+  onClose,
+  onDone,
+}: {
+  day: string;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const [busy, setBusy] = useState(false);
+  const restore = async () => {
+    setBusy(true);
+    try {
+      const r = await fetch(`/backend/api/backups/${encodeURIComponent(day)}/restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ parts: PARTS.map((p) => p.id).filter((id) => picked.has(id)) }),
+      });
+      if (!r.ok) {
+        const body = (await r.json().catch(() => null)) as { detail?: unknown } | null;
+        throw new Error(typeof body?.detail === 'string' ? body.detail : 'Restauration impossible');
+      }
+      const res = (await r.json()) as RestoreResult;
+      toast.success(`Restauré depuis le ${day} : ${res.labels.join(', ')}`, {
+        description: `L’état d’avant est gardé dans la sauvegarde du ${res.safety_day}.`,
+      });
+      onClose();
+    } catch (e) {
+      toast.error(
+        e instanceof TypeError
+          ? 'Restauration impossible : Nova est injoignable'
+          : (e as Error).message
+      );
+    } finally {
+      setBusy(false);
+      onDone();
+    }
+  };
+  return (
+    <ModalDialog
+      labelledBy="restore-title"
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+      closeLabel="Annuler"
+    >
+      <h2 id="restore-title" className="text-title3 font-semibold">
+        Restaurer la sauvegarde du {day}
+      </h2>
+      <p className="text-label-2 text-footnote">
+        Ce que tu coches remplace ce que Nova a aujourd’hui. Une copie de l’état actuel est
+        sauvegardée d’abord : tu pourras revenir en arrière en la restaurant à son tour.
+      </p>
+      <ul className="space-y-1">
+        {PARTS.map((p) => (
+          <li key={p.id}>
+            <label className="hover:bg-fill-3 flex cursor-pointer items-start gap-3 rounded-[12px] px-2 py-2">
+              <input
+                type="checkbox"
+                checked={picked.has(p.id)}
+                disabled={busy}
+                onChange={(e) =>
+                  setPicked((s) => {
+                    const next = new Set(s);
+                    if (e.target.checked) next.add(p.id);
+                    else next.delete(p.id);
+                    return next;
+                  })
+                }
+                className="accent-sys-blue mt-1 h-4 w-4 shrink-0"
+              />
+              <span className="min-w-0">
+                <span className="text-label text-subhead block">{p.label}</span>
+                <span className="text-label-2 text-footnote block">{p.detail}</span>
+              </span>
+            </label>
+          </li>
+        ))}
+      </ul>
+      <p className="text-label-3 text-caption">
+        Les appareils appairés, les clés et les réglages ne sont jamais restaurés ici.
+      </p>
+      <div className="flex justify-end gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          className="bg-fill-3 text-label text-footnote h-9 rounded-full px-4 font-medium disabled:opacity-50"
+          onClick={onClose}
+        >
+          Annuler
+        </button>
+        <button
+          type="button"
+          disabled={!picked.size || busy}
+          className="bg-sys-blue text-footnote flex h-9 items-center gap-1.5 rounded-full px-4 font-semibold text-white disabled:opacity-50"
+          onClick={() => void restore()}
+        >
+          {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+          {busy ? 'Restauration…' : 'Restaurer'}
+        </button>
+      </div>
+    </ModalDialog>
   );
 }

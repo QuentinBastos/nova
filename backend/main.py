@@ -759,6 +759,10 @@ class QuitAppBody(BaseModel):
     name: str
 
 
+class RestoreBody(BaseModel):
+    parts: list[str] = Field(max_length=10)
+
+
 class AgentPermissionBody(BaseModel):
     tool_name: str
     input: dict[str, Any] = {}
@@ -1346,6 +1350,22 @@ async def backup_now() -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - erreur notée par backup_now, montrée telle quelle dans les Réglages
         log.exception("sauvegarde à la demande")
         raise HTTPException(500, f"Sauvegarde impossible : {exc}") from exc
+
+
+@app.post("/api/backups/{day}/restore")
+async def restore_backup(day: str, body: RestoreBody, request: Request) -> dict[str, Any]:
+    """Restaure des parties d'une sauvegarde (Réglages > Entretien) : todo, conversations, notes. L'état actuel est
+    sauvegardé d'abord. Réservé aux appareils appairés : une commande lancée sur la machine (run_shell du modèle,
+    page piégée) n'efface pas tes données par une vieille copie."""
+    if not _paired(request):
+        raise HTTPException(403, "Jeton d'appareil requis : seul un appareil appairé restaure une sauvegarde")
+    try:
+        return await asyncio.to_thread(maintenance.restore, day, body.parts, memory)
+    except maintenance.RestoreError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - message montré tel quel dans les Réglages
+        log.exception("restauration du %s", day)
+        raise HTTPException(500, f"Restauration impossible : {exc}") from exc
 
 
 # Moteurs des IA de code (activité d'un tour) : une session y tourne, pas une simple réponse.
