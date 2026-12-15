@@ -13,9 +13,11 @@ import {
   UNDO_MS,
   type WorkData,
   call,
+  localStamp,
   pendingDeletes,
   pendingTodos,
   queueTodo,
+  reminderPresets,
   shortDate,
   takeTodoFocus,
   todoBucket,
@@ -508,26 +510,13 @@ function DateField({
   );
 }
 
-const pad = (n: number) => String(n).padStart(2, '0');
-const stamp = (d: Date) =>
-  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-
-// Reports en un geste, comme dans Rappels d'iOS, à l'heure du Mac (macNow) comme tous les rappels.
+// Reports en un geste, comme dans Rappels d'iOS : dans 1 h, puis les mêmes choix que le menu d'un ticket.
 function quickTimes(): { label: string; value: string }[] {
   const now = macNow();
-  const inHour = new Date(now.getTime() + 3600_000);
-  const out = [{ label: 'Dans 1 h', value: stamp(inHour) }];
-  if (now.getHours() >= 5 && now.getHours() < 17) {
-    const evening = new Date(now);
-    evening.setHours(18, 0, 0, 0);
-    out.push({ label: 'Ce soir 18h', value: stamp(evening) });
-  }
-  const morning = new Date(now);
-  // Après minuit et avant 5 h, « demain matin » se dit de ce matin : on le propose sous ce nom.
-  if (now.getHours() >= 5) morning.setDate(morning.getDate() + 1);
-  morning.setHours(9, 0, 0, 0);
-  out.push({ label: now.getHours() < 5 ? 'Ce matin 9h' : 'Demain 9h', value: stamp(morning) });
-  return out;
+  return [
+    { label: 'Dans 1 h', value: localStamp(new Date(now.getTime() + 3600_000)) },
+    ...reminderPresets(now).map((p) => ({ label: p.label, value: p.at })),
+  ];
 }
 
 function TodoEditor({ todo, onSave }: { todo: Todo; onSave: (b: Partial<Todo>) => void }) {

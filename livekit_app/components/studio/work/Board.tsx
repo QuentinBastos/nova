@@ -19,8 +19,15 @@ import { toast } from 'sonner';
 import { profileNow, ticketPrompt } from '../profile';
 import { ContextMenu, MenuGrid, MenuItem, MenuLabel, MenuSeparator, cx } from '../ui';
 import { RECENT_EXTERNAL_S, agentActionLabel, agentState, ago } from './agent';
-import { LABEL_NAME, STATUSES, STATUS_META, type TicketCard, type TicketStatus, call } from './api';
-import { macNow } from './clock';
+import {
+  LABEL_NAME,
+  STATUSES,
+  STATUS_META,
+  type TicketCard,
+  type TicketStatus,
+  call,
+  reminderPresets,
+} from './api';
 
 // Kanban des tickets. Au bureau : une colonne par statut, glisser une carte change son statut.
 // Sur téléphone : une seule liste en sections (En cours, Bloqué, À faire, puis Fait replié) ;
@@ -56,29 +63,8 @@ function sortFamilies(rows: TicketCard[]): TicketCard[] {
   });
 }
 
-const pad = (n: number) => String(n).padStart(2, '0');
-const localStamp = (d: Date) =>
-  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-
-/** Choix de rappel du menu : ce soir 18h (s'il n'est pas passé), demain 9h, lundi 9h. */
-function reminderChoices(now = macNow()): { label: string; at: string }[] {
-  const at = (days: number, hour: number) => {
-    const d = new Date(now);
-    d.setDate(d.getDate() + days);
-    d.setHours(hour, 0, 0, 0);
-    return d;
-  };
-  const out: { label: string; at: string }[] = [];
-  const tonight = at(0, 18);
-  if (now < tonight) out.push({ label: 'Ce soir 18h', at: localStamp(tonight) });
-  const tomorrow = localStamp(at(1, 9));
-  out.push({ label: 'Demain 9h', at: tomorrow });
-  const dow = now.getDay();
-  const monday = dow === 1 && now.getHours() < 9 ? at(0, 9) : at((1 - dow + 7) % 7 || 7, 9);
-  // Le dimanche, lundi 9h est demain 9h : pas de doublon.
-  if (localStamp(monday) !== tomorrow) out.push({ label: 'Lundi 9h', at: localStamp(monday) });
-  return out;
-}
+/** Choix de rappel du menu : les mêmes que la fiche d'une tâche (reminderPresets). */
+const reminderChoices = () => reminderPresets();
 
 export function Progress({
   done,

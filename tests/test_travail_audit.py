@@ -400,3 +400,35 @@ def test_tour_arrete_par_sa_limite(monkeypatch, before, expected):
     asyncio.run(alerts.turn_finished(cid, "Ticket", 13, expected, 50))
     assert sent == [f"Claude {'a de nouveau atteint' if before else 'a atteint'} sa limite sur le ticket #13"]
     main.memory.delete_conversation(cid)
+
+
+@needs_node
+def test_rappels_en_un_geste(tmp_path):
+    """Heures proposées dans le menu d'un ticket et la fiche d'une tâche, selon l'heure du Mac."""
+    shutil.copy(WORK_UI / "clock.ts", tmp_path / "clock.ts")
+    src = (WORK_UI / "reminders.ts").read_text(encoding="utf-8").replace("from './clock'", "from './clock.ts'")
+    (tmp_path / "reminders.ts").write_text(src, encoding="utf-8")
+    (tmp_path / "essai.mts").write_text("""
+import { reminderPresets } from './reminders.ts';
+const p = (d: Date) => reminderPresets(d).map((x) => `${x.label}=${x.at}`);
+console.log(JSON.stringify({
+  nuit: p(new Date(2026, 11, 15, 1, 16)),        // mardi 1 h 16
+  apresMidi: p(new Date(2026, 11, 15, 15, 0)),   // mardi 15 h
+  soir: p(new Date(2026, 11, 15, 20, 0)),        // mardi 20 h
+  dimanche: p(new Date(2026, 11, 20, 15, 0)),    // dimanche : lundi 9h = demain 9h, pas de doublon
+  lundiTot: p(new Date(2026, 11, 21, 7, 0)),     // lundi 7 h : lundi 9h = aujourd'hui
+}));
+""", encoding="utf-8")
+    p = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if p.returncode and "strip-types" in p.stderr:
+        pytest.skip("Node trop ancien pour --experimental-strip-types")
+    assert p.returncode == 0, p.stderr
+    out = json.loads(p.stdout.strip().splitlines()[-1])
+    assert out["nuit"] == ["Ce matin 9h=2026-12-15T09:00", "Ce soir 18h=2026-12-15T18:00", "Lundi 9h=2026-12-21T09:00"]
+    assert out["apresMidi"] == ["Ce soir 18h=2026-12-15T18:00", "Demain 9h=2026-12-16T09:00",
+                                "Lundi 9h=2026-12-21T09:00"]
+    assert out["soir"] == ["Demain 9h=2026-12-16T09:00", "Lundi 9h=2026-12-21T09:00"]
+    assert out["dimanche"] == ["Ce soir 18h=2026-12-20T18:00", "Demain 9h=2026-12-21T09:00"]
+    assert out["lundiTot"] == ["Lundi 9h=2026-12-21T09:00", "Ce soir 18h=2026-12-21T18:00",
+                               "Demain 9h=2026-12-22T09:00"]   # dans l'ordre du temps

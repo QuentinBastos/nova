@@ -282,6 +282,8 @@ export function todoBucket(t: Todo): TodoBucket {
 // Texte sans casse ni accents, pour chercher comme on tape au téléphone (« video » trouve « Vidéos »).
 export const fold = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 
+export { localStamp, reminderPresets } from './reminders';
+
 // Tâche touchée ailleurs (Aujourd'hui, accueil du chat) : la liste Todo l'ouvre et la montre en arrivant.
 let focusTodo: number | null = null;
 export const requestTodoFocus = (id: number) => {
