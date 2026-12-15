@@ -488,9 +488,10 @@ def test_ecriture_memoire_garde_fins_de_ligne_et_droits(mem):
     os.chmod(f, 0o600)
     assert macos_tools.memory_edit("w.md", "deux", "DEUX")["ok"]
     assert f.read_bytes() == b"un\r\nDEUX\r\n"
-    assert f.stat().st_mode & 0o777 == 0o600
-    macos_tools.memory_write("w.md", "neuf", mode="overwrite")
-    assert f.stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":   # Windows n'a pas de droits Unix (600) à garder
+        assert f.stat().st_mode & 0o777 == 0o600
+        macos_tools.memory_write("w.md", "neuf", mode="overwrite")
+        assert f.stat().st_mode & 0o777 == 0o600
 
 
 def test_restauration_garde_la_sauvegarde_du_jour_et_les_reglages(donnees, tmp_path):
