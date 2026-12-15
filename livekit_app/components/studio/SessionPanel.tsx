@@ -19,6 +19,8 @@ import { toast } from 'sonner';
 import type { AgentEvent, AgentTodo, TaskEvent } from './agentEvents';
 import type { ChatMessage } from './types';
 import { SectionHeader, cx, openLayer } from './ui';
+import { shortDate } from './work/api';
+import { LinkChip, gotoNote, gotoTodo } from './work/links';
 
 // ---------------------------------------------------------------- données du backend
 interface MemoryEntry {
@@ -352,6 +354,71 @@ function ChangeRow({ cid, file }: { cid: string; file: ChangedFile }) {
   );
 }
 
+type LinkedTodo = {
+  id: number;
+  title: string;
+  done: boolean;
+  remind_at: string;
+  note?: string | null;
+  note_title?: string | null;
+  note_icon?: string;
+};
+
+/** Tâches créées dans cette conversation (par toi ou par l'IA) : retrouvées depuis le chat, ouvertes dans la Todo. */
+function ConversationTasks({ cid }: { cid: string }) {
+  const [items, setItems] = useState<LinkedTodo[]>([]);
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      fetch(`/backend/api/todos?include_done=true&conversation=${encodeURIComponent(cid)}`)
+        .then((r) => (r.ok ? r.json() : []))
+        .then((rows: LinkedTodo[]) => alive && setItems(rows))
+        .catch(() => undefined);
+    void load();
+    window.addEventListener('nova:todos-changed', load);
+    return () => {
+      alive = false;
+      window.removeEventListener('nova:todos-changed', load);
+    };
+  }, [cid]);
+  if (!items.length) return null;
+  return (
+    <Section id="todos" title="Tâches de la conversation">
+      <ul className={LIST}>
+        {items.map((t) => (
+          <li key={t.id} className="flex min-h-11 items-center gap-2 py-2 pr-2 pl-4">
+            <button
+              type="button"
+              onClick={() => gotoTodo(t.id)}
+              className="min-w-0 flex-1 text-left"
+            >
+              <span
+                className={cx(
+                  'text-footnote block [overflow-wrap:anywhere]',
+                  t.done ? 'text-label-3 line-through' : 'text-label'
+                )}
+              >
+                {t.title}
+              </span>
+              {t.remind_at && !t.done && (
+                <span className="text-sys-orange text-caption">{shortDate(t.remind_at)}</span>
+              )}
+            </button>
+            {t.note && t.note_title && (
+              <LinkChip
+                kind="note"
+                label={t.note_title}
+                icon={t.note_icon}
+                onOpen={() => gotoNote(t.note!)}
+              />
+            )}
+          </li>
+        ))}
+      </ul>
+    </Section>
+  );
+}
+
 function SessionBody({
   cid,
   messages,
@@ -469,6 +536,8 @@ function SessionBody({
           </div>
         </Section>
       )}
+
+      <ConversationTasks cid={cid} />
 
       {info && info.memory.length > 0 && (
         <Section id="memory" title="Mémoire">

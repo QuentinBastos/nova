@@ -365,7 +365,16 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
     duplication, « Mentionnée dans » (pages qui lient celle-ci), recherche dans tout le texte sans accents ni
     majuscules, import de fichiers `.md`, export en `.md`. Une page supprimée part dans la corbeille avec ses
     sous-pages et s'y restaure pendant 30 jours.
-  - *Cours et réunions* : « Enregistrer » au micro du téléphone ou du Mac (ou importe un enregistrement :
+  - *Tâches liées* : chaque page a un bloc « Tâches » (« rendre l'exercice 3 vendredi » ajoute une tâche à la
+    Todo, liée à la page, avec son rappel). Dans la Todo, une tâche se lie à une page (pastille « Page » à
+    l'ajout ou dans la tâche) et montre des pastilles qui ouvrent sa page, sa conversation ou son ticket. Les
+    actions et devoirs trouvés par l'IA dans un cours ou une réunion sont proposés une fois (« Choisir »).
+  - *Avec l'IA* : dans le chat, Nova lit et complète tes pages (« ajoute le vocabulaire à ma page Anglais »,
+    « crée une sous-page Chapitre 2 dans Biologie ») et lie les tâches qu'elle crée à la bonne page et à la
+    conversation (outils `note_search`, `note_read`, `note_create`, `note_append`, `todo_add page=…`, aussi
+    servis aux sessions Claude Code par le serveur MCP nova-work). Le panneau Session d'une conversation liste
+    ses tâches.
+ du téléphone ou du Mac (ou importe un enregistrement :
     dictaphone, visio), prends le tableau en photo au passage ; Nova transcrit et rend des notes propres.
   - *Enregistrement* : l'audio part par morceaux de 30 s pendant l'enregistrement. Un réseau qui coupe ne fait
     rien perdre (le morceau est renvoyé), un morceau renvoyé deux fois ne compte qu'une fois. Changer d'onglet

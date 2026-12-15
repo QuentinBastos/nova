@@ -9,6 +9,7 @@ import dynamic from 'next/dynamic';
 import {
   ArrowLeft,
   Camera,
+  Check,
   ChevronRight,
   Copy,
   CopyPlus,
@@ -48,8 +49,9 @@ import {
   cx,
 } from '../ui';
 import { PageHeader } from '../work/Workspace';
-import { fold } from '../work/api';
+import { fold, shortDate } from '../work/api';
 import { macNow } from '../work/clock';
+import { LinkChip, gotoConversation, gotoTodo } from '../work/links';
 import { parseWhen, stripWhen } from '../work/when';
 import { PageEditor, type PageRef } from './PageEditor';
 import { noteActions } from './actions';
@@ -100,6 +102,8 @@ type NoteDetail = Omit<NoteMeta, 'photos' | 'excerpt'> & {
   backlinks: PageRef[];
   /** Version du texte (augmente à chaque enregistrement) : un éditeur resté ouvert ailleurs ne l'écrase pas. */
   rev?: number;
+  /** Actions trouvées par l'IA déjà proposées (ajoutées à la Todo ou ignorées). */
+  actions_seen?: boolean;
 };
 
 const API = '/backend/api';
@@ -485,10 +489,13 @@ function Recorder({
 // ---------------------------------------------------------------- actions vers la Todo
 function TodoDialog({
   title,
+  noteId,
   items,
   onClose,
 }: {
   title: string;
+  /** Page à laquelle les tâches seront liées. */
+  noteId: string;
   items: string[];
   onClose: () => void;
 }) {
@@ -546,6 +553,7 @@ function TodoDialog({
                     remind_at: when?.remindAt ?? '',
                     notes: `Depuis la note « ${title} »`,
                     project: 'perso',
+                    note: noteId,
                   }),
                 });
                 done++;
@@ -565,6 +573,164 @@ function TodoDialog({
         </button>
       </div>
     </ModalDialog>
+  );
+}
+
+// ---------------------------------------------------------------- tâches liées à une page
+type LinkedTodo = {
+  id: number;
+  title: string;
+  done: boolean;
+  remind_at: string;
+  due: string;
+  conversation?: string | null;
+  conversation_title?: string | null;
+};
+
+/** Bloc « Tâches » d'une page : ses tâches de la Todo (devoirs d'un cours, actions d'une réunion), à cocher, et
+ *  un champ pour en ajouter une liée à la page (« rendre l'exercice 3 vendredi » pose un rappel). */
+function PageTasks({ noteId, title }: { noteId: string; title: string }) {
+  const [items, setItems] = useState<LinkedTodo[] | null>(null);
+  const [draft, setDraft] = useState('');
+  const [showDone, setShowDone] = useState(false);
+  const load = useCallback(async () => {
+    try {
+      setItems(
+        await call<LinkedTodo[]>(`/todos?include_done=true&note=${encodeURIComponent(noteId)}`)
+      );
+    } catch {
+      setItems((cur) => cur ?? []);
+    }
+  }, [noteId]);
+  useEffect(() => {
+    void load();
+    const on = () => void load();
+    window.addEventListener('nova:todos-changed', on);
+    return () => window.removeEventListener('nova:todos-changed', on);
+  }, [load]);
+
+  const add = async () => {
+    const raw = draft.trim();
+    if (!raw) return;
+    const when = parseWhen(raw, macNow());
+    setDraft('');
+    try {
+      await call('/todos', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: (when && stripWhen(raw, when.match)) || raw,
+          remind_at: when?.remindAt ?? '',
+          project: 'perso',
+          note: noteId,
+        }),
+      });
+      if (when) toast.success(`Rappel posé : ${shortDate(when.remindAt)}`);
+      await load();
+    } catch (e) {
+      setDraft((cur) => cur || raw);
+      toast.error(`Ajout impossible : ${(e as Error).message}`);
+    }
+  };
+  const toggle = async (t: LinkedTodo) => {
+    setItems((cur) => cur?.map((x) => (x.id === t.id ? { ...x, done: !t.done } : x)) ?? cur);
+    try {
+      await call(`/todos/${t.id}`, { method: 'PATCH', body: JSON.stringify({ done: !t.done }) });
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+    void load();
+  };
+
+  const open = (items ?? []).filter((t) => !t.done);
+  const done = (items ?? []).filter((t) => t.done);
+  return (
+    <section className="mt-8" aria-label={`Tâches de « ${title} »`}>
+      <SectionHeader
+        aside={
+          done.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setShowDone((v) => !v)}
+              className="text-label-2 text-footnote"
+            >
+              {showDone
+                ? 'Masquer les faites'
+                : `${done.length} faite${done.length > 1 ? 's' : ''}`}
+            </button>
+          ) : undefined
+        }
+      >
+        <span className="text-label-2 text-footnote font-semibold">
+          Tâches{open.length ? ` (${open.length})` : ''}
+        </span>
+      </SectionHeader>
+      <div className="cell rounded-card divide-separator divide-y overflow-hidden">
+        {[...open, ...(showDone ? done : [])].map((t) => {
+          const when = shortDate(t.remind_at || t.due);
+          return (
+            <div key={t.id} className="flex items-center gap-3 px-4 py-2.5">
+              <button
+                type="button"
+                role="checkbox"
+                aria-checked={t.done}
+                aria-label={t.title}
+                onClick={() => void toggle(t)}
+                className={cx(
+                  'flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border-2 transition-colors',
+                  t.done ? 'bg-sys-blue border-sys-blue' : 'border-label-3 hover:border-sys-blue'
+                )}
+              >
+                {t.done && <Check className="h-3.5 w-3.5 text-white" strokeWidth={3} />}
+              </button>
+              <button
+                type="button"
+                onClick={() => gotoTodo(t.id)}
+                title="Ouvrir dans la Todo"
+                className={cx(
+                  'text-subhead min-w-0 flex-1 text-left',
+                  t.done ? 'text-label-3 line-through' : 'text-label'
+                )}
+              >
+                {t.title}
+              </button>
+              {t.conversation && t.conversation_title && (
+                <LinkChip
+                  kind="conversation"
+                  label={t.conversation_title}
+                  onOpen={() => gotoConversation(t.conversation!)}
+                />
+              )}
+              {when && (
+                <span
+                  className={cx(
+                    'text-caption shrink-0',
+                    t.remind_at && !t.done ? 'text-sys-orange' : 'text-label-3'
+                  )}
+                >
+                  {when}
+                </span>
+              )}
+            </div>
+          );
+        })}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void add();
+          }}
+          className="flex items-center gap-3 px-4 py-2"
+        >
+          <Plus className="text-sys-blue h-[22px] w-[22px] shrink-0 p-0.5" aria-hidden />
+          <input
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="Ajouter une tâche pour cette page (« réviser vendredi »)"
+            aria-label="Nouvelle tâche liée à la page"
+            className="text-label placeholder:text-label-3 text-subhead h-9 min-w-0 flex-1 bg-transparent outline-none"
+          />
+        </form>
+      </div>
+    </section>
   );
 }
 
@@ -1680,6 +1846,32 @@ function PageSheet({
         </div>
       )}
 
+      {!written && note.step === 'done' && !note.actions_seen && actions.length > 0 && (
+        <div className="bg-sys-blue/10 mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] px-4 py-3">
+          <ListPlus className="text-sys-blue h-5 w-5 shrink-0" />
+          <p className="text-label text-subhead min-w-0 flex-1">
+            {actions.length} action{actions.length > 1 ? 's' : ''} ou devoir
+            {actions.length > 1 ? 's' : ''} dans ces notes : ajoute-les à la Todo, liés à cette
+            page.
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className="bg-sys-blue text-footnote h-9 rounded-full px-3.5 font-semibold text-white"
+              onClick={() => setTodoItems(actions)}
+            >
+              Choisir
+            </button>
+            <button
+              type="button"
+              className={action}
+              onClick={() => void run('seen', () => patch({ actions_seen: true }))}
+            >
+              Ignorer
+            </button>
+          </div>
+        </div>
+      )}
       {conflict && (
         <div role="alert" className="bg-sys-orange/10 mt-4 rounded-[14px] px-4 py-3">
           <p className="text-sys-orange text-subhead">
@@ -1859,6 +2051,8 @@ function PageSheet({
         </section>
       )}
 
+      <PageTasks noteId={id} title={note.title} />
+
       {note.backlinks.length > 0 && (
         <section className="mt-6">
           <p className="text-label-2 text-footnote mb-1.5 font-semibold">Mentionnée dans</p>
@@ -1879,7 +2073,15 @@ function PageSheet({
       )}
 
       {todoItems && (
-        <TodoDialog title={note.title} items={todoItems} onClose={() => setTodoItems(null)} />
+        <TodoDialog
+          title={note.title}
+          noteId={id}
+          items={todoItems}
+          onClose={() => {
+            setTodoItems(null);
+            if (!note.actions_seen) void patch({ actions_seen: true }).catch(() => undefined);
+          }}
+        />
       )}
       {moving && meta && (
         <MoveDialog

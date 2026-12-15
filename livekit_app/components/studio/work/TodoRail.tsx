@@ -23,6 +23,7 @@ import {
   todoBucket,
 } from './api';
 import { macNow } from './clock';
+import { LinkChip, PageLinkPicker, type PageLite, gotoConversation, gotoNote } from './links';
 import { parseWhen, stripWhen } from './when';
 
 // Liste de todo et de rappels, en listes groupées façon Rappels d'iOS. Occupe une page entière
@@ -85,6 +86,7 @@ export function TodoRail({
   const [draft, setDraft] = useState('');
   const [when, setWhen] = useState('');
   const dateRef = useRef<HTMLInputElement | null>(null);
+  const [page, setPage] = useState<PageLite | null>(null);
   const [ignored, setIgnored] = useState<string | null>(null);
   const [project, setProject] = useState('');
   const [open, setOpen] = useState<number | null>(() => takeTodoFocus());
@@ -158,14 +160,24 @@ export function TodoRail({
     try {
       const item = await call<Todo>('/todos', {
         method: 'POST',
-        body: JSON.stringify({ title, project: project || 'perso', remind_at: remindAt }),
+        body: JSON.stringify({
+          title,
+          project: project || 'perso',
+          remind_at: remindAt,
+          note: page?.id ?? '',
+        }),
       });
       setTodos((prev) => [...(prev ?? []), item]);
       if (remindAt) toast.success(`Rappel posé : ${shortDate(item.remind_at)}`);
     } catch (e) {
       if (e instanceof NovaOfflineError) {
         // Nova injoignable : la tâche attend sur l'appareil et part toute seule quand il répond.
-        queueTodo({ title, project: project || 'perso', remind_at: remindAt });
+        queueTodo({
+          title,
+          project: project || 'perso',
+          remind_at: remindAt,
+          note: page?.id ?? '',
+        });
         setPending(pendingTodos());
         toast('Hors connexion : la tâche sera ajoutée dès que Nova répond');
         return;
@@ -261,6 +273,7 @@ export function TodoRail({
               <X className="h-3.5 w-3.5 shrink-0 opacity-80" />
             </button>
           )}
+          <PageLinkPicker value={page} onChange={setPage} />
           {/* Date choisie dans le sélecteur du système (roue sur iPhone, calendrier ailleurs) : la pastille
               montre la date en clair plutôt que le champ brut « jj/mm/aaaa --:-- ». */}
           <span
@@ -415,6 +428,21 @@ export function TodoRail({
                             </span>
                           )}
                           {t.notes && <span className="whitespace-nowrap">note</span>}
+                          {t.note && t.note_title && (
+                            <LinkChip
+                              kind="note"
+                              label={t.note_title}
+                              icon={t.note_icon}
+                              onOpen={() => gotoNote(t.note!)}
+                            />
+                          )}
+                          {t.conversation && t.conversation_title && (
+                            <LinkChip
+                              kind="conversation"
+                              label={t.conversation_title}
+                              onOpen={() => gotoConversation(t.conversation!)}
+                            />
+                          )}
                           {t.ticket && (
                             <TicketChip
                               n={t.ticket}
@@ -637,6 +665,25 @@ function TodoEditor({ todo, onSave }: { todo: Todo; onSave: (b: Partial<Todo>) =
           }}
           className={field + ' w-20'}
           aria-label="Ticket lié"
+        />
+      </div>
+      <div className={label}>
+        Page
+        <PageLinkPicker
+          value={
+            todo.note
+              ? {
+                  id: todo.note,
+                  title: todo.note_title ?? 'Page supprimée',
+                  icon: todo.note_icon ?? '',
+                  parent: null,
+                }
+              : null
+          }
+          onChange={(p) =>
+            onSave({ note: p?.id ?? '', note_title: p?.title ?? null, note_icon: p?.icon ?? '' })
+          }
+          side="top"
         />
       </div>
     </div>

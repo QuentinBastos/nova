@@ -19,6 +19,13 @@ export type Todo = {
   remind_at: string;
   reminded: number;
   ticket: number | null;
+  /** Page de notes liée (identifiant) et son titre ; null si la page n'existe plus. */
+  note?: string | null;
+  note_title?: string | null;
+  note_icon?: string;
+  /** Conversation du chat d'où vient la tâche, et son titre. */
+  conversation?: string | null;
+  conversation_title?: string | null;
   done: boolean;
 };
 
@@ -181,7 +188,13 @@ export async function call<T>(path: string, init?: RequestInit): Promise<T> {
 // Tâches ajoutées quand Nova ne répond pas (Tailscale coupé, Mac en redémarrage) : gardées sur l'appareil et
 // envoyées dès qu'il répond. Leur `client_id` fait qu'un envoi rejoué (réponse perdue) ne crée pas de doublon.
 const PENDING_TODOS = 'nova.pending.todos';
-export type PendingTodo = { client_id: string; title: string; project: string; remind_at: string };
+export type PendingTodo = {
+  client_id: string;
+  title: string;
+  project: string;
+  remind_at: string;
+  note?: string;
+};
 
 export function pendingTodos(): PendingTodo[] {
   try {

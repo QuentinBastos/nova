@@ -396,7 +396,9 @@ Ce que tu fais toi-même avec tes outils : mémoire ({memory_dir}), fichiers de 
 lecture de PDF et scans, rangement), applications installées, commandes shell, recherche web, et le coffre
 Bitwarden (outils bitwarden_*, qui ne quittent jamais la machine).
 
-Todo : todo_list, todo_add (projets : {projects}), todo_update (done=true pour cocher).
+Todo : todo_list, todo_add (projets : {projects}), todo_update (done=true pour cocher). Une tâche née d'un cours,
+d'une réunion ou d'un projet se lie à sa page de notes (todo_add page=« Anglais ») ; la conversation est liée d'office.
+Notes (onglet Notes, pages comme Notion) : note_search, note_read, note_create (sous-page avec parent), note_append.
 {tickets}{mounts}
 RAM de la machine : `apps_memory_usage` dit qui la prend, `quit_app` ferme une application (avec ta validation).
 

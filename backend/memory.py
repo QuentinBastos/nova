@@ -217,6 +217,14 @@ class MemoryStore:
             out.append(d)
         return out
 
+    def conversation_titles(self, ids: list[str]) -> dict[str, str]:
+        """Titres de quelques conversations (tâches liées à une conversation du chat)."""
+        ids = [i for i in dict.fromkeys(ids) if i][:500]
+        if not ids:
+            return {}
+        rows = self._q(f"SELECT id, title FROM conversations WHERE id IN ({','.join('?' * len(ids))})", tuple(ids))
+        return {r["id"]: r["title"] or "Conversation" for r in rows}
+
     def delete_conversation(self, cid: str) -> None:
         self._q("DELETE FROM messages WHERE conversation_id=?", (cid,))
         self._q("DELETE FROM conversations WHERE id=?", (cid,))

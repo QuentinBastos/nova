@@ -356,6 +356,43 @@ def listing() -> list[dict[str, Any]]:
     return out
 
 
+def titles() -> dict[str, dict[str, str]]:
+    """Titre et icône de chaque page (tâches liées à une page)."""
+    return {m["id"]: {"title": m.get("title") or "", "icon": m.get("icon") or ""}
+            for _d, m in _metas() if m.get("id")}
+
+
+def find(ref: str) -> dict[str, Any] | None:
+    """Page désignée par son identifiant ou par son titre (sans accents ni majuscules ; le plus récent l'emporte),
+    pour l'IA qui parle de « la page Anglais »."""
+    ref = (ref or "").strip()
+    if not ref:
+        return None
+    if _ID.match(ref) and (root() / ref / "note.json").is_file():
+        return read(ref)
+    want = _fold(ref)[0].strip()
+    metas = [m for _d, m in _metas()]
+    found = [m for m in metas if _fold(m.get("title") or "")[0].strip() == want]
+    if not found:
+        # Titre partiel : accepté seulement s'il ne désigne qu'une page (l'IA n'écrit jamais dans une page au hasard).
+        found = [m for m in metas if want and want in _fold(m.get("title") or "")[0]]
+        if len(found) > 1:
+            names = ", ".join(f"« {m.get('title')} » ({m['id']})" for m in found[:8])
+            raise ValueError(f"Plusieurs pages correspondent à « {ref} » : {names}. Donne l'identifiant ou le titre exact.")
+    found.sort(key=lambda m: m.get("updated") or 0, reverse=True)
+    return found[0] if found else None
+
+
+def append_markdown(note_id: str, markdown: str) -> dict[str, Any]:
+    """Ajoute un passage à la fin d'une page (l'IA qui complète « ma page Anglais »)."""
+    with _mutex:
+        meta = read(note_id)
+        if meta["step"] in ("recording", "queued", "transcribing", "writing"):
+            raise ValueError("Note en cours de traitement : attends la fin")
+        body = detail(note_id)["markdown"].rstrip()
+        return save_markdown(note_id, (body + "\n\n" if body else "") + markdown.strip() + "\n")
+
+
 def _fold(text: str) -> tuple[str, list[int]]:
     """Texte sans accents ni majuscules, avec pour chaque caractère sa position dans le texte d'origine."""
     out: list[str] = []
@@ -471,13 +508,15 @@ def rename(note_id: str, title: str | None, subject: str | None) -> dict[str, An
 
 @_locked
 def set_props(note_id: str, *, favorite: bool | None = None, icon: str | None = None,
-              parent: str | None = None, move: bool = False) -> dict[str, Any]:
+              parent: str | None = None, move: bool = False, actions_seen: bool | None = None) -> dict[str, Any]:
     """Favori, icône (un emoji) et place dans l'arbre (`move` : `parent` vide = à la racine)."""
     changes: dict[str, Any] = {}
     if favorite is not None:
         changes["favorite"] = bool(favorite)
     if icon is not None:
         changes["icon"] = _clean_title(icon)[:ICON_MAX]
+    if actions_seen is not None:
+        changes["actions_seen"] = bool(actions_seen)
     if move:
         read(note_id)
         changes["parent"] = _check_parent(parent, moving=note_id)

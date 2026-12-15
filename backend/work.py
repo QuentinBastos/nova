@@ -57,6 +57,8 @@ def _db() -> sqlite3.Connection:
         ("reminded", "INTEGER NOT NULL DEFAULT 0"),
         ("ticket", "INTEGER"),  # ticket lié, facultatif
         ("client_id", "TEXT"),  # identifiant donné par le client à l'ajout (todo_add), facultatif
+        ("note", "TEXT"),  # page de notes liée (identifiant de notes.py), facultative
+        ("conversation", "TEXT"),  # conversation du chat d'où vient la tâche, facultative
     ):
         if name not in cols:
             con.execute(f"ALTER TABLE todo ADD COLUMN {name} {ddl}")
@@ -74,10 +76,17 @@ def _row(r: sqlite3.Row) -> dict[str, Any]:
 _PRIO = {"haute": 0, "normale": 1, "basse": 2}
 
 
-def todo_list(include_done: bool = False, project: str = "") -> list[dict[str, Any]]:
+def todo_list(include_done: bool = False, project: str = "", note: str = "",
+              conversation: str = "") -> list[dict[str, Any]]:
     with _db() as con:
         q = "SELECT * FROM todo WHERE 1=1"
         args: list[Any] = []
+        if note:
+            q += " AND note = ?"
+            args.append(note)
+        if conversation:
+            q += " AND conversation = ?"
+            args.append(conversation)
         if not include_done:
             q += " AND (done_at IS NULL OR done_at > ?)"
             args.append(time.time() - 86400)  # une tâche cochée reste visible une journée
@@ -129,6 +138,29 @@ def _norm_project(project: str) -> str:
     return project
 
 
+_NOTE_ID = re.compile(r"^[0-9]{8}-[0-9]{4}-[a-z0-9-]{1,40}-[0-9a-f]{6}$")
+_CONV_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+
+
+def _norm_note(note: str | None) -> str | None:
+    """Page de notes liée : identifiant de page (vide = aucune). Un identifiant mal formé est refusé."""
+    note = (note or "").strip()
+    if not note:
+        return None
+    if not _NOTE_ID.fullmatch(note):
+        raise ValueError("Page de notes inconnue")
+    return note
+
+
+def _norm_conversation(conv: str | None) -> str | None:
+    conv = (conv or "").strip()
+    if not conv:
+        return None
+    if not _CONV_ID.fullmatch(conv):
+        raise ValueError("Conversation inconnue")
+    return conv
+
+
 def _norm_priority(priority: str) -> str:
     priority = (priority or "normale").strip().lower()
     if priority not in _PRIO:
@@ -174,20 +206,23 @@ def _norm_remind(value: str) -> str:
 
 
 def todo_add(title: str, notes: str = "", project: str = "perso", priority: str = "normale", due: str = "",
-             remind_at: str = "", ticket: int | None = None, client_id: str = "") -> dict[str, Any]:
+             remind_at: str = "", ticket: int | None = None, client_id: str = "", note: str | None = None,
+             conversation: str | None = None) -> dict[str, Any]:
     """Ajoute une tâche. Avec `client_id` (changement fait hors connexion dans Nova Studio), l'ajout ne se fait
     qu'une fois : renvoyé après une réponse perdue, il rend la tâche déjà créée au lieu d'un doublon.
     Une donnée mal écrite (titre vide ou trop long, priorité inconnue, date illisible) lève ValueError."""
     title = _norm_title(title)
     notes, project, priority = _norm_notes(notes), _norm_project(project), _norm_priority(priority)
     due, remind = _norm_due(due), _norm_remind(remind_at)
+    note, conversation = _norm_note(note), _norm_conversation(conversation)
     now = time.time()
     with _db() as con:
         cur = con.execute(
-            "INSERT INTO todo (title, notes, project, priority, due, remind_at, ticket, client_id, created_at,"
-            " updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)"
+            "INSERT INTO todo (title, notes, project, priority, due, remind_at, ticket, client_id, note, conversation,"
+            " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT (client_id) WHERE client_id IS NOT NULL DO NOTHING",
-            (title, notes, project, priority, due, remind, ticket or None, client_id or None, now, now),
+            (title, notes, project, priority, due, remind, ticket or None, client_id or None, note, conversation,
+             now, now),
         )
         if cur.rowcount:
             row = con.execute("SELECT * FROM todo WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -212,6 +247,12 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
         elif k == "ticket":
             sets.append("ticket = ?")
             args.append(int(v) or None)
+        elif k == "note":
+            sets.append("note = ?")
+            args.append(_norm_note(v))
+        elif k == "conversation":
+            sets.append("conversation = ?")
+            args.append(_norm_conversation(v))
         elif k == "done":
             sets.append("done_at = ?")
             args.append(time.time() if v else None)

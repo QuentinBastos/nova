@@ -645,6 +645,23 @@ export function NovaStudio() {
     },
     [scrollToBottom, setView, closeDrawer]
   );
+
+  // Pastilles des tâches (page de notes, conversation) : ouvrent la page ou la conversation d'où qu'on soit.
+  useEffect(() => {
+    const onGoto = (e: Event) => {
+      const d = (e as CustomEvent<{ view: string; note?: string; conversation?: string }>).detail;
+      if (d?.view === 'notes' && d.note) {
+        requestNoteOpen(d.note);
+        setView('notes');
+      } else if (d?.view === 'chat' && d.conversation) {
+        void openConversation(d.conversation);
+      } else if (d?.view === 'todo') {
+        setView('todo');
+      }
+    };
+    window.addEventListener('nova:goto', onGoto);
+    return () => window.removeEventListener('nova:goto', onGoto);
+  }, [openConversation, setView]);
   openConversationRef.current = openConversation;
 
   // Flux SSE temps réel : statut des nœuds, switches et demandes de confirmation synchronisées
@@ -683,6 +700,9 @@ export function NovaStudio() {
           setNotesRefresh((n) => n + 1);
         } else if (data.type === 'work') {
           setWorkRefresh((n) => n + 1);
+          // Tâches liées affichées ailleurs (bloc « Tâches » d'une page de notes) : relues aussi.
+          if (data.kind === 'todo' || data.kind === 'reminder')
+            window.dispatchEvent(new Event('nova:todos-changed'));
           // La fiche ouverte refait une lecture GitHub : seulement si un ticket a changé (pas pour un rappel
           // qui part, qui ne touche que la todo).
           if (data.kind === 'todo' || data.kind === 'reminder') setSheetTodoRefresh((n) => n + 1);

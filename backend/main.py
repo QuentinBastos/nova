@@ -1868,6 +1868,8 @@ class NotePatch(BaseModel):
     # Version du texte ouverte par l'éditeur : un texte changé ailleurs depuis n'est pas écrasé (409).
     base_rev: int | None = None
     favorite: bool | None = None
+    # Actions trouvées par l'IA dans des notes de cours ou de réunion : déjà proposées (ajoutées ou ignorées).
+    actions_seen: bool | None = None
     icon: str | None = Field(default=None, max_length=32)
     # Présent (même nul) : la page change de place (nul = à la racine).
     parent: str | None = Field(default=None, max_length=80)
@@ -1972,9 +1974,9 @@ async def notes_patch(note_id: str, body: NotePatch) -> dict[str, Any]:
         if body.title is not None or body.subject is not None:
             await asyncio.to_thread(notes.rename, note_id, body.title, body.subject)
         move = "parent" in body.model_fields_set
-        if body.favorite is not None or body.icon is not None or move:
+        if body.favorite is not None or body.icon is not None or move or body.actions_seen is not None:
             await asyncio.to_thread(notes.set_props, note_id, favorite=body.favorite, icon=body.icon,
-                                    parent=body.parent, move=move)
+                                    parent=body.parent, move=move, actions_seen=body.actions_seen)
         if body.markdown is not None:
             await asyncio.to_thread(notes.save_markdown, note_id, body.markdown, body.base_rev)
             _reindex_notes_soon()
@@ -2047,6 +2049,22 @@ async def notes_file(note_id: str, name: str) -> FileResponse:
         return FileResponse(notes.file_path(note_id, name), headers={"Cache-Control": "private, max-age=86400"})
     except notes.NoteNotFound as exc:
         raise HTTPException(404, str(exc)) from exc
+
+
+class NoteAppend(BaseModel):
+    markdown: str = Field(min_length=1, max_length=200_000)
+
+
+@app.post("/api/notes/{note_id}/append")
+async def notes_append(note_id: str, body: NoteAppend) -> dict[str, Any]:
+    """Passage ajouté à la fin d'une page (outil note_append de l'IA, depuis une session Claude Code)."""
+    try:
+        meta = await asyncio.to_thread(notes.append_markdown, note_id, body.markdown)
+    except (notes.NoteNotFound, ValueError) as exc:
+        raise _note_error(exc) from exc
+    _reindex_notes_soon()
+    await _notes_changed()
+    return meta
 
 
 @app.post("/api/notes/{note_id}/duplicate")
@@ -2124,6 +2142,9 @@ class TodoBody(BaseModel):
     done: bool | None = None
     remind_at: str | None = None
     ticket: int | None = None
+    # Page de notes et conversation du chat liées (vide = délier).
+    note: str | None = Field(default=None, max_length=80)
+    conversation: str | None = Field(default=None, max_length=80)
     # « Reporter 1 h » d'une notification : l'heure est calculée ici, à l'heure du Mac, et non sur
     # le téléphone (qui peut être réglé sur un autre fuseau).
     snooze_minutes: int | None = Field(default=None, gt=0, le=7 * 24 * 60)
@@ -2195,7 +2216,7 @@ async def _work_changed(kind: str) -> None:
 
 
 class WorkChanged(BaseModel):
-    kind: Literal["todo", "ticket"] = "ticket"
+    kind: Literal["todo", "ticket", "notes"] = "ticket"
     # Changement de statut fait par un agent (outils nova-work de Claude Code et Gemini) : alerte si « bloqué ».
     ticket: int | None = None
     status: str | None = None
@@ -2207,6 +2228,10 @@ class WorkChanged(BaseModel):
 @app.post("/api/work/changed")
 async def work_changed(body: WorkChanged) -> dict[str, bool]:
     """Signal des outils MCP nova-work (sessions Claude, Nova) : le Studio recharge tout de suite."""
+    if body.kind == "notes":
+        await _notes_changed()
+        _reindex_notes_soon()
+        return {"ok": True}
     await _work_changed(body.kind)
     if body.ticket and body.status:
         alerts.schedule(alerts.ticket_status(body.ticket, body.status, body.actor or "outil", body.previous))
@@ -2232,9 +2257,23 @@ async def _check_todo_ticket(number: int | None) -> None:
         return
 
 
+def _linked(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Titres des pages et conversations liées aux tâches (pastilles cliquables dans la Todo). Une page supprimée
+    ou une conversation effacée n'a plus de titre : la pastille disparaît, le lien reste (page restaurable)."""
+    pages = notes.titles() if any(t.get("note") for t in items) else {}
+    convs = memory.conversation_titles([t["conversation"] for t in items if t.get("conversation")])
+    for t in items:
+        page = pages.get(t.get("note") or "")
+        t["note_title"] = page["title"] if page else None
+        t["note_icon"] = page["icon"] if page else ""
+        t["conversation_title"] = convs.get(t.get("conversation") or "")
+    return items
+
+
 @app.get("/api/todos")
-async def list_todos(include_done: bool = False, project: str = "") -> list[dict[str, Any]]:
-    return work.todo_list(include_done, project)
+async def list_todos(include_done: bool = False, project: str = "", note: str = "",
+                     conversation: str = "") -> list[dict[str, Any]]:
+    return await asyncio.to_thread(lambda: _linked(work.todo_list(include_done, project, note, conversation)))
 
 
 @app.post("/api/todos")
@@ -2242,11 +2281,12 @@ async def add_todo(body: TodoBody) -> dict[str, Any]:
     await _check_todo_ticket(body.ticket)
     try:
         item = work.todo_add(body.title or "", body.notes or "", body.project or "perso", body.priority or "normale",
-                             body.due or "", body.remind_at or "", body.ticket, body.client_id or "")
+                             body.due or "", body.remind_at or "", body.ticket, body.client_id or "", body.note,
+                             body.conversation)
     except ValueError as exc:
         raise _work_error(exc) from exc
     await _work_changed("todo")
-    return item
+    return _linked([item])[0]
 
 
 @app.patch("/api/todos/{todo_id}")
@@ -2266,7 +2306,7 @@ async def patch_todo(todo_id: int, body: TodoBody) -> dict[str, Any]:
     except ValueError as exc:
         raise _work_error(exc) from exc
     await _work_changed("todo")
-    return item
+    return _linked([item])[0]
 
 
 class ReminderActionBody(BaseModel):
