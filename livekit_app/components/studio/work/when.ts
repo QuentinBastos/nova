@@ -2,7 +2,8 @@
 // Aucune dépendance. `parseWhen` rend la date locale au format des rappels (AAAA-MM-JJTHH:MM)
 // et le texte reconnu, tel qu'il est écrit dans le titre, pour pouvoir l'en retirer.
 
-export type WhenMatch = { remindAt: string; match: string };
+/** `inMs` : rappel relatif (« dans 30 min »), son délai depuis `now` ; l'instant exact s'en tire (whenInstant). */
+export type WhenMatch = { remindAt: string; match: string; inMs?: number };
 
 type Hm = [number, number];
 type Span = { start: number; end: number };
@@ -301,7 +302,7 @@ export function parseWhen(text: string, now: Date = new Date()): WhenMatch | nul
     match: text.slice(s.start, s.end).trim(),
   });
 
-  if (day?.kind === 'at') return out(day.at, day);
+  if (day?.kind === 'at') return { ...out(day.at, day), inMs: +day.at - +now };
   if (day && time && touches(day, time)) {
     const [a, b] = day.start < time.start ? [day, time] : [time, day];
     // « ce soir à minuit », « demain à minuit » : la fin de ce jour-là, donc 0 h le lendemain.
@@ -327,6 +328,18 @@ export function parseWhen(text: string, now: Date = new Date()): WhenMatch | nul
     return out(d, time);
   }
   return null;
+}
+
+/**
+ * Instant exact d'un rappel relatif (« dans 30 min ») en secondes depuis 1970, compté depuis l'heure réelle :
+ * l'heure murale seule est ambiguë au changement d'heure d'automne (02:15 existe deux fois), et le backend
+ * prendrait le mauvais passage. Rappel à un jour ou une heure dits (« demain 9h ») : null, l'heure murale suffit.
+ */
+export function whenInstant(
+  w: WhenMatch | null | undefined,
+  realNow: number = Date.now()
+): number | null {
+  return w?.inMs === undefined ? null : Math.floor((realNow + w.inMs) / 1000);
 }
 
 // Formules de rappel en tête (souvent dictées) : le rappel est posé, il ne reste que la chose à faire.

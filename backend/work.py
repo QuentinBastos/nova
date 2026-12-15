@@ -61,9 +61,23 @@ def _db() -> sqlite3.Connection:
         ("client_id", "TEXT"),  # identifiant donné par le client à l'ajout (todo_add), facultatif
         ("note", "TEXT"),  # page de notes liée (identifiant de notes.py), facultative
         ("conversation", "TEXT"),  # conversation du chat d'où vient la tâche, facultative
+        # Instant du rappel (secondes depuis 1970, UTC) : c'est lui qui déclenche et range la tâche. remind_at
+        # ne sert plus qu'à l'affichage et aux clients : au changement d'heure d'automne, « 02:15 » vaut deux
+        # instants, et comparer des heures murales ferait partir un rappel une heure trop tôt.
+        ("remind_ts", "REAL"),
     ):
         if name not in cols:
             con.execute(f"ALTER TABLE todo ADD COLUMN {name} {ddl}")
+    # Rappels sans instant (base d'avant remind_ts, ligne écrite à la main) : calculé depuis l'heure locale.
+    missing = con.execute("SELECT id, remind_at FROM todo WHERE remind_at != '' AND remind_ts IS NULL").fetchall()
+    for r in missing:
+        try:
+            _, ts = _remind_pair(r["remind_at"])
+        except ValueError:
+            continue
+        con.execute("UPDATE todo SET remind_ts = ? WHERE id = ? AND remind_ts IS NULL", (ts, r["id"]))
+    if missing:
+        con.commit()
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS todo_client_id ON todo (client_id) WHERE client_id IS NOT NULL")
     return con
 
@@ -187,12 +201,44 @@ def _norm_due(value: str) -> str:
     return d.isoformat()
 
 
-def _norm_remind(value: str) -> str:
-    """Accepte « 2026-12-10 09:00 », « 2026-12-10T09:00 » ou une date seule (« 2026-12-10 », « 20261210 ») : 9 h.
+def _local_instant(naive: datetime, now: float | None = None) -> float:
+    """Instant (epoch) d'une heure murale de la machine, sans fuseau.
+
+    Heure qui existe deux fois (changement d'heure d'automne, « 02:15 » le 25 octobre 2026 à Paris) : le premier
+    des deux instants encore à venir ; s'ils sont passés tous les deux, le plus tardif. « 02:15 » posé au premier
+    02:45 tombe ainsi au second passage, et non une demi-heure plus tôt (le premier 02:15 est déjà passé).
+    Heure qui n'existe pas (printemps, « 02:30 » le 29 mars 2026 à Paris) : décalée en avant de l'écart (03:30)."""
+    now = time.time() if now is None else now
+    naive = naive.replace(tzinfo=None, fold=0)
+    stamps = sorted({naive.replace(fold=f).timestamp() for f in (0, 1)})
+    real = [ts for ts in stamps if datetime.fromtimestamp(ts).replace(fold=0) == naive]
+    if not real:  # heure sautée au printemps : en avant (la plus tardive des deux lectures)
+        return stamps[-1]
+    future = [ts for ts in real if ts >= now - 60]
+    return future[0] if future else real[-1]
+
+
+def _remind_pair(value: str, ts: Any = None, now: float | None = None) -> tuple[str, float | None]:
+    """Rappel lu : (heure murale locale AAAA-MM-JJTHH:MM, pour l'affichage et les clients ; instant epoch, pour le
+    déclenchement et le retard).
+
+    `ts` (epoch, secondes) donne l'instant exact (rappel relatif « dans 30 min » du Studio, report d'une
+    notification) : il l'emporte, l'heure affichée en est tirée. Sinon `value` : « 2026-12-10 09:00 »,
+    « 2026-12-10T09:00 », une date seule (« 2026-12-10 », « 20261210 » : 9 h) ou un instant avec décalage
+    (« …Z », « …+01:00 »). Une heure sans décalage est lue à l'heure locale de la machine (_local_instant).
     Vide = pas de rappel."""
+    if ts not in (None, ""):
+        try:
+            ts = float(ts)
+            dt = datetime.fromtimestamp(ts)
+        except (TypeError, ValueError, OverflowError, OSError) as exc:
+            raise ValueError("Instant du rappel illisible") from exc
+        _year_ok(dt.year, str(ts))
+        # À la minute, comme l'heure affichée.
+        return dt.strftime("%Y-%m-%dT%H:%M"), float(int(ts) // 60 * 60)
     value = (value or "").strip().replace(" ", "T")
     if not value:
-        return ""
+        return "", None
     try:
         if "T" not in value:
             dt = datetime.combine(date.fromisoformat(value), dtime(9, 0))
@@ -200,31 +246,53 @@ def _norm_remind(value: str) -> str:
             dt = datetime.fromisoformat(value)
     except ValueError as exc:
         raise ValueError(f"Rappel illisible : {value[:40]} (attendu AAAA-MM-JJ HH:MM)") from exc
-    if dt.tzinfo is not None:
-        # « …Z » ou « …+02:00 » : l'instant réel, ramené à l'heure locale de la machine (celle des rappels).
-        dt = dt.astimezone().replace(tzinfo=None)
     _year_ok(dt.year, value)
-    return dt.strftime("%Y-%m-%dT%H:%M")
+    dt = dt.replace(second=0, microsecond=0)
+    if dt.tzinfo is not None:
+        # « …Z » ou « …+02:00 » : l'instant réel, affiché à l'heure locale de la machine (celle des rappels).
+        instant = dt.timestamp()
+    else:
+        instant = _local_instant(dt, now)
+    local = datetime.fromtimestamp(instant)
+    _year_ok(local.year, value)
+    return local.strftime("%Y-%m-%dT%H:%M"), instant
+
+
+def _norm_remind(value: str) -> str:
+    """Heure murale locale d'un rappel (voir _remind_pair), sans l'instant."""
+    return _remind_pair(value)[0]
+
+
+def _remind_instant(t: dict[str, Any]) -> float | None:
+    """Instant du rappel d'une tâche : sa colonne remind_ts, ou, à défaut, son heure murale lue en local."""
+    if t.get("remind_ts") is not None:
+        return float(t["remind_ts"])
+    if not t.get("remind_at"):
+        return None
+    try:
+        return _remind_pair(t["remind_at"])[1]
+    except ValueError:
+        return None
 
 
 def todo_add(title: str, notes: str = "", project: str = "perso", priority: str = "normale", due: str = "",
              remind_at: str = "", ticket: int | None = None, client_id: str = "", note: str | None = None,
-             conversation: str | None = None) -> dict[str, Any]:
+             conversation: str | None = None, remind_ts: float | None = None) -> dict[str, Any]:
     """Ajoute une tâche. Avec `client_id` (changement fait hors connexion dans Nova Studio), l'ajout ne se fait
     qu'une fois : renvoyé après une réponse perdue, il rend la tâche déjà créée au lieu d'un doublon.
     Une donnée mal écrite (titre vide ou trop long, priorité inconnue, date illisible) lève ValueError."""
     title = _norm_title(title)
     notes, project, priority = _norm_notes(notes), _norm_project(project), _norm_priority(priority)
-    due, remind = _norm_due(due), _norm_remind(remind_at)
+    due, (remind, rts) = _norm_due(due), _remind_pair(remind_at, remind_ts)
     note, conversation = _norm_note(note), _norm_conversation(conversation)
     ticket = _norm_ticket(ticket)
     now = time.time()
     with _db() as con:
         cur = con.execute(
-            "INSERT INTO todo (title, notes, project, priority, due, remind_at, ticket, client_id, note, conversation,"
-            " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+            "INSERT INTO todo (title, notes, project, priority, due, remind_at, remind_ts, ticket, client_id, note,"
+            " conversation, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT (client_id) WHERE client_id IS NOT NULL DO NOTHING",
-            (title, notes, project, priority, due, remind, ticket, client_id or None, note, conversation,
+            (title, notes, project, priority, due, remind, rts, ticket, client_id or None, note, conversation,
              now, now),
         )
         if cur.rowcount:
@@ -252,14 +320,18 @@ _NORM = {"title": _norm_title, "notes": _norm_notes, "project": _norm_project, "
 
 
 def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
-    """Modifie une tâche. Donnée mal écrite : ValueError (rien n'est modifié) ; tâche absente : TodoNotFound."""
+    """Modifie une tâche. Donnée mal écrite : ValueError (rien n'est modifié) ; tâche absente : TodoNotFound.
+    Rappel : `remind_at` (heure murale, ou instant avec décalage) et/ou `remind_ts` (instant exact, epoch)."""
     sets, args = [], []
+    remind_ts = fields.pop("remind_ts", None)
+    if remind_ts is not None and fields.get("remind_at") is None:
+        fields["remind_at"] = ""
     for k, v in fields.items():
         if v is None:
             continue
         if k == "remind_at":
-            sets.append("remind_at = ?, reminded = 0")
-            args.append(_norm_remind(v))
+            sets.append("remind_at = ?, remind_ts = ?, reminded = 0")
+            args.extend(_remind_pair(v, remind_ts))
         elif k == "ticket":
             sets.append("ticket = ?")
             args.append(_norm_ticket(v))
@@ -287,30 +359,43 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
 def todo_pending_reminders() -> list[dict[str, Any]]:
     """Rappels arrivés à échéance et pas encore donnés, sans les marquer : ils ne le sont qu'une fois envoyés
     (todo_mark_reminded), pour qu'un redémarrage pendant l'envoi ne les perde pas."""
-    now = datetime.now().strftime("%Y-%m-%dT%H:%M")
+    # Instants comparés, pas heures murales : au changement d'heure d'automne, le « 02:15 » du second passage
+    # ne part pas au premier.
     with _db() as con:
         return [_row(r) for r in con.execute(
-            "SELECT * FROM todo WHERE remind_at != '' AND remind_at <= ? AND reminded = 0 AND done_at IS NULL",
-            (now,))]
+            "SELECT * FROM todo WHERE remind_at != '' AND remind_ts <= ? AND reminded = 0 AND done_at IS NULL",
+            (time.time(),))]
 
 
-def todo_mark_reminded(todo_id: int, remind_at: str) -> bool:
-    """Rappel donné. Déplacé entre-temps (autre appareil) : pas marqué, il partira à sa nouvelle heure."""
+def todo_mark_reminded(todo_id: int, remind_at: str, remind_ts: float | None = None) -> bool:
+    """Rappel donné. Déplacé entre-temps (autre appareil) : pas marqué, il partira à sa nouvelle heure. Avec
+    `remind_ts`, l'instant doit être le même aussi : reporté d'une heure au changement d'heure d'automne, un
+    rappel garde son heure murale (« 02:15 » puis « 02:15 »)."""
+    q = "UPDATE todo SET reminded = 1 WHERE id = ? AND remind_at = ? AND reminded = 0"
+    args: list[Any] = [todo_id, remind_at]
+    if remind_ts is not None:
+        q += " AND remind_ts = ?"
+        args.append(remind_ts)
     with _db() as con:
-        return bool(con.execute("UPDATE todo SET reminded = 1 WHERE id = ? AND remind_at = ? AND reminded = 0",
-                                (todo_id, remind_at)).rowcount)
+        return bool(con.execute(q, args).rowcount)
 
 
 def todo_bucket(t: dict[str, Any], now: datetime | None = None) -> str:
     """Où tombe une tâche : retard, aujourdhui, bientot (7 jours), plustard ou fait. Même règle que le Studio
     (livekit_app/components/studio/work/rules.ts) : en retard = échéance passée, ou, sans échéance, rappel passé.
-    Un rappel du jour (passé ou non) range la tâche dans « aujourd'hui », même si son échéance est plus loin."""
+    Un rappel du jour (passé ou non) range la tâche dans « aujourd'hui », même si son échéance est plus loin.
+    « Rappel passé » compare des instants (remind_ts) ; les jours restent ceux de l'heure murale locale.
+    `now` : heure locale de la machine sans fuseau, ou instant avec fuseau."""
     if t.get("done"):
         return "fait"
     now = now or datetime.now()
-    today, now_s = now.strftime("%Y-%m-%d"), now.strftime("%Y-%m-%dT%H:%M")
+    now_ts = now.timestamp()
+    if now.tzinfo is not None:
+        now = datetime.fromtimestamp(now_ts)
+    today = now.strftime("%Y-%m-%d")
     due, rem = (t.get("due") or "")[:10], t.get("remind_at") or ""
-    if (due < today) if due else (bool(rem) and rem <= now_s):
+    rem_ts = _remind_instant(t) if rem else None
+    if (due < today) if due else (rem_ts is not None and rem_ts <= now_ts):
         return "retard"
     rem_day = rem[:10]
     if today in (due, rem_day):

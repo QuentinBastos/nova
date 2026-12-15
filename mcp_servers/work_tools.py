@@ -117,7 +117,7 @@ def todo_add(
     project: Annotated[str, Field(description="perso, travail…")] = "perso",
     priority: Annotated[Literal["haute", "normale", "basse"], Field(description="Priorité")] = "normale",
     due: Annotated[str, Field(description="Échéance AAAA-MM-JJ, vide si aucune")] = "",
-    remind_at: Annotated[str, Field(description="Rappel « AAAA-MM-JJ HH:MM » (heure locale de la machine maison) : notification sur le Mac, dans le Studio et sur le téléphone (push). Vide = aucun")] = "",
+    remind_at: Annotated[str, Field(description="Rappel « AAAA-MM-JJ HH:MM » (heure locale de la machine maison), ou un instant exact avec décalage (« 2026-10-25T02:15+01:00 », utile pour « dans 30 min » au changement d'heure) : notification sur le Mac, dans le Studio et sur le téléphone (push). Vide = aucun")] = "",
     ticket: Annotated[int | None, Field(description="Ticket lié, s'il y en a un")] = None,
     page: Annotated[str, Field(description="Page de notes liée (identifiant ou titre, ex. « Anglais » pour un devoir de ce cours), vide si aucune")] = "",
 ) -> dict[str, Any]:
@@ -140,7 +140,7 @@ def todo_update(
     priority: Annotated[Literal["haute", "normale", "basse"] | None, Field(description="Priorité")] = None,
     due: Annotated[str | None, Field(description="Échéance AAAA-MM-JJ, chaîne vide pour la retirer")] = None,
     project: Annotated[str | None, Field(description="Projet")] = None,
-    remind_at: Annotated[str | None, Field(description="Nouveau rappel « AAAA-MM-JJ HH:MM », chaîne vide pour le retirer")] = None,
+    remind_at: Annotated[str | None, Field(description="Nouveau rappel « AAAA-MM-JJ HH:MM » (heure locale) ou instant avec décalage (« …+01:00 »), chaîne vide pour le retirer")] = None,
     ticket: Annotated[int | None, Field(description="Ticket lié (0 pour délier)")] = None,
     page: Annotated[str | None, Field(description="Page de notes liée (identifiant ou titre), chaîne vide pour délier")] = None,
 ) -> dict[str, Any]:

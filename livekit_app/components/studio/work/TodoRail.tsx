@@ -24,7 +24,7 @@ import {
 } from './api';
 import { macNow } from './clock';
 import { LinkChip, PageLinkPicker, type PageLite, gotoConversation, gotoNote } from './links';
-import { parseWhen, stripWhen } from './when';
+import { parseWhen, stripWhen, whenInstant } from './when';
 
 // Liste de todo et de rappels, en listes groupées façon Rappels d'iOS. Occupe une page entière
 // (le parent pose le titre) : une colonne d'environ 720 px au bureau, toute la largeur sur téléphone.
@@ -152,7 +152,10 @@ export function TodoRail({
   // revenir la seconde le temps d'un aller-retour).
   const inflight = useRef(0);
   const patch = async (id: number, body: Partial<Todo>): Promise<boolean> => {
-    setTodos((prev) => prev?.map((t) => (t.id === id ? { ...t, ...body } : t)) ?? prev);
+    // Nouvelle heure murale sans instant : l'ancien instant ne vaut plus (le backend recalcule le sien).
+    const local =
+      'remind_at' in body && !('remind_ts' in body) ? { ...body, remind_ts: null } : body;
+    setTodos((prev) => prev?.map((t) => (t.id === id ? { ...t, ...local } : t)) ?? prev);
     let saved = true;
     inflight.current += 1;
     try {
@@ -181,6 +184,8 @@ export function TodoRail({
     const raw = draft.trim();
     if (!raw) return;
     const remindAt = when || detected?.remindAt || '';
+    // « dans 30 min » : l'instant exact part avec l'heure murale (ambiguë au changement d'heure d'automne).
+    const remindTs = when ? null : whenInstant(detected);
     // Le titre perd l'expression de date ; s'il ne restait qu'elle, on garde la saisie telle quelle.
     const title = (detected && !when && stripWhen(raw, detected.match)) || raw;
     const pickedWhen = when;
@@ -197,6 +202,7 @@ export function TodoRail({
           title,
           project: project || 'perso',
           remind_at: remindAt,
+          remind_ts: remindTs,
           note: pickedPage?.id ?? '',
         }),
       });
@@ -209,6 +215,7 @@ export function TodoRail({
           title,
           project: project || 'perso',
           remind_at: remindAt,
+          remind_ts: remindTs,
           note: pickedPage?.id ?? '',
         });
         setPending(pendingTodos());
