@@ -34,7 +34,7 @@ cd "$REPO" || exit 1
 
 status() {  # état, message. pid : le backend sait si ce script tourne encore (tué en route, il n'écrit plus rien)
   printf '{"state": "%s", "action": "%s", "pid": %s, "from": "%s", "to": "%s", "at": %s, "message": "%s"}\n' \
-    "$1" "$MODE" "$$" "${OLD:-}" "$(git rev-parse --short HEAD 2>/dev/null)" "$(date +%s)" "${2//\"/\'}" > "$STATUS"
+    "$1" "$MODE" "$$" "${OLD:-}" "$(git rev-parse --short HEAD 2>/dev/null)" "$(date +%s)" "$(printf '%s' "$2" | tr "\"\\\\" "''")" > "$STATUS"
 }
 exec >>"$LOG" 2>&1
 echo "=== $(date '+%F %T') $([[ $MODE == rollback ]] && echo "retour à la version précédente" || echo "mise à jour")"

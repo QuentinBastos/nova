@@ -149,7 +149,8 @@ def known_ids() -> set[str] | None:
 
 
 def rename(device_id: str, label: str) -> dict[str, Any] | None:
-    label = label.strip()[:60]
+    # Caractères de contrôle retirés (un NUL ou un retour à la ligne cassait l'affichage de la liste).
+    label = "".join(c for c in label if c.isprintable()).strip()[:60]
     if not label:
         return None
     with _lock:

@@ -191,7 +191,7 @@ class MemoryStore:
         (avec un extrait du passage trouvé)."""
         q = query.strip()
         if not q:
-            rows = self._q("SELECT id, title, updated_at FROM conversations ORDER BY updated_at DESC LIMIT ?", (limit,))
+            rows = self._q("SELECT id, title, updated_at FROM conversations ORDER BY updated_at DESC, id DESC LIMIT ?", (limit,))
             return [dict(r) for r in rows]
         folded = normalize(q)
         like = "%" + folded.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -538,9 +538,12 @@ class MemoryStore:
             return []
         likes = ["%" + w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for w in words]
         score = " + ".join(["(norm LIKE ? ESCAPE '\\')"] * len(likes))
-        rows = self._q(f"SELECT path, substr(text, 1, 400) AS text, ({score}) AS hits FROM chunks "
-                       f"WHERE ({score}) > 0 ORDER BY hits DESC, path, idx LIMIT ?",
-                       (*likes, *likes, limit * 5))
+        # Le meilleur passage de chaque fichier, puis les fichiers : un long fichier aux nombreux passages ne
+        # remplit plus toute la limite et n'écarte plus les autres fichiers qui ont les mots.
+        rows = self._q(f"SELECT path, text, hits FROM (SELECT path, substr(text, 1, 400) AS text, idx, "
+                       f"({score}) AS hits, ROW_NUMBER() OVER (PARTITION BY path ORDER BY ({score}) DESC, idx) "
+                       f"AS rang FROM chunks WHERE ({score}) > 0) WHERE rang = 1 ORDER BY hits DESC, path LIMIT ?",
+                       (*likes, *likes, *likes, limit))
         out, seen = [], set()
         for r in rows:
             if r["path"] in seen:

@@ -71,6 +71,10 @@ def load_servers(ignored: dict[str, tuple[list[str], str]] | None = None) -> dic
         raise ValueError("mcp.yaml : « servers » doit lister les serveurs par leur nom (nom: {command: …})")
     out: dict[str, ServerDef] = {}
     for name, cfg in (raw.get("servers") or {}).items():
+        if isinstance(name, bool):
+            # YAML 1.1 lit « off », « on », « yes », « no » comme des booléens : le nom d'origine est perdu.
+            raise ValueError(f"mcp.yaml : un serveur s'appelle {'on/yes' if name else 'off/no'}, mettez son nom "
+                             "entre guillemets (\"off\": …)")
         name = str(name)
 
         def skip(reason: str, cfg: Any = cfg, name: str = name) -> None:

@@ -120,8 +120,10 @@ fi
 command -v uv >/dev/null || die "uv introuvable après installation"
 ok "uv $(uv --version | awk '{print $2}')"
 
-node_ok() { command -v node >/dev/null && [[ "$(node -p 'process.versions.node.split(".")[0]')" -ge 20 ]]; }
+node_ok() { command -v node >/dev/null && [[ "$(node -p 'process.versions.node.split(".")[0]')" -ge "$NODE_MAJOR" ]]; }
 if ! node_ok; then
+  # L'archive de Node pour Linux est en .tar.xz : sans xz, tar échouait après avoir effacé l'ancienne copie.
+  [[ "$OS" == macos ]] || command -v xz >/dev/null || die "xz introuvable : installe-le (paquet xz-utils ou xz) puis relance"
   NODE_HOME="$HOME/.local/share/nova/node"
   PLATFORM=$([[ "$OS" == macos ]] && echo darwin || echo linux)
   EXT=$([[ "$OS" == macos ]] && echo tar.gz || echo tar.xz)
@@ -579,7 +581,7 @@ UNIT
       ok "voix : nova-livekit, nova-voice installés, ne démarrent pas seuls (interrupteur Voix du panneau Machines)"
     fi
     if command -v loginctl >/dev/null && [[ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != "yes" ]]; then
-      warn "Pour que Nova tourne sans session ouverte : loginctl enable-linger $USER"
+      warn "Sans session ouverte (déconnexion SSH, machine sans écran), Nova s'arrête : lance « loginctl enable-linger $USER » pour qu'elle continue"
     fi
   else
     warn "systemd utilisateur indisponible (WSL, conteneur ?) : lance Nova à la main (voir plus bas)"
@@ -663,7 +665,7 @@ $(printf '\033[1;32m')Nova est installée.$(printf '\033[0m')
   Sur cette machine : $URL  $FIRST
   Téléphone et autres appareils : installe Tailscale des deux côtés, relance ce script avec --tailscale, puis
   ouvre https://<nom-de-la-machine>.<tailnet>.ts.net:$UI_PORT/ et entre le code d'appairage
-  (Réglages > Appareils, ou : cd $REPO && $PY -m backend.devices code).
+  (Réglages > Appareils, ou : cd "$REPO" && "$PY" -m backend.devices code).
   Guide complet : $REPO/README.md
 MSG
 if [[ $VOICE_READY == 1 && $SERVICES == 1 ]]; then

@@ -1263,6 +1263,34 @@ function PageSheet({
     onChanged();
   };
 
+  // Titre tapé : enregistré après une pause et à la fermeture de l'onglet, pas seulement à la sortie du champ
+  // (un rechargement le perdait). Envoi direct, sans relire la page : le champ garde la saisie et le focus.
+  const titleDraft = useRef<string | null>(null);
+  const titleTimer = useRef<number | undefined>(undefined);
+  const flushTitle = useRef<() => void>(() => {});
+  flushTitle.current = () => {
+    window.clearTimeout(titleTimer.current);
+    const draft = titleDraft.current;
+    titleDraft.current = null;
+    if (draft === null) return;
+    const title = draft.trim() || 'Sans titre';
+    void call(`/notes/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+      keepalive: true,
+    })
+      .then(() => onChanged())
+      .catch(() => {});
+  };
+  useEffect(() => {
+    const flush = () => flushTitle.current();
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
+  }, [id]);
+
   const kids = useMemo(() => childrenOf(list), [list]);
   const pageRefs = useMemo(
     () => list.map((n) => ({ id: n.id, title: n.title, icon: n.icon })),
@@ -1582,7 +1610,14 @@ function PageSheet({
                 ?.focus();
             }
           }}
+          onChange={(e) => {
+            titleDraft.current = e.target.value;
+            window.clearTimeout(titleTimer.current);
+            titleTimer.current = window.setTimeout(() => flushTitle.current(), 800);
+          }}
           onBlur={(e) => {
+            window.clearTimeout(titleTimer.current);
+            titleDraft.current = null;
             const v = e.target.value.trim() || 'Sans titre';
             if (v !== note.title) void run('title', () => patch({ title: v }));
           }}
@@ -2123,7 +2158,8 @@ function PageSheet({
           <p className="text-label-2 text-subhead">
             {(() => {
               const n = descendantIds(kids, id).size - 1;
-              return `La page${n ? ` et ses ${n} sous-page${n > 1 ? 's' : ''}` : ''} part${n ? 'ent' : ''} dans la corbeille : tu peux la restaurer pendant 30 jours.`;
+              const with_ = n === 0 ? '' : n === 1 ? ' et sa sous-page' : ` et ses ${n} sous-pages`;
+              return `La page${with_} part${n ? 'ent' : ''} dans la corbeille : tu peux ${n ? 'les' : 'la'} restaurer pendant 30 jours.`;
             })()}
           </p>
           <div className="flex justify-end gap-2">

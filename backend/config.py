@@ -256,7 +256,10 @@ class Settings(BaseModel):
 
     def resolve_memory(self, rel: str) -> tuple[Path, bool]:
         """Chemin relatif de la mémoire -> (chemin réel, lecture seule). Lève ValueError hors des racines."""
-        rel = rel.strip().lstrip("/")
+        # Espaces autour retirés (le modèle en ajoute), sauf si le fichier existe tel quel : « A lire.md »
+        # précédé d'une espace doit rester lisible et indexable.
+        raw = rel.lstrip("/")
+        rel = raw if raw != raw.strip() and (self.memory_path / raw).exists() else raw.strip().lstrip("/")
         head, _, rest = rel.partition("/")
         mounts = self.mount_paths
         root, readonly = (mounts[head], True) if head in mounts else (self.memory_path, False)

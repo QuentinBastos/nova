@@ -169,8 +169,14 @@ export function TodoRail({
     return saved;
   };
 
+  // Double clic sur une case : la tâche cochée quitte la liste et la suivante glisse sous le curseur, que le
+  // second clic cochait aussi. Un second clic dans la foulée est ignoré.
+  const lastToggle = useRef(0);
   // Cochée par erreur : « Annuler » la remet à faire, comme la suppression.
   const toggleDone = async (t: Todo) => {
+    const clickedAt = Date.now();
+    if (clickedAt - lastToggle.current < 450) return;
+    lastToggle.current = clickedAt;
     const saved = await patch(t.id, { done: !t.done });
     if (saved && !t.done)
       toast.success(`Fait : ${t.title}`, {
@@ -439,7 +445,7 @@ export function TodoRail({
                           onClick={() => setOpen(open === t.id ? null : t.id)}
                           aria-expanded={open === t.id}
                           className={cx(
-                            'text-body lg:text-subhead focus-visible:after:ring-sys-blue/60 block w-full rounded-[8px] text-left outline-none after:absolute after:inset-0 focus-visible:after:rounded-[8px] focus-visible:after:ring-2',
+                            'text-body lg:text-subhead focus-visible:after:ring-sys-blue/60 block w-full min-w-0 rounded-[8px] text-left [overflow-wrap:anywhere] outline-none after:absolute after:inset-0 focus-visible:after:rounded-[8px] focus-visible:after:ring-2',
                             t.done ? 'text-label-3 line-through' : 'text-label'
                           )}
                         >
@@ -635,6 +641,30 @@ function quickTimes(): { label: string; value: string; ts?: number }[] {
 
 function TodoEditor({ todo, onSave }: { todo: Todo; onSave: (b: Partial<Todo>) => void }) {
   const [notes, setNotes] = useState(todo.notes);
+  // Enregistrées en tapant (après une courte pause) et à la sortie du champ : un rechargement ou une fermeture
+  // de l'onglet sans clic ailleurs les perdait.
+  const savedNotes = useRef(todo.notes);
+  const saveNotes = (value: string) => {
+    if (value === savedNotes.current) return;
+    savedNotes.current = value;
+    onSave({ notes: value });
+  };
+  const saveRef = useRef(saveNotes);
+  saveRef.current = saveNotes;
+  useEffect(() => {
+    const timer = window.setTimeout(() => saveRef.current(notes), 700);
+    return () => window.clearTimeout(timer);
+  }, [notes]);
+  const notesRef = useRef(notes);
+  notesRef.current = notes;
+  useEffect(() => {
+    const flush = () => saveRef.current(notesRef.current);
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
+  }, []);
   // 16 px au téléphone : en dessous, iOS zoome sur le champ touché.
   const field =
     'bg-fill-3 text-label text-callout lg:text-footnote h-9 rounded-[10px] px-2.5 outline-none focus:ring-2 focus:ring-sys-blue/50 lg:h-7';
@@ -644,7 +674,7 @@ function TodoEditor({ todo, onSave }: { todo: Todo; onSave: (b: Partial<Todo>) =
       <textarea
         value={notes}
         onChange={(e) => setNotes(e.target.value)}
-        onBlur={() => notes !== todo.notes && onSave({ notes })}
+        onBlur={() => saveNotes(notes)}
         rows={2}
         placeholder="Notes…"
         aria-label="Notes"

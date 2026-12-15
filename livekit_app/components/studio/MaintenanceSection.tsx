@@ -74,6 +74,8 @@ const SERVICE_NAMES: Record<string, string> = {
   ollama: 'IA locale',
   voice: 'Voix',
 };
+// « IA locale éteinte », « Studio éteint » : l'état s'accorde avec le service.
+const FEMININE = new Set(['ollama', 'voice']);
 
 export function MaintenanceSection({ open }: { open: boolean }) {
   const [health, setHealth] = useState<Health | null>(null);
@@ -374,7 +376,17 @@ export function MaintenanceSection({ open }: { open: boolean }) {
                   />
                   <span className="text-label">{SERVICE_NAMES[k] ?? k}</span>
                   <span className="text-label-2 text-footnote">
-                    {v.running ? 'allumé' : v.running === null ? 'géré hors de Nova' : 'éteint'}
+                    {v.running
+                      ? FEMININE.has(k)
+                        ? 'allumée'
+                        : 'allumé'
+                      : v.running === null
+                        ? FEMININE.has(k)
+                          ? 'gérée hors de Nova'
+                          : 'géré hors de Nova'
+                        : FEMININE.has(k)
+                          ? 'éteinte'
+                          : 'éteint'}
                   </span>
                 </span>
               ))}

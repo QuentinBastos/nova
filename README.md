@@ -110,7 +110,7 @@ Tout le reste se fait depuis le téléphone : ouvre l'adresse Tailscale, entre l
 | Système | Il faut | L'installateur s'occupe de |
 |---|---|---|
 | macOS 13+ | `git` (`xcode-select --install`), Homebrew conseillé (lecteurs de PDF et de scans, `--ollama`, `--voice`) | uv, Node.js 24, services launchd |
-| Linux (systemd) | `git`, `curl`, `tar`, `xz` | uv, Node.js 24, services systemd utilisateur |
+| Linux (systemd) | `git`, `curl`, `tar`, `xz` ; sur une machine sans écran (SSH), `loginctl enable-linger $USER` pour que Nova continue après la déconnexion | uv, Node.js 24, services systemd utilisateur |
 | Windows 10/11 | winget (déjà présent sur Windows 11) | git, uv, Node.js LTS, tâches planifiées |
 | Docker | Docker et Docker Compose | tout, dans deux conteneurs (`nova`, `ollama`) |
 
@@ -597,7 +597,8 @@ Tes données sont dans `~/.nova` et `~/NovaMemory`.
 
 - macOS : `for s in agent ui livekit voice app ollama ollama-env; do launchctl bootout gui/$(id -u)/com.nova.$s
   2>/dev/null; rm -f ~/Library/LaunchAgents/com.nova.$s.plist; done`, puis `rm -rf ~/Applications/Nova.app`
-  (si tu as installé [Nova.app](#novaapp-macos-facultative)).
+  (si tu as installé [Nova.app](#novaapp-macos-facultative)) ; au besoin `~/.local/share/nova/node`, les liens
+  `node`, `npm` et `npx` de `~/.local/bin` qui y mènent, et les journaux `~/Library/Logs/Nova`.
 - Linux : `systemctl --user disable --now nova-agent nova-ui`, puis, si tu as installé la voix,
   `systemctl --user disable --now nova-livekit nova-voice` ; ensuite
   `rm -f ~/.config/systemd/user/nova-*.service && systemctl --user daemon-reload` ; au besoin

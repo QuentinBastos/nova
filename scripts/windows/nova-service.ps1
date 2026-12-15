@@ -73,7 +73,7 @@ while ($true) {
         $AgentPy = Join-Path $Repo 'voice_agent\agent.py'
         $Uv = Get-Command uv -ErrorAction SilentlyContinue
         if ($Uv) {
-            Write-ToLog { & $Uv.Source run python $AgentPy start }
+            Write-ToLog { & $Uv.Source run --frozen python $AgentPy start }
         } else {
             Write-ToLog { & (Join-Path $Repo 'voice_agent\.venv\Scripts\python.exe') $AgentPy start }
         }

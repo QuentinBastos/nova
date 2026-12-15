@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import json
 import logging
@@ -18,7 +19,6 @@ from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
-from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
@@ -555,11 +555,48 @@ async def _studio_actor(request: Request, call_next: Any) -> Any:
 async def _validation_error(request: Request, exc: RequestValidationError) -> Any:
     """422 habituel ; si la donnée refusée ne peut pas être renvoyée (caractère Unicode isolé, « \\ud800 »),
     l'erreur part sans elle au lieu d'un 500."""
+    errors = [{**e, "msg": _french_validation(e)} for e in exc.errors()]
     try:
-        return await request_validation_exception_handler(request, exc)
-    except (UnicodeError, ValueError, TypeError):
-        errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in exc.errors()]
         return JSONResponse({"detail": jsonable_encoder(errors)}, status_code=422)
+    except (UnicodeError, ValueError, TypeError):
+        errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in errors]
+        return JSONResponse({"detail": jsonable_encoder(errors)}, status_code=422)
+
+
+_VALIDATION_FR = {
+    "missing": "Champ obligatoire",
+    "string_too_long": "Texte trop long (au plus {max_length} caractères)",
+    "string_too_short": "Texte trop court (au moins {min_length} caractères)",
+    "string_type": "Texte attendu",
+    "int_parsing": "Nombre entier attendu",
+    "int_type": "Nombre entier attendu",
+    "float_parsing": "Nombre attendu",
+    "float_type": "Nombre attendu",
+    "bool_parsing": "Oui ou non attendu (true ou false)",
+    "bool_type": "Oui ou non attendu (true ou false)",
+    "greater_than_equal": "Doit valoir au moins {ge}",
+    "greater_than": "Doit être plus grand que {gt}",
+    "less_than_equal": "Doit valoir au plus {le}",
+    "less_than": "Doit être plus petit que {lt}",
+    "literal_error": "Valeur attendue : {expected}",
+    "enum": "Valeur attendue : {expected}",
+    "dict_type": "Objet attendu",
+    "list_type": "Liste attendue",
+    "json_invalid": "JSON illisible",
+    "too_long": "Trop d'éléments (au plus {max_length})",
+    "extra_forbidden": "Champ inconnu",
+}
+
+
+def _french_validation(error: dict[str, Any]) -> str:
+    """Message en français pour les erreurs courantes de validation ; l'anglais de pydantic sinon."""
+    template = _VALIDATION_FR.get(str(error.get("type")))
+    if template is None:
+        return str(error.get("msg", ""))
+    try:
+        return template.format(**(error.get("ctx") or {}))
+    except (KeyError, IndexError, ValueError):
+        return template.split(" (")[0].split(" :")[0]
 
 
 @app.exception_handler(devices.DevicesUnreadable)
@@ -883,6 +920,9 @@ async def rename_device(device_id: str, body: RenameBody, request: Request) -> d
 async def revoke_device(device_id: str, request: Request) -> dict[str, Any]:
     if not _paired(request):
         raise HTTPException(403, _PAIRED_DEVICES)
+    if any(d.get("id") == device_id and d.get("kind") in ("app", "voice") for d in devices.listing()):
+        # Nova.app et la voix : sans leur appareil, plus de validation ni de réglage avant un redémarrage.
+        raise HTTPException(400, "Appareil intégré à Nova : il ne se retire pas")
     if not devices.revoke(device_id):
         raise HTTPException(404, "Appareil inconnu")
     await _drop_device_connections(device_id)
@@ -899,7 +939,7 @@ async def create_api_key(body: ApiKeyBody, request: Request) -> dict[str, Any]:
     """Clé pour un client Ollama ou OpenAI (Authorization: Bearer <clé>), montrée une seule fois."""
     if not _paired(request):
         raise HTTPException(403, _PAIRED_DEVICES)
-    token, device = devices.register(body.label or "Clé API", "api")
+    token, device = devices.register(body.label.strip() or "Clé API", "api")
     return {"key": token, "device": device}
 
 
@@ -1514,7 +1554,7 @@ async def quit_app(body: QuitAppBody) -> dict[str, Any]:
 
 
 @app.post("/api/agent-permission")
-async def agent_permission(body: AgentPermissionBody) -> dict[str, Any]:
+async def agent_permission(body: AgentPermissionBody, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
     """Appelé par nova-permission : Claude Code demande s'il peut lancer un outil."""
     if body.tool_name == "AskUserQuestion":
         # Pas une permission : une question pour toi. La réponse du chat revient à Claude dans l'appel lui-même.
@@ -1523,8 +1563,18 @@ async def agent_permission(body: AgentPermissionBody) -> dict[str, Any]:
         if answers is None:
             return {"allow": False, "message": _QUESTION_UNANSWERED}
         return {"allow": True, "message": "", "updated_input": {**body.input, "answers": answers}}
-    allow, message = await agent.decide_external(body.tool_name, body.input, conversation_id=body.conversation_id,
-                                                 cwd=body.cwd or settings.claude.default_project)
+    decision = asyncio.ensure_future(agent.decide_external(
+        body.tool_name, body.input, conversation_id=body.conversation_id, cwd=body.cwd or settings.claude.default_project))
+    # Claude arrêté ou planté pendant l'attente : la demande disparaît des appareils au lieu d'y rester
+    # (« Valider » répondait ok sans que personne ne reçoive la réponse).
+    while not decision.done():
+        await asyncio.wait({decision}, timeout=1.0)
+        if not decision.done() and request is not None and await request.is_disconnected():
+            decision.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await decision
+            return {"allow": False, "message": "Demande abandonnée"}
+    allow, message = decision.result()
     return {"allow": allow, "message": message}
 
 
@@ -1623,6 +1673,8 @@ async def set_desktop_model(body: ModelBody) -> dict[str, Any]:
     """Modèle du mode « PC GPU » (et d'Auto quand il passe par le PC). Nova a besoin des outils : seuls les modèles
     installés qui savent en appeler sont acceptés. PC jamais joint depuis le démarrage : ceux de la config."""
     name = (body.model or "").strip()
+    if not settings.desktop.enabled:
+        raise HTTPException(400, "Pas de PC à GPU configuré")
     catalog = await router.desktop_catalog()
     item = _catalog_pick(catalog, name)
     if catalog["known"]:

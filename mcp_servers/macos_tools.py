@@ -79,20 +79,45 @@ def memory_list(subdir: Annotated[str, Field(description="Sous-dossier relatif, 
         if p.name.startswith("."):
             continue
         entries.append({"name": p.name + ("/" if p.is_dir() else ""), "size": p.stat().st_size if p.is_file() else None})
-    return {"dir": subdir.strip("/") or ".", "entries": entries[:200]}
+    return {"dir": subdir.strip("/") or ".", "entries": entries[:200], "truncated": len(entries) > 200,
+            "total": len(entries)}
 
 
 @tool(group=GROUP)
-def memory_read(path: Annotated[str, Field(description="Chemin relatif dans ~/NovaMemory")]) -> dict[str, Any]:
-    """Lit un fichier texte de la mémoire ~/NovaMemory."""
+def memory_read(
+    path: Annotated[str, Field(description="Chemin relatif dans ~/NovaMemory")],
+    offset: Annotated[int, Field(ge=0, description="Caractère où commencer (suite d'un fichier long : next_offset)")] = 0,
+) -> dict[str, Any]:
+    """Lit un fichier texte de la mémoire ~/NovaMemory, par morceaux de 30 000 caractères (next_offset donne la
+    suite d'un long fichier)."""
     target = _safe_path(path)
     if not target.is_file():
         return {"error": f"Fichier introuvable : {path}"}
     text = target.read_text(encoding="utf-8", errors="replace")
-    return {"path": path, "content": text[:30000], "truncated": len(text) > 30000}
+    end = offset + 30000
+    out: dict[str, Any] = {"path": path, "content": text[offset:end], "truncated": len(text) > end,
+                           "length": len(text)}
+    if len(text) > end:
+        out["next_offset"] = end
+    return out
+
+
+def _memory_name_error(path: str) -> str | None:
+    """Noms refusés à l'écriture : vide, dossier (« Notes/ » créait un fichier Notes qui bloquait ensuite
+    Notes/idees.md), caractère de contrôle, élément caché (jamais listé ni cherché)."""
+    parts = [p for p in path.strip().strip("/").split("/") if p]
+    if not parts or path.strip().endswith("/"):
+        return f"Nom de fichier attendu, pas un dossier : {path!r}"
+    if any(ord(c) < 32 or c == "\x7f" for c in path):
+        return "Nom de fichier avec un caractère de contrôle (retour à la ligne, tabulation)"
+    if any(p.startswith(".") for p in parts):
+        return f"Nom caché (commençant par un point), jamais listé ni cherché : {path!r}"
+    return None
 
 
 def _confirm_write(args: dict[str, Any], _ctx: dict[str, Any]) -> str | None:
+    if _memory_name_error(str(args.get("path", ""))):
+        return None  # sera refusé à l'exécution
     try:
         target = _safe_path(args.get("path", ""))
     except ValueError:
@@ -109,13 +134,26 @@ def memory_write(
     mode: Annotated[Literal["overwrite", "append"], Field(description="overwrite ou append")] = "append",
 ) -> dict[str, Any]:
     """Écrit ou complète un fichier de la mémoire ~/NovaMemory (écraser un fichier existant demande confirmation)."""
+    if (why := _memory_name_error(path)):
+        return {"error": why}
     target = _safe_path(path, write=True)
+    try:
+        data = content.encode("utf-8")
+    except UnicodeEncodeError:
+        return {"error": "Contenu avec des caractères invalides (UTF-8 impossible) : rien n'a été écrit"}
     target.parent.mkdir(parents=True, exist_ok=True)
     if mode == "append" and target.exists():
-        with target.open("a", encoding="utf-8") as fh:
-            fh.write(("" if content.startswith("\n") else "\n") + content)
+        with target.open("ab") as fh:
+            fh.write((b"" if content.startswith("\n") else b"\n") + data)
     else:
-        target.write_text(content, encoding="utf-8")
+        # Fichier temporaire puis remplacement : une erreur (disque plein) ou une lecture pendant l'écriture ne
+        # voit jamais un fichier vide.
+        tmp = target.with_name(f".{target.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+        try:
+            tmp.write_bytes(data)
+            os.replace(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
     return {"ok": True, "path": path, "bytes": target.stat().st_size}
 
 

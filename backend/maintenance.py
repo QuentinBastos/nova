@@ -46,11 +46,21 @@ def backups_dir() -> Path:
     return settings.data_path / "backups"
 
 
+DB_WAIT_S = 120   # base verrouillée par une autre écriture : au-delà, la sauvegarde échoue (et sera retentée)
+
+
 def _copy_db(src: Path, dst: Path) -> None:
     # closing() : « with sqlite3.connect » valide la transaction mais ne ferme pas la base. Sous Windows, un fichier
     # resté ouvert empêche de renommer ou supprimer le dossier de la sauvegarde (deuxième sauvegarde du jour).
+    deadline = time.monotonic() + DB_WAIT_S
+
+    def progress(status: int, _remaining: int, _total: int) -> None:
+        # SQLite réessaie sans fin tant que la base est verrouillée : le bouton Sauvegarder restait bloqué.
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() > deadline:
+            raise TimeoutError(f"{src.name} verrouillée depuis plus de {DB_WAIT_S} s")
+
     with closing(sqlite3.connect(src)) as source, closing(sqlite3.connect(dst)) as target:
-        source.backup(target)
+        source.backup(target, pages=256, progress=progress)
 
 
 # Bouton « Sauvegarder » depuis deux appareils, ou pendant la sauvegarde de nuit : les deux partageraient le
@@ -79,6 +89,10 @@ def _prune_debris(root: Path, day: str) -> None:
     for p in root.iterdir():
         m = _DEBRIS.fullmatch(p.name)
         if m and m.group(1) != day:
+            final = root / m.group(1)
+            if m.group(2) == "old" and p.is_dir() and any(p.iterdir()) and not final.exists():
+                p.rename(final)   # arrêt entre les deux renommages : c'est la seule copie de ce jour
+                continue
             shutil.rmtree(p, ignore_errors=True)
 
 
@@ -98,7 +112,7 @@ def _copy_notes(root: Path, day: str, tmp: Path) -> int:
     if not src_root.is_dir():
         return 0
     earlier = sorted((p for p in root.iterdir() if p.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.name)
-                      and p.name != day), reverse=True)
+                      and p.name < day), reverse=True)
     before = earlier[0] / "Prises de notes" if earlier else None
     count = 0
     for src in src_root.rglob("*"):
@@ -124,6 +138,28 @@ def _copy_notes(root: Path, day: str, tmp: Path) -> int:
                 os.chmod(dst, 0o600)
         except FileNotFoundError:
             continue   # page mise à la corbeille ou fichier remplacé pendant la copie : la suite est sauvée
+        count += 1
+    return count
+
+
+def _copy_trash(tmp: Path) -> int:
+    """Pages mises à la corbeille (30 jours, restaurables) : elles n'existent nulle part ailleurs non plus."""
+    from .notes import trash_root
+
+    src_root = trash_root()
+    if not src_root.is_dir():
+        return 0
+    count = 0
+    for src in src_root.rglob("*"):
+        if not src.is_file() or src.suffix in (".tmp", ".part"):
+            continue
+        dst = tmp / "Corbeille des notes" / src.relative_to(src_root)
+        dst.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            shutil.copy2(src, dst)
+            os.chmod(dst, 0o600)
+        except FileNotFoundError:
+            continue   # restaurée ou purgée pendant la copie
         count += 1
     return count
 
@@ -172,6 +208,9 @@ def _fill_and_publish(root: Path, day: str, tmp: Path) -> dict[str, Any]:
     notes = _copy_notes(root, day, tmp)
     if notes:
         saved.append(f"Prises de notes ({notes} fichiers)")
+    trashed = _copy_trash(tmp)
+    if trashed:
+        saved.append(f"Corbeille des notes ({trashed} fichiers)")
     final = root / day
     # L'ancienne copie du jour est mise de côté avant d'être supprimée : le dossier du jour ne manque jamais.
     previous = root / f".{day}.old"
@@ -180,8 +219,10 @@ def _fill_and_publish(root: Path, day: str, tmp: Path) -> dict[str, Any]:
         final.rename(previous)
     tmp.rename(final)
     shutil.rmtree(previous, ignore_errors=True)
-    old = sorted((p for p in root.iterdir() if p.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.name)),
-                 reverse=True)[KEEP:]
+    # Seuls les jours passés comptent : un dossier daté dans le futur (horloge fausse un jour) ne prend pas la
+    # place des vraies copies ; il n'est pas supprimé non plus.
+    old = sorted((p for p in root.iterdir() if p.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.name)
+                  and p.name <= day), reverse=True)[KEEP:]
     for p in old:
         shutil.rmtree(p, ignore_errors=True)
     size = sum(f.stat().st_size for f in final.rglob("*") if f.is_file())
@@ -196,7 +237,7 @@ def backups() -> list[dict[str, Any]]:
     out = []
     for p in sorted((p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")), reverse=True):
         try:
-            files = list(p.iterdir())
+            files = [f for f in p.rglob("*") if f.is_file()]
             out.append({"day": p.name, "files": len(files),
                         "size_mb": round(sum(f.stat().st_size for f in files) / 1e6, 2),
                         "at": max((f.stat().st_mtime for f in files), default=p.stat().st_mtime)})

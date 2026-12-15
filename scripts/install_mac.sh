@@ -318,7 +318,11 @@ command -v livekit-server >/dev/null || brew install livekit
 command -v pnpm >/dev/null || brew install pnpm
 cd "$REPO/livekit_app"
 livekit_keys
-pnpm install --frozen-lockfile && pnpm build && ok "livekit_app/.next"
+# Pas de « a && b && ok » : sous set -e, l'échec d'une commande en tête de liste n'arrête pas le script, qui
+# installait alors un service sur une interface jamais construite.
+pnpm install --frozen-lockfile
+pnpm build
+ok "livekit_app/.next"
 cd "$REPO/voice_agent"
 # Agent vocal : son propre environnement et ses modèles (détection de la parole). Un échec (hors ligne) ne
 # bloque pas la suite : services, Nova.app et le reste s'installent quand même.

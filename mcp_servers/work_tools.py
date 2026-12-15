@@ -417,6 +417,11 @@ async def ticket_attach(
     note: Annotated[str, Field(description="Une ligne pour le journal : ce que montre ce fichier")] = "",
 ) -> dict[str, Any]:
     """Joint un fichier du Mac à un ticket (capture, log, export…) et le note au journal."""
+    from backend.config import settings
+
+    if not settings.work.enabled:
+        # Avant la copie : sinon le fichier restait dans work-files et au journal, puis le commentaire échouait.
+        raise work.TicketsDisabled("Aucun dépôt de tickets configuré (work.github_repo)")
     saved = work.ticket_attach_path(number, path)
     line = f"Fichier joint : `{saved['name']}` (sur le Mac : `{saved['path']}`)"
     if note:   # la note de Claude va au journal ; le fichier seul y est déjà (« fichier joint : … »)

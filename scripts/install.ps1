@@ -198,6 +198,11 @@ $Repo = $null
 if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot '..\backend\main.py'))) {
     $Repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
     Ok "dépôt local : $Repo"
+    # Relancé pour mettre à jour (le Studio le conseille sous Windows) : la nouvelle version d'abord.
+    if (Test-Path (Join-Path $Repo '.git')) {
+        git -C $Repo pull --ff-only
+        if ($LASTEXITCODE -ne 0) { Warn 'mise à jour du dépôt impossible (modifications locales ?), on garde la version présente' }
+    }
 } else {
     if (Test-Path (Join-Path $Dir '.git')) {
         git -C $Dir pull --ff-only
@@ -468,7 +473,7 @@ if (-not $NoService) {
     if ($Voice) {
         Write-Host '  Voix (serveur LiveKit local, puis agent vocal) :'
         Write-Host "    & '$LiveKitExe' --config '$env:USERPROFILE\.nova\livekit.yaml'"
-        Write-Host "    cd '$Repo\voice_agent' ; uv run python agent.py start"
+        Write-Host "    cd '$Repo\voice_agent' ; uv run --frozen python agent.py start"
         Write-Host '  (sans tâche planifiée, le panneau Machines n''a pas d''interrupteur Voix ; la dictée marche sans eux)'
     }
 }

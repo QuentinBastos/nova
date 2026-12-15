@@ -8,6 +8,7 @@ décide en temps réel s'il faut demander validation dans l'interface.
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import json
 import re
@@ -342,7 +343,44 @@ def build_fastmcp(server_name: str, groups: set[str], names: set[str] | None = N
             from mcp.types import ToolAnnotations
 
             annotations = ToolAnnotations(destructiveHint=spec.risk == "external_critical", readOnlyHint=spec.risk == "read")
-            mcp.add_tool(spec.func, name=spec.name, description=description, annotations=annotations)
+            mcp.add_tool(_tool_errors(spec.func), name=spec.name, description=description, annotations=annotations)
         except TypeError:
-            mcp.add_tool(spec.func, name=spec.name, description=description)
+            mcp.add_tool(_tool_errors(spec.func), name=spec.name, description=description)
     return mcp
+
+
+def _tool_errors(func: Callable[..., Any]) -> Callable[..., Any]:
+    """Le SDK MCP ne montre au client que « Error executing tool X » pour toute exception autre que ToolError :
+    « Tâche 999 introuvable » ou « Rappel illisible » n'arrivaient jamais au modèle, qui ne pouvait pas se
+    corriger. Le message de l'erreur est rendu tel quel (les erreurs de Nova sont écrites pour être lues)."""
+    try:
+        from mcp.server.mcpserver.exceptions import ToolError
+    except ImportError:
+        try:
+            from mcp.server.fastmcp.exceptions import ToolError
+        except ImportError:
+            return func
+
+    def message(exc: Exception) -> str:
+        return str(exc) or type(exc).__name__
+
+    if inspect.iscoroutinefunction(func):
+        @functools.wraps(func)
+        async def run_async(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await func(*args, **kwargs)
+            except ToolError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - rendue au modèle
+                raise ToolError(message(exc)) from exc
+        return run_async
+
+    @functools.wraps(func)
+    def run(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return func(*args, **kwargs)
+        except ToolError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - rendue au modèle
+            raise ToolError(message(exc)) from exc
+    return run

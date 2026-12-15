@@ -302,6 +302,9 @@ def _remind_pair(value: str, ts: Any = None, now: float | None = None) -> tuple[
     value = (value or "").strip().replace(" ", "T")
     if not value:
         return "", None
+    if not re.match(r"\d{4}-?\d{2}-?\d{2}(?:T|$)", value):
+        # fromisoformat accepte aussi les semaines (« 2026-W51 ») et les jours de l'année : pas un rappel.
+        raise ValueError(f"Rappel illisible : {value[:40]} (attendu AAAA-MM-JJ HH:MM)")
     try:
         if "T" not in value:
             dt = datetime.combine(date.fromisoformat(value), dtime(9, 0))
@@ -400,8 +403,11 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
         if v is None:
             continue
         if k == "remind_at":
-            sets.append("remind_at = ?, remind_ts = ?, reminded = 0")
-            args.extend(_remind_pair(v, remind_ts))
+            # Même rappel renvoyé tel quel (todo_update d'un outil) : un rappel déjà donné ne repart pas.
+            pair = _remind_pair(v, remind_ts)
+            sets.append("remind_at = ?, remind_ts = ?, "
+                        "reminded = CASE WHEN remind_at IS ? AND remind_ts IS ? THEN reminded ELSE 0 END")
+            args.extend([*pair, *pair])
         elif k == "ticket":
             sets.append("ticket = ?, ticket_repo = ?")
             n = _norm_ticket(v)

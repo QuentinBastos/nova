@@ -84,8 +84,11 @@ def _save(subs: list[dict[str, Any]]) -> None:
 def subscribe(subscription: dict[str, Any], label: str = "", device_id: str | None = None) -> dict[str, Any]:
     """`device_id` : appareil appairé qui s'abonne (None : client natif de la machine maison). Retirer
     l'appareil retire aussi ses abonnements."""
-    if not subscription.get("endpoint") or not subscription.get("keys"):
-        raise ValueError("Abonnement incomplet")
+    endpoint, keys = subscription.get("endpoint"), subscription.get("keys")
+    # Un abonnement mal formé (adresse non textuelle, clés pas en objet) faisait échouer tous les envois suivants.
+    if not isinstance(endpoint, str) or not endpoint.startswith("https://") or not isinstance(keys, dict) \
+            or not all(isinstance(keys.get(k), str) and keys.get(k) for k in ("p256dh", "auth")):
+        raise ValueError("Abonnement incomplet ou mal formé")
     current = _load()
     previous = next((s for s in current if s["endpoint"] == subscription["endpoint"]), None)
     subs = [s for s in current if s["endpoint"] != subscription["endpoint"]]

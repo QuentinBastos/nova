@@ -340,7 +340,17 @@ def _excerpt(body: str) -> str:
     # Aperçu en texte simple : ni **gras**, ni `code`, ni [lien](adresse).
     # Coupé avant les remplacements : sur une ligne de « [ » ou de « ( » sans fin, la recherche des liens prend un
     # temps qui croît avec le carré de la longueur (et bloque le backend, faute de rendre la main).
-    return re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", re.sub(r"\*\*|__|`", "", text[:600]))[:200]
+    plain = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", re.sub(r"\*\*|__|`", "", text[:600]))
+    return _unescape_md(plain)[:200]
+
+
+_MD_ESCAPE = re.compile(r"\\([\\`*_{}\[\]()#+\-.!>|~])")
+
+
+def _unescape_md(text: str) -> str:
+    """« \\# Titre », « \\*\\*gras\\*\\* » : l'éditeur échappe les signes Markdown tapés tels quels ; l'aperçu les
+    montre sans la barre oblique."""
+    return _MD_ESCAPE.sub(r"\1", text)
 
 
 def _metas() -> list[tuple[Path, dict[str, Any]]]:
@@ -350,9 +360,12 @@ def _metas() -> list[tuple[Path, dict[str, Any]]]:
     out = []
     for d in base.iterdir():
         try:
-            out.append((d, json.loads((d / "note.json").read_text(encoding="utf-8"))))
+            meta = json.loads((d / "note.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
+        # note.json abîmé ou écrit à la main sans identifiant : ignoré (sinon toute suppression échouait).
+        if isinstance(meta, dict) and isinstance(meta.get("id"), str):
+            out.append((d, meta))
     return out
 
 
@@ -451,7 +464,7 @@ def search(q: str, limit: int = 50) -> list[dict[str, Any]]:
             end = where[min(len(where) - 1, i + len(needle) + 100)] + 1
             # Extrait en texte simple : un lien ou une image ne garde que son texte.
             piece = re.sub(r"!?\[([^\]]*)\]\([^)\s]*\)?", r"\1", text[start:end])
-            snippet = ("…" if start else "") + " ".join(re.sub(r"[#*`>|]", "", piece).split()) \
+            snippet = ("…" if start else "") + " ".join(re.sub(r"[#*`>|]", "", _unescape_md(piece)).split()) \
                 + ("…" if end < len(text) else "")
             break
         if found:

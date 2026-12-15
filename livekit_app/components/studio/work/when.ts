@@ -12,7 +12,9 @@ type DayHit = Span & { kind: 'day'; date: Date; time: Hm | null };
 type AtHit = Span & { kind: 'at'; at: Date };
 /** `bare` : « 2h », « 14 h » sans « à » ni minutes, qui peut être une durée (« 2h de parking »). */
 type TimeHit = Span & { kind: 'time'; time: Hm; bare?: boolean };
-type Hit = DayHit | AtHit | TimeHit;
+/** Date impossible (« le 30 février ») : retirée de la lecture, sans rappel. */
+type VoidHit = Span & { kind: 'void' };
+type Hit = DayHit | AtHit | TimeHit | VoidHit;
 
 const DEFAULT_TIME: Hm = [9, 0];
 // Bornes de mot qui connaissent les lettres accentuées (\b ne les connaît pas).
@@ -154,7 +156,7 @@ const RULES: Rule[] = [
   // date l'emporte, sinon « jeudi » seul donnerait le prochain jeudi).
   {
     re: new RegExp(
-      `${L}(?:le\\s+|(?:${WEEKDAY_RE})\\s+(?:le\\s+)?)(\\d{1,2})(?:er)?\\s+(${MONTH_RE})(?:\\s+(\\d{4}))?(?![\\p{L}\\d])`,
+      `${L}(?:(?:le\\s+)?(?:${WEEKDAY_RE})\\s+(?:le\\s+)?|le\\s+)(\\d{1,2})(?:er)?\\s+(${MONTH_RE})(?:\\s+(\\d{4}))?(?![\\p{L}\\d])`,
       'giu'
     ),
     hit: (m, now) => {
@@ -162,12 +164,18 @@ const RULES: Rule[] = [
       const name = m[2].toLowerCase();
       const mo = MONTHS.find(([re]) => re.test(name))?.[1];
       if (mo === undefined) return null;
-      let y = m[3] ? Number(m[3]) : now.getFullYear();
-      let date = validDate(y, mo, d);
-      if (!date) return null;
-      if (!m[3] && date < startOfDay(now)) date = validDate(++y, mo, d);
-      if (!date) return null;
-      return { start: m.index, end: m.index + m[0].length, kind: 'day', date, time: null };
+      const span = { start: m.index, end: m.index + m[0].length };
+      if (m[3]) {
+        const date = validDate(Number(m[3]), mo, d);
+        // Date impossible (« le 30 février 2027 ») : rien, et surtout pas « le 30 » de ce mois-ci.
+        return date ? { ...span, kind: 'day', date, time: null } : { ...span, kind: 'void' };
+      }
+      // Sans année : la prochaine fois que ce jour existe (« le 29 février » : la prochaine année bissextile).
+      for (let y = now.getFullYear(); y <= now.getFullYear() + 8; y++) {
+        const date = validDate(y, mo, d);
+        if (date && date >= startOfDay(now)) return { ...span, kind: 'day', date, time: null };
+      }
+      return { ...span, kind: 'void' };
     },
   },
   // « le 12 », « le 1er » : ce mois-ci, ou le mois suivant si la date est passée.
@@ -250,12 +258,14 @@ const RULES: Rule[] = [
     },
   },
   {
-    re: new RegExp(`${L}[àa]\\s+(midi|minuit)${R}`, 'giu'),
+    // « à minuit », ou « minuit » collé à un jour (« ce soir minuit ») : sans « à », il ne compte que collé.
+    re: new RegExp(`${L}(?:([àa])\\s+)?(midi|minuit)${R}`, 'giu'),
     hit: (m) => ({
       start: m.index,
       end: m.index + m[0].length,
       kind: 'time',
-      time: m[1].toLowerCase() === 'midi' ? [12, 0] : [0, 0],
+      time: m[2].toLowerCase() === 'midi' ? [12, 0] : [0, 0],
+      bare: !m[1],
     }),
   },
 ];
@@ -288,7 +298,7 @@ function collect(text: string, now: Date): Hit[] {
  */
 export function parseWhen(text: string, now: Date = new Date()): WhenMatch | null {
   const hits = collect(text, now);
-  const day = hits.find((h): h is DayHit | AtHit => h.kind !== 'time');
+  const day = hits.find((h): h is DayHit | AtHit => h.kind === 'day' || h.kind === 'at');
   const touches = (a: Span, b: Span) => {
     const [x, y] = a.start < b.start ? [a, b] : [b, a];
     return /^[\s,]*$/.test(text.slice(x.end, y.start));
@@ -307,9 +317,13 @@ export function parseWhen(text: string, now: Date = new Date()): WhenMatch | nul
   if (day?.kind === 'at') return { ...out(day.at, day), inMs: +day.at - +now };
   if (day && time && touches(day, time)) {
     const [a, b] = day.start < time.start ? [day, time] : [time, day];
-    // « ce soir à minuit », « demain à minuit » : la fin de ce jour-là, donc 0 h le lendemain.
-    const midnight = time.time[0] === 0 && time.time[1] === 0;
-    let d = at(midnight ? addDays(day.date, 1) : day.date, time.time);
+    const mn = time.time[1];
+    let h = time.time[0];
+    // « ce soir à 9h », « cet après-midi à 3h » : le moment dit l'après-midi ou le soir (21 h, 15 h).
+    if (day.time && day.time[0] >= 14 && h >= 1 && h < 12) h += 12;
+    // « ce soir à minuit », « demain à 0h30 » : la nuit qui suit ce jour-là, donc le lendemain (0 h comme 0 h 30).
+    const night = h === 0 || (day.time !== null && day.time[0] >= 20 && h < 5);
+    let d = at(night ? addDays(day.date, 1) : day.date, [h, mn]);
     // Heure déjà passée aujourd'hui (« ce soir à 18h » dit à 19 h) : l'heure pile suivante, jamais un rappel
     // dans le passé qui partirait aussitôt et mettrait la tâche en retard dès sa création.
     if (d <= now)

@@ -80,7 +80,7 @@ def test_launcher_passes_full_agent_path() -> None:
     # nova-stop.ps1 reconnaît l'agent de ce dépôt par le chemin complet de agent.py.
     text = _text(SERVICE)
     assert "$AgentPy = Join-Path $Repo 'voice_agent\\agent.py'" in text
-    assert "run python $AgentPy start" in text
+    assert "run --frozen python $AgentPy start" in text
     assert "python.exe') $AgentPy start" in text
     assert "python agent.py start" not in text
 
