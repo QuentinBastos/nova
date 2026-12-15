@@ -63,6 +63,7 @@ import { installStreamdownFr } from './streamdownFr';
 import type {
   ChatMessage,
   ConfirmRequest,
+  ConversationPage,
   ConversationSummary,
   Mode,
   PermissionMode,
@@ -271,17 +272,27 @@ export function NovaStudio() {
   // Recherche dans les conversations (titres et messages), côté machine maison.
   const [convQuery, setConvQuery] = useState('');
   const [convResults, setConvResults] = useState<ConversationSummary[] | null>(null);
+  // Curseurs de la page suivante (liste et recherche) : « Afficher plus » en bas de la liste.
+  const [convNext, setConvNext] = useState<string | null>(null);
+  const [convResultsNext, setConvResultsNext] = useState<string | null>(null);
+  const [convMoreLoading, setConvMoreLoading] = useState(false);
+  // Pages plus anciennes déjà chargées : le rafraîchissement de la première page les garde.
+  const convExtendedRef = useRef(false);
   useEffect(() => {
     const q = convQuery.trim();
     if (q.length < 2) {
       setConvResults(null);
+      setConvResultsNext(null);
       return;
     }
     let alive = true;
     const t = setTimeout(async () => {
       try {
-        const r = await fetch(`/backend/api/conversations?q=${encodeURIComponent(q)}`);
-        if (alive && r.ok) setConvResults(await r.json());
+        const r = await fetch(`/backend/api/conversations?paged=1&q=${encodeURIComponent(q)}`);
+        if (!alive || !r.ok) return;
+        const page: ConversationPage = await r.json();
+        setConvResults(page.conversations);
+        setConvResultsNext(page.next);
       } catch {
         /* hors connexion : la liste reste celle d'avant */
       }
@@ -605,17 +616,86 @@ export function NovaStudio() {
 
   const loadConversations = useCallback(async () => {
     try {
-      const r = await fetch('/backend/api/conversations');
-      if (r.ok) setConversations(await r.json());
+      const r = await fetch('/backend/api/conversations?paged=1');
+      if (!r.ok) return;
+      const page: ConversationPage = await r.json();
+      if (!convExtendedRef.current || page.next === null) {
+        // Tout tient dans la première page, ou rien de plus ancien n'a été demandé.
+        convExtendedRef.current = convExtendedRef.current && page.next !== null;
+        setConversations(page.conversations);
+        setConvNext(page.next);
+        return;
+      }
+      // Pages plus anciennes déjà affichées : la première page est remplacée, la suite gardée.
+      const last = page.conversations[page.conversations.length - 1];
+      const ids = new Set(page.conversations.map((c) => c.id));
+      setConversations((prev) => [
+        ...page.conversations,
+        ...prev.filter(
+          (c) =>
+            !ids.has(c.id) &&
+            (c.updated_at < last.updated_at || (c.updated_at === last.updated_at && c.id < last.id))
+        ),
+      ]);
     } catch {
       /* backend hors ligne */
     }
   }, []);
 
+  // « Afficher plus » : page suivante de la liste, ou de la recherche en cours.
+  const convQueryRef = useRef(convQuery);
+  convQueryRef.current = convQuery;
+  const loadMoreConversations = async () => {
+    const searching = convResults !== null;
+    const cursor = searching ? convResultsNext : convNext;
+    if (!cursor || convMoreLoading) return;
+    const q = convQuery.trim();
+    setConvMoreLoading(true);
+    try {
+      const params = new URLSearchParams({ paged: '1', before: cursor });
+      if (searching) params.set('q', q);
+      const r = await fetch(`/backend/api/conversations?${params}`);
+      if (!r.ok) throw new Error(String(r.status));
+      const page: ConversationPage = await r.json();
+      const append = (list: ConversationSummary[]) => {
+        const ids = new Set(list.map((c) => c.id));
+        return [...list, ...page.conversations.filter((c) => !ids.has(c.id))];
+      };
+      if (searching) {
+        // La recherche a changé pendant le chargement : cette page ne la concerne plus.
+        if (convQueryRef.current.trim() !== q) return;
+        setConvResults((list) => (list ? append(list) : list));
+        setConvResultsNext(page.next);
+      } else {
+        convExtendedRef.current = true;
+        setConversations(append);
+        setConvNext(page.next);
+      }
+    } catch {
+      toast.error('Impossible de charger les conversations plus anciennes');
+    } finally {
+      setConvMoreLoading(false);
+    }
+  };
+
   const openConversation = useCallback(
     async (cid: string) => {
       try {
         const r = await fetch(`/backend/api/conversations/${encodeURIComponent(cid)}`);
+        if (r.status === 404) {
+          // Lien vers une conversation supprimée (notification, tâche, autre appareil) : nouvelle conversation.
+          streamOwnerRef.current++;
+          setActiveCid(null);
+          setMessages([]);
+          setLimitState(null);
+          setView('chat');
+          setConversations((list) => list.filter((c) => c.id !== cid));
+          setConvResults((list) => list && list.filter((c) => c.id !== cid));
+          toast('Cette conversation n’existe plus', {
+            description: 'Elle a sans doute été supprimée. Tu peux en commencer une nouvelle.',
+          });
+          return;
+        }
         if (!r.ok) return;
         const data = await r.json();
         streamOwnerRef.current++;
@@ -1827,6 +1907,16 @@ export function NovaStudio() {
               </div>
             ))}
           </div>
+          {(convResults ? convResultsNext : convNext) && (
+            <button
+              type="button"
+              onClick={() => void loadMoreConversations()}
+              disabled={convMoreLoading}
+              className="text-sys-blue text-footnote mt-1 flex min-h-10 w-full items-center justify-center rounded-[12px] px-3 transition-colors hover:bg-white/[0.06] disabled:opacity-50 lg:min-h-8"
+            >
+              {convMoreLoading ? 'Chargement…' : 'Afficher plus'}
+            </button>
+          )}
         </div>
 
         {/* Machines : IA locale, PC à GPU, Claude, mémoire */}

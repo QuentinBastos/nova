@@ -107,6 +107,12 @@ export interface ConversationSummary {
   excerpt?: string;
 }
 
+/** Page de /api/conversations?paged=1 : `next` est le curseur de la page suivante (null : plus rien). */
+export interface ConversationPage {
+  conversations: ConversationSummary[];
+  next: string | null;
+}
+
 export interface ToolInvocation {
   id: string;
   name: string;
