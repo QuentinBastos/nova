@@ -380,6 +380,9 @@ export function NovaStudio() {
   // Rappels de la fiche ouverte : relus depuis la todo locale, sans requête GitHub.
   const [sheetTodoRefresh, setSheetTodoRefresh] = useState(0);
   const work = useWorkData(workRefresh);
+  // Rechargement du travail à la reconnexion du flux (le bandeau « Hors connexion » part aussitôt).
+  const workReload = useRef(work.reload);
+  workReload.current = work.reload;
   const urgentTodos = (work.todos ?? []).filter((t) =>
     ['retard', 'aujourdhui'].includes(todoBucket(t))
   ).length;
@@ -710,6 +713,9 @@ export function NovaStudio() {
       es.onopen = () => {
         setPendingConfirms([]);
         resyncActivity();
+        // Studio ouvert pendant une coupure (liste vide) ou conversations lancées ailleurs entre-temps.
+        void loadConversations();
+        void workReload.current();
       };
       es.onmessage = onMessage;
       es.onerror = () => {
@@ -1811,13 +1817,15 @@ export function NovaStudio() {
                   <div className="min-w-0 flex-1">
                     <p className="text-label text-[14px] font-medium lg:text-[13px]">IA locale</p>
                     <p className="text-label-2 mt-0.5 text-[12px] leading-snug [overflow-wrap:anywhere]">
-                      {macOnline
-                        ? `${status?.nodes.mac.model || 'gemma'} · ${status?.nodes.mac.latency_ms ?? '?'} ms`
-                        : ollamaOn
-                          ? 'Démarrage…'
-                          : ollamaManaged
-                            ? 'Coupée, 0 Go de RAM'
-                            : status?.services?.ollama?.detail || 'Ollama géré hors de Nova'}
+                      {!status
+                        ? 'État inconnu : Nova ne répond pas'
+                        : macOnline
+                          ? `${status?.nodes.mac.model || 'gemma'} · ${status?.nodes.mac.latency_ms ?? '?'} ms`
+                          : ollamaOn
+                            ? 'Démarrage…'
+                            : ollamaManaged
+                              ? 'Coupée, 0 Go de RAM'
+                              : status?.services?.ollama?.detail || 'Ollama géré hors de Nova'}
                     </p>
                   </div>
                   {ollamaManaged && (
@@ -1842,7 +1850,9 @@ export function NovaStudio() {
                       </p>
                       {/* Peut tenir sur deux lignes : l'état se lit en entier (« Allumé · gemma4:26b chargé (18 Go) »). */}
                       <p className="text-label-2 mt-0.5 text-[12px] leading-snug [overflow-wrap:anywhere]">
-                        {!desk?.configured ? (
+                        {!status ? (
+                          'État inconnu : Nova ne répond pas'
+                        ) : !desk?.configured ? (
                           'Non configuré'
                         ) : desk.waking ? (
                           <span className="text-sys-orange">Réveil en cours</span>
@@ -1958,7 +1968,11 @@ export function NovaStudio() {
                         claudeOn ? 'text-sys-green' : 'text-label-2'
                       )}
                     >
-                      {claudeOn ? 'Prêt' : 'Hors ligne'}
+                      {!status
+                        ? 'État inconnu : Nova ne répond pas'
+                        : claudeOn
+                          ? 'Prêt'
+                          : 'Hors ligne'}
                     </p>
                   </div>
                 </div>

@@ -1,17 +1,21 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, CalendarClock, Check, Plus, Ticket, Trash2, X } from 'lucide-react';
+import { Bell, CalendarClock, Check, CloudOff, Plus, Ticket, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { SectionHeader, Segmented, cx } from '../ui';
 import {
   HttpError,
+  NovaOfflineError,
+  type PendingTodo,
   type Todo,
   type TodoBucket,
   UNDO_MS,
   type WorkData,
   call,
   pendingDeletes,
+  pendingTodos,
+  queueTodo,
   shortDate,
   takeTodoFocus,
   todoBucket,
@@ -81,6 +85,9 @@ export function TodoRail({
   const [ignored, setIgnored] = useState<string | null>(null);
   const [project, setProject] = useState('');
   const [open, setOpen] = useState<number | null>(() => takeTodoFocus());
+  // Tâches ajoutées hors connexion, pas encore reçues par Nova (relues à chaque rechargement de la liste).
+  const [pending, setPending] = useState<PendingTodo[]>([]);
+  useEffect(() => setPending(pendingTodos()), [todos]);
   const focused = useRef(open);
   useEffect(() => {
     // Arrivée depuis Aujourd'hui : la tâche touchée est ouverte et montrée, une fois la liste chargée.
@@ -153,6 +160,13 @@ export function TodoRail({
       setTodos((prev) => [...(prev ?? []), item]);
       if (remindAt) toast.success(`Rappel posé : ${shortDate(item.remind_at)}`);
     } catch (e) {
+      if (e instanceof NovaOfflineError) {
+        // Nova injoignable : la tâche attend sur l'appareil et part toute seule quand il répond.
+        queueTodo({ title, project: project || 'perso', remind_at: remindAt });
+        setPending(pendingTodos());
+        toast('Hors connexion : la tâche sera ajoutée dès que Nova répond');
+        return;
+      }
       // La saisie revient dans le champ (sauf si on a déjà retapé autre chose) pour réessayer.
       setDraft((cur) => cur || raw);
       if (pickedWhen) setWhen((cur) => cur || pickedWhen);
@@ -281,7 +295,30 @@ export function TodoRail({
       )}
 
       <div className="mt-5 space-y-6 pb-6">
-        {todos !== null && groups.length === 0 && (
+        {pending.length > 0 && (
+          <section>
+            <SectionHeader>
+              <span className="text-label-2 text-footnote lg:text-caption font-semibold">
+                En attente d&apos;envoi
+              </span>
+            </SectionHeader>
+            <ul className="cell rounded-card divide-separator divide-y overflow-hidden">
+              {pending.map((p) => (
+                <li key={p.client_id} className="flex items-start gap-3 px-3.5 py-3 lg:py-2.5">
+                  <CloudOff className="text-label-3 mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-label-2 text-body lg:text-subhead">{p.title}</p>
+                    <p className="text-label-3 text-footnote lg:text-caption">
+                      Envoyée dès que Nova répond
+                      {p.remind_at ? ` · rappel ${shortDate(p.remind_at)}` : ''}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        {todos !== null && groups.length === 0 && pending.length === 0 && (
           <p className="text-label-2 text-subhead pt-10 text-center">Rien à faire. Profites-en.</p>
         )}
         {groups.map((g) => (

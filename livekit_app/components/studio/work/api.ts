@@ -2,6 +2,7 @@
 // Nova, Claude lancé par Nova et toutes les sessions Claude Code du Mac écrivent les mêmes données
 // (serveur MCP nova-work) : on recharge sur l'événement « work » et toutes les 30 s, page visible.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import { shellSnapshot } from '../NativeAppSection';
 import { profileNow } from '../profile';
 import { macNow } from './clock';
@@ -166,7 +167,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
     // backend ne répond pas, tailscale serve en 502/504 quand l'interface est arrêtée). Nova est donc
     // injoignable ; une vraie panne de GitHub arrive du backend avec un detail (« GitHub : ... »).
     if (r.status >= 500 && typeof detail !== 'string') {
-      throw new NovaOfflineError(`Nova ne répond pas (erreur du serveur ${r.status})`);
+      throw new NovaOfflineError('Nova ne répond pas pour l’instant, réessaie dans un moment');
     }
     throw new HttpError(typeof detail === 'string' ? detail : `${r.status}`, r.status);
   }
@@ -175,6 +176,62 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
 
 export async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return (await request(path, init)).json();
+}
+
+// Tâches ajoutées quand Nova ne répond pas (Tailscale coupé, Mac en redémarrage) : gardées sur l'appareil et
+// envoyées dès qu'il répond. Leur `client_id` fait qu'un envoi rejoué (réponse perdue) ne crée pas de doublon.
+const PENDING_TODOS = 'nova.pending.todos';
+export type PendingTodo = { client_id: string; title: string; project: string; remind_at: string };
+
+export function pendingTodos(): PendingTodo[] {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(PENDING_TODOS) ?? '[]');
+    return Array.isArray(v) ? (v as PendingTodo[]).filter((p) => p && p.client_id && p.title) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePending(list: PendingTodo[]) {
+  try {
+    if (list.length) localStorage.setItem(PENDING_TODOS, JSON.stringify(list));
+    else localStorage.removeItem(PENDING_TODOS);
+  } catch {
+    /* stockage indisponible (navigation privée) : rien à garder */
+  }
+}
+
+export function queueTodo(todo: Omit<PendingTodo, 'client_id'>): PendingTodo {
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  const item = {
+    ...todo,
+    client_id: Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(''),
+  };
+  savePending([...pendingTodos(), item]);
+  return item;
+}
+
+let flushing = false;
+/** Envoie les tâches en attente, dans l'ordre ; s'arrête à la première quand Nova ne répond toujours pas. Une
+ *  tâche refusée (400 : date ou ticket faux) est retirée et rendue dans `refused`, pour le dire. */
+export async function flushPendingTodos(): Promise<{ sent: Todo[]; refused: string[] }> {
+  const out = { sent: [] as Todo[], refused: [] as string[] };
+  if (flushing) return out;
+  flushing = true;
+  try {
+    for (const p of pendingTodos()) {
+      try {
+        out.sent.push(await call<Todo>('/todos', { method: 'POST', body: JSON.stringify(p) }));
+      } catch (e) {
+        if (!(e instanceof HttpError) || e.status >= 500 || e.status === 401) break;
+        out.refused.push(`${p.title} (${e.message})`);
+      }
+      savePending(pendingTodos().filter((x) => x.client_id !== p.client_id));
+    }
+  } finally {
+    flushing = false;
+  }
+  return out;
 }
 
 export const todayIso = () => {
@@ -295,6 +352,15 @@ export function useWorkData(refreshKey: number) {
 
   const loadTodos = useCallback(async () => {
     try {
+      // Nova répond de nouveau : d'abord les tâches ajoutées pendant la coupure.
+      if (pendingTodos().length) {
+        const { sent, refused } = await flushPendingTodos();
+        if (sent.length) {
+          const n = sent.length > 1 ? `${sent.length} tâches ajoutées` : 'Tâche ajoutée';
+          toast.success(`${n} hors connexion, envoyée${sent.length > 1 ? 's' : ''} à Nova`);
+        }
+        for (const r of refused) toast.error(`Tâche refusée par Nova : ${r}`);
+      }
       const rows = await call<Todo[]>('/todos');
       setTodos(rows.filter((t) => !pendingDeletes.has(t.id)));
       setTodosError(null);
@@ -371,10 +437,14 @@ export function useWorkData(refreshKey: number) {
     void reload();
     const t = setInterval(() => document.visibilityState === 'visible' && void reload(), 30000);
     const onVis = () => document.visibilityState === 'visible' && void reload();
+    // Réseau revenu (téléphone sorti du métro) : les tâches en attente partent sans attendre 30 s.
+    const onOnline = () => void reload();
     document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('online', onOnline);
     return () => {
       clearInterval(t);
       document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('online', onOnline);
     };
   }, [reload, refreshKey]);
 
