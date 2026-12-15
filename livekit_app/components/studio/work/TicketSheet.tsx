@@ -44,8 +44,10 @@ import {
   type TicketStatus,
   type Todo,
   call,
+  refLabel,
   shortDate,
 } from './api';
+import { linkWouldCycle, parseLinkTarget } from './rules';
 
 const LINK_KINDS = [
   ['bloqué par', 'Bloqué par'],
@@ -186,6 +188,27 @@ function RefRow({
   onRemove?: () => void;
 }) {
   const meta = STATUS_META[r.status];
+  // Ticket d'un autre dépôt : ouvert sur GitHub (nouvel onglet), jamais comme le ticket du même numéro d'ici.
+  const inner = (
+    <>
+      {kind && <span className="text-label-2 text-footnote block">{kind}</span>}
+      <span className="text-label-2 text-footnote mr-1.5 tabular-nums">{refLabel(r)}</span>
+      <span
+        className={cx(
+          'text-body lg:text-subhead',
+          r.status === 'fait' ? 'text-label-2 line-through' : 'text-label'
+        )}
+      >
+        {r.title}
+      </span>
+      {r.external && (
+        <ExternalLink
+          className="text-label-2 ml-1.5 inline h-3.5 w-3.5 align-[-2px]"
+          aria-label="Autre dépôt, s'ouvre sur GitHub"
+        />
+      )}
+    </>
+  );
   return (
     <li
       className={cx(
@@ -199,22 +222,25 @@ function RefRow({
         className={cx('h-2 w-2 shrink-0 rounded-full', STATUS_TONE[r.status])}
         title={meta.label}
       />
-      <button
-        type="button"
-        onClick={() => onOpen(r.number)}
-        className="min-w-0 flex-1 py-2.5 text-left lg:py-2"
-      >
-        {kind && <span className="text-label-2 text-footnote block">{kind}</span>}
-        <span className="text-label-2 text-footnote mr-1.5 tabular-nums">#{r.number}</span>
-        <span
-          className={cx(
-            'text-body lg:text-subhead',
-            r.status === 'fait' ? 'text-label-2 line-through' : 'text-label'
-          )}
+      {r.external ? (
+        <a
+          href={r.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          title="Ticket d'un autre dépôt : s'ouvre sur GitHub"
+          className="min-w-0 flex-1 py-2.5 text-left lg:py-2"
         >
-          {r.title}
-        </span>
-      </button>
+          {inner}
+        </a>
+      ) : (
+        <button
+          type="button"
+          onClick={() => onOpen(r.number)}
+          className="min-w-0 flex-1 py-2.5 text-left lg:py-2"
+        >
+          {inner}
+        </button>
+      )}
       {r.steps_total ? <Progress done={r.steps_done ?? 0} total={r.steps_total} /> : null}
       {onRemove && (
         <button
@@ -851,8 +877,9 @@ export function TicketSheet({
     return () => ro.disconnect();
   }, [description, descOpen]);
 
-  const unlink = (other: number, kind: string) =>
-    void patch({ link: other, link_kind: kind, unlink: true });
+  // Un ticket d'un autre dépôt se délie par son nom complet (« autre/depot#3 »), jamais par son seul numéro.
+  const unlink = (r: TicketRef, kind: string) =>
+    void patch({ link: r.external && r.label ? r.label : r.number, link_kind: kind, unlink: true });
 
   const startAdding = (kind: AddKind) => {
     setAdding(kind);
@@ -1064,18 +1091,33 @@ export function TicketSheet({
             )
           ) : (
             <>
-              {t.parent && (
-                <button
-                  type="button"
-                  onClick={() => onOpen(t.parent!.number)}
-                  className="text-label-2 hover:text-label text-footnote mb-1 flex min-h-11 max-w-full items-center gap-1.5 transition-colors lg:min-h-7"
-                >
-                  <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">
-                    Partie de #{t.parent.number} · {t.parent.title}
-                  </span>
-                </button>
-              )}
+              {t.parent &&
+                (t.parent.external ? (
+                  <a
+                    href={t.parent.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Ticket d'un autre dépôt : s'ouvre sur GitHub"
+                    className="text-label-2 hover:text-label text-footnote mb-1 flex min-h-11 max-w-full items-center gap-1.5 transition-colors lg:min-h-7"
+                  >
+                    <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
+                      Partie de {refLabel(t.parent)} · {t.parent.title}
+                    </span>
+                    <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onOpen(t.parent!.number)}
+                    className="text-label-2 hover:text-label text-footnote mb-1 flex min-h-11 max-w-full items-center gap-1.5 transition-colors lg:min-h-7"
+                  >
+                    <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
+                      Partie de #{t.parent.number} · {t.parent.title}
+                    </span>
+                  </button>
+                ))}
               {editTitle === null ? (
                 <h2
                   id={titleId}
@@ -1173,8 +1215,7 @@ export function TicketSheet({
               {t.blocked_by.length > 0 && (
                 <p className="bg-sys-red/12 text-sys-red rounded-card text-subhead lg:text-footnote mt-3 flex items-center gap-2.5 px-4 py-3">
                   <Lock className="h-4 w-4 shrink-0 lg:h-3.5 lg:w-3.5" />
-                  Attend {t.blocked_by.map((b) => `#${b.number}`).join(', ')} avant de pouvoir
-                  avancer.
+                  Attend {t.blocked_by.map(refLabel).join(', ')} avant de pouvoir avancer.
                 </p>
               )}
 
@@ -1385,10 +1426,10 @@ export function TicketSheet({
                       <ul>
                         {t.children.map((c) => (
                           <RefRow
-                            key={c.number}
+                            key={refLabel(c)}
                             r={c}
                             onOpen={onOpen}
-                            onRemove={() => unlink(c.number, 'enfant')}
+                            onRemove={() => unlink(c, 'enfant')}
                           />
                         ))}
                       </ul>
@@ -1423,20 +1464,20 @@ export function TicketSheet({
                       <ul>
                         {t.blocked_by_all.map((r) => (
                           <RefRow
-                            key={`b${r.number}`}
+                            key={`b${refLabel(r)}`}
                             r={r}
                             kind="Bloqué par"
                             onOpen={onOpen}
-                            onRemove={() => unlink(r.number, 'bloqué par')}
+                            onRemove={() => unlink(r, 'bloqué par')}
                           />
                         ))}
                         {t.blocking.map((r) => (
                           <RefRow
-                            key={`k${r.number}`}
+                            key={`k${refLabel(r)}`}
                             r={r}
                             kind="Bloque"
                             onOpen={onOpen}
-                            onRemove={() => unlink(r.number, 'bloque')}
+                            onRemove={() => unlink(r, 'bloque')}
                           />
                         ))}
                       </ul>
@@ -1445,10 +1486,25 @@ export function TicketSheet({
                       <form
                         onSubmit={(e) => {
                           e.preventDefault();
-                          const n = Number(linkNum.replace('#', ''));
-                          if (!n) return;
+                          const target = parseLinkTarget(linkNum);
+                          if (target === null) {
+                            toast.error('Numéro attendu : 12, #12 ou propriétaire/dépôt#12');
+                            return;
+                          }
+                          if (target === number) {
+                            toast.error('Un ticket ne se lie pas à lui-même');
+                            return;
+                          }
+                          // Boucle visible depuis la fiche (#7 attend déjà ce ticket) : refusée tout de suite.
+                          // Les boucles plus longues, le backend les refuse avec le chemin complet.
+                          if (linkWouldCycle(t, target, linkKind)) {
+                            toast.error(
+                              `Lien refusé : il créerait une boucle de blocages avec #${target}. Retire d'abord l'autre lien.`
+                            );
+                            return;
+                          }
                           setLinkNum('');
-                          void patch({ link: n, link_kind: linkKind });
+                          void patch({ link: target, link_kind: linkKind });
                         }}
                         onKeyDown={stopOnEscape}
                         className={cx(
@@ -1472,8 +1528,7 @@ export function TicketSheet({
                           autoFocus
                           value={linkNum}
                           onChange={(e) => setLinkNum(e.target.value)}
-                          inputMode="numeric"
-                          placeholder="#123"
+                          placeholder="#123 ou dépôt#12"
                           aria-label="Numéro du ticket"
                           className={cx(FIELD, 'w-24 flex-1 lg:flex-none')}
                         />

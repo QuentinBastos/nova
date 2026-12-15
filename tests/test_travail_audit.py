@@ -283,6 +283,10 @@ def test_pieces_jointes_ticket_verifie_et_auteur(monkeypatch):
             raise work.TicketNotFound("introuvable")
         return {"number": n}
     monkeypatch.setattr(work, "ticket_get", ticket_get)
+
+    async def no_gh(*a, **k):   # jamais le vrai gh (commentaire « fichier joint »)
+        raise RuntimeError("gh simulé")
+    monkeypatch.setattr(work, "_run_gh", no_gh)
     assert c.post("/api/tickets/8/files", files={"file": ("a.txt", b"x", "text/plain")}).status_code == 404
     # GitHub injoignable : pas « introuvable », 502 (envoi depuis le Studio et depuis le partage).
     r = c.post("/api/tickets/9/files", files={"file": ("a.txt", b"x", "text/plain")})

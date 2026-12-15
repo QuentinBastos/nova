@@ -2286,7 +2286,11 @@ class TicketPatch(BaseModel):
     add_steps: list[str] = []
     comment: str | None = None
     title: str | None = None
-    link: int | None = None
+    # Corps complet (remplace l'ancien) et `version` de la fiche lue : refusé (409) si le corps a changé depuis.
+    body: str | None = None
+    expected_version: str | None = Field(default=None, max_length=64)
+    # Ticket à lier : numéro du dépôt, ou « propriétaire/dépôt#N » pour un ticket d'un autre dépôt.
+    link: int | str | None = None
     link_kind: str | None = None
     unlink: bool = False
 
@@ -2369,7 +2373,8 @@ async def work_changed(body: WorkChanged) -> dict[str, bool]:
 
 
 def _work_error(exc: Exception) -> HTTPException:
-    return HTTPException(400, str(exc))
+    # Corps du ticket changé depuis la lecture du client : 409, le Studio relit la fiche.
+    return HTTPException(409 if isinstance(exc, work.TicketConflict) else 400, str(exc))
 
 
 async def _check_todo_ticket(number: int | None) -> None:
@@ -2571,8 +2576,9 @@ async def _patch_ticket(number: int, body: TicketPatch) -> dict[str, Any]:
             item = await work.ticket_step(number, body.step, body.step_done, body.step_text)
         if body.add_steps:
             item = await work.ticket_add_steps(number, body.add_steps)
-        if body.title:
-            await work.ticket_edit(number, title=body.title)
+        if body.title or body.body is not None:
+            await work.ticket_edit(number, title=body.title or None, body=body.body,
+                                   expected_version=body.expected_version)
             item = None
         if body.link:
             await work.ticket_link(number, body.link, body.link_kind or "enfant", remove=body.unlink)
