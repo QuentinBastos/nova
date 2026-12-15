@@ -153,12 +153,21 @@ class MemoryStore:
 
     def add_message(self, cid: str, role: str, content: str, engine: str | None = None,
                     model: str | None = None, tokens_per_s: float | None = None,
-                    agent: list[dict[str, Any]] | None = None) -> None:
+                    agent: list[dict[str, Any]] | None = None) -> bool:
+        """Ajoute un message. Faux, sans erreur, quand la conversation a été supprimée entre-temps (suppression
+        pendant une réponse en cours) : le message n'a plus où aller, ce n'est pas une panne."""
         now = time.time()
         trace = json.dumps(agent, ensure_ascii=False) if agent else None
-        self._q("INSERT INTO messages (conversation_id, role, content, engine, model, tokens_per_s, created_at, agent) "
-                "VALUES (?,?,?,?,?,?,?,?)", (cid, role, content, engine, model, tokens_per_s, now, trace))
+        try:
+            self._q("INSERT INTO messages (conversation_id, role, content, engine, model, tokens_per_s, created_at, "
+                    "agent) VALUES (?,?,?,?,?,?,?,?)", (cid, role, content, engine, model, tokens_per_s, now, trace))
+        except sqlite3.IntegrityError:
+            if self.has_conversation(cid):
+                raise
+            log.info("Message %s non gardé : la conversation %s a été supprimée pendant la réponse", role, cid)
+            return False
         self._q("UPDATE conversations SET updated_at=? WHERE id=?", (now, cid))
+        return True
 
     def history(self, cid: str, limit: int) -> list[dict[str, str]]:
         rows = self._q("SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT ?", (cid, limit))
@@ -186,12 +195,20 @@ class MemoryStore:
             out.append(item)
         return out
 
-    def list_conversations(self, limit: int = 50, query: str = "") -> list[dict[str, Any]]:
-        """Conversations les plus récentes ; avec `query`, celles dont le titre ou un message le contient
-        (avec un extrait du passage trouvé)."""
+    def list_conversations(self, limit: int = 50, query: str = "",
+                           before: tuple[float, str] | None = None) -> list[dict[str, Any]]:
+        """Conversations les plus récentes (updated_at puis id, décroissants) ; avec `query`, celles dont le titre
+        ou un message le contient (avec un extrait du passage trouvé). `before` (updated_at, id) : page suivante,
+        les conversations placées après celle-ci dans cet ordre."""
         q = query.strip()
+        after, after_args = "", ()
+        if before is not None:
+            after = "(c.updated_at < ? OR (c.updated_at = ? AND c.id < ?))"
+            after_args = (before[0], before[0], before[1])
         if not q:
-            rows = self._q("SELECT id, title, updated_at FROM conversations ORDER BY updated_at DESC, id DESC LIMIT ?", (limit,))
+            rows = self._q("SELECT c.id, c.title, c.updated_at FROM conversations c "
+                           + (f"WHERE {after} " if after else "") + "ORDER BY c.updated_at DESC, c.id DESC LIMIT ?",
+                           (*after_args, limit))
             return [dict(r) for r in rows]
         folded = normalize(q)
         like = "%" + folded.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -199,10 +216,10 @@ class MemoryStore:
             "SELECT c.id, c.title, c.updated_at, "
             "(SELECT m.content FROM messages m WHERE m.conversation_id = c.id "
             " AND nova_fold(m.content) LIKE ? ESCAPE '\\' ORDER BY m.id DESC LIMIT 1) AS hit "
-            "FROM conversations c WHERE nova_fold(c.title) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages m "
-            "WHERE m.conversation_id = c.id AND nova_fold(m.content) LIKE ? ESCAPE '\\') "
-            "ORDER BY c.updated_at DESC LIMIT ?",
-            (like, like, like, limit),
+            "FROM conversations c WHERE (nova_fold(c.title) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages m "
+            "WHERE m.conversation_id = c.id AND nova_fold(m.content) LIKE ? ESCAPE '\\')) "
+            + (f"AND {after} " if after else "") + "ORDER BY c.updated_at DESC, c.id DESC LIMIT ?",
+            (like, like, like, *after_args, limit),
         )
         out = []
         for r in rows:
@@ -225,9 +242,12 @@ class MemoryStore:
         rows = self._q(f"SELECT id, title FROM conversations WHERE id IN ({','.join('?' * len(ids))})", tuple(ids))
         return {r["id"]: r["title"] or "Conversation" for r in rows}
 
-    def delete_conversation(self, cid: str) -> None:
+    def delete_conversation(self, cid: str) -> bool:
+        """Faux si la conversation n'existait pas."""
+        existed = self.has_conversation(cid)
         self._q("DELETE FROM messages WHERE conversation_id=?", (cid,))
         self._q("DELETE FROM conversations WHERE id=?", (cid,))
+        return existed
 
     def get_meta(self, cid: str) -> dict[str, Any]:
         rows = self._q("SELECT meta FROM conversations WHERE id=?", (cid,))

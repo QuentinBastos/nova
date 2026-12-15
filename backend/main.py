@@ -7,6 +7,7 @@ import contextlib
 import ipaddress
 import json
 import logging
+import math
 import re
 import time
 import uuid
@@ -1764,14 +1765,39 @@ async def unload_desktop(body: ModelBody) -> dict[str, Any]:
     return await desktop.unload(body.model)
 
 
+def _conversation_cursor(before: str) -> tuple[float, str]:
+    """Curseur de page « <updated_at>,<id> » (champ `next` de la page précédente)."""
+    stamp, sep, cid = before.partition(",")
+    try:
+        at = float(stamp)
+    except ValueError:
+        at = math.nan
+    if not sep or not cid or len(cid) > 200 or not math.isfinite(at):
+        raise HTTPException(400, "Curseur de page invalide : « updated_at,id » attendu")
+    return at, cid
+
+
 @app.get("/api/conversations")
-async def conversations(q: str = "", limit: int = 50) -> list[dict[str, Any]]:
-    """Conversations récentes ; `q` cherche dans les titres et le contenu des messages."""
-    return memory.list_conversations(limit=max(1, min(limit, 200)), query=q[:100])
+async def conversations(q: str = "", limit: int = 50, before: str = "", paged: bool = False) -> Any:
+    """Conversations récentes ; `q` cherche dans les titres et le contenu des messages. `limit` est ramené entre
+    1 et 200 (0 ou négatif : 1). Sans `before` ni `paged` : la liste seule, comme avant. Avec `paged=1` ou
+    `before=<updated_at>,<id>` : {"conversations": [...], "next": curseur de la page suivante ou null}."""
+    limit = max(1, min(limit, 200))
+    cursor = _conversation_cursor(before) if before else None
+    rows = memory.list_conversations(limit=limit + 1, query=q[:100], before=cursor)
+    page = rows[:limit]
+    if not (paged or before):
+        return page
+    more = len(rows) > limit
+    return {"conversations": page, "next": f"{page[-1]['updated_at']!r},{page[-1]['id']}" if more else None}
 
 
 @app.get("/api/conversations/{cid}")
 async def conversation(cid: str) -> dict[str, Any]:
+    """Messages d'une conversation ; 404 si elle n'existe pas (ou plus : lien vers une conversation supprimée).
+    Une nouvelle conversation du Studio n'est lue qu'après sa création par /api/chat."""
+    if len(cid) > 200 or not memory.has_conversation(cid):
+        raise HTTPException(404, "Conversation introuvable")
     return {"id": cid, "messages": memory.messages(cid), "meta": memory.get_meta(cid), "resume_at": _resume_at(cid)}
 
 
@@ -2001,7 +2027,7 @@ async def _resume_due(now: float | None = None) -> None:
 def _launch_turn(text: str, cid: str, mode: Mode, label: str) -> None:
     """Tour lancé par Nova sans client branché (relance après une limite) : suivi par l'activité de la conversation
     dans le Studio, et par une notification au départ et à la fin."""
-    title = next((c["title"] for c in memory.list_conversations(200) if c["id"] == cid), "Conversation")
+    title = memory.conversation_titles([cid]).get(cid, "Conversation")
 
     async def send(_ev: dict[str, Any]) -> None:
         return None
@@ -2045,7 +2071,8 @@ async def delete_conversation(cid: str) -> dict[str, Any]:
     running = _runs.get(cid)
     if running is not None and not running.done():
         running.cancel()
-    memory.delete_conversation(cid)
+    if not memory.delete_conversation(cid):
+        raise HTTPException(404, "Conversation introuvable")
     return {"ok": True}
 
 
