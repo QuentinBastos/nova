@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -29,7 +30,7 @@ def _node(tmp_path, files, script):
     (tmp_path / "essai.mts").write_text(script, encoding="utf-8")
     p = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
                        capture_output=True, text=True, encoding="utf-8", timeout=60,
-                       env={"TZ": "Europe/Paris", "PATH": "/usr/bin:/bin"})
+                       env={**os.environ, "TZ": "Europe/Paris"})
     if p.returncode and "strip-types" in p.stderr:
         pytest.skip("Node trop ancien pour --experimental-strip-types")
     assert p.returncode == 0, p.stderr
