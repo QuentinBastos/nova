@@ -12,21 +12,27 @@ export function todoWhen(t: { due: string; remind_at: string }): string {
 }
 
 /**
- * Ordre d'affichage des tâches : par heure murale (sans date à la fin). Dans une même heure murale, deux rappels
- * dont on connaît l'instant sont rangés par instant : à l'heure répétée d'automne, 02:45 du premier passage passe
- * avant 02:15 du second.
+ * Ordre d'affichage des tâches : par jour (sans date à la fin), dans un jour les tâches sans heure d'abord, puis
+ * par instant : celui du rappel quand on le connaît (`remind_ts`), sinon l'heure murale lue à l'heure locale.
+ * À l'heure répétée d'automne, 02:45 du premier passage passe avant 02:15 du second. Ordre total (même clé pour
+ * tous), donc stable quel que soit l'ordre d'arrivée.
  */
 export function compareTodoWhen(
   a: { due: string; remind_at: string; remind_ts?: number | null },
   z: { due: string; remind_at: string; remind_ts?: number | null }
 ): number {
-  const wa = todoWhen(a) || '9';
-  const wz = todoWhen(z) || '9';
-  const ta = a.remind_at && a.remind_ts && a.remind_ts > 0 ? a.remind_ts : null;
-  const tz = z.remind_at && z.remind_ts && z.remind_ts > 0 ? z.remind_ts : null;
-  if (ta !== null && tz !== null && wa.slice(0, 13) === wz.slice(0, 13) && ta !== tz)
-    return ta - tz;
-  return wa.localeCompare(wz);
+  const ka = whenKey(a);
+  const kz = whenKey(z);
+  return ka.day.localeCompare(kz.day) || ka.at - kz.at || ka.wall.localeCompare(kz.wall);
+}
+
+function whenKey(t: { due: string; remind_at: string; remind_ts?: number | null }) {
+  const wall = todoWhen(t) || '9';
+  const day = wall.slice(0, 10);
+  if (wall.length <= 10) return { day, at: -Infinity, wall };
+  if (t.remind_at && t.remind_ts && t.remind_ts > 0) return { day, at: t.remind_ts, wall };
+  const parsed = Date.parse(wall) / 1000;
+  return { day, at: Number.isFinite(parsed) ? parsed : Infinity, wall };
 }
 
 /**
@@ -124,30 +130,53 @@ export function boardCacheKey(repo: string): string | null {
   return r ? `nova.cache.board:${r}` : null;
 }
 
-// Corps d'un ticket : la description (texte libre) et le plan (« ## Étapes » et ses cases). Mêmes règles que le
-// backend (backend/work.py : _STEP, _FENCE, _step_lines) : une case dans un bloc de code fait partie du texte.
+// Corps d'un ticket : la description (texte libre) et le plan (« ## Étapes », ses cases et leurs lignes de
+// détail). Mêmes règles que le backend (backend/work.py : _STEP, _fence_step, _step_lines) : une case dans un bloc
+// de code fait partie du texte ; un bloc se ferme par une ligne du même caractère, au moins aussi longue, sans rien
+// après (CommonMark).
 const STEP_LINE = /^\s*[-*] \[[ xX]\] /;
 const STEPS_HEADING = /^##\s*Étapes\s*$/;
-const FENCE = /^\s*(```+|~~~+)/;
+const FENCE_OPEN = /^\s*(`{3,}|~{3,})/;
 
-/** Sépare la description (affichée et modifiable) des lignes du plan (gérées par les cases du Studio). */
-export function splitTicketBody(body: string): { description: string; plan: string } {
-  const text: string[] = [];
-  const plan: string[] = [];
+/** Pour chaque ligne : vrai si elle est dans un bloc de code (lignes d'ouverture et de fermeture comprises). */
+export function fencedLines(lines: string[]): boolean[] {
+  const out: boolean[] = [];
   let fence = '';
-  for (const line of (body ?? '').replace(/\r\n/g, '\n').split('\n')) {
-    const f = FENCE.exec(line);
-    if (f) {
-      const mark = f[1][0].repeat(3);
-      if (!fence) fence = mark;
-      else if (mark === fence) fence = '';
-      text.push(line);
+  for (const line of lines) {
+    if (fence) {
+      out.push(true);
+      const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = '';
       continue;
     }
-    if (!fence && (STEP_LINE.test(line) || STEPS_HEADING.test(line))) plan.push(line);
-    else text.push(line);
+    const open = FENCE_OPEN.exec(line);
+    if (
+      open &&
+      !(open[1][0] === '`' && line.slice(line.indexOf(open[1]) + open[1].length).includes('`'))
+    ) {
+      fence = open[1];
+      out.push(true);
+    } else out.push(false);
   }
-  return { description: text.join('\n').trim(), plan: plan.join('\n') };
+  return out;
+}
+
+/** Sépare la description (affichée et modifiable) du plan (géré par les cases du Studio). Le plan : le titre
+ * « ## Étapes » ou une case, puis tout ce qui suit tant que ce sont des cases, des lignes vides ou des lignes en
+ * retrait (détail d'une étape). */
+export function splitTicketBody(body: string): { description: string; plan: string } {
+  const lines = (body ?? '').replace(/\r\n/g, '\n').split('\n');
+  const fenced = fencedLines(lines);
+  const text: string[] = [];
+  const plan: string[] = [];
+  let inPlan = false;
+  lines.forEach((line, k) => {
+    const free = !fenced[k];
+    if (free && (STEPS_HEADING.test(line) || STEP_LINE.test(line))) inPlan = true;
+    else if (inPlan && !(free && (line.trim() === '' || /^\s+\S/.test(line)))) inPlan = false;
+    (inPlan ? plan : text).push(line);
+  });
+  return { description: text.join('\n').trim(), plan: plan.join('\n').trim() };
 }
 
 /** Corps complet après modification de la description : le plan du corps d'origine est gardé tel quel, à la fin. */

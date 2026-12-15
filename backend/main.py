@@ -17,6 +17,9 @@ from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 import yaml
@@ -450,17 +453,68 @@ def _still_authorized(conn: Any, dev_id: str | None, allow_query: bool = False) 
     return _authorized(conn, allow_query) if dev_id is None else _device_of(conn, allow_query) == dev_id
 
 
+def _upload_limit(path: str) -> int:
+    if path == "/api/share/files":
+        return sharing.MAX_BYTES + 1024 * 1024
+    if path.startswith("/api/notes/") and path.endswith("/audio"):
+        return notes.MAX_CHUNK + 1024 * 1024
+    return notes.MAX_IMPORT + 16 * 1024 * 1024   # import d'un enregistrement : jusqu'à 2 Go
+
+
 @app.middleware("http")
 async def _limit_uploads(request: Request, call_next: Any) -> Any:
     """Envoi de fichier trop gros refusé avant d'être lu : sinon il est écrit en entier sur le disque avant le contrôle
-    de taille (fichiers partagés, pièces de ticket, images des notes)."""
+    de taille (fichiers partagés, pièces de ticket, images des notes). Sans taille annoncée (envoi par morceaux),
+    _BodyLimit compte en lisant."""
     length = request.headers.get("content-length")
-    if request.method == "POST" and length and length.isdigit():
-        limit = (sharing.MAX_BYTES + 1024 * 1024 if request.url.path == "/api/share/files"
-                 else notes.MAX_IMPORT + 16 * 1024 * 1024)   # import d'un enregistrement : jusqu'à 2 Go
-        if int(length) > limit:
-            return JSONResponse({"detail": "Fichier trop gros"}, status_code=413)
+    if request.method == "POST" and length and length.isdigit() and int(length) > _upload_limit(request.url.path):
+        return JSONResponse({"detail": "Fichier trop gros"}, status_code=413)
     return await call_next(request)
+
+
+class _BodyLimit:
+    """Corps d'un POST compté pendant la lecture : un envoi sans Content-Length (par morceaux) qui dépasse la
+    limite de sa route est coupé et refusé (413), au lieu d'être écrit en entier sur le disque ou en mémoire."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or scope["method"] != "POST":
+            await self.app(scope, receive, send)
+            return
+        limit, seen, over, started = _upload_limit(scope["path"]), 0, False, False
+
+        async def counted() -> Any:
+            nonlocal seen, over
+            if over:
+                return {"type": "http.disconnect"}
+            msg = await receive()
+            if msg["type"] == "http.request":
+                seen += len(msg.get("body", b""))
+                if seen > limit:
+                    over = True
+                    return {"type": "http.disconnect"}
+            return msg
+
+        async def guarded(msg: Any) -> None:
+            nonlocal started
+            if over and not started:
+                return   # la réponse de la route (lecture interrompue) est remplacée par le 413 ci-dessous
+            if msg["type"] == "http.response.start":
+                started = True
+            await send(msg)
+
+        try:
+            await self.app(scope, counted, guarded)
+        except Exception:
+            if not over:
+                raise
+        if over and not started:
+            await JSONResponse({"detail": "Fichier trop gros"}, status_code=413)(scope, receive, send)
+
+
+app.add_middleware(_BodyLimit)
 
 
 @app.middleware("http")
@@ -495,6 +549,17 @@ async def _studio_actor(request: Request, call_next: Any) -> Any:
                                     or (path.startswith("/api/share/files/") and path.endswith("/ticket"))):
         work.acting_as("studio")
     return await call_next(request)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError) -> Any:
+    """422 habituel ; si la donnée refusée ne peut pas être renvoyée (caractère Unicode isolé, « \\ud800 »),
+    l'erreur part sans elle au lieu d'un 500."""
+    try:
+        return await request_validation_exception_handler(request, exc)
+    except (UnicodeError, ValueError, TypeError):
+        errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in exc.errors()]
+        return JSONResponse({"detail": jsonable_encoder(errors)}, status_code=422)
 
 
 @app.exception_handler(devices.DevicesUnreadable)
@@ -638,7 +703,9 @@ class PermissionBody(BaseModel):
 
 
 class ChatBody(BaseModel):
-    text: str
+    # 200 000 caractères : un long document collé passe ; au-delà, chaque recherche relit la conversation en
+    # entier et le message partirait tel quel vers le modèle.
+    text: str = Field(max_length=200_000)
     conversation_id: str | None = None
     mode: str | None = None
     ticket: int | None = Field(default=None, gt=0)  # « Confier à Claude » depuis ce ticket
@@ -2010,6 +2077,8 @@ class NoteRetry(BaseModel):
 def _note_error(exc: Exception) -> HTTPException:
     if isinstance(exc, notes.NoteNotFound):
         return HTTPException(404, str(exc))
+    if isinstance(exc, UnicodeError):
+        return HTTPException(400, "Texte illisible : il contient un caractère Unicode invalide")
     return HTTPException(400, str(exc))
 
 
@@ -2385,7 +2454,13 @@ async def work_changed(body: WorkChanged) -> dict[str, bool]:
 
 def _work_error(exc: Exception) -> HTTPException:
     # Corps du ticket changé depuis la lecture du client : 409, le Studio relit la fiche.
-    return HTTPException(409 if isinstance(exc, work.TicketConflict) else 400, str(exc))
+    if isinstance(exc, work.TicketConflict):
+        return HTTPException(409, str(exc))
+    if isinstance(exc, work.TicketNotFound) or (isinstance(exc, RuntimeError) and work._NOT_FOUND.search(str(exc))):
+        return HTTPException(404, str(exc))
+    if isinstance(exc, RuntimeError):   # GitHub injoignable ou en erreur : pas la faute de la demande
+        return HTTPException(502, str(exc))
+    return HTTPException(400, str(exc))
 
 
 async def _check_todo_ticket(number: int | None) -> None:
@@ -2530,8 +2605,10 @@ def _last_session(number: int) -> dict[str, Any] | None:
 async def get_ticket(number: int) -> dict[str, Any]:
     try:
         return await work.ticket_get(number)
+    except work.TicketNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
     except RuntimeError as exc:
-        raise HTTPException(404, f"GitHub : {exc}") from exc
+        raise HTTPException(502, f"GitHub : {exc}") from exc
 
 
 @app.get("/api/tickets/{number}/sessions")

@@ -122,7 +122,8 @@ def test_nom_de_fichier_point_point(tmp_path):
 
     assert work._free_name(tmp_path, "..").name == "fichier"
     assert work._free_name(tmp_path, "../../.").name == "fichier"
-    assert work._free_name(tmp_path, ".bashrc").name == ".bashrc"
+    # Fichier caché : la liste du ticket les ignore, il serait enregistré sans jamais apparaître.
+    assert work._free_name(tmp_path, ".bashrc").name == "bashrc"
 
 
 def test_tache_liee_a_un_ticket_absent(native, monkeypatch):

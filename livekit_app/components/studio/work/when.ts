@@ -85,15 +85,17 @@ type Rule = { re: RegExp; hit: (m: RegExpExecArray, now: Date) => Hit | null };
 const WEEKDAY_RE = 'lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche';
 
 const RULES: Rule[] = [
-  // « dans 1h30 », « dans 1 h 30 », « dans 2 heures 15 min » : heures et minutes.
+  // « dans 1h30 », « dans 1 h 30 », « dans 2 heures 15 min » : heures et minutes. Après une espace, les minutes
+  // sont deux chiffres ou suivies de leur unité : « dans 1h 2 baguettes » reste « 2 baguettes » dans le titre.
   {
     re: new RegExp(
-      `${L}dans\\s+(\\d{1,2})\\s*h(?:eures?)?\\s*(\\d{1,2})(?:\\s*(?:minutes?|mins?|mn))?${R}`,
+      `${L}dans\\s+(\\d{1,2})\\s*h(?:eures?)?(?:(\\d{1,2})|\\s*(\\d{1,2})\\s*(?:minutes?|mins?|mn)|\\s+(\\d{2}))${R}`,
       'giu'
     ),
     hit: (m, now) => {
-      const mins = Number(m[1]) * 60 + Number(m[2]);
-      if (Number(m[2]) > 59) return null;
+      const minutes = Number(m[2] ?? m[3] ?? m[4]);
+      const mins = Number(m[1]) * 60 + minutes;
+      if (minutes > 59) return null;
       return {
         start: m.index,
         end: m.index + m[0].length,

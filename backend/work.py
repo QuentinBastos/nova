@@ -181,6 +181,10 @@ PROJECT_MAX = 60
 _YEARS = (2000, 2100)
 
 
+# Plus grand entier que SQLite garde : au-delà, une requête lève OverflowError (500 au lieu de 404 ou 400).
+_SQL_MAX = 2**63 - 1
+
+
 class TodoNotFound(LookupError):
     """Tâche absente de la base (les routes répondent 404 ; une donnée mal écrite, ValueError, répond 400)."""
 
@@ -374,7 +378,7 @@ def _norm_ticket(v: Any) -> int | None:
         n = int(v)
     except (TypeError, ValueError):
         raise ValueError("Numéro de ticket invalide") from None
-    if n < 0:
+    if n < 0 or n > _SQL_MAX:
         raise ValueError("Numéro de ticket invalide")
     return n or None
 
@@ -386,6 +390,8 @@ _NORM = {"title": _norm_title, "notes": _norm_notes, "project": _norm_project, "
 def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
     """Modifie une tâche. Donnée mal écrite : ValueError (rien n'est modifié) ; tâche absente : TodoNotFound.
     Rappel : `remind_at` (heure murale, ou instant avec décalage) et/ou `remind_ts` (instant exact, epoch)."""
+    if not 0 < todo_id <= _SQL_MAX:
+        raise TodoNotFound(f"Tâche {todo_id} introuvable")
     sets, args = [], []
     remind_ts = fields.pop("remind_ts", None)
     if remind_ts is not None and fields.get("remind_at") is None:
@@ -481,6 +487,8 @@ def todos_urgent(now: datetime | None = None) -> list[dict[str, Any]]:
 
 
 def todo_delete(todo_id: int) -> dict[str, Any]:
+    if not 0 < todo_id <= _SQL_MAX:
+        raise TodoNotFound(f"Tâche {todo_id} introuvable")
     with _db() as con:
         n = con.execute("DELETE FROM todo WHERE id = ?", (todo_id,)).rowcount
     if not n:
@@ -535,22 +543,24 @@ async def _run_gh(*args: str, stdin: str | None = None) -> str:
     return out.decode()
 
 
-_FENCE = re.compile(r"^\s*(```|~~~)")
+_FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
+_FENCE_CLOSE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
 
 
 def _step_lines(lines: list[str]) -> list[tuple[int, re.Match[str]]]:
-    """(numéro de ligne, case) des étapes du corps, hors blocs de code (```…```) : une case citée dans un exemple
-    n'est pas une étape, et ne doit décaler ni la lecture ni la case cochée."""
+    """(numéro de ligne, case) des étapes du corps, hors blocs de code : une case citée dans un exemple n'est pas
+    une étape, et ne doit décaler ni la lecture ni la case cochée. Bloc fermé comme en CommonMark : ligne du même
+    caractère, au moins aussi longue, sans rien après (``` puis ```python dans le bloc ne le ferme pas)."""
     out, fence = [], ""
     for i, line in enumerate(lines):
-        f = _FENCE.match(line)
-        if f:
-            if not fence:
-                fence = f.group(1)
-            elif f.group(1) == fence:
+        if fence:
+            close = _FENCE_CLOSE.match(line)
+            if close and close.group(1)[0] == fence[0] and len(close.group(1)) >= len(fence):
                 fence = ""
             continue
-        if fence:
+        f = _FENCE.match(line)
+        if f and not (f.group(1)[0] == "`" and "`" in line[f.end():]):
+            fence = f.group(1)
             continue
         m = _STEP.match(line)
         if m:
@@ -856,7 +866,7 @@ def _describe(name: str, args: dict[str, Any], result: Any) -> tuple[int | None,
         return number, f"statut passé à « {args.get('status')} »"
     if name == "ticket_step":
         step = args.get("step")
-        label = f"étape {int(step) + 1}" if str(step).isdigit() else f"étape « {str(step)[:40]} »"
+        label = f"étape {int(step) + 1}" if re.fullmatch(r"\d+", str(step), re.ASCII) else f"étape « {str(step)[:40]} »"
         return number, f"{label} {'cochée' if args.get('done', True) else 'décochée'}"
     if name == "ticket_add_steps":
         n = len(args.get("steps") or [])
@@ -868,7 +878,7 @@ def _describe(name: str, args: dict[str, Any], result: Any) -> tuple[int | None,
         return number, "ticket modifié"
     if name == "ticket_link":
         other = args.get("other")
-        label = f"#{other}" if str(other).strip().isdigit() else str(other).strip()
+        label = f"#{other}" if re.fullmatch(r"\d+", str(other).strip(), re.ASCII) else str(other).strip()
         return number, f"lien {'retiré' if args.get('remove') else 'ajouté'} ({args.get('kind')} {label})"
     return number, "ticket modifié"
 
@@ -1090,7 +1100,7 @@ def parse_ref(other: int | str) -> tuple[str | None, int]:
     """Ticket à lier : « 12 », « #12 » (dépôt des tickets), « autre/depot#12 » ou son adresse GitHub. Rend
     (dépôt, numéro), dépôt None pour celui des tickets."""
     text = str(other).strip()
-    if text.lstrip("#").isdigit():
+    if re.fullmatch(r"\d+", text.lstrip("#"), re.ASCII):
         repo, n = None, int(text.lstrip("#"))
     else:
         m = _REF.match(text)
@@ -1133,6 +1143,9 @@ def _blocking_path(start: int, goal: int, nodes: list[dict[str, Any]]) -> list[i
 
 async def _refuse_cycle(waiter: int, blocker: int) -> None:
     """« waiter attend blocker » ferait une boucle si blocker attend déjà (de proche en proche) waiter."""
+    # Tableau relu : celui en cache (60 s, par processus) ignorerait un lien posé entre-temps par l'autre côté
+    # (le Studio passe par le backend, Claude Code par le serveur MCP).
+    invalidate_board()
     path = _blocking_path(blocker, waiter, await _board_nodes(14))
     if path:
         chain = f"#{waiter} attendrait #{blocker}" + "".join(f", qui attend #{n}" for n in path[1:])
@@ -1361,7 +1374,7 @@ async def ticket_step(number: int, step: int | str, done: bool = True, text: str
         issue = await _issue(number)
         lines = (issue.get("body") or "").splitlines()
         found = _step_lines(lines)
-        by_index = isinstance(step, int) or str(step).isdigit()
+        by_index = isinstance(step, int) or bool(re.fullmatch(r"\d+", str(step).strip(), re.ASCII))
         target = None
         if by_index:
             k = int(step)
@@ -1432,7 +1445,7 @@ def _migrate_files() -> None:
 
     def move() -> None:
         try:
-            legacy = [d for d in root.iterdir() if d.is_dir() and d.name.startswith("ticket-")]
+            legacy = [d for d in root.iterdir() if d.is_dir() and re.fullmatch(r"ticket-\d+", d.name)]
         except OSError:
             return
         for d in legacy:
@@ -1472,6 +1485,9 @@ def _free_name(d: Path, name: str) -> Path:
     name = _SAFE.sub("_", Path(name).name).strip()
     if name.strip(".") == "":   # « . », « .. » : pas un nom de fichier
         name = "fichier"
+    # Fichier caché (« .env ») : la liste des fichiers du ticket les ignore, il serait enregistré sans jamais
+    # apparaître ni pouvoir être retiré du Studio.
+    name = name.lstrip(".") or "fichier"
     stem, suffix = Path(name).stem, Path(name).suffix
     if len(suffix.encode()) > 20:  # « extension » démesurée : elle fait partie du nom
         stem, suffix = name, ""

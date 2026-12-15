@@ -666,14 +666,21 @@ export function TicketSheet({
   // Par ticket : la fiche peut passer à un autre ticket pendant qu'un enregistrement attend encore.
   const pendingRef = useRef(new Map<number, number>());
   const queueRef = useRef<Promise<void>>(Promise.resolve());
+  /** Dernière fiche donnée par le serveur (lecture ou écriture) : sa `version` est celle du corps réellement
+   * enregistré, même quand l'affichage montre encore une case cochée en attente. */
+  const serverRef = useRef<TicketFull | null>(null);
   const failedRef = useRef(false);
   const load = useCallback(async () => {
     try {
       const fresh = await call<TicketFull>(`/tickets/${number}`);
+      // La fiche est passée à un autre ticket pendant la lecture : cette réponse n'est plus la sienne.
+      if (numberRef.current !== number) return;
+      serverRef.current = fresh;
       if ((pendingRef.current.get(number) ?? 0) > 0) return;
       setT(fresh);
       setLoadError(null);
     } catch (e) {
+      if (numberRef.current !== number) return;
       // Pas de toast : l'erreur s'affiche dans la fiche, avec « Réessayer ».
       setLoadError((e as Error).message);
     }
@@ -724,6 +731,7 @@ export function TicketSheet({
           method: 'PATCH',
           body: JSON.stringify(body),
         });
+        if (numberRef.current === forNumber) serverRef.current = saved;
         if (pending.get(forNumber) === 1 && numberRef.current === forNumber) setT(saved);
       } catch (e) {
         toast.error((e as Error).message);
@@ -862,38 +870,53 @@ export function TicketSheet({
 
   /** Description modifiée : envoyée avec la version lue ; refusée (409) si le corps a changé entre-temps (étape
    * cochée ailleurs, Claude qui l'a réécrit). Le texte tapé reste alors dans le champ, la fiche est relue. */
-  const saveDescription = async () => {
-    if (editDesc === null || !t) return;
-    if (editDesc.trim() === description) {
+  const saveDescription = () => {
+    if (editDesc === null || !t || savingDesc) return;
+    const sent = editDesc;
+    if (sent.trim() === description) {
       setEditDesc(null);
       return;
     }
     const forNumber = number;
+    const pending = pendingRef.current;
+    pending.set(forNumber, (pending.get(forNumber) ?? 0) + 1);
     setSavingDesc(true);
-    await queueRef.current; // après les cases cochées encore en route
-    try {
-      const saved = await call<TicketFull>(`/tickets/${forNumber}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          body: withDescription(t.body, editDesc),
-          expected_version: t.version,
-        }),
-      });
-      if (numberRef.current === forNumber) {
-        setT(saved);
-        setEditDesc(null);
+    // Dans la file des écritures, après les cases cochées encore en route : le corps et la version de base sont
+    // ceux que le serveur vient de rendre, pas ceux d'avant ces cases.
+    const run = queueRef.current.then(async () => {
+      const base = serverRef.current?.number === forNumber ? serverRef.current : t;
+      try {
+        const saved = await call<TicketFull>(`/tickets/${forNumber}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            body: withDescription(base.body, sent),
+            expected_version: base.version,
+          }),
+        });
+        if (numberRef.current === forNumber) {
+          serverRef.current = saved;
+          if (pending.get(forNumber) === 1) setT(saved);
+          setEditDesc(null);
+        }
+        onChanged();
+      } catch (e) {
+        if (e instanceof HttpError && e.status === 409) {
+          toast.error(
+            'Le ticket a changé entre-temps : la fiche est relue, ton texte est gardé. Enregistre à nouveau.'
+          );
+          failedRef.current = true;
+        } else toast.error((e as Error).message);
+      } finally {
+        const left = (pending.get(forNumber) ?? 1) - 1;
+        pending.set(forNumber, left);
+        if (numberRef.current === forNumber) setSavingDesc(false);
+        if (left === 0 && failedRef.current) {
+          failedRef.current = false;
+          if (numberRef.current === forNumber) void loadRef.current();
+        }
       }
-      onChanged();
-    } catch (e) {
-      if (e instanceof HttpError && e.status === 409) {
-        toast.error(
-          'Le ticket a changé entre-temps : la fiche est relue, ton texte est gardé. Enregistre à nouveau.'
-        );
-        void load();
-      } else toast.error((e as Error).message);
-    } finally {
-      setSavingDesc(false);
-    }
+    });
+    queueRef.current = run.catch(() => undefined);
   };
 
   // Description repliée au-delà de six lignes.
@@ -1258,12 +1281,19 @@ export function TicketSheet({
                     aria-label="Description du ticket"
                     value={editDesc}
                     onChange={(e) => setEditDesc(e.target.value)}
+                    readOnly={savingDesc}
                     onKeyDown={(e) => {
+                      // Saisie en cours dans une méthode d'entrée (japonais, chinois…) : Échap et Entrée sont à elle.
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                       if (e.key === 'Escape') {
                         e.stopPropagation();
-                        setEditDesc(null);
+                        if (
+                          editDesc.trim() === description ||
+                          window.confirm('Abandonner les changements de la description ?')
+                        )
+                          setEditDesc(null);
                       }
-                      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void saveDescription();
+                      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) saveDescription();
                     }}
                     rows={Math.min(16, Math.max(5, editDesc.split('\n').length + 1))}
                     placeholder="Contexte, objectif, liens… (Markdown)"
@@ -1276,7 +1306,7 @@ export function TicketSheet({
                     <button
                       type="button"
                       disabled={savingDesc}
-                      onClick={() => void saveDescription()}
+                      onClick={() => saveDescription()}
                       className="bg-sys-blue text-body lg:text-footnote flex min-h-11 items-center rounded-full px-4 font-semibold text-white disabled:opacity-50 lg:min-h-8"
                     >
                       {savingDesc ? 'Enregistrement…' : 'Enregistrer'}

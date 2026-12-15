@@ -81,6 +81,10 @@ def load_servers(ignored: dict[str, tuple[list[str], str]] | None = None) -> dic
         if not isinstance(cfg, dict) or not cfg.get("command"):
             skip("déclaration incomplète (command manquant)")
             continue
+        for key, kind, label in (("args", list, "une liste"), ("targets", list, "une liste"),
+                                 ("env", dict, "des paires nom: valeur"), ("risk", dict, "des paires outil: risque")):
+            if cfg.get(key) is not None and not isinstance(cfg[key], kind):
+                raise ValueError(f"mcp.yaml : « {key} » du serveur {name} doit être {label}")
         if cfg.get("enabled") is False:
             skip("coupé dans mcp.yaml (enabled: false)")
             continue
@@ -198,7 +202,10 @@ class _Worker:
         self.sdef = sdef
         self.ask_input = ask_input
         self.tools: list[Any] = []
-        self._queue: asyncio.Queue[tuple[str, dict[str, Any], asyncio.Future[str]]] = asyncio.Queue()
+        self._queue: asyncio.Queue[tuple[str, dict[str, Any], str | None, asyncio.Future[str]]] = asyncio.Queue()
+        # Conversation de l'appel en cours : une saisie demandée par le serveur (mot de passe) lui est rattachée,
+        # et « Arrêter » ou la suppression de la conversation la refusent.
+        self._conversation: str | None = None
         self._ready: asyncio.Future[None] | None = None
         self._task: asyncio.Task[None] | None = None
         self.error = ""          # dernière cause d'arrêt, vide quand il tourne
@@ -212,7 +219,14 @@ class _Worker:
         schema = getattr(params, "requested_schema", None) or getattr(params, "requestedSchema", None) or {}
         if hasattr(schema, "model_dump"):
             schema = schema.model_dump(by_alias=True, exclude_none=True)
-        values = await self.ask_input(self.sdef.name, getattr(params, "message", "") or "", schema)
+        from .events import current_conversation
+
+        # Le rappel tourne dans la tâche de lecture de la session, pas dans celle du tour de chat.
+        token = current_conversation.set(self._conversation)
+        try:
+            values = await self.ask_input(self.sdef.name, getattr(params, "message", "") or "", schema)
+        finally:
+            current_conversation.reset(token)
         if values is None:
             return types.ElicitResult(action="decline")
         return types.ElicitResult(action="accept", content=values)
@@ -240,8 +254,9 @@ class _Worker:
                     self._used = time.monotonic()
                     ready.set_result(None)
                     while True:
-                        name, args, fut = await queue.get()
+                        name, args, conversation, fut = await queue.get()
                         current = fut
+                        self._conversation = conversation
                         # Après un moment sans rien demander, le serveur a pu mourir entre deux appels (tué,
                         # mémoire) : un ping le vérifie avant d'envoyer. Mort, l'appel n'est pas parti : il
                         # est rejoué sur le serveur relancé au lieu d'échouer.
@@ -338,7 +353,9 @@ class _Worker:
                     return json.dumps({"error": f"{self.sdef.name} ne redémarre pas : {_reason(exc)}"},
                                       ensure_ascii=False)
             fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
-            await self._queue.put((tool, args, fut))
+            from .events import current_conversation
+
+            await self._queue.put((tool, args, current_conversation.get(), fut))
             # Filet : même si le serveur se tait sans mourir, l'appel finit par rendre une erreur.
             limit = settings.security.confirm_timeout_s + 180
             try:
@@ -551,8 +568,15 @@ class McpHub:
         from .memory import get_store
 
         ignored: dict[str, tuple[list[str], str]] = {}
-        if name not in load_servers(ignored) and name not in ignored:   # mcp.yaml lu d'abord : rien d'enregistré
-            raise KeyError(name)                                        # s'il est cassé ou sans ce serveur
+        defs = load_servers(ignored)
+        if name not in defs and name not in ignored:   # mcp.yaml lu d'abord : rien d'enregistré
+            raise KeyError(name)                        # s'il est cassé ou sans ce serveur
+        # Serveur ajouté à mcp.yaml depuis le démarrage : connu du hub avant d'en donner l'état.
+        if name not in self._defs and name not in self._ignored:
+            if name in defs:
+                self._defs[name] = defs[name]
+            else:
+                self._ignored[name] = ignored[name]
         off = _disabled()
         off.discard(name) if enabled else off.add(name)
         get_store().kv_set(DISABLED_KEY, sorted(off))

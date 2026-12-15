@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -229,16 +230,30 @@ def add_chunk(note_id: str, seq: int, data: bytes) -> dict[str, Any]:
 def import_audio(note_id: str, data: bytes, filename: str) -> dict[str, Any]:
     """Fichier audio ou vidéo déjà enregistré (dictaphone, Zoom) : remplace les morceaux, puis la file. Hors du
     verrou des écritures pendant la copie (jusqu'à 2 Go) : les autres pages restent enregistrables."""
-    meta = read(note_id)
-    if meta["step"] != "recording":
-        raise ValueError("Enregistrement déjà terminé")
     if not data:
         raise ValueError("Fichier vide")
     if len(data) > MAX_IMPORT:
         raise ValueError("Fichier de plus de 2 Go")
+    # Deux envois en même temps (double clic, nouvel essai du client) : un seul passe, l'autre effacerait le
+    # fichier que le premier est en train d'écrire.
+    with _mutex:
+        if read(note_id)["step"] != "recording" or note_id in _importing:
+            raise ValueError("Enregistrement déjà terminé")
+        _importing.add(note_id)
+    try:
+        return _import_audio(note_id, data, filename)
+    finally:
+        with _mutex:
+            _importing.discard(note_id)
+
+
+_importing: set[str] = set()
+
+
+def _import_audio(note_id: str, data: bytes, filename: str) -> dict[str, Any]:
     d = _audio_dir(note_id)
     shutil.rmtree(d, ignore_errors=True)
-    d.mkdir(parents=True)
+    d.mkdir(parents=True, exist_ok=True)
     ext = Path(filename or "").suffix.lower()
     ext = ext if re.fullmatch(r"\.[a-z0-9]{1,5}", ext) else ".audio"
     (d / f"import{ext}").write_bytes(data)
@@ -262,7 +277,7 @@ def add_photo(note_id: str, data: bytes, at_s: float | None) -> dict[str, Any]:
     images = _dir(note_id) / "images"
     images.mkdir(exist_ok=True)
     (images / name).write_bytes(data)
-    at = max(0.0, float(at_s)) if isinstance(at_s, int | float) else None
+    at = max(0.0, float(at_s)) if isinstance(at_s, int | float) and math.isfinite(at_s) else None
     photos = [*meta["photos"], {"file": name, "at": at}]
     return _update(note_id, photos=photos)
 
@@ -320,10 +335,12 @@ def retry(note_id: str, step: str = "transcribing") -> dict[str, Any]:
 
 
 def _excerpt(body: str) -> str:
-    lines = [line for line in body.splitlines()[:12] if line.strip() and not line.startswith(("#", "!", ">", "|", "```"))]
+    lines = [line[:600] for line in body.splitlines()[:12] if line.strip() and not line.startswith(("#", "!", ">", "|", "```"))]
     text = " ".join(re.sub(r"^\s*(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)", "", line) for line in lines)
     # Aperçu en texte simple : ni **gras**, ni `code`, ni [lien](adresse).
-    return re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", re.sub(r"\*\*|__|`", "", text))[:200]
+    # Coupé avant les remplacements : sur une ligne de « [ » ou de « ( » sans fin, la recherche des liens prend un
+    # temps qui croît avec le carré de la longueur (et bloque le backend, faute de rendre la main).
+    return re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", re.sub(r"\*\*|__|`", "", text[:600]))[:200]
 
 
 def _metas() -> list[tuple[Path, dict[str, Any]]]:
