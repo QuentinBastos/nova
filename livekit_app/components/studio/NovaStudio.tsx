@@ -292,6 +292,22 @@ export function NovaStudio() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
+  // Conversation menée par une IA de code (ou en Privé) alors que le cerveau choisi est un autre : on propose
+  // de reprendre avec elle, sinon la réponse suivante partirait ailleurs, sans la session et son contexte.
+  const continueWith = useMemo(() => {
+    if (streaming) return null;
+    const last = [...messages].reverse().find((m) => m.role === 'assistant' && m.engine);
+    const engine = last?.engine ?? '';
+    const pick: [string, Mode, string][] = [
+      ['Claude Code', 'claude', 'Claude'],
+      ['Codex', 'codex', 'Codex'],
+      ['Antigravity', 'antigravity', 'Antigravity'],
+      ['Gemini CLI', 'gemini', 'Gemini'],
+    ];
+    const hit = pick.find(([e]) => engine === e);
+    if (!hit || hit[1] === mode) return null;
+    return { mode: hit[1], label: hit[2] };
+  }, [messages, mode, streaming]);
   // Une relance de Nova Studio qui attend la fin d'une dictée attend aussi que son texte soit parti, et la réponse.
   useEffect(() => setUnsentMessage(Boolean(input.trim())), [input]);
   useEffect(() => setReplying(streaming), [streaming]);
@@ -2434,6 +2450,18 @@ export function NovaStudio() {
           >
             <div className="mx-auto max-w-3xl">
               {!limitMsgId && limitCard}
+              {continueWith && (
+                <div className="glass-thin text-footnote text-label-2 mb-2 flex w-fit max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-[14px] px-3 py-1.5">
+                  <span>Cette conversation est avec {continueWith.label}.</span>
+                  <button
+                    type="button"
+                    onClick={() => void changeMode(continueWith.mode)}
+                    className="text-sys-blue hit-44 relative font-medium"
+                  >
+                    Continuer avec {continueWith.label}
+                  </button>
+                </div>
+              )}
               <ActivityBar
                 activity={activeCid ? activity[activeCid] : undefined}
                 waitingConfirm={Boolean(pendingConfirm)}
