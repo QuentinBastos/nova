@@ -352,6 +352,7 @@ export function TodoRail({
             >
               <Bell className="h-3.5 w-3.5 shrink-0" />
               Rappel : {shortDate(detected.remindAt)}
+              {detected.recur && `, puis ${RECUR_LABELS[detected.recur]}`}
               <X className="h-3.5 w-3.5 shrink-0 opacity-80" />
             </button>
           )}
