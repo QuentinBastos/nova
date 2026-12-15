@@ -52,7 +52,7 @@ class ToolSpec:
         # « Toujours » donné pour un « brew install » ne couvre pas un « sudo » ou un « rm -rf » ensuite, ni celui
         # donné pour un déplacement sans risque un lot qui écrase des fichiers (perdus, comme avec « mv »).
         destructive = self.destructive(args, custom_reason)
-        if self.name in session_allowed and self.risk != "external_critical" and not destructive:
+        if self.name in session_allowed and self.risk not in ("external_critical", "secret") and not destructive:
             return None
 
         if perm_mode == "unrestricted":

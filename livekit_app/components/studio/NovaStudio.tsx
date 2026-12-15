@@ -981,6 +981,9 @@ export function NovaStudio() {
     setConversations((list) => list.filter((c) => c.id !== cid));
     setConvResults((list) => list && list.filter((c) => c.id !== cid));
     if (activeCid === cid) {
+      // Le flux encore ouvert de cette conversation ne la remet plus à l'écran (le message suivant partirait
+      // dans une conversation effacée 8 s plus tard).
+      streamOwnerRef.current++;
       setActiveCid(null);
       setMessages([]);
     }
@@ -1015,15 +1018,17 @@ export function NovaStudio() {
   ) => {
     const text = (overrideText ?? input).trim();
     if (!text || streaming) return;
-    if (!overrideText) setInput('');
-    if (textareaRef.current) textareaRef.current.style.height = 'auto';
     const cid = opts?.conversationId ?? (opts?.fresh ? null : activeCid);
-    // Un tour tourne encore dans cette conversation (session détachée, lancée ailleurs).
+    // Un tour tourne encore dans cette conversation (session détachée, lancée ailleurs) : le texte reste dans
+    // le champ, rien n'est perdu.
     if (cid && activity[cid]) {
       toast('Une réponse est encore en cours dans cette conversation.');
       return;
     }
+    if (!overrideText) setInput('');
+    if (textareaRef.current) textareaRef.current.style.height = 'auto';
     streamCidRef.current = cid;
+    runWatch.current.foreign = false; // ce client suit lui-même ce tour par son flux
     // Le flux ne rattache sa conversation à l'écran que si personne n'a changé de conversation depuis.
     const token = ++streamOwnerRef.current;
     if (opts?.fresh) {
@@ -1045,6 +1050,7 @@ export function NovaStudio() {
     stoppingRef.current = false;
     scrollToBottom();
     let gotDone = false;
+    let received = false;
     const finishAs = (status: 'error' | 'interrupted' | 'stopped', errorText?: string) =>
       setMessages((prev) =>
         prev.map((m) =>
@@ -1094,6 +1100,9 @@ export function NovaStudio() {
             : `refus du serveur (${resp.status})`
         );
 
+      // Message reçu par Nova : une coupure à partir d'ici n'est plus « message non envoyé » (le réessayer en
+      // ferait un doublon), seulement une réponse interrompue, relue quand elle finit.
+      received = true;
       const reader = resp.body.getReader();
       const dec = new TextDecoder();
       let buf = '';
@@ -1115,7 +1124,16 @@ export function NovaStudio() {
 
           if (ev.conversation_id && !streamCidRef.current)
             streamCidRef.current = ev.conversation_id;
-          if (ev.conversation_id && !cid && streamOwnerRef.current === token) {
+          // Nouvelle conversation, ou celle d'avant supprimée ailleurs (Nova en a ouvert une autre) : l'écran suit
+          // la conversation où la réponse s'écrit, sinon chaque message suivant en recréerait une sans historique.
+          if (
+            ev.conversation_id &&
+            ev.conversation_id !== cid &&
+            streamOwnerRef.current === token
+          ) {
+            if (cid)
+              toast('Cette conversation a été supprimée : la suite continue dans une nouvelle.');
+            streamCidRef.current = ev.conversation_id;
             setActiveCid(ev.conversation_id);
           }
 
@@ -1230,7 +1248,12 @@ export function NovaStudio() {
                   : m
               )
             );
+          } else if (ev.type === 'cancelled') {
+            // Arrêtée d'ailleurs (autre appareil, conversation supprimée) : pas une coupure de connexion.
+            gotDone = true;
+            finishAs('stopped');
           } else if (ev.type === 'error') {
+            gotDone = true;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
@@ -1243,11 +1266,18 @@ export function NovaStudio() {
       }
       void loadConversations();
       queueFailedRef.current = false;
-      // Flux fermé sans « done » : la réponse est restée en route (Mac en veille, réseau coupé).
-      if (!gotDone) finishAs('interrupted');
+      // Flux fermé sans « done » : la réponse est restée en route (Mac en veille, réseau coupé). Elle sera relue
+      // quand le tour finit (runWatch).
+      if (!gotDone) {
+        runWatch.current.foreign = true;
+        finishAs('interrupted');
+      }
     } catch (err) {
       if ((err as Error).name === 'AbortError') {
         finishAs(stoppingRef.current ? 'stopped' : 'interrupted');
+      } else if (received) {
+        runWatch.current.foreign = true;
+        finishAs('interrupted');
       } else {
         const msg =
           (err as Error).name === 'TypeError' ? 'Nova injoignable' : (err as Error).message;
@@ -1353,13 +1383,22 @@ export function NovaStudio() {
   // Un tour lancé sans ce client (relance d'une session après sa limite) vient de finir dans la conversation
   // affichée : elle est relue pour montrer la réponse. Les tours de ce client se suivent par leur flux.
   const activeRunning = Boolean(activeCid && activity[activeCid]);
-  const runWatch = useRef({ running: false, foreign: false });
+  const runWatch = useRef<{ running: boolean; foreign: boolean; cid: string | null }>({
+    running: false,
+    foreign: false,
+    cid: null,
+  });
   useEffect(() => {
     const w = runWatch.current;
-    if (activeRunning && !w.running) w.foreign = !streaming;
+    // Passé sur une conversation dont la réponse s'écrit (aller-retour, lien d'une tâche) : la copie relue n'a
+    // pas encore cette réponse, elle est relue quand le tour finit.
+    const switched = w.cid !== null && w.cid !== activeCid;
+    if (activeRunning && (!w.running || switched)) w.foreign = w.foreign || !streaming || switched;
     if (!activeRunning && w.running && w.foreign && activeCid && view === 'chat')
       void openConversation(activeCid);
+    if (!activeRunning) w.foreign = false;
     w.running = activeRunning;
+    w.cid = activeCid;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeRunning, activeCid]);
   // Limite d'utilisation : sa carte d'action se place dans le récit de la réponse qui l'a atteinte (dernière
@@ -2486,14 +2525,16 @@ export function NovaStudio() {
                 >
                   Refuser
                 </button>
-                {pendingConfirm.risk !== 'external_critical' && !pendingConfirm.fields && (
-                  <button
-                    onClick={() => void respondConfirm(true, true)}
-                    className="glass glass-press text-label h-11 rounded-full px-4 text-[14px] font-medium lg:h-9"
-                  >
-                    Toujours (session)
-                  </button>
-                )}
+                {pendingConfirm.risk !== 'external_critical' &&
+                  pendingConfirm.risk !== 'secret' &&
+                  !pendingConfirm.fields && (
+                    <button
+                      onClick={() => void respondConfirm(true, true)}
+                      className="glass glass-press text-label h-11 rounded-full px-4 text-[14px] font-medium lg:h-9"
+                    >
+                      Toujours (session)
+                    </button>
+                  )}
                 <button
                   onClick={() => void respondConfirm(true, false)}
                   className="bg-sys-green flex h-11 items-center gap-1.5 rounded-full px-4 text-[14px] font-semibold text-black shadow-[inset_0_1px_0_rgb(255_255_255/0.4)] lg:h-9"
@@ -2542,7 +2583,14 @@ export function NovaStudio() {
                     setInput(e.target.value);
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
+                    // Entrée qui valide un caractère composé (accents de macOS, japonais, chinois) : pas un envoi.
+                    // Sur un écran tactile, Entrée va à la ligne ; on envoie avec le bouton.
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (
+                      e.key === 'Enter' &&
+                      !e.shiftKey &&
+                      !window.matchMedia('(pointer: coarse)').matches
+                    ) {
                       e.preventDefault();
                       void sendMessage();
                     }

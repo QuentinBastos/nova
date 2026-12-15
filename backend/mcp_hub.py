@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import sys
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,6 +67,8 @@ def load_servers(ignored: dict[str, tuple[list[str], str]] | None = None) -> dic
     if not CONFIG_FILE.is_file():
         return {}
     raw = yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8")) or {}
+    if not isinstance(raw, dict) or not isinstance(raw.get("servers") or {}, dict):
+        raise ValueError("mcp.yaml : « servers » doit lister les serveurs par leur nom (nom: {command: …})")
     out: dict[str, ServerDef] = {}
     for name, cfg in (raw.get("servers") or {}).items():
         name = str(name)
@@ -200,6 +203,8 @@ class _Worker:
         self._task: asyncio.Task[None] | None = None
         self.error = ""          # dernière cause d'arrêt, vide quand il tourne
         self.restarts = 0
+        self.closed = False      # arrêté pour de bon (coupé, relancé, mcp.yaml relu) : ne redémarre plus
+        self._used = 0.0         # dernier échange avec le serveur (time.monotonic)
 
     async def _elicit(self, _context: Any, params: Any) -> Any:
         from mcp import types
@@ -221,6 +226,7 @@ class _Worker:
         # File et tâche de ce lancement : un serveur relancé pendant que l'ancien se ferme a les siennes.
         queue, ready = self._queue, self._ready
         me = asyncio.current_task()
+        crashed = False
         from .oskit import tool_path
 
         env = {**os.environ, "PATH": tool_path(), **self.sdef.env}
@@ -231,10 +237,25 @@ class _Worker:
                     await session.initialize()
                     self.tools = list((await session.list_tools()).tools)
                     self.error = ""
+                    self._used = time.monotonic()
                     ready.set_result(None)
                     while True:
                         name, args, fut = await queue.get()
                         current = fut
+                        # Après un moment sans rien demander, le serveur a pu mourir entre deux appels (tué,
+                        # mémoire) : un ping le vérifie avant d'envoyer. Mort, l'appel n'est pas parti : il
+                        # est rejoué sur le serveur relancé au lieu d'échouer.
+                        if time.monotonic() - self._used > _IDLE_CHECK_S:
+                            try:
+                                await asyncio.wait_for(session.send_ping(), 5)
+                            except Exception as exc:  # noqa: BLE001
+                                fut.set_result(_RETRY)
+                                current = None
+                                if self._task is me:
+                                    self._task = None
+                                    self._queue = asyncio.Queue()
+                                crashed = True
+                                raise ConnectionError("serveur arrêté entre deux appels") from exc
                         try:
                             res = await session.call_tool(name, args, read_timeout_seconds=settings.security.confirm_timeout_s + 60)
                             fut.set_result(_render(res))
@@ -248,32 +269,54 @@ class _Worker:
                                 if self._task is me:
                                     self._task = None
                                     self._queue = asyncio.Queue()
+                                crashed = True
                                 raise
+                        finally:
+                            self._used = time.monotonic()
                         current = None
         except Exception as exc:  # noqa: BLE001
-            self.error = _reason(exc)
-            log.warning("Serveur MCP %s arrêté : %s", self.sdef.name, self.error)
+            if crashed:
+                # Planté en plein travail : relancé au prochain appel, ce n'est pas une panne à montrer.
+                log.warning("Serveur MCP %s arrêté, relancé au prochain appel : %s", self.sdef.name, _reason(exc))
+            elif self._task is me or self._task is None:
+                self.error = _reason(exc)
+                log.warning("Serveur MCP %s arrêté : %s", self.sdef.name, self.error)
             if not ready.done():
                 ready.set_exception(exc)
         finally:
             if self._task is me:
                 self._task = None
+            # Arrêté pendant son démarrage (coupé, relancé) : celui qui l'attend le sait tout de suite.
+            if not ready.done():
+                ready.set_exception(ConnectionError("arrêté pendant son démarrage"))
+                ready.exception()   # lue : pas d'avertissement « exception never retrieved »
             # Serveur mort en plein appel : l'appel en cours et ceux en file reçoivent une erreur au
             # lieu d'attendre pour toujours (le tour restait figé, la conversation en 409).
             gone = json.dumps({"error": f"Serveur {self.sdef.name} arrêté pendant l'appel"}, ensure_ascii=False)
             if current is not None and not current.done():
                 current.set_result(gone)
+            # Ceux encore en file ne sont jamais partis : rejoués sur le serveur relancé (ou refusés s'il est coupé).
             while not queue.empty():
                 *_, fut = queue.get_nowait()
                 if not fut.done():
-                    fut.set_result(gone)
+                    fut.set_result(_RETRY)
 
-    async def start(self, timeout: float = 90) -> None:
+    async def start(self, timeout: float | None = None) -> None:
+        timeout = START_TIMEOUT_S if timeout is None else timeout
         if self._task is not None and self._ready is not None and self._ready.done() and not self._ready.exception():
             return
+        if self.closed:
+            raise ConnectionError("connecteur arrêté")
         self._ready = asyncio.get_running_loop().create_future()
-        self._task = asyncio.create_task(self._run(), name=f"mcp:{self.sdef.name}")
-        await asyncio.wait_for(asyncio.shield(self._ready), timeout)
+        task = self._task = asyncio.create_task(self._run(), name=f"mcp:{self.sdef.name}")
+        try:
+            await asyncio.wait_for(asyncio.shield(self._ready), timeout)
+        except TimeoutError:
+            # Trop lent (premier téléchargement par npx…) : arrêté, sinon il finirait par tourner sans que ses
+            # outils soient jamais donnés au modèle. « Relancer » le réessaie.
+            self.error = f"pas prêt en {int(timeout)} s"
+            task.cancel()
+            raise
 
     @property
     def alive(self) -> bool:
@@ -281,22 +324,33 @@ class _Worker:
                 and not self._ready.cancelled() and self._ready.exception() is None)
 
     async def call(self, tool: str, args: dict[str, Any]) -> str:
-        if self._task is None:
-            self.restarts += 1
+        for _attempt in range(2):
+            if self.closed:
+                # Coupé ou relancé depuis que le modèle a choisi l'outil (pendant une validation) : jamais
+                # relancé en douce par un appel en retard.
+                return json.dumps({"error": f"{self.sdef.name} est coupé ou vient d'être relancé : réessaie"},
+                                  ensure_ascii=False)
+            if self._task is None:
+                self.restarts += 1
+                try:
+                    await self.start()
+                except Exception as exc:  # noqa: BLE001 - rendu au modèle
+                    return json.dumps({"error": f"{self.sdef.name} ne redémarre pas : {_reason(exc)}"},
+                                      ensure_ascii=False)
+            fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+            await self._queue.put((tool, args, fut))
+            # Filet : même si le serveur se tait sans mourir, l'appel finit par rendre une erreur.
+            limit = settings.security.confirm_timeout_s + 180
             try:
-                await self.start()
-            except Exception as exc:  # noqa: BLE001 - rendu au modèle
-                return json.dumps({"error": f"{self.sdef.name} ne redémarre pas : {_reason(exc)}"}, ensure_ascii=False)
-        fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
-        await self._queue.put((tool, args, fut))
-        # Filet : même si le serveur se tait sans mourir, l'appel finit par rendre une erreur.
-        limit = settings.security.confirm_timeout_s + 180
-        try:
-            return await asyncio.wait_for(asyncio.shield(fut), limit)
-        except TimeoutError:
-            return json.dumps({"error": f"{self.sdef.name} n'a pas répondu en {limit} s"}, ensure_ascii=False)
+                result = await asyncio.wait_for(asyncio.shield(fut), limit)
+            except TimeoutError:
+                return json.dumps({"error": f"{self.sdef.name} n'a pas répondu en {limit} s"}, ensure_ascii=False)
+            if result != _RETRY:
+                return result
+        return json.dumps({"error": f"{self.sdef.name} ne répond plus"}, ensure_ascii=False)
 
     async def stop(self) -> None:
+        self.closed = True
         task = self._task
         if task:
             task.cancel()
@@ -304,6 +358,11 @@ class _Worker:
                 await asyncio.wait_for(asyncio.shield(task), 5)
             except (asyncio.CancelledError, TimeoutError, Exception):  # noqa: BLE001 - arrêt au mieux
                 pass
+
+
+_RETRY = "\x00rejouer"     # l'appel n'est pas parti (serveur mort entre deux appels) : rejoué sur le suivant
+_IDLE_CHECK_S = 30
+START_TIMEOUT_S = 90.0
 
 
 def _reason(exc: BaseException) -> str:
@@ -330,7 +389,12 @@ def _dead(exc: BaseException) -> bool:
 def _tool_name(prefix: str, tool: str) -> str:
     """Nom montré au modèle : lettres, chiffres, _ et -, 64 caractères au plus (règle des API d'outils)."""
     full = re.sub(r"[^A-Za-z0-9_-]", "_", f"{prefix}_{tool}")
-    return full if len(full) <= 64 else f"{full[:55]}_{abs(hash(full)) % 10**8:08d}"
+    if len(full) <= 64:
+        return full
+    import hashlib
+
+    # Empreinte stable d'un démarrage à l'autre (hash() de Python change à chaque lancement).
+    return f"{full[:55]}_{hashlib.sha1(full.encode()).hexdigest()[:8]}"
 
 
 def _strip_descriptions(schema: Any, depth: int = 0) -> Any:
@@ -360,6 +424,14 @@ def _short(text: str, limit: int = 300) -> str:
 DISABLED_KEY = "mcp_local_disabled"
 
 
+def _write_configs_quietly() -> None:
+    """Fichiers de Claude et Gemini réécrits après un changement de mcp.yaml ; un échec ne bloque rien."""
+    try:
+        write_client_configs()
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Configs MCP de Claude et Gemini non réécrites : %s", exc)
+
+
 def _disabled() -> set[str]:
     """Serveurs coupés pour le modèle local depuis le Studio (mcp.yaml reste tel quel, il vient du dépôt)."""
     from .memory import get_store
@@ -376,6 +448,7 @@ class McpHub:
         self._starting: set[str] = set()
         self._missing: dict[str, list[str]] = {}
         self._lock = asyncio.Lock()
+        self.config_error = ""
         self.ask_input: InputAsker = self._no_input
 
     @staticmethod
@@ -386,16 +459,26 @@ class McpHub:
         return await self.ask_input(server, message, schema)
 
     async def start(self) -> None:
-        """Démarre les serveurs `local` en même temps (un serveur lent ou en panne ne retarde pas les autres)."""
+        """Démarre les serveurs `local` en même temps (un serveur lent ou en panne ne retarde pas les autres).
+        mcp.yaml cassé au démarrage : aucun serveur, et la raison montrée dans le Studio."""
         async with self._lock:
-            ignored: dict[str, tuple[list[str], str]] = {}
-            self._defs = load_servers(ignored)
-            self._ignored = ignored
-            off = _disabled()
-            todo = [d for d in self._defs.values() if "local" in d.targets and d.name not in off]
-            await asyncio.gather(*(self._start_one(d) for d in todo))
+            try:
+                await self._start_locked()
+            except (yaml.YAMLError, OSError, ValueError) as exc:
+                self.config_error = f"mcp.yaml illisible : {exc}"
+                log.warning("%s", self.config_error)
+
+    async def _start_locked(self) -> None:
+        ignored: dict[str, tuple[list[str], str]] = {}
+        self._defs = load_servers(ignored)
+        self.config_error = ""
+        self._ignored = ignored
+        off = _disabled()
+        todo = [d for d in self._defs.values() if "local" in d.targets and d.name not in off]
+        await asyncio.gather(*(self._start_one(d) for d in todo))
 
     async def _start_one(self, sdef: ServerDef) -> None:
+        await self._stop_one(sdef.name)      # jamais deux processus pour un même serveur
         worker = _Worker(sdef, self._ask)
         self._workers[sdef.name] = worker
         self._starting.add(sdef.name)
@@ -403,6 +486,8 @@ class McpHub:
             await worker.start()
         except Exception as exc:  # noqa: BLE001
             worker.error = worker.error or _reason(exc)
+            if not worker.error.startswith("pas prêt"):
+                worker.error = _reason(exc)
             log.warning("MCP %s indisponible : %s", sdef.name, worker.error)
             return
         finally:
@@ -458,14 +543,16 @@ class McpHub:
                 self._defs[name] = defs[name]
                 if "local" in defs[name].targets and name not in _disabled():
                     await self._start_one(defs[name])
+        _write_configs_quietly()
         return self.status(name)
 
     async def set_enabled(self, name: str, enabled: bool) -> dict[str, Any]:
         """Allume ou coupe un serveur pour le modèle local, sans redémarrer Nova (choix gardé)."""
         from .memory import get_store
 
-        if name not in self._defs and name not in self._ignored:
-            raise KeyError(name)
+        ignored: dict[str, tuple[list[str], str]] = {}
+        if name not in load_servers(ignored) and name not in ignored:   # mcp.yaml lu d'abord : rien d'enregistré
+            raise KeyError(name)                                        # s'il est cassé ou sans ce serveur
         off = _disabled()
         off.discard(name) if enabled else off.add(name)
         get_store().kv_set(DISABLED_KEY, sorted(off))
@@ -478,10 +565,11 @@ class McpHub:
     async def reload(self) -> list[dict[str, Any]]:
         """mcp.yaml relu en entier : serveurs ajoutés, modifiés ou retirés pris en compte sans redémarrer Nova."""
         load_servers({})   # mcp.yaml mal écrit : erreur ici, avant d'arrêter ce qui marche
-        async with self._lock:
+        async with self._lock:   # arrêt et départ d'un seul tenant : une relance ne peut pas s'intercaler
             for name in list(self._workers):
                 await self._stop_one(name)
-        await self.start()
+            await self._start_locked()
+        _write_configs_quietly()  # Claude et Gemini voient aussi les serveurs ajoutés ou retirés
         return self.listing()
 
     def status(self, name: str) -> dict[str, Any]:

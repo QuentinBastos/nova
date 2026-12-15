@@ -66,6 +66,9 @@ function stateText(s: McpServer): { text: string; tone: 'ok' | 'warn' | 'bad' | 
 export function ConnectorsSection({ open }: { open: boolean }) {
   const [servers, setServers] = useState<McpServer[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // mcp.yaml cassé au démarrage de Nova : aucun serveur, et la raison.
+  const [configError, setConfigError] = useState('');
+  const [tick, setTick] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [shown, setShown] = useState<string | null>(null);
 
@@ -73,10 +76,14 @@ export function ConnectorsSection({ open }: { open: boolean }) {
     try {
       const r = await fetch('/backend/api/mcp', { cache: 'no-store' });
       if (!r.ok) throw new Error(`erreur ${r.status}`);
-      setServers(((await r.json()) as { servers: McpServer[] }).servers);
+      const data = (await r.json()) as { servers: McpServer[]; error?: string };
+      setServers(data.servers);
+      setConfigError(data.error ?? '');
       setError(null);
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setTick((t) => t + 1);
     }
   }, []);
   useEffect(() => {
@@ -85,9 +92,10 @@ export function ConnectorsSection({ open }: { open: boolean }) {
   // Un serveur qui démarre (npx le télécharge parfois) : l'état se relit jusqu'à ce qu'il soit prêt.
   useEffect(() => {
     if (!open || !servers?.some((s) => s.state === 'starting')) return;
+    // `tick` : relu même si la lecture précédente a échoué (sinon « Démarrage… » restait affiché).
     const t = window.setTimeout(() => void load(), 2000);
     return () => window.clearTimeout(t);
-  }, [open, servers, load]);
+  }, [open, servers, tick, load]);
 
   const replace = (one: McpServer) =>
     setServers((cur) => cur?.map((s) => (s.name === one.name ? one : s)) ?? cur);
@@ -124,6 +132,7 @@ export function ConnectorsSection({ open }: { open: boolean }) {
     act('*', async () => {
       const r = await post<{ servers: McpServer[] }>('/reload');
       setServers(r.servers);
+      setConfigError('');
       toast.success('mcp.yaml relu');
     });
 
@@ -135,6 +144,11 @@ export function ConnectorsSection({ open }: { open: boolean }) {
         </span>
       </SectionHeader>
       <div className="cell rounded-card divide-separator divide-y overflow-hidden">
+        {(configError || (error && servers !== null)) && (
+          <p role="alert" className="text-sys-red text-footnote px-4 py-3 [overflow-wrap:anywhere]">
+            {configError || `Nova ne répond pas : ${error}`}
+          </p>
+        )}
         {servers === null ? (
           <p className="text-label-2 text-subhead px-4 py-3.5">
             {error ? `Connecteurs illisibles : ${error}` : 'Lecture…'}

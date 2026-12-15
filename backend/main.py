@@ -139,7 +139,10 @@ router.sleep_callback = _auto_sleep
 async def lifespan(_: FastAPI):
     # IMPORTANT : aucun préchauffage automatique d'Ollama au démarrage pour économiser la RAM.
     # Ollama et la Voix démarrent uniquement quand l'utilisateur bascule leur switch.
-    write_client_configs()
+    try:
+        write_client_configs()
+    except Exception as exc:  # noqa: BLE001 - mcp.yaml cassé : Nova démarre quand même, le Studio le dit
+        log.warning("mcp.yaml illisible, configs MCP de Claude et Gemini non écrites : %s", exc)
     try:
         devices.ensure_app_token()
         devices.ensure_voice_token()
@@ -894,7 +897,7 @@ class McpEnabledBody(BaseModel):
 @app.get("/api/mcp")
 async def mcp_list() -> dict[str, Any]:
     """Serveurs de mcp.yaml : pour qui, état pour le modèle local, outils montrés."""
-    return {"servers": mcp_hub.listing(), "file": str(_MCP_FILE)}
+    return {"servers": mcp_hub.listing(), "file": str(_MCP_FILE), "error": mcp_hub.config_error}
 
 
 def _mcp_guard(request: Request) -> None:
@@ -920,7 +923,7 @@ async def mcp_restart(name: str, request: Request) -> dict[str, Any]:
         return await mcp_hub.restart(name)
     except KeyError as exc:
         raise HTTPException(404, "Connecteur inconnu") from exc
-    except (yaml.YAMLError, OSError) as exc:
+    except (yaml.YAMLError, OSError, ValueError) as exc:
         raise HTTPException(400, f"mcp.yaml illisible : {exc}") from exc
 
 
@@ -931,7 +934,7 @@ async def mcp_enabled(name: str, body: McpEnabledBody, request: Request) -> dict
         return await mcp_hub.set_enabled(name, body.enabled)
     except KeyError as exc:
         raise HTTPException(404, "Connecteur inconnu") from exc
-    except (yaml.YAMLError, OSError) as exc:
+    except (yaml.YAMLError, OSError, ValueError) as exc:
         raise HTTPException(400, f"mcp.yaml illisible : {exc}") from exc
 
 
@@ -1070,7 +1073,18 @@ async def chat_sse(body: ChatBody, request: Request) -> StreamingResponse:
 
     async def gen() -> AsyncIterator[bytes]:
         try:
-            while (ev := await queue.get()) is not None:
+            while True:
+                # Un tour peut se taire longtemps (validation en attente, longue commande, modèle qui se charge) :
+                # sans signe de vie, le proxy du Studio coupe le flux au bout de 30 s et le tour est annulé.
+                try:
+                    ev = await asyncio.wait_for(queue.get(), 15)
+                except TimeoutError:
+                    if await request.is_disconnected():
+                        break
+                    yield b": keepalive\n\n"
+                    continue
+                if ev is None:
+                    break
                 if await request.is_disconnected():
                     break
                 yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8")
@@ -1149,9 +1163,11 @@ def _forget_run(task: asyncio.Task[None]) -> None:
 @app.post("/api/chat/{cid}/stop")
 async def stop_chat(cid: str) -> dict[str, bool]:
     """Arrête le tour en cours de cette conversation (y compris une session Claude détachée)."""
+    # Les validations en attente de ce tour (Claude Code les demande hors du tour) tombent avec lui.
+    denied = broker.deny_conversation(cid)
     task = _runs.get(cid)
     if task is None or task.done():
-        return {"ok": False}
+        return {"ok": bool(denied)}
     task.cancel()
     return {"ok": True}
 
@@ -1845,7 +1861,8 @@ def _launch_turn(text: str, cid: str, mode: Mode, label: str) -> None:
 
 @app.delete("/api/conversations/{cid}")
 async def delete_conversation(cid: str) -> dict[str, Any]:
-    # Une session encore en cours dans cette conversation s'arrête avec elle.
+    # Une session encore en cours dans cette conversation s'arrête avec elle, et ses validations en attente.
+    broker.deny_conversation(cid)
     running = _runs.get(cid)
     if running is not None and not running.done():
         running.cancel()
@@ -2222,6 +2239,9 @@ class TicketPatch(BaseModel):
     unlink: bool = False
 
 
+_reminder_tries: dict[int, int] = {}
+
+
 async def reminders_forever() -> None:
     """Toutes les 30 s : les rappels de la todo arrivés à échéance partent en notification sur la machine maison
     (un clic ouvre le ticket ou la todo), dans le Studio et sur les téléphones. Toutes les heures : les fichiers
@@ -2232,9 +2252,10 @@ async def reminders_forever() -> None:
             cleaned = time.monotonic()
             await asyncio.to_thread(sharing.cleanup)
         try:
-            for t in work.todo_due_reminders():
+            for t in await asyncio.to_thread(work.todo_pending_reminders):
                 # Chaque rappel et chaque canal à part : une notification de la machine qui échoue ne doit
                 # priver ni le téléphone de ce rappel, ni les rappels suivants de la même minute.
+                delivered = False
                 where = f"Ticket #{t['ticket']} · " if t.get("ticket") else ""
                 for label, send in (
                     ("machine", oskit.notify("Rappel Nova", f"{where}{t['title']}",
@@ -2250,8 +2271,17 @@ async def reminders_forever() -> None:
                 ):
                     try:
                         await asyncio.wait_for(send, 20)
+                        delivered = True
                     except Exception:  # noqa: BLE001
                         log.exception("rappel %s (%s)", t.get("id"), label)
+                # Marqué une fois parti (au moins un canal) : un redémarrage pendant l'envoi le renvoie au lieu
+                # de le perdre. Aucun canal : nouvel essai au prochain tour, abandonné après quelques échecs.
+                tries = _reminder_tries.get(t["id"], 0) + 1
+                if delivered or tries >= 5:
+                    _reminder_tries.pop(t["id"], None)
+                    await asyncio.to_thread(work.todo_mark_reminded, t["id"], t["remind_at"])
+                else:
+                    _reminder_tries[t["id"]] = tries
         except Exception:  # noqa: BLE001 - un rappel raté ne doit pas tuer la boucle
             log.exception("rappels")
         await asyncio.sleep(30)

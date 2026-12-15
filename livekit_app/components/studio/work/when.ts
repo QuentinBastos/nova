@@ -81,7 +81,42 @@ function hm(h: string, m: string | undefined): Hm | null {
 
 type Rule = { re: RegExp; hit: (m: RegExpExecArray, now: Date) => Hit | null };
 
+const WEEKDAY_RE = 'lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche';
+
 const RULES: Rule[] = [
+  // « dans 1h30 », « dans 1 h 30 », « dans 2 heures 15 min » : heures et minutes.
+  {
+    re: new RegExp(
+      `${L}dans\\s+(\\d{1,2})\\s*h(?:eures?)?\\s*(\\d{1,2})(?:\\s*(?:minutes?|mins?|mn))?${R}`,
+      'giu'
+    ),
+    hit: (m, now) => {
+      const mins = Number(m[1]) * 60 + Number(m[2]);
+      if (Number(m[2]) > 59) return null;
+      return {
+        start: m.index,
+        end: m.index + m[0].length,
+        kind: 'at',
+        at: new Date(+now + mins * 60e3),
+      };
+    },
+  },
+  // « dans une heure et demie », « dans 2 h et demie », « dans une demi-heure »
+  {
+    re: new RegExp(
+      `${L}dans\\s+(?:(\\d{1,2}|une?)\\s*h(?:eures?)?\\s+et\\s+demie|une\\s+demi[- ]heure)${R}`,
+      'giu'
+    ),
+    hit: (m, now) => {
+      const hours = m[1] === undefined ? 0 : /^\d/.test(m[1]) ? Number(m[1]) : 1;
+      return {
+        start: m.index,
+        end: m.index + m[0].length,
+        kind: 'at',
+        at: new Date(+now + (hours * 60 + 30) * 60e3),
+      };
+    },
+  },
   // « dans 2 h », « dans 30 min », « dans 3 jours », « dans une semaine »
   {
     re: new RegExp(
@@ -112,10 +147,11 @@ const RULES: Rule[] = [
       return { start: m.index, end: m.index + m[0].length, kind: 'day', date, time: null };
     },
   },
-  // « le 12 décembre », « le 1er janvier 2027 »
+  // « le 12 décembre », « le 1er janvier 2027 », « jeudi 7 janvier » (le jour de la semaine ne compte pas : la
+  // date l'emporte, sinon « jeudi » seul donnerait le prochain jeudi).
   {
     re: new RegExp(
-      `${L}le\\s+(\\d{1,2})(?:er)?\\s+(${MONTH_RE})(?:\\s+(\\d{4}))?(?![\\p{L}\\d])`,
+      `${L}(?:le\\s+|(?:${WEEKDAY_RE})\\s+(?:le\\s+)?)(\\d{1,2})(?:er)?\\s+(${MONTH_RE})(?:\\s+(\\d{4}))?(?![\\p{L}\\d])`,
       'giu'
     ),
     hit: (m, now) => {
@@ -180,10 +216,7 @@ const RULES: Rule[] = [
   },
   // « lundi », « lundi prochain », « mardi soir » : prochaine occurrence, aujourd'hui exclu.
   {
-    re: new RegExp(
-      `${L}(lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)(?:\\s+prochain)?(?:\\s+(${PERIOD_RE}))?${R}`,
-      'giu'
-    ),
+    re: new RegExp(`${L}(${WEEKDAY_RE})(?:\\s+prochain)?(?:\\s+(${PERIOD_RE}))?${R}`, 'giu'),
     hit: (m, now) => {
       const target = WEEKDAYS[m[1].toLowerCase()];
       const delta = (target - now.getDay() + 7) % 7 || 7;
@@ -205,10 +238,11 @@ const RULES: Rule[] = [
     hit: (m) => {
       const time = m[2] !== undefined ? hm(m[2], m[3]) : hm(m[4], m[5]);
       if (!time) return null;
-      const bare = !m[1] && m[2] !== undefined && m[3] === undefined;
-      // « 2h de parking », « 3 h de route », ou une heure de la nuit sans « à » : une durée, pas une heure.
-      if (bare && (time[0] < 7 || /^\s+d(?:e\b|['’])/iu.test(m.input.slice(m.index + m[0].length))))
-        return { start: m.index, end: m.index + m[0].length, kind: 'time', time, bare };
+      // « 2h de parking », « 1h30 de route », ou une heure de la nuit sans « à » (« Vol 1h30 retard »,
+      // « épisode 1:30 ») : une durée, pas une heure. Elle ne compte que collée à un jour (« demain 1h30 »).
+      const bare =
+        !m[1] && (time[0] < 7 || /^\s+d(?:e\b|['’])/iu.test(m.input.slice(m.index + m[0].length)));
+      if (bare) return { start: m.index, end: m.index + m[0].length, kind: 'time', time, bare };
       return { start: m.index, end: m.index + m[0].length, kind: 'time', time };
     },
   },
@@ -270,7 +304,14 @@ export function parseWhen(text: string, now: Date = new Date()): WhenMatch | nul
   if (day?.kind === 'at') return out(day.at, day);
   if (day && time && touches(day, time)) {
     const [a, b] = day.start < time.start ? [day, time] : [time, day];
-    return out(at(day.date, time.time), { start: a.start, end: b.end });
+    // « ce soir à minuit », « demain à minuit » : la fin de ce jour-là, donc 0 h le lendemain.
+    const midnight = time.time[0] === 0 && time.time[1] === 0;
+    let d = at(midnight ? addDays(day.date, 1) : day.date, time.time);
+    // Heure déjà passée aujourd'hui (« ce soir à 18h » dit à 19 h) : l'heure pile suivante, jamais un rappel
+    // dans le passé qui partirait aussitôt et mettrait la tâche en retard dès sa création.
+    if (d <= now)
+      d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours() + 1);
+    return out(d, { start: a.start, end: b.end });
   }
   if (day) {
     // Jour sans heure dite (9 h, ou l'heure du moment : « ce matin » à 9 h) : aujourd'hui, une fois cette heure

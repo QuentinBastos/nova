@@ -23,10 +23,18 @@ SERVER = textwrap.dedent('''
         return f"écho : {text}"
 
     @m.tool()
+    def pid() -> str:
+        """Numéro du processus."""
+        return str(os.getpid())
+
+    @m.tool()
     def crash() -> str:
         """Arrête le serveur."""
         os._exit(1)
 
+    if os.environ.get("SLOW"):
+        import time
+        time.sleep(float(os.environ["SLOW"]))
     m.run()
 ''')
 
@@ -44,7 +52,7 @@ def config(tmp_path, monkeypatch):
                 command: {json.dumps(sys.executable)}
                 args: [{json.dumps(str(script))}]
                 targets: [local]
-                expose: [echo, crash, absent]
+                expose: [echo, crash, pid, absent]
               mort:
                 command: {json.dumps(str(tmp_path / 'absent-bin'))}
                 targets: [local]
@@ -84,7 +92,7 @@ def test_etat_de_chaque_serveur(config):
     assert states["mort"]["state"] == "error" and "introuvable" in states["mort"]["detail"]
     assert states["manquant"]["state"] == "ignored" and "absent" in states["manquant"]["detail"]
     assert states["ailleurs"]["state"] == "elsewhere"
-    assert specs == ["essai_crash", "essai_echo"]
+    assert specs == ["essai_crash", "essai_echo", "essai_pid"]
 
 
 def test_serveur_relance_apres_une_panne(config):
@@ -123,7 +131,7 @@ def test_couper_et_rallumer_pour_l_ia_locale(config):
 
     off, tools_off, kept, on, count = _run(go())
     assert off == "off" and tools_off == [] and kept == "off"
-    assert on == "ready" and count == 2
+    assert on == "ready" and count == 3
 
 
 def test_mcp_yaml_relu_sans_redemarrer(config, tmp_path):
@@ -217,3 +225,76 @@ def test_mcp_yaml_casse_message_clair(config, tmp_path):
     client = TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420")
     r = client.post("/api/mcp/essai/restart", headers=auth)
     assert r.status_code == 400 and "mcp.yaml illisible" in r.json()["detail"]
+
+
+def test_serveur_coupe_jamais_relance_par_un_appel_en_retard(config):
+    """Le modèle a choisi l'outil, la validation attend, l'utilisateur coupe le serveur : rien ne repart."""
+    async def go():
+        hub = McpHub()
+        await hub.start()
+        try:
+            stale = hub.specs["essai_echo"]
+            await hub.set_enabled("essai", False)
+            out = await stale.func(text="trop tard")
+            return out, hub._workers.get("essai")
+        finally:
+            await hub.stop()
+
+    out, worker = _run(go())
+    assert "coupé" in json.loads(out)["error"] and worker is None
+
+
+def test_serveur_mort_entre_deux_appels_appel_rejoue(config, monkeypatch):
+    import os
+    import signal
+
+    monkeypatch.setattr(hub_mod, "_IDLE_CHECK_S", 0)
+
+    async def go():
+        hub = McpHub()
+        await hub.start()
+        try:
+            first = await hub.specs["essai_pid"].func()
+            os.kill(int(first), signal.SIGKILL if hasattr(signal, "SIGKILL") else signal.SIGTERM)
+            await asyncio.sleep(0.3)
+            after = await hub.specs["essai_echo"].func(text="toujours là")   # pas « Connection closed »
+            return after, hub.status("essai")
+        finally:
+            await hub.stop()
+
+    after, st = _run(go())
+    assert after == "écho : toujours là" and st["state"] == "ready"
+
+
+def test_demarrage_trop_lent_arrete_puis_relancable(config, monkeypatch):
+    monkeypatch.setattr(hub_mod, "START_TIMEOUT_S", 1.0)
+    config()
+
+    async def go():
+        hub = McpHub()
+        hub_def = hub_mod.load_servers()["essai"]
+        hub_def.env["SLOW"] = "3"
+        await hub._start_one(hub_def)
+        st = hub.status("essai") if "essai" in hub._defs else None
+        worker = hub._workers["essai"]
+        await asyncio.sleep(3.5)                     # le serveur aurait fini de démarrer : il a été arrêté
+        late = worker.alive
+        await hub.stop()
+        return worker.error, late, st
+
+    error, late, _ = _run(go())
+    assert error.startswith("pas prêt") and late is False
+
+
+def test_mcp_yaml_de_mauvaise_forme(config, tmp_path):
+    (tmp_path / "mcp.yaml").write_text("servers: [a, b]\n", encoding="utf-8")
+
+    async def go():
+        hub = McpHub()
+        await hub.start()                            # Nova démarre quand même
+        return hub.config_error, hub.listing()
+
+    error, listing = _run(go())
+    assert "servers" in error and listing == []
+    with pytest.raises(ValueError):
+        hub_mod.load_servers()

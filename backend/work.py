@@ -282,20 +282,21 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
     return _row(row)
 
 
-def todo_due_reminders() -> list[dict[str, Any]]:
-    """Rappels arrivés à échéance et pas encore donnés ; les marque comme donnés. Un rappel déplacé entre la lecture
-    et le marquage (PATCH d'un autre appareil) n'est pas marqué : il partira à sa nouvelle heure."""
+def todo_pending_reminders() -> list[dict[str, Any]]:
+    """Rappels arrivés à échéance et pas encore donnés, sans les marquer : ils ne le sont qu'une fois envoyés
+    (todo_mark_reminded), pour qu'un redémarrage pendant l'envoi ne les perde pas."""
     now = datetime.now().strftime("%Y-%m-%dT%H:%M")
-    out = []
     with _db() as con:
-        rows = [_row(r) for r in con.execute(
-            "SELECT * FROM todo WHERE remind_at != '' AND remind_at <= ? AND reminded = 0 AND done_at IS NULL", (now,))]
-        for r in rows:
-            n = con.execute("UPDATE todo SET reminded = 1 WHERE id = ? AND remind_at = ? AND reminded = 0"
-                            " AND done_at IS NULL", (r["id"], r["remind_at"])).rowcount
-            if n:
-                out.append(r)
-    return out
+        return [_row(r) for r in con.execute(
+            "SELECT * FROM todo WHERE remind_at != '' AND remind_at <= ? AND reminded = 0 AND done_at IS NULL",
+            (now,))]
+
+
+def todo_mark_reminded(todo_id: int, remind_at: str) -> bool:
+    """Rappel donné. Déplacé entre-temps (autre appareil) : pas marqué, il partira à sa nouvelle heure."""
+    with _db() as con:
+        return bool(con.execute("UPDATE todo SET reminded = 1 WHERE id = ? AND remind_at = ? AND reminded = 0",
+                                (todo_id, remind_at)).rowcount)
 
 
 def todo_bucket(t: dict[str, Any], now: datetime | None = None) -> str:

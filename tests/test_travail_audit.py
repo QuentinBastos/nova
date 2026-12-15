@@ -131,33 +131,26 @@ def test_todo_donnees_verifiees(todo_vide):
         work.todo_delete(tid)
 
 
-# ---------------------------------------------------------------- 19. rappel déplacé pendant sa lecture
-def test_rappel_deplace_pendant_la_lecture_pas_marque(todo_vide, monkeypatch):
+# ---------------------------------------------------------------- 19. rappel déplacé pendant son envoi
+def test_rappel_deplace_pendant_l_envoi_pas_marque(todo_vide):
     t = work.todo_add("Rappel", remind_at="2001-01-01 09:00")
-    real = work._db
-
-    class Con:
-        def __init__(self):
-            self.con = real()
-
-        def __enter__(self):
-            self.con.__enter__()
-            return self
-
-        def __exit__(self, *a):
-            return self.con.__exit__(*a)
-
-        def execute(self, sql, args=()):
-            if sql.startswith("UPDATE todo SET reminded = 1"):
-                # Un autre appareil reporte le rappel entre la lecture et le marquage.
-                self.con.execute("UPDATE todo SET remind_at = '2099-01-01T09:00' WHERE id = ?", (t["id"],))
-            return self.con.execute(sql, args)
-
-    monkeypatch.setattr(work, "_db", Con)
-    assert work.todo_due_reminders() == []
-    monkeypatch.setattr(work, "_db", real)
+    due = work.todo_pending_reminders()
+    assert [r["id"] for r in due] == [t["id"]]
+    # Un autre appareil reporte le rappel pendant l'envoi : il n'est pas marqué, il partira à sa nouvelle heure.
+    work.todo_update(t["id"], remind_at="2099-01-01 09:00")
+    assert work.todo_mark_reminded(t["id"], due[0]["remind_at"]) is False
     with sqlite3.connect(settings.data_path / "tasks.db") as con:
         assert con.execute("SELECT reminded FROM todo WHERE id = ?", (t["id"],)).fetchone()[0] == 0
+
+
+def test_rappel_pas_perdu_si_nova_redemarre_pendant_l_envoi(todo_vide):
+    t = work.todo_add("Rappel", remind_at="2001-01-01 09:00")
+    assert [r["id"] for r in work.todo_pending_reminders()] == [t["id"]]
+    # Arrêt avant l'envoi : rien n'a été marqué, le rappel est relu au démarrage suivant.
+    due = work.todo_pending_reminders()
+    assert [r["id"] for r in due] == [t["id"]]
+    assert work.todo_mark_reminded(t["id"], due[0]["remind_at"]) is True
+    assert work.todo_pending_reminders() == []
 
 
 # ---------------------------------------------------------------- 4, 11 et 12. tickets (gh simulé)
@@ -355,6 +348,40 @@ console.log(JSON.stringify({
         "parking": None, "route": None, "parkingDemain": "2026-12-15T09:00", "titre": "Payer 2h de parking",
         "a2h": "2026-12-15T02:00", "demain2h": "2026-12-15T02:00", "h14": "2026-12-14T14:00",
         "bucket": "bientot", "bucketJour": "aujourdhui", "bloque": True, "enCours": False,
+    }
+
+
+@needs_node
+def test_dates_dites_durees_et_heures_passees(tmp_path):
+    """« dans 1h30 », « et demie », « demi-heure », heure déjà passée, « à minuit », « jeudi 7 janvier »."""
+    shutil.copy(WORK_UI / "when.ts", tmp_path / "when.ts")
+    (tmp_path / "essai.mts").write_text("""
+import { parseWhen, stripWhen } from './when.ts';
+const now = new Date(2026, 11, 15, 10, 0);
+const w = (t: string, n = now) => parseWhen(t, n)?.remindAt ?? null;
+const r = parseWhen('Appeler Paul dans 1 h 30', now);
+console.log(JSON.stringify({
+  h130: w('Rappelle-moi dans 1h30'), espaces: r?.remindAt, titre: r ? stripWhen('Appeler Paul dans 1 h 30', r.match) : '',
+  demie: w('dans 1 heure et demie'), demiHeure: w('dans une demi-heure'),
+  vol: w('Vol AF 1h30 retard'), episode: w('Regarder épisode 1:30'), route: w('1h30 de route'),
+  demain130: w('Décoller demain 1h30'),
+  soirPasse: w('ce soir à 18h', new Date(2026, 11, 15, 19, 0)), matinPasse: w("aujourd'hui à 8h"),
+  minuit: w('ce soir à minuit'), jeudi: w('jeudi 7 janvier réunion'), lundi: w('Lundi 22 décembre'),
+  mars: w('Acheter 2 mars'),
+}));
+""", encoding="utf-8")
+    p = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if p.returncode and "strip-types" in p.stderr:
+        pytest.skip("Node trop ancien pour --experimental-strip-types")
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout.strip().splitlines()[-1]) == {
+        "h130": "2026-12-15T11:30", "espaces": "2026-12-15T11:30", "titre": "Appeler Paul",
+        "demie": "2026-12-15T11:30", "demiHeure": "2026-12-15T10:30",
+        "vol": None, "episode": None, "route": None, "demain130": "2026-12-16T01:30",
+        "soirPasse": "2026-12-15T20:00", "matinPasse": "2026-12-15T11:00",
+        "minuit": "2026-12-16T00:00", "jeudi": "2027-01-07T09:00", "lundi": "2026-12-22T09:00",
+        "mars": None,
     }
 
 

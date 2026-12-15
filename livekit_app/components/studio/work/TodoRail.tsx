@@ -559,6 +559,11 @@ function DateField({
 }) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sent = useRef(value);
+  // Valeur changée d'ailleurs (raccourci « Ce soir 18h », autre appareil) : c'est elle qui est enregistrée
+  // désormais, sinon revenir à l'ancienne ou vider le champ ne partirait jamais.
+  useEffect(() => {
+    sent.current = value;
+  }, [value]);
   const ok = (el: HTMLInputElement) => {
     const year = Number(el.value.slice(0, 4));
     return el.value === '' || (el.validity.valid && year >= 2000 && year <= 2100);

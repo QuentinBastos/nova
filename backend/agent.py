@@ -133,6 +133,17 @@ class ConfirmBroker:
             for req, at in self._requests.values()
         ]
 
+    def deny_conversation(self, conversation_id: str) -> int:
+        """Tour arrêté ou conversation supprimée : ses demandes encore ouvertes sont refusées (sinon elles restaient
+        affichées 2 min sur tous les appareils, et « Valider » répondait « ok » sans que rien ne se passe)."""
+        n = 0
+        for cid, (req, _at) in list(self._requests.items()):
+            fut = self._pending.get(cid)
+            if req.get("conversation_id") == conversation_id and fut and not fut.done():
+                fut.set_result(ConfirmDecision(False, False))
+                n += 1
+        return n
+
     def deny_all(self) -> None:
         for fut in self._pending.values():
             if not fut.done():
@@ -553,7 +564,18 @@ class Agent:
                 ticket_state="running", ticket_ended=None,
             )
 
+        # Réponse en cours d'écriture : gardée si le tour est arrêté avant sa fin (sinon la question restait seule
+        # dans la conversation, et tout ce qui avait été écrit était perdu).
+        partial: dict[str, Any] = {"text": "", "engine": "", "done": False}
+
         async def tracked(ev: dict[str, Any]) -> None:
+            kind = ev.get("type")
+            if kind == "token":
+                partial["text"] += str(ev.get("text") or "")
+            elif kind == "start":
+                partial["engine"] = str(ev.get("engine") or partial["engine"])
+            elif kind == "done":
+                partial["done"], partial["text"] = True, ""
             await send(ev)
             await self._track(cid, ev, started)
 
@@ -570,6 +592,12 @@ class Agent:
             return await self._handle(text, cid, mode, tracked, history, spoken)
         except asyncio.CancelledError:
             state = "cancelled"
+            if not partial["done"] and partial["text"].strip():
+                try:
+                    self.memory.add_message(cid, "assistant", partial["text"].rstrip() + "\n\n*(Réponse arrêtée)*",
+                                            partial["engine"] or "Nova")
+                except Exception:  # noqa: BLE001 - l'arrêt passe avant tout
+                    log.exception("Réponse arrêtée non gardée")
             raise
         except Exception:
             state = "failed"
@@ -1348,8 +1376,14 @@ class Agent:
             if not dec.approved:
                 await send({"type": "tool", "message_id": msg_id, "name": name, "state": "denied"})
                 return json.dumps({"error": "L'utilisateur a refusé cette action."}, ensure_ascii=False)
-            if dec.always_session and spec.risk != "external_critical":
+            # Un secret (coffre de mots de passe) ou une action externe critique se valide à chaque fois.
+            if dec.always_session and spec.risk not in ("external_critical", "secret"):
                 ctx["session_allowed_tools"].add(name)
+            if isinstance(spec, McpToolSpec) and mcp_hub.specs.get(name) is not spec:
+                # Connecteur coupé ou relancé pendant la validation : l'appel n'est pas envoyé.
+                await send({"type": "tool", "message_id": msg_id, "name": name, "state": "denied"})
+                return json.dumps({"error": "Ce connecteur a été coupé ou relancé entre-temps : réessaie."},
+                                  ensure_ascii=False)
         await send({"type": "tool", "message_id": msg_id, "name": name, "state": "running"})
         started = time.perf_counter()
         if isinstance(spec, McpToolSpec):
