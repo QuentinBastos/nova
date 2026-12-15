@@ -323,6 +323,16 @@ async fn diagnostic(app: AppHandle) -> Vec<diagnostic::Section> {
     diagnostic::collect(&app, server).await
 }
 
+/// Un autre VPN a-t-il pris la place de Tailscale (Android ne garde qu'un VPN à la fois) ? Vrai seulement si un
+/// VPN est actif et qu'il n'est pas Tailscale ; faux ailleurs qu'Android ou sans réponse.
+#[tauri::command]
+fn other_vpn(app: AppHandle) -> bool {
+    push::status(&app).is_some_and(|d| {
+        d.get("vpn").and_then(|v| v.as_bool()) == Some(true)
+            && d.get("vpnTailscale").and_then(|v| v.as_bool()) == Some(false)
+    })
+}
+
 #[tauri::command]
 fn open_tailscale(app: AppHandle) {
     open_tailscale_app(&app);
@@ -598,6 +608,7 @@ pub fn run() {
             set_server,
             probe,
             open_tailscale,
+            other_vpn,
             snapshot,
             read_qr,
             diagnostic,

@@ -126,6 +126,20 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
 
   private fun deviceName() = NovaPush.deviceName()
 
+  /** VPN actif reconnu comme Tailscale : son DNS (100.100.100.100), ou une interface tun avec une adresse du
+   *  tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48). Un VPN IKEv2 (celui de Google : interface ipsec) n'en est pas. */
+  private fun vpnIsTailscale(connectivity: ConnectivityManager?): Boolean {
+    val link = connectivity?.activeNetwork?.let { connectivity.getLinkProperties(it) } ?: return false
+    if (link.dnsServers.any { it.hostAddress == "100.100.100.100" }) return true
+    val tun = link.interfaceName?.startsWith("tun") == true
+    return tun && link.linkAddresses.any { la ->
+      val b = la.address.address
+      (b.size == 4 && (b[0].toInt() and 0xff) == 100 && (b[1].toInt() and 0xc0) == 64) ||
+        (b.size == 16 && (b[0].toInt() and 0xff) == 0xfd && (b[1].toInt() and 0xff) == 0x7a &&
+          (b[2].toInt() and 0xff) == 0x11 && (b[3].toInt() and 0xff) == 0x5c)
+    }
+  }
+
   /** Page « Diagnostic » de l'appli (src/diagnostic.rs) : appareil, réseau, notifications. Ni jeton ni clé. */
   @Command
   fun status(invoke: Invoke) {
@@ -145,6 +159,9 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
     val vpn = connectivity?.activeNetwork?.let { connectivity.getNetworkCapabilities(it) }
       ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
     result.put("vpn", vpn)
+    // Android ne garde qu'un VPN à la fois : un autre (VPN de Google, d'un antivirus) prend la place de Tailscale
+    // et Nova devient injoignable, « VPN actif » restant vrai.
+    if (vpn) result.put("vpnTailscale", vpnIsTailscale(connectivity))
     // Appli Tailscale installée (visible grâce à <queries> dans AndroidManifest.xml).
     val tailscale = try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

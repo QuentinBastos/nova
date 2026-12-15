@@ -63,6 +63,19 @@
     }
     $('offline-lead').textContent = lead;
     $('offline-help').textContent = help;
+    if (!state.home && kind !== 'down' && state.platform === 'android') {
+      // Un autre VPN (celui de Google, d'un antivirus) a pris la place de Tailscale : le dire, au lieu de
+      // laisser croire que Tailscale est actif.
+      invoke('other_vpn')
+        .then(function (other) {
+          if (!other) return;
+          $('offline-lead').textContent = 'Un autre VPN a pris la place de Tailscale.';
+          $('offline-help').textContent =
+            'Android ne garde qu’un VPN à la fois. Coupe l’autre (par exemple le VPN de Google : ' +
+            'Paramètres d’Android, Réseau et Internet, VPN), puis ouvre Tailscale et active-le.';
+        })
+        .catch(function () {});
+    }
     $('open-tailscale').hidden = state.home || kind === 'down';
     if (!timer) showSnapshot();
     show('offline');

@@ -237,11 +237,19 @@ fn network_section(server: Option<&Url>, device: Option<&serde_json::Value>) -> 
     }
     if let Some(d) = device {
         let flag = |key: &str| d.get(key).and_then(|v| v.as_bool()).unwrap_or(false);
-        lines.push(if flag("vpn") {
-            line("VPN actif", "oui", Tone::Ok)
-        } else {
-            line("VPN actif", "non (Tailscale coupé ?)", Tone::Warn)
-        });
+        lines.push(
+            if flag("vpn") && d.get("vpnTailscale").and_then(|v| v.as_bool()) == Some(false) {
+                line(
+                    "VPN actif",
+                    "oui, mais pas Tailscale (un autre VPN a pris sa place)",
+                    Tone::Bad,
+                )
+            } else if flag("vpn") {
+                line("VPN actif", "oui", Tone::Ok)
+            } else {
+                line("VPN actif", "non (Tailscale coupé ?)", Tone::Warn)
+            },
+        );
         lines.push(if flag("tailscale") {
             line("Appli Tailscale", "installée", Tone::Ok)
         } else {
@@ -475,5 +483,20 @@ mod tests {
         let text = serde_json::to_string(&all).unwrap();
         assert!(!text.contains("SECRET"), "{text}");
         assert!(text.contains("Android 14 (Téléphone)"));
+    }
+
+    #[test]
+    fn another_vpn_in_place_of_tailscale() {
+        let values = |s: Section| -> Vec<(String, Tone)> { s.lines.into_iter().map(|l| (l.value, l.tone)).collect() };
+        let server = Url::parse("https://ma-machine.mon-reseau.ts.net:8430/").unwrap();
+        let other = serde_json::json!({"vpn": true, "vpnTailscale": false, "tailscale": true});
+        let lines = values(network_section(Some(&server), Some(&other)));
+        assert_eq!(lines[1].1, Tone::Bad);
+        assert!(lines[1].0.contains("pas Tailscale"), "{lines:?}");
+        let ok = serde_json::json!({"vpn": true, "vpnTailscale": true, "tailscale": true});
+        assert_eq!(
+            values(network_section(Some(&server), Some(&ok)))[1],
+            ("oui".to_string(), Tone::Ok)
+        );
     }
 }
