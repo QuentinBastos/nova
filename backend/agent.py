@@ -592,9 +592,12 @@ class Agent:
             return await self._handle(text, cid, mode, tracked, history, spoken)
         except asyncio.CancelledError:
             state = "cancelled"
-            if not partial["done"] and partial["text"].strip():
+            # Même sans texte (Claude Code n'écrit sa réponse qu'à la fin) : la question ne reste pas seule, et le
+            # tour suivant sait que celui-ci a été arrêté.
+            if not partial["done"]:
+                written = partial["text"].rstrip()
                 try:
-                    self.memory.add_message(cid, "assistant", partial["text"].rstrip() + "\n\n*(Réponse arrêtée)*",
+                    self.memory.add_message(cid, "assistant", (f"{written}\n\n" if written else "") + "*(Réponse arrêtée)*",
                                             partial["engine"] or "Nova")
                 except Exception:  # noqa: BLE001 - l'arrêt passe avant tout
                     log.exception("Réponse arrêtée non gardée")
