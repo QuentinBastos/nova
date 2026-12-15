@@ -5,6 +5,7 @@
 // ou Mac), avec des photos du tableau, transcrits sur la machine maison puis mis en notes propres par l'IA
 // (backend/notes.py). Tout vit dans la mémoire de Nova (« Prises de notes »), cherchable par Nova dans le chat.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import {
   ArrowLeft,
   Camera,
@@ -12,11 +13,11 @@ import {
   Copy,
   CopyPlus,
   Download,
-  Eye,
   FileAudio,
   FilePlus,
   FileText,
   FolderInput,
+  Hash,
   Home,
   ListPlus,
   Loader2,
@@ -24,7 +25,6 @@ import {
   MoreHorizontal,
   NotebookPen,
   Pause,
-  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -61,6 +61,16 @@ import {
   templates,
   toggleTask,
 } from './mdEdit';
+
+// Éditeur visuel (Milkdown, lourd) : chargé à l'ouverture d'une page, pas avec le Studio.
+const RichEditor = dynamic(() => import('./RichEditor').then((m) => m.RichEditor), {
+  ssr: false,
+  loading: () => (
+    <p className="text-label-3 flex min-h-[40dvh] items-start gap-2 pt-2" role="status">
+      <Loader2 className="h-4 w-4 animate-spin" /> Ouverture de l’éditeur…
+    </p>
+  ),
+});
 
 type Step = 'recording' | 'queued' | 'transcribing' | 'writing' | 'done' | 'error';
 type NoteMeta = {
@@ -995,7 +1005,10 @@ function PageSheet({
   const [note, setNote] = useState<NoteDetail | null>(null);
   const [missing, setMissing] = useState(false);
   const [tab, setTab] = useState<'notes' | 'transcript' | 'photos'>('notes');
-  const [mode, setMode] = useState<'write' | 'read' | null>(null);
+  // « page » : éditeur visuel (le Markdown prend forme en tapant) ; « markdown » : le texte brut.
+  const [mode, setMode] = useState<'page' | 'markdown' | null>(null);
+  // Texte à jour à chaque frappe, pour passer d'un mode à l'autre sans attendre l'enregistrement.
+  const liveMd = useRef<string | null>(null);
   const [saveState, setSaveState] = useState<SaveState>('saved');
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -1012,11 +1025,9 @@ function PageSheet({
       setMissing(false);
       setMode((m) => {
         if (m) return m;
-        // Page écrite : on écrit tout de suite (sauf si l'on préfère l'aperçu) ; notes de l'IA : à lire.
-        if (n.source !== 'texte') return 'read';
-        // Page qui vient d'être créée (modèle compris) : toujours en écriture.
-        if (justCreated.has(n.id)) return 'write';
-        return localStorage.getItem(MODE_KEY) === 'read' && n.markdown ? 'read' : 'write';
+        // Page qui vient d'être créée (modèle compris) : toujours l'éditeur visuel.
+        if (justCreated.has(n.id)) return 'page';
+        return localStorage.getItem(MODE_KEY) === 'markdown' ? 'markdown' : 'page';
       });
     } catch (e) {
       if (/introuvable|inconnue/i.test((e as Error).message)) setMissing(true);
@@ -1135,21 +1146,36 @@ function PageSheet({
     }
   };
 
-  const setModeSaved = (m: 'write' | 'read') => {
+  const setModeSaved = (m: 'page' | 'markdown') => {
+    // Le texte tapé dans l'autre mode suit (l'éditeur quitté enregistre aussi ce qui reste).
+    if (liveMd.current !== null && liveMd.current !== note.markdown)
+      setNote({ ...note, markdown: liveMd.current });
     setMode(m);
-    if (written) {
-      try {
-        localStorage.setItem(MODE_KEY, m);
-      } catch {
-        /* préférence non gardée : sans gravité */
-      }
+    try {
+      localStorage.setItem(MODE_KEY, m);
+    } catch {
+      /* préférence non gardée : sans gravité */
     }
+  };
+
+  const uploadImage = async (file: File) => {
+    const body = new FormData();
+    body.append('file', file);
+    const r = await call<{ photos: { file: string }[] }>(`/notes/${id}/photo`, {
+      method: 'POST',
+      body,
+    });
+    const last = r.photos[r.photos.length - 1];
+    return `images/${last.file}`;
+  };
+  const createSub = async (title: string) => {
+    const sub = await onCreate(id, title, false);
+    return { id: sub.id, title: sub.title, icon: sub.icon };
   };
 
   const reader = (
     <article
       onClickCapture={onReadClick}
-      onDoubleClick={() => canEdit && written && setModeSaved('write')}
       className="text-label [&_a]:text-sys-blue [&_code]:bg-fill-3 [&_blockquote]:border-sys-blue/60 [&_strong]:text-label [&_input[type=checkbox]]:accent-sys-blue [&_li:has(>input:checked)]:text-label-3 mt-2 max-w-none text-[16px] leading-relaxed [overflow-wrap:anywhere] lg:text-[15px] [&_:is(h1,h2,h3)]:mt-6 [&_:is(h1,h2,h3)]:mb-2 [&_:is(h1,h2,h3)]:font-semibold [&_:is(h1,h2,h3):first-child]:mt-0 [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_code]:rounded-md [&_code]:px-1 [&_h1]:text-[24px] [&_h2]:text-[20px] [&_h3]:text-[17px] [&_img]:my-3 [&_img]:max-h-[60vh] [&_img]:rounded-[14px] [&_input[type=checkbox]]:h-4 [&_input[type=checkbox]]:w-4 [&_input[type=checkbox]]:cursor-pointer [&_input[type=checkbox]]:align-[-2px] [&_li_ol]:pl-5 [&_li_ul]:pl-5 [&_li:has(>input:checked)]:line-through"
     >
       {note.markdown.trim() ? (
@@ -1164,31 +1190,36 @@ function PageSheet({
     </article>
   );
 
-  const editor = (
-    <PageEditor
-      key={id}
-      initial={note.markdown}
-      pages={pageRefs}
-      selfId={id}
-      autoFocus={written && !note.markdown && note.title !== 'Sans titre'}
-      onState={setSaveState}
-      onSave={saveMarkdown}
-      onUploadImage={async (file) => {
-        const body = new FormData();
-        body.append('file', file);
-        const r = await call<{ photos: { file: string }[] }>(`/notes/${id}/photo`, {
-          method: 'POST',
-          body,
-        });
-        const last = r.photos[r.photos.length - 1];
-        return `images/${last.file}`;
-      }}
-      onCreateSubpage={async (title) => {
-        const sub = await onCreate(id, title, false);
-        return { id: sub.id, title: sub.title, icon: sub.icon };
-      }}
-    />
-  );
+  const focusBody = written && !note.markdown && note.title !== 'Sans titre';
+  const editor =
+    mode === 'markdown' ? (
+      <PageEditor
+        key={`md-${id}`}
+        initial={liveMd.current ?? note.markdown}
+        pages={pageRefs}
+        selfId={id}
+        autoFocus={focusBody}
+        onState={setSaveState}
+        onSave={saveMarkdown}
+        onChange={(t) => (liveMd.current = t)}
+        onUploadImage={uploadImage}
+        onCreateSubpage={createSub}
+      />
+    ) : (
+      <RichEditor
+        key={`page-${id}`}
+        noteId={id}
+        initial={liveMd.current ?? note.markdown}
+        pages={pageRefs}
+        autoFocus={focusBody}
+        onState={setSaveState}
+        onSave={saveMarkdown}
+        onChange={(t) => (liveMd.current = t)}
+        onUploadImage={uploadImage}
+        onCreateSubpage={createSub}
+        onOpenPage={onOpen}
+      />
+    );
 
   return (
     <div className="pb-10">
@@ -1231,7 +1262,7 @@ function PageSheet({
               ? 'Modifiée'
               : saveState === 'error'
                 ? 'Non enregistrée'
-                : mode === 'write'
+                : canEdit && tab === 'notes'
                   ? 'Enregistrée'
                   : ''}
         </span>
@@ -1301,7 +1332,9 @@ function PageSheet({
             if (e.key === 'Enter' || (e.key === 'ArrowDown' && written)) {
               e.preventDefault();
               e.currentTarget.blur();
-              document.querySelector<HTMLTextAreaElement>('#note-body textarea')?.focus();
+              document
+                .querySelector<HTMLElement>('#note-body textarea, #note-body .ProseMirror')
+                ?.focus();
             }
           }}
           onBlur={(e) => {
@@ -1594,22 +1627,32 @@ function PageSheet({
                 </button>
               ))}
             <span className="flex-1" />
-            {tab === 'notes' && canEdit && (written || note.markdown) && (
+            {tab === 'notes' && canEdit && (
               <Segmented
                 size="sm"
                 label="Mode de la page"
                 value={mode}
                 onChange={setModeSaved}
                 options={[
-                  { id: 'write', label: 'Écrire', icon: Pencil },
-                  { id: 'read', label: 'Aperçu', icon: Eye },
+                  {
+                    id: 'page',
+                    label: 'Page',
+                    icon: FileText,
+                    title: 'Le Markdown prend forme en tapant',
+                  },
+                  {
+                    id: 'markdown',
+                    label: 'Markdown',
+                    icon: Hash,
+                    title: 'Le texte Markdown brut',
+                  },
                 ]}
               />
             )}
           </div>
 
           {tab === 'notes' &&
-            (mode === 'write' && canEdit ? (
+            (canEdit ? (
               <div id="note-body" className="mt-3">
                 {editor}
               </div>

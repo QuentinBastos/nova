@@ -1,0 +1,185 @@
+/* Éditeur des pages de notes (Milkdown Crepe) aux couleurs du Studio : fond transparent, texte système,
+   menus et barres en verre (comme les menus du Studio), bleu système pour la sélection et les cases. */
+.nova-editor .milkdown {
+  --crepe-color-background: transparent;
+  --crepe-color-on-background: rgb(255 255 255 / 0.94);
+  --crepe-color-surface: rgb(38 38 44 / 0.86);
+  --crepe-color-surface-low: rgb(255 255 255 / 0.05);
+  --crepe-color-on-surface: rgb(255 255 255 / 0.92);
+  --crepe-color-on-surface-variant: rgb(235 235 245 / 0.6);
+  --crepe-color-outline: rgb(255 255 255 / 0.5);
+  --crepe-color-primary: #0a84ff;
+  --crepe-color-secondary: rgb(10 132 255 / 0.22);
+  --crepe-color-on-secondary: #fff;
+  --crepe-color-inverse: #f2f2f7;
+  --crepe-color-on-inverse: #1c1c1e;
+  --crepe-color-inline-code: #ff9f0a;
+  --crepe-color-error: #ff453a;
+  --crepe-color-hover: rgb(255 255 255 / 0.08);
+  --crepe-color-selected: rgb(10 132 255 / 0.32);
+  --crepe-color-inline-area: rgb(118 118 128 / 0.24);
+  --crepe-base-font-size: 16px;
+  --crepe-font-title:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', system-ui, sans-serif;
+  --crepe-font-default:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif;
+  --crepe-font-code: ui-monospace, 'SF Mono', Menlo, Monaco, monospace;
+  --crepe-shadow-1: inset 0 1px 0 rgb(255 255 255 / 0.12), 0 18px 48px -14px rgb(0 0 0 / 0.8);
+  --crepe-shadow-2: inset 0 1px 0 rgb(255 255 255 / 0.14), 0 24px 60px -16px rgb(0 0 0 / 0.85);
+}
+@media (min-width: 1024px) {
+  .nova-editor .milkdown {
+    --crepe-base-font-size: 15px;
+  }
+}
+
+/* Le texte commence au bord de la page (la marge sert aux poignées « + » et ⋮⋮ sur ordinateur). */
+.nova-editor .milkdown .ProseMirror {
+  padding: 8px 0 120px 0;
+  min-height: 40dvh;
+  line-height: 1.65;
+  caret-color: #0a84ff;
+}
+.nova-editor .milkdown .ProseMirror :is(h1, h2, h3) {
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: #fff;
+}
+.nova-editor .milkdown .ProseMirror h1 {
+  font-size: 1.75em;
+  margin-top: 0.9em;
+}
+.nova-editor .milkdown .ProseMirror h2 {
+  font-size: 1.38em;
+  margin-top: 0.8em;
+}
+.nova-editor .milkdown .ProseMirror h3 {
+  font-size: 1.15em;
+  margin-top: 0.6em;
+}
+.nova-editor .milkdown .ProseMirror a {
+  color: #0a84ff;
+  text-decoration: none;
+}
+.nova-editor .milkdown .ProseMirror a[href*='view=notes&note='] {
+  background: rgb(10 132 255 / 0.12);
+  border-radius: 6px;
+  padding: 0 4px;
+  cursor: pointer;
+}
+.nova-editor .milkdown .ProseMirror blockquote {
+  border-left: 3px solid rgb(10 132 255 / 0.7);
+}
+.nova-editor .milkdown .ProseMirror img {
+  border-radius: 14px;
+}
+/* Case cochée : bleu système, texte barré et estompé, comme dans Rappels. */
+.nova-editor .milkdown .milkdown-list-item-block .label.checked {
+  color: #0a84ff;
+}
+.nova-editor
+  .milkdown
+  .milkdown-list-item-block
+  li:has(> .label-wrapper .label.checked)
+  > .children {
+  color: rgb(235 235 245 / 0.45);
+  text-decoration: line-through;
+}
+
+/* Matériau verre : menus, barre de mise en forme, bulles des liens, barre d'outils du haut. */
+.nova-editor
+  .milkdown
+  :is(.milkdown-slash-menu, .milkdown-toolbar, .milkdown-link-preview, .milkdown-link-edit) {
+  background: rgb(38 38 44 / 0.86);
+  -webkit-backdrop-filter: blur(40px) saturate(190%);
+  backdrop-filter: blur(40px) saturate(190%);
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 16px;
+  box-shadow: var(--crepe-shadow-2);
+}
+.nova-editor .milkdown .milkdown-top-bar {
+  top: -1px;
+  margin-bottom: 8px;
+  border-radius: 16px;
+  border: 1px solid rgb(255 255 255 / 0.1);
+  background: rgb(30 30 36 / 0.72);
+  -webkit-backdrop-filter: blur(30px) saturate(180%);
+  backdrop-filter: blur(30px) saturate(180%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1);
+  padding: 0 6px;
+  min-height: 40px;
+}
+.nova-editor .milkdown .milkdown-top-bar .top-bar-divider {
+  margin: 8px 4px;
+  height: 20px;
+}
+.nova-editor .milkdown .milkdown-top-bar button {
+  border-radius: 10px;
+}
+.nova-editor .milkdown .milkdown-block-handle {
+  border-radius: 8px;
+}
+.nova-editor .milkdown .milkdown-code-block {
+  background: rgb(255 255 255 / 0.05);
+  border: 1px solid rgb(255 255 255 / 0.08);
+  border-radius: 14px;
+}
+.nova-editor .milkdown .milkdown-table-block {
+  border-radius: 12px;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .nova-editor
+    .milkdown
+    :is(
+      .milkdown-slash-menu,
+      .milkdown-toolbar,
+      .milkdown-link-preview,
+      .milkdown-link-edit,
+      .milkdown-top-bar
+    ) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: #1c1c22;
+  }
+}
+
+/* Téléphone : pas de poignées dans la marge (le menu passe par « / » ou la barre du haut). La barre passe sur
+   deux lignes plutôt que de défiler : un défilement couperait la liste des styles de texte. */
+@media (pointer: coarse) and (max-width: 1023px) {
+  .nova-editor .milkdown .milkdown-block-handle {
+    display: none;
+  }
+}
+
+/* Barre d'outils plus serrée : tient sur deux lignes sur un téléphone, une seule sur ordinateur. */
+.nova-editor .milkdown .milkdown-top-bar .top-bar-item {
+  margin: 4px 1px;
+}
+.nova-editor .milkdown .milkdown-top-bar .top-bar-item:hover {
+  background: rgb(255 255 255 / 0.1);
+}
+@media (max-width: 1023px) {
+  .nova-editor .milkdown .milkdown-top-bar .top-bar-divider {
+    display: none;
+  }
+  .nova-editor .milkdown .milkdown-top-bar .top-bar-heading-selector {
+    padding: 4px 2px;
+  }
+}
+
+/* Menu des styles de texte : verre plus opaque (il passe au-dessus du texte), lignes de la taille d'un doigt. */
+.nova-editor .milkdown .milkdown-top-bar .top-bar-heading-dropdown {
+  background: rgb(38 38 44 / 0.97);
+  -webkit-backdrop-filter: blur(40px) saturate(190%);
+  backdrop-filter: blur(40px) saturate(190%);
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 14px;
+  box-shadow: var(--crepe-shadow-2);
+  padding: 6px;
+  min-width: 160px;
+}
+.nova-editor .milkdown .milkdown-top-bar .top-bar-heading-option {
+  border-radius: 10px;
+  min-height: 36px;
+}

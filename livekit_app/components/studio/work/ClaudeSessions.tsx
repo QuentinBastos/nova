@@ -160,7 +160,7 @@ export function ClaudeSessionList({
                   {status}
                 </span>
                 {detail && (
-                  <span className="text-footnote text-label-2 mt-0.5 line-clamp-2 block">
+                  <span className="text-footnote text-label-2 mt-0.5 line-clamp-2 block [overflow-wrap:anywhere]">
                     {detail}
                   </span>
                 )}

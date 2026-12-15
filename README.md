@@ -355,11 +355,12 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   pour qu'Android la propose.
 - **Notes** (onglet Notes, ⌘5), à la manière de Notion mais en Markdown et chez toi :
   - *Pages* : « Nouvelle » crée une page vide ou depuis un modèle (réunion, cours, journal, projet, liste de
-    tâches). On écrit en Markdown, la page s'enregistre toute seule ; « / » insère un bloc (titres, case à
-    cocher, listes, citation, encadré, code, tableau, formule, bloc repliable, date, image, sous-page),
-    « [[ » lie une autre page (ou en crée une), Entrée continue une liste, Tab la décale, ⌘B ⌘I ⌘E ⌘K
-    mettent en forme ; une image collée ou déposée est rangée avec la page. En aperçu, les cases se cochent
-    d'un clic et les liens ouvrent la page liée.
+    tâches). On écrit en Markdown et la page prend forme en tapant, comme dans Notion (« ## » devient un
+    sous-titre, « - » une liste, « [] » une case à cocher, « ``` » un bloc de code, `**gras**`…) ; elle
+    s'enregistre toute seule. La barre du haut (style de texte, gras, listes, cases, lien, image, tableau,
+    code, formule, citation, séparateur), le « + » de la marge ou « / » insèrent un bloc ; « [[ » ou « / »
+    > Pages lie une autre page (ou en crée une), et une image collée ou déposée est rangée avec la page. Le
+    mode « Markdown » montre le texte brut, avec les mêmes raccourcis (« / », « [[ », listes, ⌘B ⌘I ⌘K).
   - *Rangement* : sous-pages à toute profondeur (arbre à gauche sur ordinateur), favoris, icône, déplacement,
     duplication, « Mentionnée dans » (pages qui lient celle-ci), recherche dans tout le texte sans accents ni
     majuscules, import de fichiers `.md`, export en `.md`. Une page supprimée part dans la corbeille avec ses

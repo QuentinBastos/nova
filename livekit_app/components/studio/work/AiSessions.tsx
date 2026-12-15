@@ -339,7 +339,7 @@ function SessionRow({
             </span>
           )}
           {s.last && (
-            <span className="text-footnote text-label-2 mt-1 line-clamp-2 block">
+            <span className="text-footnote text-label-2 mt-1 line-clamp-2 block [overflow-wrap:anywhere]">
               {s.last_role === 'user' ? 'Toi : ' : `${AI_NAMES[s.provider]} : `}
               {s.last}
             </span>

@@ -84,6 +84,7 @@ export function TodoRail({
   const { todos, setTodos, loadTodos } = data;
   const [draft, setDraft] = useState('');
   const [when, setWhen] = useState('');
+  const dateRef = useRef<HTMLInputElement | null>(null);
   const [ignored, setIgnored] = useState<string | null>(null);
   const [project, setProject] = useState('');
   const [open, setOpen] = useState<number | null>(() => takeTodoFocus());
@@ -260,26 +261,51 @@ export function TodoRail({
               <X className="h-3.5 w-3.5 shrink-0 opacity-80" />
             </button>
           )}
-          <label
+          {/* Date choisie dans le sélecteur du système (roue sur iPhone, calendrier ailleurs) : la pastille
+              montre la date en clair plutôt que le champ brut « jj/mm/aaaa --:-- ». */}
+          <span
             className={cx(
-              'text-footnote lg:text-caption inline-flex h-9 max-w-full items-center gap-1.5 rounded-full pr-1 pl-3 transition-colors lg:h-8',
+              'text-footnote lg:text-caption relative inline-flex h-9 max-w-full items-center rounded-full transition-colors lg:h-8',
               when ? 'bg-sys-orange/15 text-sys-orange' : 'text-label-2 hover:bg-fill-3'
             )}
           >
-            <CalendarClock className="h-3.5 w-3.5 shrink-0" />
-            <span className="shrink-0">{when ? 'Rappel' : 'Date précise'}</span>
+            <button
+              type="button"
+              onClick={() => {
+                const input = dateRef.current;
+                if (!input) return;
+                try {
+                  input.showPicker();
+                } catch {
+                  input.focus();
+                }
+              }}
+              className={cx('inline-flex h-full items-center gap-1.5 pl-3', when ? 'pr-1' : 'pr-3')}
+            >
+              <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+              {when ? `Rappel : ${shortDate(when)}` : 'Date précise'}
+            </button>
+            {when && (
+              <button
+                type="button"
+                onClick={() => setWhen('')}
+                aria-label="Retirer la date"
+                className="flex h-full w-8 items-center justify-center"
+              >
+                <X className="h-3.5 w-3.5 opacity-80" />
+              </button>
+            )}
             <input
+              ref={dateRef}
               type="datetime-local"
               lang="fr"
               value={when}
               onChange={(e) => setWhen(e.target.value)}
               aria-label="Date du rappel"
-              className={cx(
-                'text-callout lg:text-caption min-w-0 rounded-full bg-transparent px-1.5 py-1 [color-scheme:dark] outline-none',
-                !when && 'opacity-70'
-              )}
+              tabIndex={-1}
+              className="pointer-events-none absolute bottom-0 left-3 h-px w-px [color-scheme:dark] opacity-0"
             />
-          </label>
+          </span>
         </div>
       </form>
 

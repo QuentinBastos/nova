@@ -74,6 +74,7 @@ export function PageEditor({
   onUploadImage,
   onCreateSubpage,
   onState,
+  onChange,
   autoFocus,
 }: {
   initial: string;
@@ -87,6 +88,8 @@ export function PageEditor({
   /** Crée une sous-page et renvoie sa référence (pour le lien inséré). */
   onCreateSubpage: (title: string) => Promise<PageRef>;
   onState?: (s: SaveState) => void;
+  /** Texte à jour à chaque frappe. */
+  onChange?: (md: string) => void;
   autoFocus?: boolean;
 }) {
   const [value, setValue] = useState(initial);
@@ -102,9 +105,11 @@ export function PageEditor({
   const timer = useRef<number | null>(null);
   const saveRef = useRef(onSave);
   const stateRef = useRef(onState);
+  const changeRef = useRef(onChange);
   useEffect(() => {
     saveRef.current = onSave;
     stateRef.current = onState;
+    changeRef.current = onChange;
   });
 
   const flush = useCallback(async () => {
@@ -142,6 +147,7 @@ export function PageEditor({
   const change = (next: string) => {
     setValue(next);
     latest.current = next;
+    changeRef.current?.(next);
     stateRef.current?.('dirty');
     if (timer.current) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => void flush(), 700);
