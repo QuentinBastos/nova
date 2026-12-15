@@ -208,11 +208,52 @@ def note_create(
     parent: Annotated[str, Field(description="Page parente (identifiant ou titre), vide = à la racine")] = "",
 ) -> dict[str, Any]:
     """Crée une page dans l'onglet Notes (comme Notion : elle peut être une sous-page d'une autre)."""
+    import sys
+
     from backend import notes
 
-    meta = notes.create(title, source="texte", parent=_page_id(parent), markdown=markdown)
-    _notes_changed()
+    pid = _page_id(parent)
+    if "backend.main" in sys.modules:
+        meta = notes.create(title, source="texte", parent=pid, markdown=markdown)   # dans le backend : son verrou
+        _notes_changed()
+    else:
+        meta = _create_via_backend(title, markdown, pid)   # autre processus (Claude Code) : créée sous le verrou
     return {"id": meta["id"], "title": meta["title"], "parent": meta["parent"]}
+
+
+def _create_via_backend(title: str, markdown: str, parent: str | None) -> dict[str, Any]:
+    """Page créée par le backend, sous son verrou des écritures : la parente déplacée ou mise à la corbeille au même
+    instant depuis le Studio ne laisse pas une sous-page orpheline. Backend coupé (connexion refusée) : création
+    directe (personne d'autre n'écrit alors)."""
+    import json
+    import urllib.error
+    import urllib.request
+
+    from backend import notes
+    from backend.config import settings
+    from backend.devices import local_headers
+
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{settings.server.port}/api/notes",
+        data=json.dumps({"title": title, "markdown": markdown, "parent": parent, "source": "texte"}).encode(),
+        headers={"Content-Type": "application/json", **local_headers()}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = json.loads(exc.read() or b"{}").get("detail") or str(exc)
+        except ValueError:
+            detail = str(exc)
+        raise ValueError(detail if isinstance(detail, str) else str(exc)) from exc
+    except (urllib.error.URLError, OSError) as exc:
+        # Seul un refus de connexion dit que le backend est coupé : un délai dépassé peut venir après la création,
+        # en créer une seconde ici ferait un doublon.
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        if not isinstance(reason, ConnectionRefusedError):
+            raise ValueError(f"Création incertaine (Nova ne répond pas : {reason}). Cherche la page avant de "
+                             "réessayer.") from exc
+        return notes.create(title, source="texte", parent=parent, markdown=markdown)
 
 
 @tool(group=GROUP, risk="write_local", blocking=True)

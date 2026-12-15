@@ -58,11 +58,14 @@ import { noteActions } from './actions';
 import { type EditorHandle, QuietSaveError, type SaveState } from './autosave';
 import {
   type Template,
+  clipIcon,
   noteIdFromHref,
+  pageHref,
   splitImported,
   taskCount,
   templates,
   toggleTask,
+  validNoteId,
 } from './mdEdit';
 
 // Éditeur visuel (Milkdown, lourd) : chargé à l'ouverture d'une page, pas avec le Studio.
@@ -739,7 +742,7 @@ function PageTasks({ noteId, title }: { noteId: string; title: string }) {
 // ---------------------------------------------------------------- pages : arbre, icônes, déplacement
 function withImages(md: string, id: string) {
   return md.replace(
-    /\]\(images\/(\d{3}\.(?:jpg|png|webp|gif))\)/g,
+    /\]\(images\/(\d{3,5}\.(?:jpg|png|webp|gif))\)/g,
     `](${API}/notes/${id}/files/$1)`
   );
 }
@@ -1022,6 +1025,12 @@ function MoveDialog({
 
 type Trashed = { id: string; title: string; icon: string; trashed: number; subpages: number };
 
+/** Jours restant avant l'effacement automatique d'une page de la corbeille. */
+function daysLeft(trashed: number, days: number) {
+  const left = Math.max(0, Math.ceil((trashed + days * 86400 - Date.now() / 1000) / 86400));
+  return left <= 1 ? 'effacée sous 24 h' : `encore ${left} jours`;
+}
+
 function TrashDialog({
   onClose,
   onRestored,
@@ -1069,7 +1078,7 @@ function TrashDialog({
               <span className="min-w-0 flex-1">
                 <span className="text-label text-subhead block truncate">{p.title}</span>
                 <span className="text-label-3 text-caption">
-                  {dayLabel(p.trashed)}
+                  Supprimée {dayLabel(p.trashed)} · {daysLeft(p.trashed, days)}
                   {p.subpages ? ` · ${p.subpages} sous-page${p.subpages > 1 ? 's' : ''}` : ''}
                 </span>
               </span>
@@ -1090,7 +1099,8 @@ function TrashDialog({
               </button>
               <button
                 type="button"
-                aria-label={`Effacer « ${p.title} » pour de bon`}
+                aria-label={`Supprimer définitivement « ${p.title} »`}
+                title="Supprimer définitivement"
                 className="text-sys-red hover:bg-fill-3 flex h-8 w-8 items-center justify-center rounded-full"
                 onClick={() => setPurging(p)}
               >
@@ -1103,7 +1113,7 @@ function TrashDialog({
       {purging && (
         <div role="alert" className="bg-sys-red/10 space-y-2 rounded-[14px] px-3.5 py-3">
           <p className="text-label text-subhead">
-            Effacer « {purging.title} »
+            Supprimer définitivement « {purging.title} »
             {purging.subpages
               ? ` et ses ${purging.subpages} sous-page${purging.subpages > 1 ? 's' : ''}`
               : ''}{' '}
@@ -1123,7 +1133,7 @@ function TrashDialog({
               onClick={async () => {
                 try {
                   await call(`/notes/trash/${purging.id}`, { method: 'DELETE' });
-                  toast.success('Page effacée');
+                  toast.success('Page supprimée définitivement');
                 } catch (e) {
                   toast.error((e as Error).message);
                 }
@@ -1131,7 +1141,7 @@ function TrashDialog({
                 void load();
               }}
             >
-              Effacer
+              Supprimer définitivement
             </button>
           </div>
         </div>
@@ -1163,6 +1173,7 @@ function PageSheet({
   onChanged,
   onCreate,
   recordingHere = false,
+  onMissing,
 }: {
   id: string;
   refresh: number;
@@ -1175,6 +1186,8 @@ function PageSheet({
   onCreate: (parent: string | null, title?: string, open?: boolean) => Promise<NoteMeta>;
   /** Cette page enregistre encore cette note (pas un enregistrement abandonné). */
   recordingHere?: boolean;
+  /** Page introuvable (supprimée, identifiant inconnu d'une adresse ou de l'historique). */
+  onMissing?: () => void;
 }) {
   const [note, setNote] = useState<NoteDetail | null>(null);
   const [missing, setMissing] = useState(false);
@@ -1237,6 +1250,11 @@ function PageSheet({
   useEffect(() => {
     void load();
   }, [load, refresh]);
+  const onMissingRef = useRef(onMissing);
+  onMissingRef.current = onMissing;
+  useEffect(() => {
+    if (missing) onMissingRef.current?.();
+  }, [missing]);
 
   // Traitement en cours : l'avancement se relit (le flux d'événements le signale aussi).
   const working = note && ['queued', 'transcribing', 'writing'].includes(note.step);
@@ -1570,7 +1588,7 @@ function PageSheet({
                     role="menuitem"
                     onClick={() => {
                       close();
-                      void run('icon', () => patch({ icon: ic }));
+                      void run('icon', () => patch({ icon: clipIcon(ic) }));
                     }}
                     className="hover:bg-fill-3 flex h-8 w-8 items-center justify-center rounded-md text-[18px]"
                   >
@@ -2300,17 +2318,24 @@ function NotesViewInner({
 }) {
   const [list, setList] = useState<NoteMeta[] | null>(null);
   const [stt, setStt] = useState(true);
+  // Page ouverte, aussi dans l'adresse (?view=notes&note=…) et l'historique : un rechargement la rouvre, le
+  // retour arrière revient à la page ou à la liste d'avant.
   const [openId, setOpenIdRaw] = useState<string | null>(() => {
     const id = pendingOpen;
     pendingOpen = null;
-    return id;
+    const st = window.history.state;
+    return id ?? (st?.view === 'notes' ? validNoteId(st.note) : null);
   });
+  // Façon d'inscrire le prochain changement de page dans l'historique : nouvelle entrée, entrée remplacée, ou
+  // rien (changement venu de l'historique lui-même). Au montage : remplacée (page venue d'un lien).
+  const navMode = useRef<'push' | 'replace' | 'none'>('replace');
   const [expanded, toggleExpanded] = useExpanded();
   // Page ouverte : ses parentes se déplient dans l'arbre, et le haut de la vue revient en vue.
   const listRef = useRef<NoteMeta[] | null>(null);
   listRef.current = list;
   const setOpenId = useCallback(
-    (id: string | null) => {
+    (id: string | null, how: 'push' | 'replace' | 'none' = 'push') => {
+      navMode.current = how;
       setOpenIdRaw(id);
       if (id && listRef.current)
         for (const a of ancestors(listRef.current, id)) toggleExpanded(a.id, true);
@@ -2325,6 +2350,26 @@ function NotesViewInner({
     };
     window.addEventListener('nova:open-note', onOpen);
     return () => window.removeEventListener('nova:open-note', onOpen);
+  }, [setOpenId]);
+  useEffect(() => {
+    const how = navMode.current;
+    navMode.current = 'push';
+    const st = window.history.state ?? {};
+    // Vue Notes cachée (enregistrement en cours sur un autre onglet) : l'historique appartient à l'autre vue.
+    if (how === 'none' || st.view !== 'notes') return;
+    if (validNoteId(st.note) === openId) return;
+    const next = { ...st, view: 'notes', note: openId };
+    const url = openId ? pageHref(openId) : window.location.pathname;
+    if (how === 'push') window.history.pushState(next, '', url);
+    else window.history.replaceState(next, '', url);
+  }, [openId]);
+  useEffect(() => {
+    const onPop = (e: PopStateEvent) => {
+      if (e.state?.view !== 'notes') return;
+      setOpenId(validNoteId(e.state.note), 'none');
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
   }, [setOpenId]);
   const [recording, setRecording] = useState<{ id: string; title: string } | null>(null);
   useEffect(() => onRecording?.(recording?.title ?? null), [recording, onRecording]);
@@ -2400,7 +2445,7 @@ function NotesViewInner({
           parent,
           title: title || tpl?.title || '',
           markdown: tpl?.body ?? '',
-          icon: tpl?.icon ?? '',
+          icon: clipIcon(tpl?.icon ?? ''),
         }),
       });
       justCreated.add(meta.id);
@@ -2777,6 +2822,13 @@ function NotesViewInner({
             }}
             onChanged={() => void load()}
             onCreate={(parent, title, open) => createPage(parent, title, open)}
+            onMissing={() => {
+              // Lien, rechargement ou retour arrière vers une page supprimée : l'accueil des notes, sans
+              // entrée d'historique en plus (sinon le retour arrière y ramènerait).
+              toast.info('Cette page n’existe plus (voir la corbeille)');
+              setOpenId(null, 'replace');
+              void load();
+            }}
           />
         ) : (
           home

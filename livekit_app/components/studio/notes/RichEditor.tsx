@@ -175,7 +175,7 @@ export function RichEditor({
   const files = `/backend/api/notes/${noteId}/files/`;
   // Chemins relatifs dans le fichier (« images/001.png »), adresse servie par Nova dans l'éditeur.
   const toView = (md: string) =>
-    md.replace(/\]\(images\/(\d{3}\.(?:jpg|png|webp|gif))/g, `](${files}$1`);
+    md.replace(/\]\(images\/(\d{3,5}\.(?:jpg|png|webp|gif))/g, `](${files}$1`);
   const toFile = (md: string) => editorToFile(md, files);
 
   const latest = useRef({ onChange, onUploadImage, onCreateSubpage, onOpenPage });

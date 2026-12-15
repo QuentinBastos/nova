@@ -358,6 +358,34 @@ export function noteIdFromHref(href: string): string | null {
   return m ? m[1] : null;
 }
 
+/** Identifiant de page valide (forme des identifiants du backend), sinon null. */
+export function validNoteId(id: unknown): string | null {
+  return typeof id === 'string' && /^[0-9a-z-]{10,80}$/.test(id) ? id : null;
+}
+
+// ---------------------------------------------------------------- icône de page
+/** Même limite que le backend (ICON_MAX), en points de code. */
+export const ICON_MAX = 32;
+
+/** Icône d'une page coupée entre deux emojis, jamais au milieu : 👩‍💻, 🇫🇷, 👍🏽 ou 1️⃣ restent entiers
+ *  (Intl.Segmenter découpe en caractères tels qu'on les voit). Un emoji seul trop long est retiré en entier. */
+export function clipIcon(icon: string, max = ICON_MAX): string {
+  const text = icon.replace(/[\u0000-\u001f\u007f-\u009f\s]/g, '');
+  const parts =
+    typeof Intl !== 'undefined' && 'Segmenter' in Intl
+      ? Array.from(
+          new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text),
+          (s) => s.segment
+        )
+      : Array.from(text);
+  let out = '';
+  for (const g of parts) {
+    if (Array.from(out + g).length > max) break;
+    out += g;
+  }
+  return out;
+}
+
 /** Titre d'un fichier .md importé : son premier « # Titre » (retiré du corps), sinon le nom du fichier. */
 export function splitImported(md: string, filename: string): { title: string; body: string } {
   const text = md.replace(/^﻿/, '').replace(/\r\n?/g, '\n');

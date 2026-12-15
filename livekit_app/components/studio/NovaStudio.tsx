@@ -57,6 +57,7 @@ import { ShortcutsDialog, useShortcuts } from './Shortcuts';
 import { UpdateBanner, UpdateDialog, refreshUpdate, useUpdateWatch } from './UpdateFlow';
 import { agentEventsOf, answerAsMessage, applyAgentEvent } from './agentEvents';
 import { NotesView, requestNoteOpen } from './notes/NotesView';
+import { noteIdFromHref, pageHref } from './notes/mdEdit';
 import { refreshProfile, useProfile } from './profile';
 import { chatRehypePlugins } from './safeMarkdown';
 import { installStreamdownFr } from './streamdownFr';
@@ -509,10 +510,11 @@ export function NovaStudio() {
         }
       }
       // Notification « Notes prêtes » : la note s'ouvre dans la vue Notes.
+      // La vue d'abord : la page s'inscrit ensuite dans l'entrée d'historique de la vue Notes (adresse gardée).
       const note = params.get('note');
       if (note && /^[0-9a-z-]{10,80}$/.test(note)) {
-        requestNoteOpen(note);
         setView('notes');
+        requestNoteOpen(note);
       }
       if (params.get('new') === 'chat') {
         setView('chat');
@@ -533,7 +535,15 @@ export function NovaStudio() {
   useEffect(() => {
     if (window.location.search) {
       openFromUrl(window.location.href);
-      window.history.replaceState(window.history.state, '', window.location.pathname);
+      // Page de notes ouverte (?view=notes&note=…) : l'adresse reste, un nouveau rechargement la rouvre.
+      const kept = noteIdFromHref(window.location.href);
+      if (!kept) window.history.replaceState(window.history.state, '', window.location.pathname);
+      else
+        window.history.replaceState(
+          { ...(window.history.state ?? {}), view: 'notes', note: kept },
+          '',
+          pageHref(kept)
+        );
     }
     void registerNovaWorker();
     if (!('serviceWorker' in navigator)) return;
