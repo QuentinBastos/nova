@@ -4,7 +4,7 @@ Sauvegarde : chaque nuit (3 h 30) ou à la demande, une copie cohérente des bas
 journal des tickets, par l'API de sauvegarde de SQLite, même pendant l'écriture), des appareils appairés, des
 abonnements aux notifications et de la configuration locale, dans <données>/backups/AAAA-MM-JJ. Les 7
 dernières sont gardées. Les clés cloud (cloud.env) et le jeton d'alimentation du PC (power_token) y sont aussi,
-en chmod 600 comme la clé VAPID, ainsi que le lien vers Notion (notion.json). La mémoire n'y est pas (c'est un
+en chmod 600 comme la clé VAPID. La mémoire n'y est pas (c'est un
 dossier que tu synchronises déjà), sauf les notes prises dans le Studio (« Prises de notes » : texte, transcription, photos),
 qui n'existent nulle part ailleurs ; un fichier inchangé d'un jour à l'autre n'y prend pas de place en plus. Une sauvegarde ratée est notée (erreur et heure, montrées dans Réglages > Entretien) et retentée une heure
 plus tard, pas toutes les 5 minutes.
@@ -36,7 +36,7 @@ log = logging.getLogger("nova.maintenance")
 KEEP = 7
 BACKUP_AT = (3, 30)
 _DATABASES = ("nova.sqlite3", "tasks.db")
-_FILES = ("devices.json", "push_subscriptions.json", "vapid_private.pem", "board-cache.json", "cloud.env", "notion.json")
+_FILES = ("devices.json", "push_subscriptions.json", "vapid_private.pem", "board-cache.json", "cloud.env")
 RETRY_S = 3600            # sauvegarde de nuit ratée : nouvel essai une heure plus tard
 ERROR_KEY = "backup_error"   # kv : dernière erreur de sauvegarde {"error", "at"}, None après une réussite
 _DEBRIS = re.compile(r"\.(\d{4}-\d{2}-\d{2})\.(tmp|old)")

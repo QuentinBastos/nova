@@ -1,4 +1,5 @@
-"""Prise de notes : enregistrement par morceaux, photos, transcription, rédaction par l'IA, Notion, sauvegarde."""
+"""Notes : pages écrites en Markdown (sous-pages, favoris, liens, corbeille), enregistrement par morceaux, photos,
+transcription, rédaction par l'IA, sauvegarde."""
 
 import asyncio
 import os
@@ -6,7 +7,7 @@ import os
 import pytest
 from fastapi.testclient import TestClient
 
-from backend import devices, maintenance, notes, notion
+from backend import devices, maintenance, notes
 from backend.config import settings
 
 JPEG = b"\xff\xd8\xff\xe0" + b"0" * 100
@@ -24,10 +25,34 @@ def native():
 def note():
     meta = notes.create("Cours de biologie : la photosynthèse", "Biologie")
     yield meta
+    _wipe(meta["id"])
+
+
+def _wipe(nid):
+    """Efface pour de bon (page, sous-pages, corbeille) : rien ne reste d'un test à l'autre."""
     try:
-        notes.delete(meta["id"])
+        notes._update(nid, step="done")
+        notes.delete(nid)
     except (notes.NoteNotFound, ValueError):
         pass
+    try:
+        notes.purge(nid)
+    except notes.NoteNotFound:
+        pass
+
+
+@pytest.fixture
+def page():
+    made: list[str] = []
+
+    def make(title="Page", **kw):
+        meta = notes.create(title, source="texte", **kw)
+        made.append(meta["id"])
+        return meta
+
+    yield make
+    for nid in reversed(made):
+        _wipe(nid)
 
 
 def test_creation_et_liste(note):
@@ -211,43 +236,10 @@ def test_api_enregistrement(native, monkeypatch):
         assert native.get("/api/notes/20990101-0000-x-000000").status_code == 404
     finally:
         notes._update(nid, step="done")
-        assert native.delete(f"/api/notes/{nid}").json() == {"ok": True}
-    assert not (notes.root() / nid).exists() and not (notes.audio_root() / nid).exists()
-
-
-def test_api_notion_reserve_aux_appareils_appaires(native):
-    body = {"token": "ntn_" + "a" * 40, "parent": "https://www.notion.so/Cours-0123456789abcdef0123456789abcdef"}
-    assert native.post("/api/notion", json=body).status_code == 403
-    r = native.post("/api/notion", json=body, headers=_auth())
-    assert r.status_code == 200 and r.json()["configured"]
-    assert oct((settings.data_path / "notion.json").stat().st_mode & 0o777) == "0o600" or os.name == "nt"
-    assert native.get("/api/notes").json()["notion"]["configured"]
-    native.post("/api/notion", json={"token": "", "parent": ""}, headers=_auth())
-
-
-# ---------------------------------------------------------------- Notion
-def test_identifiant_de_page():
-    assert notion.parse_page_id("https://www.notion.so/moi/Cours-0123456789abcdef0123456789ABCDEF?pvs=4") \
-        == "0123456789abcdef0123456789abcdef"
-    assert notion.parse_page_id("01234567-89ab-cdef-0123-456789abcdef") == "0123456789abcdef0123456789abcdef"
-    assert notion.parse_page_id("pas un lien") == ""
-    with pytest.raises(ValueError):
-        notion.save("mauvais", None)
-
-
-def test_markdown_vers_blocs_notion():
-    md = ("# Titre\n\nUn **mot clé** et `code` et [un lien](https://example.com).\n\n## Partie\n- point\n"
-          "1. étape\n> citation\n\n![Photo 1](images/001.jpg)\n\n```python\nx = 1\n```\n---\n| a | b |\n| 1 | 2 |\n")
-    blocks = notion.markdown_blocks(md)
-    kinds = [b.get("type", "image-locale") for b in blocks]
-    assert kinds == ["heading_1", "paragraph", "heading_2", "bulleted_list_item", "numbered_list_item", "quote",
-                     "image-locale", "code", "divider", "code"]
-    para = blocks[1]["paragraph"]["rich_text"]
-    assert any(p.get("annotations") == {"bold": True} and p["text"]["content"] == "mot clé" for p in para)
-    assert any(p["text"].get("link") == {"url": "https://example.com"} for p in para)
-    assert blocks[6] == {"_local": "images/001.jpg", "caption": "Photo 1"}
-    long = notion.rich_text("x" * 5000)
-    assert len(long) == 3 and all(len(p["text"]["content"]) <= 2000 for p in long)
+        assert native.delete(f"/api/notes/{nid}").json() == {"trashed": 1}
+    assert not (notes.root() / nid).exists() and (notes.trash_root() / nid).exists()
+    assert native.delete(f"/api/notes/trash/{nid}").json() == {"purged": 1}
+    assert not (notes.trash_root() / nid).exists() and not (notes.audio_root() / nid).exists()
 
 
 # ---------------------------------------------------------------- sauvegarde
@@ -266,60 +258,6 @@ def test_sauvegarde_des_notes_avec_liens(note, tmp_path, monkeypatch):
     a = (first / "Prises de notes" / nid / "images" / "001.jpg").stat()
     b = (second / "Prises de notes" / nid / "images" / "001.jpg").stat()
     assert a.st_ino == b.st_ino or os.name == "nt"   # même fichier : pas de place en plus
-
-
-def test_envoi_vers_notion_avec_photo(note, monkeypatch):
-    """Page créée sous la page choisie, photo envoyée par l'API de fichiers, blocs par lots de 90."""
-    import httpx
-
-    nid = note["id"]
-    notes.add_photo(nid, JPEG, 3)
-    md = "# Titre\n\nIntro\n\n![Photo 1](images/001.jpg)\n\n![Hors du dossier](../../etc/passwd)\n" + \
-         "".join(f"- point {i}\n" for i in range(150))
-    calls: list[tuple[str, str]] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        calls.append((request.method, request.url.path))
-        assert request.headers["Authorization"] == "Bearer ntn_" + "b" * 40
-        if request.url.path == "/v1/file_uploads":
-            return httpx.Response(200, json={"id": "up1"})
-        if request.url.path == "/v1/file_uploads/up1/send":
-            assert b"filename=\"001.jpg\"" in request.content
-            return httpx.Response(200, json={"id": "up1", "status": "uploaded"})
-        if request.url.path == "/v1/pages":
-            body = __import__("json").loads(request.content)
-            assert body["parent"] == {"page_id": "0123456789abcdef0123456789abcdef"}
-            assert body["properties"]["title"]["title"][0]["text"]["content"] == "Cours"
-            kinds = [c["type"] for c in body["children"]]
-            assert kinds[:2] == ["paragraph", "image"] and len(kinds) == 90   # le # Titre n'est pas répété
-            assert body["children"][1]["image"]["file_upload"] == {"id": "up1"}
-            return httpx.Response(200, json={"id": "page1", "url": "https://www.notion.so/page1"})
-        if request.url.path == "/v1/blocks/page1/children":
-            return httpx.Response(200, json={})
-        return httpx.Response(404, json={"message": "inconnu"})
-
-    real = httpx.AsyncClient
-    monkeypatch.setattr(notion.httpx, "AsyncClient",
-                        lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
-    monkeypatch.setattr(notion, "config", lambda: {"token": "ntn_" + "b" * 40,
-                                                   "parent": "0123456789abcdef0123456789abcdef"})
-    url = asyncio.run(notion.export("Cours", md, notes.root() / nid))
-    assert url == "https://www.notion.so/page1"
-    assert ("PATCH", "/v1/blocks/page1/children") in calls     # 152 blocs : un second lot
-    assert sum(1 for c in calls if c[1] == "/v1/file_uploads") == 1   # le chemin hors du dossier est ignoré
-
-
-def test_notion_jeton_refuse_message_clair(monkeypatch, tmp_path):
-    import httpx
-
-    real = httpx.AsyncClient
-    monkeypatch.setattr(notion.httpx, "AsyncClient", lambda **kw: real(
-        transport=httpx.MockTransport(lambda r: httpx.Response(401, json={"message": "API token is invalid."})),
-        **kw))
-    monkeypatch.setattr(notion, "config", lambda: {"token": "ntn_" + "c" * 40,
-                                                   "parent": "0123456789abcdef0123456789abcdef"})
-    with pytest.raises(RuntimeError, match="Jeton Notion refusé"):
-        asyncio.run(notion.export("x", "texte", tmp_path))
 
 
 def test_alerte_quand_la_note_est_prete(note, monkeypatch):
@@ -380,3 +318,205 @@ def test_apercu_sans_markdown(note):
         "# Titre\n\nLa **Révolution** commence en `1789`, voir [le cours](https://x.fr).\n", encoding="utf-8")
     row = next(n for n in notes.listing() if n["id"] == note["id"])
     assert row["excerpt"] == "La Révolution commence en 1789, voir le cours."
+
+
+# ---------------------------------------------------------------- pages écrites (façon Notion)
+def test_page_ecrite_prete_tout_de_suite(page):
+    p = page("Idées de vacances", markdown="- Lisbonne\n- [ ] réserver")
+    assert p["step"] == "done" and p["source"] == "texte" and p["parent"] is None
+    assert not (notes.audio_root() / p["id"]).exists()
+    # Le titre est en tête du fichier (trouvé par la recherche de Nova), pas dans le corps montré au Studio.
+    assert (notes.root() / p["id"] / "note.md").read_text(encoding="utf-8").startswith("# Idées de vacances\n\n- Lisbonne")
+    assert notes.detail(p["id"])["markdown"] == "- Lisbonne\n- [ ] réserver"
+    notes.save_markdown(p["id"], "Texte modifié")
+    notes.rename(p["id"], "Vacances 2027", None)
+    assert (notes.root() / p["id"] / "note.md").read_text(encoding="utf-8") == "# Vacances 2027\n\nTexte modifié"
+    assert notes.detail(p["id"])["markdown"] == "Texte modifié"
+    row = next(n for n in notes.listing() if n["id"] == p["id"])
+    assert row["excerpt"] == "Texte modifié" and row["source"] == "texte"
+    with pytest.raises(ValueError):
+        notes.finish(p["id"])
+    with pytest.raises(ValueError):
+        notes.retry(p["id"], "writing")
+
+
+def test_page_sans_titre(page):
+    assert page("")["title"] == "Sans titre"
+
+
+def test_sous_pages_sans_boucle(page):
+    a = page("Cours")
+    b = page("Chapitre 1", parent=a["id"])
+    c = page("Exercices", parent=b["id"])
+    assert b["parent"] == a["id"]
+    with pytest.raises(ValueError):
+        notes.set_props(a["id"], parent=c["id"], move=True)       # dans sa propre sous-page
+    with pytest.raises(ValueError):
+        notes.set_props(a["id"], parent=a["id"], move=True)
+    with pytest.raises(notes.NoteNotFound):
+        page("Orpheline", parent="20990101-0000-x-000000")
+    assert notes.set_props(c["id"], parent=None, move=True)["parent"] is None
+    assert notes.set_props(c["id"], parent=a["id"], move=True)["parent"] == a["id"]
+    meta = notes.set_props(c["id"], favorite=True, icon="📘")
+    assert meta["favorite"] and meta["icon"] == "📘"
+
+
+def test_corbeille_avec_sous_pages_et_restauration(page):
+    a = page("Projet")
+    b = page("Réunion 1", parent=a["id"])
+    c = page("Annexe", parent=b["id"])
+    assert notes.delete(a["id"]) == 3
+    ids = {n["id"] for n in notes.listing()}
+    assert not ids & {a["id"], b["id"], c["id"]}
+    trash = notes.trash_listing()
+    row = next(t for t in trash if t["id"] == a["id"])
+    assert row["subpages"] == 2 and not any(t["id"] == b["id"] for t in trash)   # une ligne par suppression
+    with pytest.raises(notes.NoteNotFound):
+        notes.detail(b["id"])
+    notes.restore(a["id"])
+    assert notes.read(c["id"])["parent"] == b["id"] and notes.read(a["id"]).get("trashed") is None
+    # Sous-page supprimée seule puis parente supprimée pour de bon : elle revient à la racine.
+    notes.delete(c["id"])
+    notes.delete(b["id"])
+    notes.purge(b["id"])
+    assert notes.restore(c["id"])["parent"] is None
+
+
+def test_corbeille_videe_apres_30_jours(page):
+    a = page("Vieille page")
+    notes.delete(a["id"])
+    meta_path = notes.trash_root() / a["id"] / "note.json"
+    import json
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["trashed"] -= 31 * 86400
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    assert not any(t["id"] == a["id"] for t in notes.trash_listing())
+    assert not (notes.trash_root() / a["id"]).exists()
+
+
+def test_recherche_plein_texte_sans_accents(page, note):
+    a = page("Recette", markdown="Faire revenir les oignons, puis ajouter la crème fraîche.\n\nCuisson 20 minutes.")
+    (notes.root() / note["id"] / "transcription.md").write_text("# T\n\n**[00:10]** La mitochondrie produit l'énergie.",
+                                                                encoding="utf-8")
+    hits = {h["id"]: h["snippet"] for h in notes.search("CREME fraiche")}
+    assert a["id"] in hits and "crème fraîche" in hits[a["id"]]
+    assert note["id"] in {h["id"] for h in notes.search("mitochondrie")}
+    assert a["id"] in {h["id"] for h in notes.search("recette")}            # le titre compte aussi
+    assert notes.search("   ") == []
+    b = page("Liens", markdown="Voir [la recette](?view=notes&note=20261215-0101-x-abcdef) pour ce soir.")
+    snip = next(h["snippet"] for h in notes.search("ce soir") if h["id"] == b["id"])
+    assert "la recette pour ce soir" in snip and "view=notes" not in snip
+    assert not notes.search("introuvable-xyz")
+
+
+def test_liens_entre_pages_et_retroliens(page):
+    a = page("Sommaire")
+    b = page("Détail", markdown=f"Voir [Sommaire](?view=notes&note={a['id']})")
+    assert notes.detail(a["id"])["backlinks"] == [{"id": b["id"], "title": "Détail", "icon": ""}]
+    assert notes.detail(b["id"])["backlinks"] == []
+
+
+def test_dupliquer(page):
+    a = page("Modèle de réunion", markdown="## Ordre du jour\n- ")
+    notes.add_photo(a["id"], PNG, None)
+    notes.set_props(a["id"], favorite=True)
+    copy = notes.duplicate(a["id"])
+    try:
+        assert copy["title"] == "Modèle de réunion (copie)" and not copy["favorite"]
+        assert notes.detail(copy["id"])["markdown"] == "## Ordre du jour\n- "
+        assert (notes.root() / copy["id"] / "images" / "001.png").is_file()
+    finally:
+        _wipe(copy["id"])
+
+
+def test_api_pages(native, page):
+    r = native.post("/api/notes", json={"title": "Journal", "source": "texte", "markdown": "Bonjour", "icon": "📓"})
+    assert r.status_code == 200
+    nid = r.json()["id"]
+    try:
+        child = native.post("/api/notes", json={"title": "Lundi", "source": "texte", "parent": nid}).json()
+        assert child["parent"] == nid
+        assert native.post("/api/notes", json={"source": "texte", "parent": "../x"}).status_code == 400
+        r = native.patch(f"/api/notes/{nid}", json={"favorite": True})
+        assert r.json()["favorite"] and r.json()["parent"] is None
+        # « parent » absent : la page ne bouge pas ; présent et nul : à la racine.
+        assert native.patch(f"/api/notes/{child['id']}", json={"icon": "🌤"}).json()["parent"] == nid
+        assert native.patch(f"/api/notes/{child['id']}", json={"parent": None}).json()["parent"] is None
+        assert native.patch(f"/api/notes/{nid}", json={"parent": nid}).status_code == 400
+        assert any(h["id"] == nid for h in native.get("/api/notes/search?q=bonjour").json()["hits"])
+        dup = native.post(f"/api/notes/{nid}/duplicate", headers={"X-Nova": "1"}).json()
+        _wipe(dup["id"])
+        native.patch(f"/api/notes/{child['id']}", json={"parent": nid})
+        assert native.delete(f"/api/notes/{nid}").json() == {"trashed": 2}
+        trash = native.get("/api/notes/trash").json()
+        assert trash["days"] == 30 and any(t["id"] == nid and t["subpages"] == 1 for t in trash["pages"])
+        r = native.post(f"/api/notes/trash/{nid}/restore", headers={"X-Nova": "1"})
+        assert r.status_code == 200 and native.get(f"/api/notes/{child['id']}").json()["parent"] == nid
+        assert native.post("/api/notes/trash/20990101-0000-x-000000/restore",
+                           headers={"X-Nova": "1"}).status_code == 404
+    finally:
+        _wipe(nid)
+        _wipe(child["id"])
+
+
+@pytest.mark.skipif(not NODE, reason="Node requis")
+def test_editeur_markdown(tmp_path):
+    """Listes qui continuent, sortie de liste, cases à cocher, commandes « / », liens de pages, import."""
+    import json
+    import subprocess
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "livekit_app/components/studio/notes"
+    for name in ("mdEdit.ts", "actions.ts"):
+        (tmp_path / name).write_text((src / name).read_text(encoding="utf-8"), encoding="utf-8")
+    script = """
+import * as m from './mdEdit.ts';
+import { noteActions } from './actions.ts';
+const out: Record<string, unknown> = {};
+const end = (v: string) => [v, v.length, v.length] as const;
+out.task = m.continueList(...end('- [x] fait'));
+out.num = m.continueList(...end('3. trois'));
+out.exit = m.continueList(...end('- [ ] a\\n- [ ] '));
+out.outdent = m.continueList(...end('- a\\n  - '));
+out.plain = m.continueList(...end('texte'));
+out.indent = m.indentLines('- a\\n- b', 0, 7, false).value;
+out.bold = m.toggleWrap('un mot ici', 4, 4, '**').value;
+out.unbold = m.toggleWrap('un **mot** ici', 6, 6, '**').value;
+out.toggle = m.toggleTask('- [ ] a\\n```\\n- [ ] code\\n```\\n- [x] b', 1);
+out.count = m.taskCount('- [ ] a\\n- [x] b\\n```\\n- [x] c\\n```');
+out.slash = m.slashQuery('ab /tab', 7);
+out.url = m.slashQuery('http://x', 8);
+out.link = m.linkQuery('voir [[Som', 10);
+out.cmd = m.filterCommands('cocher').map((c) => c.key);
+out.block = m.replaceRange('ab /ta', 3, 6, '# ¦', true);
+out.afterList = m.replaceRange('- a\\n', 4, 4, '![x](images/001.png)¦', true).value;
+out.listAfterList = m.replaceRange('- a\\n', 4, 4, '- [ ] ¦', true).value;
+out.id = m.noteIdFromHref('http://h/?view=notes&note=20261215-1010-a-abc123');
+out.imported = m.splitImported('\\uFEFF# Mon titre\\r\\n\\r\\nCorps', 'x.md');
+out.actions = noteActions('- [ ] appeler Léa\\n- [x] fait\\n- idée');
+console.log(JSON.stringify(out));
+"""
+    (tmp_path / "essai.mts").write_text(script, encoding="utf-8")
+    p = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if p.returncode and "strip-types" in p.stderr:
+        pytest.skip("Node trop ancien")
+    assert p.returncode == 0, p.stderr
+    r = json.loads(p.stdout)
+    assert r["task"]["value"] == "- [x] fait\n- [ ] "
+    assert r["num"]["value"] == "3. trois\n4. "
+    assert r["exit"]["value"] == "- [ ] a\n\n"          # ligne vide : le paragraphe suivant sort de la liste
+    assert r["outdent"]["value"] == "- a\n- "
+    assert r["plain"] is None
+    assert r["indent"] == "  - a\n  - b"
+    assert r["bold"] == "un **mot** ici" and r["unbold"] == "un mot ici"
+    assert r["toggle"].endswith("- [ ] b") and "- [ ] code" in r["toggle"]
+    assert r["count"] == {"done": 1, "total": 2}
+    assert r["slash"] == {"from": 3, "query": "tab"} and r["url"] is None
+    assert r["link"] == {"from": 5, "query": "Som"}
+    assert r["cmd"] == ["todo"]
+    assert r["block"]["value"] == "ab\n# "
+    assert r["afterList"] == "- a\n\n![x](images/001.png)" and r["listAfterList"] == "- a\n- [ ] "
+    assert r["id"] == "20261215-1010-a-abc123"
+    assert r["imported"] == {"title": "Mon titre", "body": "Corps"}
+    assert r["actions"] == ["appeler Léa"]

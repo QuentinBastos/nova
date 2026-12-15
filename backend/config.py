@@ -173,9 +173,6 @@ class NotesCfg(BaseModel):
     denoise: bool = True
     # Rédaction des notes : « auto » (Claude, sinon l'IA locale), « claude » ou « local » (jamais le cloud).
     writer: str = "auto"
-    # Page Notion sous laquelle « Envoyer vers Notion » crée les notes (lien ou identifiant) ; le jeton
-    # d'intégration (NOTION_TOKEN) se donne dans le Studio et reste dans ~/.nova/cloud.env.
-    notion_parent: str = ""
 
 
 class AgentCfg(BaseModel):

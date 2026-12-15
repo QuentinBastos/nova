@@ -100,7 +100,6 @@ notes:                            # prise de notes : cours ou réunion enregistr
   stt_model: large-v3-turbo       # Whisper des longs enregistrements (plus précis que celui de la dictée)
   denoise: true                   # filtre FFmpeg (souffle, ronflement de salle) avant la transcription
   writer: auto                    # auto (Claude, sinon l'IA locale) | claude | local (rien ne part dans le cloud)
-  notion_parent: ""               # page Notion où « Envoyer vers Notion » range les notes (jeton : dans le Studio)
 
 work:
   github_repo: ""                 # « propriétaire/dépôt » dont les issues sont les tickets. Vide = pas de tickets

@@ -2060,7 +2060,7 @@ export function NovaStudio() {
               view !== 'notes' && 'hidden'
             )}
           >
-            <div className="mx-auto flex w-full max-w-3xl flex-col">
+            <div className="mx-auto flex w-full max-w-3xl flex-col lg:max-w-6xl">
               <NotesView refresh={notesRefresh} onRecording={setNotesRecording} />
             </div>
           </div>

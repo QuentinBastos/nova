@@ -353,9 +353,19 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
 - **Partager vers Nova** (Android) : depuis n'importe quelle appli, « Partager » un lien ou un texte vers Nova
   pour en faire une tâche, une note dans la mémoire ou une demande. Réinstalle l'appli après une mise à jour
   pour qu'Android la propose.
-- **Prise de notes** (onglet Notes, ⌘5) : enregistre un cours ou une réunion au micro du téléphone ou du Mac
-  (ou importe un enregistrement : dictaphone, visio), prends le tableau en photo au passage ; Nova transcrit et
-  rend des notes propres.
+- **Notes** (onglet Notes, ⌘5), à la manière de Notion mais en Markdown et chez toi :
+  - *Pages* : « Nouvelle » crée une page vide ou depuis un modèle (réunion, cours, journal, projet, liste de
+    tâches). On écrit en Markdown, la page s'enregistre toute seule ; « / » insère un bloc (titres, case à
+    cocher, listes, citation, encadré, code, tableau, formule, bloc repliable, date, image, sous-page),
+    « [[ » lie une autre page (ou en crée une), Entrée continue une liste, Tab la décale, ⌘B ⌘I ⌘E ⌘K
+    mettent en forme ; une image collée ou déposée est rangée avec la page. En aperçu, les cases se cochent
+    d'un clic et les liens ouvrent la page liée.
+  - *Rangement* : sous-pages à toute profondeur (arbre à gauche sur ordinateur), favoris, icône, déplacement,
+    duplication, « Mentionnée dans » (pages qui lient celle-ci), recherche dans tout le texte sans accents ni
+    majuscules, import de fichiers `.md`, export en `.md`. Une page supprimée part dans la corbeille avec ses
+    sous-pages et s'y restaure pendant 30 jours.
+  - *Cours et réunions* : « Enregistrer » au micro du téléphone ou du Mac (ou importe un enregistrement :
+    dictaphone, visio), prends le tableau en photo au passage ; Nova transcrit et rend des notes propres.
   - *Enregistrement* : l'audio part par morceaux de 30 s pendant l'enregistrement. Un réseau qui coupe ne fait
     rien perdre (le morceau est renvoyé), un morceau renvoyé deux fois ne compte qu'une fois. Changer d'onglet
     n'arrête pas le micro (pastille « Enregistrement · Revenir ») ; un enregistrement interrompu (page fermée,
@@ -368,13 +378,13 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
     formules mises en évidence, « À retenir et à faire », puis questions de révision pour un cours, ou
     décisions et actions (qui, quoi, quand) pour une réunion ; les photos sont placées à l'endroit du cours
     où elles ont été prises. Les erreurs de transcription évidentes sont corrigées d'après le sens.
-  - *Ensuite* : alerte « Notes prêtes » sur le téléphone ; notes modifiables, à rédiger de nouveau, à copier ou
-    télécharger en Markdown ; « Ajouter à la Todo » reprend les actions (une date dans la phrase devient un
-    rappel) ; « Envoyer vers Notion » en crée une copie (photos comprises) sous la page de ton choix (jeton
-    d'intégration donné dans Notes > réglages, gardé dans `~/.nova/notion.json`, jamais donné à une IA).
-  - *Rangement* : `~/NovaMemory/Prises de notes/<note>/` (notes, transcription horodatée, photos), cherchable
-    par Nova dans le chat (« qu'a dit le prof sur la Rubisco ? ») et sauvegardé chaque nuit ; l'audio reste à
-    part dans `~/.nova/notes-audio/` (supprimé avec la note).
+  - *Ensuite* : alerte « Notes prêtes » sur le téléphone ; notes modifiables comme une page, à rédiger de
+    nouveau, à copier ou exporter en Markdown ; « Ajouter à la Todo » reprend les actions (ou les cases pas
+    encore cochées d'une page ; une date dans la phrase devient un rappel).
+  - *Stockage* : `~/NovaMemory/Prises de notes/<page>/` (`note.md`, transcription horodatée, images,
+    `note.json`), de simples fichiers Markdown que tu peux ouvrir ailleurs, cherchables par Nova dans le chat
+    (« qu'a dit le prof sur la Rubisco ? ») et sauvegardés chaque nuit ; l'audio reste à part dans
+    `~/.nova/notes-audio/`, la corbeille dans `~/.nova/notes-trash/` (hors de la mémoire).
 - **Dictée** : le bouton micro du chat transcrit ta voix sur la machine maison (Whisper, rien ne part ailleurs).
   « Parler à Nova » (raccourci de l'icône, tuile d'Android, lien `/?new=chat&voice=1`) ouvre une nouvelle
   conversation, dictée lancée ; le texte attend dans le champ, à relire avant envoi.
@@ -659,7 +669,7 @@ Réglages > Entretien :
   mise à jour.
 - **État de santé** : services, erreurs récentes des journaux, quota GitHub, place sur le disque.
 - **Sauvegarde de nuit** à 3 h 30 (ou à la demande) : conversations, todo, appareils, abonnements aux
-  notifications, configuration locale, clés cloud (`cloud.env`), lien Notion (`notion.json`) et jeton du PC
+  notifications, configuration locale, clés cloud (`cloud.env`) et jeton du PC
   (`power_token`, en 600 comme les autres fichiers), ainsi que les prises de notes (`Prises de notes/` : notes,
   transcriptions, photos ; un fichier inchangé d'un jour à l'autre y est lié, sans prendre de place en plus ;
   pour les restaurer, recopie ce dossier dans `~/NovaMemory/`), dans `~/.nova/backups/` (7 jours gardés). Une sauvegarde ratée est affichée dans Entretien

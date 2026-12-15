@@ -1,4 +1,5 @@
-"""Prise de notes : un cours ou une réunion enregistré au micro, transcrit puis mis en notes propres par l'IA.
+"""Notes : des pages en Markdown écrites à la main (comme dans Notion : sous-pages, favoris, liens entre pages,
+corbeille), ou un cours ou une réunion enregistré au micro, transcrit puis mis en notes propres par l'IA.
 
 Une note vit dans la mémoire de Nova (cherchable par Nova, sauvegardée la nuit) :
     ~/NovaMemory/Prises de notes/<id>/note.md          notes rédigées (modifiables dans le Studio)
@@ -6,6 +7,9 @@ Une note vit dans la mémoire de Nova (cherchable par Nova, sauvegardée la nuit
     ~/NovaMemory/Prises de notes/<id>/images/          photos prises pendant l'enregistrement (tableau, diapo)
     ~/NovaMemory/Prises de notes/<id>/note.json        état et réglages (titre, matière, étape, photos…)
 L'audio reste hors de la mémoire (gros, et inutile à la recherche) : ~/.nova/notes-audio/<id>/.
+Une page écrite (source « texte ») garde son titre en tête de note.md (« # Titre ») pour que la recherche de Nova le
+trouve ; le Studio n'en montre et n'en modifie que le corps. Une page supprimée part dans la corbeille
+(~/.nova/notes-trash/, hors de la mémoire : Nova ne la trouve plus) avec ses sous-pages, et y reste 30 jours.
 
 L'audio arrive par morceaux numérotés (toutes les 30 s environ) : un téléphone qui perd le réseau ou la batterie
 pendant un cours de deux heures ne perd que les dernières secondes, et un morceau renvoyé ne compte qu'une fois.
@@ -42,6 +46,10 @@ TITLE_MAX = 120
 _ID = re.compile(r"^[0-9]{8}-[0-9]{4}-[a-z0-9-]{1,40}-[0-9a-f]{6}$")
 _PHOTO_TYPES = {b"\xff\xd8\xff": ".jpg", b"\x89PNG": ".png", b"RIFF": ".webp", b"GIF8": ".gif"}
 STEPS = ("recording", "queued", "transcribing", "writing", "done", "error")
+SOURCES = ("micro", "import", "texte")
+MAX_MARKDOWN = 2_000_000
+TRASH_DAYS = 30
+ICON_MAX = 16
 
 
 class NoteNotFound(LookupError):
@@ -71,6 +79,10 @@ def _dir(note_id: str) -> Path:
     return d
 
 
+def trash_root() -> Path:
+    return settings.data_path / "notes-trash"
+
+
 def _audio_dir(note_id: str) -> Path:
     _dir(note_id)
     return audio_root() / note_id
@@ -97,18 +109,59 @@ def _clean_title(title: str) -> str:
     return " ".join((title or "").split())[:TITLE_MAX]
 
 
-def create(title: str = "", subject: str = "") -> dict[str, Any]:
-    """Nouvelle note, prête à recevoir l'audio (étape « recording »)."""
-    title = _clean_title(title) or f"Notes du {datetime.now():%d/%m/%Y à %H:%M}"
+def _header(title: str, body: str) -> str:
+    return f"# {title}\n\n{body.lstrip(chr(10))}"
+
+
+def _body(meta: dict[str, Any], md: str) -> str:
+    """Corps d'une page écrite : sans le « # Titre » ajouté à l'enregistrement."""
+    if meta.get("source") != "texte":
+        return md
+    first, _, rest = md.partition("\n")
+    return rest.lstrip("\n") if first.startswith("# ") else md
+
+
+def _check_parent(parent: str | None, moving: str | None = None) -> str | None:
+    """Page parente existante, et jamais la page déplacée ni l'une de ses sous-pages (pas de boucle)."""
+    if not parent:
+        return None
+    _dir(parent)
+    seen: set[str] = set()
+    cur: str | None = parent
+    while cur and cur not in seen:
+        if cur == moving:
+            raise ValueError("Une page ne peut pas aller dans elle-même ou dans l'une de ses sous-pages")
+        seen.add(cur)
+        try:
+            cur = read(cur).get("parent")
+        except NoteNotFound:
+            break
+    return parent
+
+
+def create(title: str = "", subject: str = "", source: str = "micro", parent: str | None = None,
+           markdown: str = "", icon: str = "") -> dict[str, Any]:
+    """Nouvelle note : prête à recevoir l'audio (étape « recording »), ou page écrite (« texte ») tout de suite prête."""
+    if source not in SOURCES:
+        raise ValueError("Source inconnue")
+    if len(markdown) > MAX_MARKDOWN:
+        raise ValueError("Page trop longue")
+    written = source == "texte"
+    title = _clean_title(title) or ("Sans titre" if written else f"Notes du {datetime.now():%d/%m/%Y à %H:%M}")
     subject = _clean_title(subject)[:60]
+    parent = _check_parent(parent)
     note_id = f"{datetime.now():%Y%m%d-%H%M}-{_slug(title)}-{secrets.token_hex(3)}"
     d = root() / note_id
     d.mkdir(parents=True)
     (d / "images").mkdir()
-    (audio_root() / note_id).mkdir(parents=True, exist_ok=True)
+    if not written:
+        (audio_root() / note_id).mkdir(parents=True, exist_ok=True)
     meta = {"id": note_id, "title": title, "subject": subject, "created": time.time(), "updated": time.time(),
-            "step": "recording", "progress": 0.0, "error": "", "duration_s": None, "photos": [],
-            "chunks": 0, "writer": "", "source": "micro"}
+            "step": "done" if written else "recording", "progress": 1.0 if written else 0.0, "error": "",
+            "duration_s": None, "photos": [], "chunks": 0, "writer": "", "source": source, "parent": parent,
+            "favorite": False, "icon": _clean_title(icon)[:ICON_MAX]}
+    if written:
+        (d / "note.md").write_text(_header(title, markdown), encoding="utf-8")
     _write_json(d / "note.json", meta)
     return meta
 
@@ -198,6 +251,8 @@ def _assemble(note_id: str) -> Path:
 def finish(note_id: str) -> dict[str, Any]:
     """Fin de l'enregistrement : la note part dans la file (transcription puis rédaction)."""
     meta = read(note_id)
+    if meta.get("source") == "texte":
+        raise ValueError("Page écrite à la main : rien à transcrire")
     if meta["step"] not in ("recording", "error"):
         return meta
     d = _audio_dir(note_id)
@@ -211,6 +266,8 @@ def finish(note_id: str) -> dict[str, Any]:
 def retry(note_id: str, step: str = "transcribing") -> dict[str, Any]:
     """Relance après une erreur, ou rédige de nouveau les notes (step « writing » : la transcription reste)."""
     meta = read(note_id)
+    if meta.get("source") == "texte":
+        raise ValueError("Page écrite à la main : rien à transcrire")
     if meta["step"] in ("queued", "transcribing", "writing"):
         raise ValueError("Note déjà en cours de traitement")
     if step == "writing" and not (_dir(note_id) / "transcription.md").is_file():
@@ -220,28 +277,105 @@ def retry(note_id: str, step: str = "transcribing") -> dict[str, Any]:
     return meta
 
 
-def listing() -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
+def _excerpt(body: str) -> str:
+    lines = [line for line in body.splitlines()[:12] if line.strip() and not line.startswith(("#", "!", ">", "|", "```"))]
+    text = " ".join(re.sub(r"^\s*(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)", "", line) for line in lines)
+    # Aperçu en texte simple : ni **gras**, ni `code`, ni [lien](adresse).
+    return re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", re.sub(r"\*\*|__|`", "", text))[:200]
+
+
+def _metas() -> list[tuple[Path, dict[str, Any]]]:
     base = root()
     if not base.is_dir():
-        return out
+        return []
+    out = []
     for d in base.iterdir():
         try:
-            meta = json.loads((d / "note.json").read_text(encoding="utf-8"))
+            out.append((d, json.loads((d / "note.json").read_text(encoding="utf-8"))))
         except (OSError, ValueError):
             continue
-        excerpt = ""
+    return out
+
+
+def listing() -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for d, meta in _metas():
         try:
-            body = (d / "note.md").read_text(encoding="utf-8")
-            excerpt = " ".join(line for line in body.splitlines()[1:8] if line and not line.startswith(("#", "!", ">", "|")))
-            # Aperçu en texte simple : ni **gras**, ni `code`, ni [lien](adresse).
-            excerpt = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", re.sub(r"\*\*|__|`", "", excerpt))
+            md = (d / "note.md").read_text(encoding="utf-8")
+            excerpt = _excerpt(_body(meta, md) if meta.get("source") == "texte" else "\n".join(md.splitlines()[1:]))
         except OSError:
-            pass
+            excerpt = ""
         out.append({**{k: meta.get(k) for k in ("id", "title", "subject", "created", "updated", "step",
-                                                  "progress", "error", "duration_s")},
-                    "photos": len(meta.get("photos", [])), "excerpt": excerpt[:200]})
+                                                  "progress", "error", "duration_s", "parent", "icon")},
+                    "source": meta.get("source") or "micro", "favorite": bool(meta.get("favorite")),
+                    "photos": len(meta.get("photos", [])), "excerpt": excerpt})
+    ids = {m["id"] for m in out}
+    for m in out:
+        if m["parent"] not in ids:   # parente supprimée à la main : la page remonte à la racine
+            m["parent"] = None
     out.sort(key=lambda m: m.get("created") or 0, reverse=True)
+    return out
+
+
+def _fold(text: str) -> tuple[str, list[int]]:
+    """Texte sans accents ni majuscules, avec pour chaque caractère sa position dans le texte d'origine."""
+    out: list[str] = []
+    where: list[int] = []
+    for i, c in enumerate(text):
+        for f in unicodedata.normalize("NFKD", c.casefold()):
+            if not unicodedata.combining(f):
+                out.append(f)
+                where.append(i)
+    return "".join(out), where
+
+
+def search(q: str, limit: int = 50) -> list[dict[str, Any]]:
+    """Recherche dans le titre, le texte et la transcription de chaque note (sans accents ni majuscules), avec
+    un extrait autour du premier passage trouvé."""
+    needle = _fold(" ".join(q.split()))[0]
+    if not needle:
+        return []
+    hits: list[dict[str, Any]] = []
+    for d, meta in _metas():
+        snippet = ""
+        found = needle in _fold(meta.get("title") or "")[0]
+        for name in ("note.md", "transcription.md"):
+            try:
+                text = (d / name).read_text(encoding="utf-8")
+            except OSError:
+                continue
+            if name == "note.md":
+                text = _body(meta, text)
+            folded, where = _fold(text)
+            i = folded.find(needle)
+            if i < 0:
+                continue
+            found = True
+            start = where[max(0, i - 60)]
+            end = where[min(len(where) - 1, i + len(needle) + 100)] + 1
+            # Extrait en texte simple : un lien ou une image ne garde que son texte.
+            piece = re.sub(r"!?\[([^\]]*)\]\([^)\s]*\)?", r"\1", text[start:end])
+            snippet = ("…" if start else "") + " ".join(re.sub(r"[#*`>|]", "", piece).split()) \
+                + ("…" if end < len(text) else "")
+            break
+        if found:
+            hits.append({"id": meta.get("id"), "snippet": snippet, "updated": meta.get("updated") or 0})
+    hits.sort(key=lambda h: h["updated"], reverse=True)
+    return hits[:limit]
+
+
+def backlinks(note_id: str) -> list[dict[str, str]]:
+    """Pages qui mentionnent celle-ci (lien « ?view=notes&note=<id> » inséré par « [[ » dans l'éditeur)."""
+    mark = f"note={note_id}"
+    out = []
+    for d, meta in _metas():
+        if meta.get("id") == note_id:
+            continue
+        try:
+            if mark in (d / "note.md").read_text(encoding="utf-8"):
+                out.append({"id": meta["id"], "title": meta.get("title") or "", "icon": meta.get("icon") or ""})
+        except OSError:
+            continue
     return out
 
 
@@ -255,29 +389,90 @@ def detail(note_id: str) -> dict[str, Any]:
         except OSError:
             return ""
 
-    return {**meta, "markdown": text("note.md"), "transcript": text("transcription.md")}
+    return {**meta, "source": meta.get("source") or "micro", "markdown": _body(meta, text("note.md")),
+            "transcript": text("transcription.md"), "backlinks": backlinks(note_id)}
+
+
+def _write_md(note_id: str, md: str) -> None:
+    path = _dir(note_id) / "note.md"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(md, encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def save_markdown(note_id: str, markdown: str) -> dict[str, Any]:
-    """Notes retouchées à la main dans le Studio."""
-    if len(markdown) > 2_000_000:
+    """Notes retouchées ou page écrite dans le Studio (enregistrée au fil de la frappe)."""
+    if len(markdown) > MAX_MARKDOWN:
         raise ValueError("Notes trop longues")
-    path = _dir(note_id) / "note.md"
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(markdown, encoding="utf-8")
-    os.replace(tmp, path)
+    meta = read(note_id)
+    _write_md(note_id, _header(meta["title"], markdown) if meta.get("source") == "texte" else markdown)
     return _update(note_id, edited=True)
 
 
 def rename(note_id: str, title: str | None, subject: str | None) -> dict[str, Any]:
     changes: dict[str, Any] = {}
+    meta = read(note_id)
     if title is not None:
         if not _clean_title(title):
             raise ValueError("Titre vide")
         changes["title"] = _clean_title(title)
+        if meta.get("source") == "texte":
+            try:
+                body = _body(meta, (_dir(note_id) / "note.md").read_text(encoding="utf-8"))
+            except OSError:
+                body = ""
+            _write_md(note_id, _header(changes["title"], body))
     if subject is not None:
         changes["subject"] = _clean_title(subject)[:60]
     return _update(note_id, **changes)
+
+
+def set_props(note_id: str, *, favorite: bool | None = None, icon: str | None = None,
+              parent: str | None = None, move: bool = False) -> dict[str, Any]:
+    """Favori, icône (un emoji) et place dans l'arbre (`move` : `parent` vide = à la racine)."""
+    changes: dict[str, Any] = {}
+    if favorite is not None:
+        changes["favorite"] = bool(favorite)
+    if icon is not None:
+        changes["icon"] = _clean_title(icon)[:ICON_MAX]
+    if move:
+        read(note_id)
+        changes["parent"] = _check_parent(parent, moving=note_id)
+    return _update(note_id, **changes)
+
+
+def duplicate(note_id: str) -> dict[str, Any]:
+    """Copie d'une page (texte et images, sans l'audio ni les sous-pages), juste à côté de l'originale."""
+    meta = read(note_id)
+    if meta["step"] in ("recording", "queued", "transcribing", "writing"):
+        raise ValueError("Note en cours : attends la fin pour la dupliquer")
+    title = _clean_title(f"{meta['title']} (copie)")
+    new_id = f"{datetime.now():%Y%m%d-%H%M}-{_slug(title)}-{secrets.token_hex(3)}"
+    src, dst = _dir(note_id), root() / new_id
+    shutil.copytree(src, dst, ignore=shutil.ignore_patterns("*.tmp"))
+    copy = {**meta, "id": new_id, "title": title, "created": time.time(), "updated": time.time(),
+            "favorite": False}
+    copy.pop("redo", None)
+    if meta.get("source") == "texte":
+        body = _body(meta, (dst / "note.md").read_text(encoding="utf-8"))
+        (dst / "note.md").write_text(_header(title, body), encoding="utf-8")
+    _write_json(dst / "note.json", copy)
+    return copy
+
+
+def _descendants(note_id: str) -> list[str]:
+    """La page puis toutes ses sous-pages, à toute profondeur."""
+    kids: dict[str | None, list[str]] = {}
+    for _d, m in _metas():
+        kids.setdefault(m.get("parent"), []).append(m["id"])
+    out, todo = [], [note_id]
+    while todo:
+        cur = todo.pop()
+        if cur in out:
+            continue
+        out.append(cur)
+        todo.extend(kids.get(cur, []))
+    return out
 
 
 def file_path(note_id: str, name: str) -> Path:
@@ -290,16 +485,102 @@ def file_path(note_id: str, name: str) -> Path:
     return p
 
 
-def delete(note_id: str) -> None:
-    """Supprime la note et son audio (les notes ne sont pas dans la corbeille du Studio : la fiche confirme)."""
-    d = _dir(note_id)
-    if read(note_id)["step"] in ("transcribing", "writing"):
-        raise ValueError("Note en cours de traitement : attends la fin")
+def delete(note_id: str) -> int:
+    """Met la page et ses sous-pages à la corbeille (restaurables 30 jours). Renvoie le nombre de pages."""
+    _dir(note_id)
+    ids = _descendants(note_id)
+    for i in ids:
+        if read(i)["step"] in ("transcribing", "writing"):
+            raise ValueError("Note en cours de traitement : attends la fin")
+    trash = trash_root()
+    trash.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    for i in ids:
+        meta = read(i)
+        meta.update(trashed=now, trashed_with=None if i == note_id else note_id)
+        _write_json(root() / i / "note.json", meta)
+        shutil.rmtree(trash / i, ignore_errors=True)
+        shutil.move(str(root() / i), str(trash / i))
+    return len(ids)
+
+
+def trash_listing() -> list[dict[str, Any]]:
+    """Pages supprimées (la première de chaque suppression ; ses sous-pages reviennent avec elle). Les pages de
+    plus de 30 jours sont effacées pour de bon au passage."""
+    base = trash_root()
+    if not base.is_dir():
+        return []
+    out = []
+    limit = time.time() - TRASH_DAYS * 86400
+    for d in base.iterdir():
+        try:
+            meta = json.loads((d / "note.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if (meta.get("trashed") or 0) < limit:
+            _purge_one(d.name)
+            continue
+        if meta.get("trashed_with"):
+            continue
+        count = sum(1 for o in base.iterdir() if o.name != d.name and _trashed_with(o) == d.name)
+        out.append({"id": meta["id"], "title": meta.get("title") or "", "icon": meta.get("icon") or "",
+                    "trashed": meta.get("trashed"), "subpages": count})
+    out.sort(key=lambda m: m["trashed"] or 0, reverse=True)
+    return out
+
+
+def _trashed_with(d: Path) -> str | None:
+    try:
+        return json.loads((d / "note.json").read_text(encoding="utf-8")).get("trashed_with")
+    except (OSError, ValueError):
+        return None
+
+
+def _trash_dir(note_id: str) -> Path:
+    if not _ID.match(note_id or ""):
+        raise NoteNotFound("Note inconnue")
+    d = trash_root() / note_id
+    if not (d / "note.json").is_file():
+        raise NoteNotFound("Page absente de la corbeille")
+    return d
+
+
+def restore(note_id: str) -> dict[str, Any]:
+    """Remet la page (et les sous-pages supprimées avec elle) à sa place, ou à la racine si sa parente n'est plus là."""
+    _trash_dir(note_id)
+    base = trash_root()
+    ids = [note_id] + [o.name for o in base.iterdir() if _trashed_with(o) == note_id]
+    for i in ids:
+        if (root() / i).exists():
+            raise ValueError("Une page du même identifiant existe déjà")
+    root().mkdir(parents=True, exist_ok=True)
+    for i in ids:
+        shutil.move(str(base / i), str(root() / i))
+        meta = read(i)
+        meta.pop("trashed", None)
+        meta.pop("trashed_with", None)
+        if i == note_id and meta.get("parent") and not (root() / meta["parent"] / "note.json").is_file():
+            meta["parent"] = None
+        _write_json(root() / i / "note.json", meta)
+        if meta["step"] == "queued":   # supprimée en attente de traitement : elle reprend sa place dans la file
+            queue().put_nowait(i)
+    return read(note_id)
+
+
+def _purge_one(note_id: str) -> None:
+    shutil.rmtree(trash_root() / note_id, ignore_errors=True)
     shutil.rmtree(audio_root() / note_id, ignore_errors=True)
-    shutil.rmtree(d)
 
 
-# ---------------------------------------------------------------- transcription
+def purge(note_id: str) -> int:
+    """Efface pour de bon une page de la corbeille, avec ses sous-pages et l'audio."""
+    _trash_dir(note_id)
+    ids = [note_id] + [o.name for o in trash_root().iterdir() if _trashed_with(o) == note_id]
+    for i in ids:
+        _purge_one(i)
+    return len(ids)
+
+
 def _clock(seconds: float) -> str:
     s = int(seconds)
     return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60:02d}:{s % 60:02d}"

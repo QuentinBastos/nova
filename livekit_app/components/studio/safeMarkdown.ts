@@ -135,9 +135,27 @@ function plugins(hosts: string[]): RehypePlugins {
 export const chatRehypePlugins = plugins([]);
 /** Tickets : les captures hébergées par GitHub restent affichées. */
 export const ticketRehypePlugins = plugins(GITHUB_IMAGE_HOSTS);
+/** Cases à cocher d'une liste de tâches cliquables (GFM les rend désactivées) : la page les coche elle-même. */
+function clickableTasks() {
+  const isBox = (n: HastNode) => n.tagName === 'input' && n.properties?.type === 'checkbox';
+  const walk = (node: HastNode) => {
+    if (node.properties && isBox(node)) {
+      delete node.properties.disabled;
+      node.properties.ariaLabel = 'Cocher';
+    }
+    // Élément de liste avec une case : pas de puce en plus (comme une liste de tâches de Notion).
+    if (node.tagName === 'li' && node.children?.some(isBox)) {
+      node.properties = { ...node.properties, style: 'list-style:none;margin-left:-1rem' };
+    }
+    node.children?.forEach(walk);
+  };
+  return (tree: HastNode) => walk(tree);
+}
+
 /** Prises de notes : leurs photos, servies par Nova lui-même (aucune image distante). Le chemin relatif a
- *  besoin de l'origine de la page pour passer le filtre de Streamdown (harden), qui bloque sinon l'image. */
-export function notesRehypePlugins(origin: string): RehypePlugins {
+ *  besoin de l'origine de la page pour passer le filtre de Streamdown (harden), qui bloque sinon l'image.
+ *  `tasks` : les cases à cocher deviennent cliquables (page de notes en lecture). */
+export function notesRehypePlugins(origin: string, tasks = false): RehypePlugins {
   const { raw, katex, harden, ...rest } = defaultRehypePlugins;
   const [hardenFn, hardenOptions] = harden as unknown as [unknown, Record<string, unknown>];
   return [
@@ -146,5 +164,6 @@ export function notesRehypePlugins(origin: string): RehypePlugins {
     katex,
     [hardenFn, { ...hardenOptions, defaultOrigin: origin }],
     ...Object.values(rest),
+    ...(tasks ? [clickableTasks] : []),
   ] as RehypePlugins;
 }

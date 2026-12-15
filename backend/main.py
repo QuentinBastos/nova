@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from mcp_servers import macos_tools
 
-from . import ai_sessions, alerts, apps_memory, desktop_notify, devices, fcm, hardware, llm, maintenance, native, notes, notion, oskit, push, services, session_info, setup, sharing, updater, work
+from . import ai_sessions, alerts, apps_memory, desktop_notify, devices, fcm, hardware, llm, maintenance, native, notes, oskit, push, services, session_info, setup, sharing, updater, work
 from .agent import Agent, ConfirmBroker
 from .config import settings
 from .desktop import DesktopPower
@@ -190,7 +190,7 @@ app = FastAPI(title="Nova", lifespan=lifespan)
 _GUARDED_POST = (
     "/api/services/", "/api/desktop/", "/api/memory/reindex", "/api/voice/preload", "/v1/prime",
     "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices", "/api/notify/", "/api/backup", "/api/update",
-    "/api/ai-sessions/", "/api/voice/stt", "/api/native/", "/api/share/", "/api/notes", "/api/notion",
+    "/api/ai-sessions/", "/api/voice/stt", "/api/native/", "/api/share/", "/api/notes",
 )
 
 
@@ -1854,21 +1854,25 @@ async def memory_note(body: MemoryNote) -> dict[str, Any]:
 class NoteCreate(BaseModel):
     title: str = Field(default="", max_length=200)
     subject: str = Field(default="", max_length=100)
+    # « micro » : enregistrement à venir ; « texte » : page écrite à la main (Markdown), prête tout de suite.
+    source: Literal["micro", "texte"] = "micro"
+    parent: str | None = Field(default=None, max_length=80)
+    markdown: str = Field(default="", max_length=notes.MAX_MARKDOWN)
+    icon: str = Field(default="", max_length=32)
 
 
 class NotePatch(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     subject: str | None = Field(default=None, max_length=100)
     markdown: str | None = None
+    favorite: bool | None = None
+    icon: str | None = Field(default=None, max_length=32)
+    # Présent (même nul) : la page change de place (nul = à la racine).
+    parent: str | None = Field(default=None, max_length=80)
 
 
 class NoteRetry(BaseModel):
     step: Literal["transcribing", "writing"] = "transcribing"
-
-
-class NotionBody(BaseModel):
-    token: str | None = Field(default=None, max_length=300)
-    parent: str | None = Field(default=None, max_length=500)
 
 
 def _note_error(exc: Exception) -> HTTPException:
@@ -1881,17 +1885,75 @@ async def _notes_changed() -> None:
     await _broadcast_all({"type": "notes"})
 
 
+_reindex_pending = False
+
+
+def _reindex_notes_soon(delay: float = 4.0) -> None:
+    """Page enregistrée au fil de la frappe (toutes les secondes ou presque) : une seule réindexation quelques
+    secondes après, pas une par enregistrement."""
+    global _reindex_pending
+    if _reindex_pending:
+        return
+    _reindex_pending = True
+
+    async def later() -> None:
+        global _reindex_pending
+        try:
+            await asyncio.sleep(delay)
+        finally:
+            _reindex_pending = False
+        await memory.reindex()
+
+    alerts.schedule(later())
+
+
 @app.get("/api/notes")
 async def notes_list() -> dict[str, Any]:
-    return {"notes": await asyncio.to_thread(notes.listing), "notion": notion.status(),
-            "stt": voice.availability()["stt"]}
+    return {"notes": await asyncio.to_thread(notes.listing), "stt": voice.availability()["stt"]}
 
 
 @app.post("/api/notes")
 async def notes_create(body: NoteCreate) -> dict[str, Any]:
-    meta = await asyncio.to_thread(notes.create, body.title, body.subject)
+    try:
+        meta = await asyncio.to_thread(notes.create, body.title, body.subject, body.source, body.parent,
+                                       body.markdown, body.icon)
+    except (notes.NoteNotFound, ValueError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if body.source == "texte":
+        alerts.schedule(memory.reindex())
     await _notes_changed()
     return meta
+
+
+@app.get("/api/notes/search")
+async def notes_search(q: str = "") -> dict[str, Any]:
+    """Recherche dans tout le texte des notes (titre, contenu, transcription), sans accents ni majuscules."""
+    return {"hits": await asyncio.to_thread(notes.search, q[:200])}
+
+
+@app.get("/api/notes/trash")
+async def notes_trash() -> dict[str, Any]:
+    return {"pages": await asyncio.to_thread(notes.trash_listing), "days": notes.TRASH_DAYS}
+
+
+@app.post("/api/notes/trash/{note_id}/restore")
+async def notes_restore(note_id: str) -> dict[str, Any]:
+    try:
+        meta = await asyncio.to_thread(notes.restore, note_id)
+    except (notes.NoteNotFound, ValueError) as exc:
+        raise _note_error(exc) from exc
+    alerts.schedule(memory.reindex())
+    await _notes_changed()
+    return meta
+
+
+@app.delete("/api/notes/trash/{note_id}")
+async def notes_purge(note_id: str) -> dict[str, int]:
+    try:
+        count = await asyncio.to_thread(notes.purge, note_id)
+    except notes.NoteNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {"purged": count}
 
 
 @app.get("/api/notes/{note_id}")
@@ -1907,9 +1969,13 @@ async def notes_patch(note_id: str, body: NotePatch) -> dict[str, Any]:
     try:
         if body.title is not None or body.subject is not None:
             await asyncio.to_thread(notes.rename, note_id, body.title, body.subject)
+        move = "parent" in body.model_fields_set
+        if body.favorite is not None or body.icon is not None or move:
+            await asyncio.to_thread(notes.set_props, note_id, favorite=body.favorite, icon=body.icon,
+                                    parent=body.parent, move=move)
         if body.markdown is not None:
             await asyncio.to_thread(notes.save_markdown, note_id, body.markdown)
-            alerts.schedule(memory.reindex())
+            _reindex_notes_soon()
         meta = await asyncio.to_thread(notes.read, note_id)
     except (notes.NoteNotFound, ValueError) as exc:
         raise _note_error(exc) from exc
@@ -1979,42 +2045,27 @@ async def notes_file(note_id: str, name: str) -> FileResponse:
         raise HTTPException(404, str(exc)) from exc
 
 
-@app.delete("/api/notes/{note_id}")
-async def notes_delete(note_id: str) -> dict[str, bool]:
+@app.post("/api/notes/{note_id}/duplicate")
+async def notes_duplicate(note_id: str) -> dict[str, Any]:
     try:
-        await asyncio.to_thread(notes.delete, note_id)
+        meta = await asyncio.to_thread(notes.duplicate, note_id)
     except (notes.NoteNotFound, ValueError) as exc:
         raise _note_error(exc) from exc
     alerts.schedule(memory.reindex())
     await _notes_changed()
-    return {"ok": True}
+    return meta
 
 
-@app.post("/api/notes/{note_id}/notion")
-async def notes_to_notion(note_id: str) -> dict[str, str]:
+@app.delete("/api/notes/{note_id}")
+async def notes_delete(note_id: str) -> dict[str, int]:
+    """À la corbeille, avec ses sous-pages (restaurables 30 jours)."""
     try:
-        data = await asyncio.to_thread(notes.detail, note_id)
-    except notes.NoteNotFound as exc:
-        raise HTTPException(404, str(exc)) from exc
-    if not data["markdown"].strip():
-        raise HTTPException(400, "Notes pas encore rédigées")
-    try:
-        url = await notion.export(data["title"], data["markdown"], notes.root() / note_id)
-    except RuntimeError as exc:
-        raise HTTPException(502, str(exc)) from exc
-    await asyncio.to_thread(notes._update, note_id, notion_url=url)
-    return {"url": url}
-
-
-@app.post("/api/notion")
-async def notion_settings(body: NotionBody, request: Request) -> dict[str, Any]:
-    """Jeton et page Notion : réservés à un appareil appairé (le jeton ouvre ton espace Notion)."""
-    if not _paired(request):
-        raise HTTPException(403, "Jeton d'appareil requis : seul un appareil appairé relie Notion")
-    try:
-        return await asyncio.to_thread(notion.save, body.token, body.parent)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+        count = await asyncio.to_thread(notes.delete, note_id)
+    except (notes.NoteNotFound, ValueError) as exc:
+        raise _note_error(exc) from exc
+    alerts.schedule(memory.reindex())
+    await _notes_changed()
+    return {"trashed": count}
 
 
 @app.get("/api/memory/stats")
