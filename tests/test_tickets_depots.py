@@ -398,3 +398,31 @@ def test_depot_mal_ecrit_ne_migre_rien(monkeypatch):
     with work._db() as con:
         assert con.execute("SELECT ticket_repo FROM todo").fetchone()[0] == "moi/nova"
         con.execute("DELETE FROM todo")
+
+
+@pytest.mark.skipif(not NODE, reason="Node requis")
+def test_description_modifiee_garde_le_plan(tmp_path):
+    """Le Studio réécrit la description seule : le plan (« ## Étapes » et ses cases) est gardé tel quel, et une
+    case dans un bloc de code reste du texte, comme pour le backend (parse_steps)."""
+    body = ("Contexte\n\n```md\n- [ ] exemple cité\n```\n\n## Étapes\n- [x] Lire\n- [ ] Écrire\n"
+            "* [X] Relire")
+    shutil.copy(WORK_UI / "rules.ts", tmp_path / "rules.ts")
+    (tmp_path / "essai.mts").write_text(f"""
+import {{ splitTicketBody, withDescription }} from './rules.ts';
+const body = {json.dumps(body)};
+console.log(JSON.stringify({{ split: splitTicketBody(body), edited: withDescription(body, '  Nouveau texte  '),
+  vide: withDescription(body, ''), sansPlan: withDescription('Ancien', 'Neuf') }}));
+""", encoding="utf-8")
+    p = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if p.returncode and "strip-types" in p.stderr:
+        pytest.skip("Node trop ancien pour --experimental-strip-types")
+    assert p.returncode == 0, p.stderr
+    out = json.loads(p.stdout.strip().splitlines()[-1])
+    assert out["split"]["description"] == "Contexte\n\n```md\n- [ ] exemple cité\n```"
+    assert out["split"]["plan"] == "## Étapes\n- [x] Lire\n- [ ] Écrire\n* [X] Relire"
+    assert out["edited"] == "Nouveau texte\n\n## Étapes\n- [x] Lire\n- [ ] Écrire\n* [X] Relire"
+    assert out["vide"] == "## Étapes\n- [x] Lire\n- [ ] Écrire\n* [X] Relire"
+    assert out["sansPlan"] == "Neuf"
+    # Mêmes étapes, dans le même état, lues par le backend avant et après.
+    assert work.parse_steps(out["edited"]) == work.parse_steps(body)

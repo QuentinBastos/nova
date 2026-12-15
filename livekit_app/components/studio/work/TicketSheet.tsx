@@ -36,6 +36,7 @@ import { PullRequestList } from './PullRequests';
 import { agentActionLabel, agentState, ago } from './agent';
 import {
   API,
+  HttpError,
   STATUSES,
   STATUS_META,
   type TicketCard,
@@ -47,7 +48,7 @@ import {
   refLabel,
   shortDate,
 } from './api';
-import { linkWouldCycle, parseLinkTarget } from './rules';
+import { linkWouldCycle, parseLinkTarget, splitTicketBody, withDescription } from './rules';
 
 const LINK_KINDS = [
   ['bloqué par', 'Bloqué par'],
@@ -380,6 +381,8 @@ export function TicketSheet({
   const [remTitle, setRemTitle] = useState('');
   const [remAt, setRemAt] = useState('');
   const [editTitle, setEditTitle] = useState<string | null>(null);
+  const [editDesc, setEditDesc] = useState<string | null>(null);
+  const [savingDesc, setSavingDesc] = useState(false);
   const [adding, setAdding] = useState<AddKind | null>(null);
   const [hiddenFiles, setHiddenFiles] = useState<Set<string>>(() => new Set());
   const [descOpen, setDescOpen] = useState(false);
@@ -697,6 +700,7 @@ export function TicketSheet({
     setT(null);
     setLoadError(null);
     setEditTitle(null);
+    setEditDesc(null);
     setAdding(null);
     setDescOpen(false);
     scrollRef.current?.scrollTo({ top: 0 });
@@ -854,15 +858,43 @@ export function TicketSheet({
     onChanged();
   };
 
-  const description = useMemo(
-    () =>
-      (t?.body ?? '')
-        .split('\n')
-        .filter((l) => !/^\s*[-*] \[[ xX]\] /.test(l) && !/^##\s*Étapes\s*$/.test(l))
-        .join('\n')
-        .trim(),
-    [t?.body]
-  );
+  const description = useMemo(() => splitTicketBody(t?.body ?? '').description, [t?.body]);
+
+  /** Description modifiée : envoyée avec la version lue ; refusée (409) si le corps a changé entre-temps (étape
+   * cochée ailleurs, Claude qui l'a réécrit). Le texte tapé reste alors dans le champ, la fiche est relue. */
+  const saveDescription = async () => {
+    if (editDesc === null || !t) return;
+    if (editDesc.trim() === description) {
+      setEditDesc(null);
+      return;
+    }
+    const forNumber = number;
+    setSavingDesc(true);
+    await queueRef.current; // après les cases cochées encore en route
+    try {
+      const saved = await call<TicketFull>(`/tickets/${forNumber}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          body: withDescription(t.body, editDesc),
+          expected_version: t.version,
+        }),
+      });
+      if (numberRef.current === forNumber) {
+        setT(saved);
+        setEditDesc(null);
+      }
+      onChanged();
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 409) {
+        toast.error(
+          'Le ticket a changé entre-temps : la fiche est relue, ton texte est gardé. Enregistre à nouveau.'
+        );
+        void load();
+      } else toast.error((e as Error).message);
+    } finally {
+      setSavingDesc(false);
+    }
+  };
 
   // Description repliée au-delà de six lignes.
   useEffect(() => {
@@ -1219,7 +1251,47 @@ export function TicketSheet({
                 </p>
               )}
 
-              {description && (
+              {editDesc !== null ? (
+                <div className="mt-5">
+                  <textarea
+                    autoFocus
+                    aria-label="Description du ticket"
+                    value={editDesc}
+                    onChange={(e) => setEditDesc(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.stopPropagation();
+                        setEditDesc(null);
+                      }
+                      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void saveDescription();
+                    }}
+                    rows={Math.min(16, Math.max(5, editDesc.split('\n').length + 1))}
+                    placeholder="Contexte, objectif, liens… (Markdown)"
+                    className="bg-fill-3 text-label placeholder:text-label-3 focus:ring-sys-blue/50 text-body lg:text-subhead w-full resize-y rounded-[12px] px-3 py-2 leading-relaxed outline-none focus:ring-2"
+                  />
+                  <p className="text-label-3 text-footnote lg:text-caption1 mt-1">
+                    Le plan se modifie avec ses cases, plus bas.
+                  </p>
+                  <div className="mt-2 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={savingDesc}
+                      onClick={() => void saveDescription()}
+                      className="bg-sys-blue text-body lg:text-footnote flex min-h-11 items-center rounded-full px-4 font-semibold text-white disabled:opacity-50 lg:min-h-8"
+                    >
+                      {savingDesc ? 'Enregistrement…' : 'Enregistrer'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingDesc}
+                      onClick={() => setEditDesc(null)}
+                      className="text-sys-blue text-body lg:text-footnote flex min-h-11 items-center rounded-full px-3 disabled:opacity-50 lg:min-h-8"
+                    >
+                      Annuler
+                    </button>
+                  </div>
+                </div>
+              ) : description ? (
                 <div className="mt-5">
                   <div
                     ref={descRef}
@@ -1231,17 +1303,34 @@ export function TicketSheet({
                   >
                     <Streamdown rehypePlugins={ticketRehypePlugins}>{description}</Streamdown>
                   </div>
-                  {(descLong || descOpen) && (
+                  <div className="flex flex-wrap gap-x-3">
+                    {(descLong || descOpen) && (
+                      <button
+                        type="button"
+                        onClick={() => setDescOpen((o) => !o)}
+                        aria-expanded={descOpen}
+                        className="text-sys-blue text-body lg:text-subhead -ml-1 flex min-h-11 items-center px-1 lg:min-h-8"
+                      >
+                        {descOpen ? 'Moins' : 'Plus'}
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setDescOpen((o) => !o)}
-                      aria-expanded={descOpen}
+                      onClick={() => setEditDesc(description)}
                       className="text-sys-blue text-body lg:text-subhead -ml-1 flex min-h-11 items-center px-1 lg:min-h-8"
                     >
-                      {descOpen ? 'Moins' : 'Plus'}
+                      Modifier la description
                     </button>
-                  )}
+                  </div>
                 </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setEditDesc('')}
+                  className="text-sys-blue text-body lg:text-subhead mt-4 -ml-1 flex min-h-11 items-center px-1 lg:min-h-8"
+                >
+                  Ajouter une description
+                </button>
               )}
 
               <Section

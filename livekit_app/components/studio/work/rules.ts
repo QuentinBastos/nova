@@ -105,3 +105,35 @@ export function boardCacheKey(repo: string): string | null {
   const r = repo.trim().toLowerCase();
   return r ? `nova.cache.board:${r}` : null;
 }
+
+// Corps d'un ticket : la description (texte libre) et le plan (« ## Étapes » et ses cases). Mêmes règles que le
+// backend (backend/work.py : _STEP, _FENCE, _step_lines) : une case dans un bloc de code fait partie du texte.
+const STEP_LINE = /^\s*[-*] \[[ xX]\] /;
+const STEPS_HEADING = /^##\s*Étapes\s*$/;
+const FENCE = /^\s*(```+|~~~+)/;
+
+/** Sépare la description (affichée et modifiable) des lignes du plan (gérées par les cases du Studio). */
+export function splitTicketBody(body: string): { description: string; plan: string } {
+  const text: string[] = [];
+  const plan: string[] = [];
+  let fence = '';
+  for (const line of (body ?? '').replace(/\r\n/g, '\n').split('\n')) {
+    const f = FENCE.exec(line);
+    if (f) {
+      const mark = f[1][0].repeat(3);
+      if (!fence) fence = mark;
+      else if (mark === fence) fence = '';
+      text.push(line);
+      continue;
+    }
+    if (!fence && (STEP_LINE.test(line) || STEPS_HEADING.test(line))) plan.push(line);
+    else text.push(line);
+  }
+  return { description: text.join('\n').trim(), plan: plan.join('\n') };
+}
+
+/** Corps complet après modification de la description : le plan du corps d'origine est gardé tel quel, à la fin. */
+export function withDescription(body: string, description: string): string {
+  const { plan } = splitTicketBody(body);
+  return [description.trim(), plan].filter(Boolean).join('\n\n');
+}
