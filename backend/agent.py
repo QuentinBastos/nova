@@ -1004,10 +1004,18 @@ class Agent:
 
         task = re.sub(_EXPLICIT_CLAUDE, " ", text).strip() or text
         same_project = meta.get("claude_project") == project
+        resume_id = meta.get("claude_session") if same_project else None
+        if resume_id and meta.get("imported_from"):
+            # Session de la machine reprise par Nova : si elle a continué à la main dans le terminal, la copie de
+            # Nova est remise à jour avant --resume (sauf si Nova y a écrit aussi : sa copie est gardée).
+            state = await asyncio.to_thread(ai_sessions.sync_claude_copy, resume_id)
+            if state == "diverged":
+                await send({"type": "tool", "message_id": msg_id, "name": "claude", "state": "progress",
+                            "text": ai_sessions.DIVERGED_NOTICE})
         self._agent_emit[cid] = emit
         try:
             result = await claude_delegate.run_claude(
-                project, task, session_id=meta.get("claude_session") if same_project else None, on_event=on_event,
+                project, task, session_id=resume_id, on_event=on_event,
                 studio_mode=self.permission_mode,
             )
         finally:

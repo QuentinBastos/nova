@@ -257,6 +257,87 @@ def test_session_reprise_listee_une_seule_fois(profiles):
     assert [(s["id"], s["profile"]) for s in ai_sessions.list_claude()] == [(SID, "nova")]
 
 
+def _continue(path: Path, user: str, answer: str, later: float = 60) -> None:
+    """Un tour de plus dans une session (à la main dans le terminal, ou par Nova), daté un peu plus tard."""
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"type": "user", "message": {"role": "user", "content": user}}) + "\n")
+        fh.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": answer}]}}) + "\n")
+    t = path.stat().st_mtime + later
+    os.utime(path, (t, t))
+
+
+def test_liste_montre_l_original_continue_a_la_main(profiles):
+    original = _claude_session(profiles.mac, profiles.project)
+    ai_sessions.adopt_claude(SID, "mac")
+    _continue(original, "Ajoute aussi un export CSV", "Export CSV ajouté.")
+    items = ai_sessions.list_claude()
+    assert [(s["id"], s["profile"]) for s in items] == [(SID, "nova")]   # toujours une seule ligne
+    assert items[0]["last"] == "Export CSV ajouté." and items[0]["updated_at"] == original.stat().st_mtime
+    assert items[0]["diverged"] is False
+
+
+def test_copie_refaite_a_l_ouverture_et_a_la_reprise(client, profiles, monkeypatch):
+    from backend import main
+    from backend.router import Mode
+    from mcp_servers import claude_delegate
+
+    original = _claude_session(profiles.mac, profiles.project)
+    copy = profiles.nova / "projects" / original.parent.name / original.name
+    ai_sessions.adopt_claude(SID, "mac")
+    # Suite tapée dans le terminal, puis ouverture dans Nova : la copie est refaite, le message le dit.
+    _continue(original, "Ajoute aussi un export CSV", "Export CSV ajouté.")
+    cid = client.post("/api/ai-sessions/open", json={"provider": "claude", "id": SID}).json()["conversation_id"]
+    assert copy.read_bytes() == original.read_bytes()
+    assert "Export CSV ajouté." in main.memory.messages(cid)[0]["content"]
+
+    # Encore un tour dans le terminal : la reprise par Nova (--resume) part de la copie remise à jour.
+    _continue(original, "Et un export PDF", "Export PDF ajouté.")
+    seen: dict = {}
+
+    async def run_claude(project, task, *, session_id=None, on_event=None, studio_mode="auto"):
+        seen.update(session_id=session_id, copy=copy.read_bytes())
+        return {"ok": True, "result": "fait", "session_id": session_id}
+
+    monkeypatch.setattr(claude_delegate, "run_claude", run_claude)
+
+    async def send(ev):
+        pass
+
+    asyncio.run(main.agent.handle("continue", cid, Mode.CLAUDE, send))
+    assert seen["session_id"] == SID and seen["copy"] == original.read_bytes()
+    main.memory.delete_conversation(cid)
+
+
+def test_pas_de_copie_ecrasee_si_la_session_a_continue_aux_deux_endroits(profiles):
+    original = _claude_session(profiles.mac, profiles.project)
+    copy = profiles.nova / "projects" / original.parent.name / original.name
+    ai_sessions.adopt_claude(SID, "mac")
+    _continue(copy, "Dans Nova", "Réponse dans Nova.")
+    assert ai_sessions.sync_claude_copy(SID) == "nova"   # seule la copie a avancé : rien à faire
+    _continue(original, "Dans le terminal", "Réponse dans le terminal.", later=120)
+    kept = copy.read_bytes()
+    assert ai_sessions.adopt_claude(SID, "nova") == (SID, str(profiles.project))
+    assert ai_sessions.sync_claude_copy(SID) == "diverged" and copy.read_bytes() == kept
+    assert ai_sessions.copy_diverged(SID)
+    s = ai_sessions.list_claude()[0]
+    assert s["diverged"] is True and s["last"] == "Réponse dans le terminal."
+
+
+def test_ancienne_copie_sans_temoin(profiles):
+    """Copie faite avant le témoin : l'original qui a seulement avancé est recopié, sinon rien n'est écrasé."""
+    original = _claude_session(profiles.mac, profiles.project)
+    copy = profiles.nova / "projects" / original.parent.name / original.name
+    copy.parent.mkdir(parents=True)
+    copy.write_bytes(original.read_bytes())
+    _continue(original, "Suite", "Suite faite.")
+    assert ai_sessions.sync_claude_copy(SID) == "updated" and copy.read_bytes() == original.read_bytes()
+    ai_sessions._copy_mark(copy).unlink()
+    _continue(copy, "Dans Nova", "Nova.")
+    _continue(original, "Terminal", "Terminal.")
+    kept = copy.read_bytes()
+    assert ai_sessions.sync_claude_copy(SID) == "diverged" and copy.read_bytes() == kept
+
+
 # ---------------------------------------------------------------- Codex
 CODEX_SID = "01a2647a-cd4d-7632-8f23-f4702f54e609"
 

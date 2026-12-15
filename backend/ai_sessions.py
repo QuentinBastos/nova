@@ -272,22 +272,38 @@ def list_claude(limit: int = 40) -> list[dict[str, Any]]:
                     files.append((f.stat().st_mtime, f, key, label))
                 except OSError:
                     continue
-    # Une session reprise par Nova existe deux fois (l'original et sa copie dans le profil de Nova) : seule la copie,
-    # celle que Nova poursuit, est listée.
+    # Une session reprise par Nova existe deux fois (l'original et sa copie dans le profil de Nova) : une seule
+    # ligne, celle de la copie que Nova poursuit, mais avec le plus récent des deux (la session a pu continuer à la
+    # main dans le terminal).
     in_nova = {f.stem for _m, f, key, _l in files if key == "nova"}
+    originals = {f.stem: (m, f, key, label) for m, f, key, label in files if key != "nova" and f.stem in in_nova}
+    files = [(max(m, originals[f.stem][0]) if f.stem in originals else m, f, key, label)
+             for m, f, key, label in files if key == "nova" or f.stem not in in_nova]
     files.sort(key=lambda x: x[0], reverse=True)
     out: list[dict[str, Any]] = []
     for _mtime, f, key, label in files:
         if len(out) >= limit:
             break
-        if key != "nova" and f.stem in in_nova:
-            continue
         try:
             s = _claude_session(f, key, label)
+            if s and f.stem in originals:
+                s = _with_original(s, f, originals[f.stem])
         except OSError:
             continue
         if s and s["project_exists"]:
             out.append(s)
+    return out
+
+
+def _with_original(info: dict[str, Any], copy: Path, original: tuple[float, Path, str, str]) -> dict[str, Any]:
+    """Ligne de la copie de Nova reprise de l'original quand celui-ci est plus récent (dernier message, date,
+    limite) ; `diverged` quand la session a continué aux deux endroits."""
+    _m, path, key, label = original
+    out = dict(info)
+    src = _claude_session(path, key, label)
+    if src and src["updated_at"] > out["updated_at"]:
+        out.update({k: src[k] for k in ("last", "last_role", "updated_at", "limit", "size")})
+    out["diverged"] = _copy_state(path, copy) == "diverged"
     return out
 
 
@@ -585,10 +601,105 @@ def gemini_last_tokens(session_id: str) -> dict[str, Any] | None:
     return last["tokens"] if last else None
 
 
+def _stamp(path: Path) -> list[int]:
+    st = path.stat()
+    return [st.st_mtime_ns, st.st_size]
+
+
+def _copy_mark(target: Path) -> Path:
+    """Témoin posé à côté de la copie (point devant, autre extension : Claude Code ne lit que les *.jsonl)."""
+    return target.with_name(f".{target.stem}.nova-copy.json")
+
+
+def _copy_from(source: Path, target: Path) -> None:
+    """Copie l'original dans le profil de Nova (d'un seul tenant) et note l'état des deux fichiers juste après."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.tmp")
+    shutil.copy2(source, tmp)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, target)
+    _copy_mark(target).write_text(json.dumps({"source": str(source), "source_stamp": _stamp(source),
+                                              "copy_stamp": _stamp(target)}), encoding="utf-8")
+
+
+def _copy_state(source: Path, target: Path) -> str:
+    """Où en sont l'original et la copie de Nova depuis la dernière copie : "same" (rien de neuf), "source" (seul
+    l'original a avancé, à recopier), "nova" (seule la copie a avancé) ou "diverged" (les deux)."""
+    try:
+        mark = json.loads(_copy_mark(target).read_text(encoding="utf-8"))
+        src_moved = _stamp(source) != mark["source_stamp"]
+        nova_moved = _stamp(target) != mark["copy_stamp"]
+    except (OSError, ValueError, KeyError, TypeError):
+        # Copie faite avant le témoin : on compare les contenus (Claude Code écrit à la suite du fichier).
+        if _stamp(source) == _stamp(target):   # copy2 garde la date : rien n'a bougé depuis
+            return "same"
+        a, b = source.read_bytes(), target.read_bytes()
+        if a == b:
+            return "same"
+        if a.startswith(b):
+            return "source"
+        return "nova" if b.startswith(a) else "diverged"
+    if src_moved and nova_moved:
+        return "diverged"
+    return "source" if src_moved else "nova" if nova_moved else "same"
+
+
+def _claude_original(session_id: str) -> tuple[Path, Path] | None:
+    """(original, copie dans le profil de Nova) d'une session de la machine reprise par Nova ; None sinon."""
+    if not re.fullmatch(r"[0-9a-fA-F-]{8,64}", session_id or ""):
+        return None
+    profiles = claude_profiles()
+    nova = next((root for k, _l, root in profiles if k == "nova"), None)
+    if nova is None:
+        return None
+    for key, _label, root in profiles:
+        if key == "nova":
+            continue
+        for f in (root / "projects").glob(f"*/{session_id}.jsonl"):
+            return f, nova / "projects" / f.parent.name / f.name
+    return None
+
+
+def sync_claude_copy(session_id: str) -> str:
+    """Remet à jour la copie de Nova d'une session de la machine, poursuivie à la main dans le terminal depuis.
+    Recopie seulement si Nova n'a rien écrit dans sa copie depuis la dernière copie ; si la session a continué aux
+    deux endroits, la copie de Nova est gardée telle quelle. Renvoie "none" (rien à suivre), "copied", "updated",
+    "same", "nova" ou "diverged"."""
+    found = _claude_original(session_id)
+    if found is None:
+        return "none"
+    source, target = found
+    try:
+        if not target.exists():
+            _copy_from(source, target)
+            return "copied"
+        state = _copy_state(source, target)
+        if state == "source" or (state == "same" and not _copy_mark(target).exists()):
+            _copy_from(source, target)   # (copie ancienne identique : le témoin est posé)
+            return "updated" if state == "source" else state
+        return state
+    except OSError:
+        return "none"
+
+
+def copy_diverged(session_id: str) -> bool:
+    """La session a continué aux deux endroits (terminal et Nova) depuis la dernière copie."""
+    found = _claude_original(session_id)
+    try:
+        return found is not None and found[1].exists() and _copy_state(*found) == "diverged"
+    except OSError:
+        return False
+
+
+DIVERGED_NOTICE = ("La session a continué aux deux endroits (dans le terminal et dans Nova) : Nova poursuit sa "
+                   "propre copie, la suite tapée dans le terminal n'y est pas.")
+
+
 def adopt_claude(session_id: str, profile: str) -> tuple[str, str] | None:
     """Session de Claude Code prête à reprendre par Nova : (id, dossier du projet). Une session du profil de la
     machine est copiée dans celui de Nova (même dossier encodé, même id) : `claude --resume` la retrouve, et la
-    copie consomme le compte de Nova, pas celui d'origine. L'original n'est pas touché."""
+    copie consomme le compte de Nova, pas celui d'origine. L'original n'est pas touché ; s'il a avancé depuis la
+    copie (suite tapée dans le terminal) sans que Nova écrive dans la sienne, la copie est refaite."""
     found = find_claude(session_id, profile)
     if found is None:
         return None
@@ -596,15 +707,9 @@ def adopt_claude(session_id: str, profile: str) -> tuple[str, str] | None:
     session = _claude_session(path, key, "")
     if session is None:
         return None
-    if key != "nova":
-        nova = next((root for k, _l, root in claude_profiles() if k == "nova"), None)
-        if nova is None:
-            return None
-        target = nova / "projects" / path.parent.name / path.name
-        if not target.exists():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, target)
-            os.chmod(target, 0o600)
+    if not any(k == "nova" for k, _l, _r in claude_profiles()):
+        return (session_id, session["project"]) if key == "nova" else None
+    sync_claude_copy(session_id)
     return session_id, session["project"]
 
 

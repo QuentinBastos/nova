@@ -43,6 +43,8 @@ export type AiSession = {
   conversation_id: string | null;
   running: boolean;
   resume_at: number | null;
+  /** Claude : session continuée à la fois dans le terminal et dans Nova depuis la copie. */
+  diverged?: boolean;
 };
 
 export const AI_NAMES: Record<AiProvider, string> = {
@@ -336,6 +338,11 @@ function SessionRow({
           {status && (
             <span className={cx('text-footnote mt-1 block font-medium', status.tone)}>
               {status.text}
+            </span>
+          )}
+          {s.diverged && (
+            <span className="text-footnote text-sys-orange mt-1 block">
+              La session a continué aux deux endroits : Nova poursuit sa propre copie.
             </span>
           )}
           {s.last && (
