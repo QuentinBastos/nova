@@ -323,7 +323,8 @@ console.log(JSON.stringify([
 ]));
 """, encoding="utf-8")
     out = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
-                         capture_output=True, text=True, timeout=60, env={**os.environ, "TZ": "Europe/Paris"})
+                         capture_output=True, text=True, encoding="utf-8", timeout=60,
+                         env={**os.environ, "TZ": "Europe/Paris"})
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == [
         "2026-12-16T20:00", "2026-12-15T21:00", "2026-12-15T15:00", "2026-12-16T00:30",
