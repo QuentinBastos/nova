@@ -190,7 +190,8 @@ READ_ONLY_COMMANDS = {
 NETWORK_ASK = {"ping", "dig", "host", "nslookup", "tailscale", "printenv"}
 READ_ONLY_SUBCOMMANDS = {
     "git": {"status", "log", "diff", "show", "branch", "remote", "rev-parse", "ls-files", "blame", "describe", "tag"},
-    "brew": {"list", "info", "search", "outdated", "config", "doctor", "--version"},
+    # Sans « outdated » : il peut mettre Homebrew à jour avant de répondre.
+    "brew": {"list", "info", "search", "config", "doctor", "--version"},
     "ollama": {"list", "ps", "show", "--version", "-v"},
     "tailscale": {"status", "ip", "ping", "netcheck", "version"},
     "diskutil": {"list", "info"},
@@ -217,7 +218,9 @@ DANGEROUS_ENV = re.compile(r"^(GIT_\w+|\w*PAGER|EDITOR|VISUAL|LD_\w+|DYLD_\w+|BA
 # XDG_CONFIG_HOME, etc.) peuvent faire lire une configuration qui lance un programme.
 SAFE_ENV = re.compile(r"^(LC_\w+|LANG|LANGUAGE|TZ|COLUMNS|LINES|TERM|NO_COLOR|CLICOLOR\w*)=")
 SUBSTITUTION = re.compile(r"\$\(\(([^()]*)\)\)|\$\(([^()]*)\)|`([^`]*)`|[<>=]\(([^()]*)\)")
-SAFE_REDIRECT = re.compile(r"\d?>\s*/dev/null|2>&1")
+# Suivies d'un séparateur : « ls 2>&1foo » écrit dans le fichier « 1foo » (>& suivi d'un mot), « >/dev/nullx »
+# vise un autre fichier.
+SAFE_REDIRECT = re.compile(r"(?:\d?>\s*/dev/null|2>&1)(?=$|[\s;|&)])")
 # Programme donné par son chemin : seulement depuis les dossiers du système (« /tmp/x/ls » n'est pas ls).
 _SYSTEM_BIN = {"/bin", "/usr/bin", "/sbin", "/usr/sbin"}
 
@@ -285,7 +288,8 @@ def _changes_setting(prog: str, args: list[str]) -> bool:
         # Sans argument, scutil lit ses ordres sur l'entrée (« echo … | scutil ») : il peut tout changer.
         if args[:1] == ["--nc"]:
             return args[1:2] not in (["list"], ["status"], ["show"], ["statistics"])
-        return not args or args[0] not in {"--get", "--dns", "--proxy", "--nwi", "-r", "-w"}
+        # Sans -r ni -w : ils résolvent un nom donné, qui peut emporter une donnée lue plus tôt (comme ping, dig).
+        return not args or args[0] not in {"--get", "--dns", "--proxy", "--nwi"}
     if prog == "sysctl":
         return any(a == "-w" or "=" in a or _short_opt(a, "wpf") or _long_opt(a, "--write", "--load", "--system")
                    for a in args)
@@ -306,7 +310,9 @@ def _changes_setting(prog: str, args: list[str]) -> bool:
                 rest.append(a)
         return bool(rest)
     if prog == "ifconfig":
-        return len(values) > 1
+        # « ifconfig en0 » lit ; tout ce qui suit le nom de l'interface le change (« en0 down », « en0 -arp »).
+        first = next((i for i, a in enumerate(args) if not a.startswith("-")), None)
+        return first is not None and len(args) > first + 1
     if prog == "journalctl":
         return any(_long_opt(a, "--vacuum-time", "--vacuum-size", "--vacuum-files", "--rotate", "--flush", "--sync",
                              "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog")
@@ -371,6 +377,65 @@ def _quoting(command: str) -> tuple[bool, bool]:
             continue
         i += 1
     return bare, other
+
+
+def _shell_rewrite(command: str) -> str | None:
+    """Écritures que le shell transforme avant de lancer la commande, et que la lecture mot à mot ne voit pas :
+    accolades (« find . {-exec,rm} -rf {} + » devient « find . -exec rm -rf {} + »), chaînes $'…' et $"…"
+    (« $'-delete' »), affectation dans une expansion (« ${PATH::=.} », « ${HOME=…} »). Entre guillemets simples
+    (et doubles pour les accolades), le shell n'en fait rien."""
+    quote = ""
+    i = 0
+    while i < len(command):
+        c = command[i]
+        if quote == "'":
+            if c == "'":
+                quote = ""
+        elif c == "\\":
+            i += 1
+        elif c == "$" and command[i + 1:i + 2] in ("'", '"'):
+            return "Chaîne $'…' à décoder par le shell : commande dangereuse"
+        elif c == "$" and command[i + 1:i + 2] == "{":
+            end = command.find("}", i)
+            body = command[i + 2:end if end >= 0 else len(command)]
+            if "=" in body:
+                return "Affectation dans une expansion (${…=…}) : commande dangereuse"
+        elif quote == '"':
+            if c == '"':
+                quote = ""
+        elif c == "'":
+            quote = "'"
+        elif c == '"':
+            quote = '"'
+        elif c == "{":
+            end = command.find("}", i)
+            body = command[i + 1:end] if end >= 0 else ""
+            if ("," in body or ".." in body) and _brace_dangerous(command, i, body):
+                return "Accolades développées par le shell ({…,…}) : commande dangereuse"
+        i += 1
+    return None
+
+
+def _brace_dangerous(command: str, start: int, body: str) -> bool:
+    """« cat src/{a,b}.py » donne des fichiers : libre. Dangereux : une variante qui commence par « - » en début de
+    mot (une option cachée, « {-exec,rm} », « {-i,} »), ou des accolades dans le premier mot de la commande
+    (« {rm,-rf,x} » lance rm)."""
+    word_start = max(command.rfind(ch, 0, start) for ch in " \t\n;|&(") + 1
+    prefix = re.sub(r"[{},'\"]", "", command[word_start:start])
+    alternatives = re.split(r",|\.\.", body)
+    if prefix.startswith("-"):
+        return True   # « -{i,x} » donne -i et -x
+    if not prefix and any(a.lstrip("'\"").startswith("-") or a == "" for a in alternatives):
+        return True
+    before = command[:word_start].rstrip()
+    return not before or before[-1] in ";|&(\n" or bool(re.search(r"(?:^|[;|&(\n])\s*(?:\w+=\S*\s+)*$", before))
+
+
+def _flag_matches(token: str, flags: set[str]) -> bool:
+    """Option dangereuse, longue abrégée comprise (git accepte « --outp » pour --output, rg « --pr » pour --pre)."""
+    if token.startswith("--"):
+        return _long_opt(token, *(f for f in flags if f.startswith("--")))
+    return token.split("=", 1)[0] in flags
 
 
 def _paren_reason(command: str) -> str | None:
@@ -502,6 +567,11 @@ def classify_shell(command: str, sandboxed: bool | None = None, cd_followed: boo
     paren = _paren_reason(command)
     if paren and _destructive(paren):
         return paren
+    if (rewrite := _shell_rewrite(command)):
+        return rewrite
+    if re.search(r"/environ\b", command):
+        # /proc/<pid>/environ : les variables (clés comprises) des autres programmes, Nova compris.
+        return "Lecture des variables d'environnement d'un programme : validation"
     if re.search(r"\$\{?~", command):
         # ${~var} : le contenu de la variable devient un motif de glob, qualificatifs compris.
         return "Expansion de motif (${~…}) : commande dangereuse"
@@ -544,7 +614,7 @@ def classify_shell(command: str, sandboxed: bool | None = None, cd_followed: boo
                 return f"git {tokens[1] if len(tokens) > 1 else ''} modifie le dépôt"
             if not _git_listing(tokens[1], tokens[2:]):
                 return f"git {tokens[1]} avec ces arguments modifie le dépôt"
-            if any(t.split("=", 1)[0] in DANGEROUS_FLAGS["git"] for t in tokens[2:]):
+            if any(_flag_matches(t, DANGEROUS_FLAGS["git"]) for t in tokens[2:]):
                 return "Option dangereuse pour git"
             continue
         if prog == "env" and all(t.startswith("-") or re.match(r"^\w+=", t) for t in tokens[1:]):
@@ -571,7 +641,10 @@ def classify_shell(command: str, sandboxed: bool | None = None, cd_followed: boo
                 return f"« systemctl {sub} » peut modifier le système"
         elif prog in READ_ONLY_SUBCOMMANDS and (len(tokens) < 2 or tokens[1] not in READ_ONLY_SUBCOMMANDS[prog]):
             return f"« {prog} {tokens[1] if len(tokens) > 1 else ''} » peut modifier le système"
-        if any(t.split("=", 1)[0] in DANGEROUS_FLAGS.get(prog, set()) for t in tokens[1:]) or (
+        if prog == "brew" and any("/" in t or t.endswith(".rb") or _long_opt(t, "--github") for t in tokens[2:]):
+            # « brew info ./x.rb » charge (et lance) la formule donnée ; --github ouvre le navigateur.
+            return "« brew » avec un fichier de formule ou --github : validation"
+        if any(_flag_matches(t, DANGEROUS_FLAGS.get(prog, set())) for t in tokens[1:]) or (
             prog == "sed" and any(_sed_in_place(t) for t in tokens[1:])
         ):
             return f"Option dangereuse pour {prog}"
@@ -600,19 +673,49 @@ async def run_shell(
     read_only = classify_shell(command) is None
     argv = oskit.shell_argv(command, read_only)
     sandboxed = read_only and oskit.shell_sandbox()[0] is not None
-    env = os.environ | {"PATH": oskit.tool_path()}
-    started = time.perf_counter()
-    proc = await asyncio.create_subprocess_exec(*argv, cwd=workdir, env=env, stdin=asyncio.subprocess.DEVNULL,
-                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-    try:
-        out, _ = await asyncio.wait_for(proc.communicate(), settings.security.shell_timeout_s)
-    except TimeoutError:
-        proc.kill()
-        return {"error": f"Délai de {settings.security.shell_timeout_s} s dépassé", "command": command}
-    text = out.decode("utf-8", errors="replace")
+    env = oskit.shell_env(read_only)
     limit = settings.security.shell_max_output
+    started = time.perf_counter()
+    # Groupe de processus à part : au délai dépassé, tout ce que la commande a lancé s'arrête avec elle
+    # (« sleep 9999 & » survivait au shell).
+    proc = await asyncio.create_subprocess_exec(*argv, cwd=workdir, env=env, stdin=asyncio.subprocess.DEVNULL,
+                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                                                start_new_session=not oskit.IS_WIN)
+    tail = bytearray()
+    total = 0
+
+    async def read_all() -> None:
+        # Seule la fin est gardée (« cat /dev/urandom » ne remplit pas la mémoire jusqu'au délai).
+        nonlocal total
+        assert proc.stdout is not None
+        while chunk := await proc.stdout.read(65536):
+            total += len(chunk)
+            tail.extend(chunk)
+            del tail[:-limit * 4]
+        await proc.wait()
+
+    try:
+        await asyncio.wait_for(read_all(), settings.security.shell_timeout_s)
+    except TimeoutError:
+        _kill_tree(proc)
+        await proc.wait()
+        return {"error": f"Délai de {settings.security.shell_timeout_s} s dépassé", "command": command}
+    text = tail.decode("utf-8", errors="replace")
     return {"exit_code": proc.returncode, "sandboxed": sandboxed, "output": text[-limit:],
-            "truncated": len(text) > limit, "seconds": round(time.perf_counter() - started, 2)}
+            "truncated": total > len(tail) or len(text) > limit, "seconds": round(time.perf_counter() - started, 2)}
+
+
+def _kill_tree(proc: asyncio.subprocess.Process) -> None:
+    """Arrête la commande et ce qu'elle a lancé (son groupe de processus hors Windows)."""
+    import signal
+
+    try:
+        if hasattr(os, "killpg"):
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 # ---------------------------------------------------------------- minuteurs

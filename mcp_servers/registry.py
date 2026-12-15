@@ -207,7 +207,11 @@ _LOOPBACK_HOST = r"(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1\]?|\[?::ff
 # un hôte collé devant « /api/… » ou « /backend/api/… ». « grep /api/pair backend » (un espace devant) n'en est pas.
 _NOVA_API_WORDS = re.compile(r"[\w.\[\]:%@-]/(?:backend/)?api/(?:pair|confirm|permission|agent-permission"
                              r"|agent-question|setup|devices|mcp)\b|nova_device="
-                             r"|\.nova/(?:[^\s'\"/]*(?:tok|\*|\?)|cloud\.env)", re.I)
+                             r"|\.nova/(?:[^\s'\"/]*(?:tok|\*|\?)|cloud\.env|backups|firebase)"
+                             # Fichier secret désigné par un chemin, où qu'il soit (copie de la sauvegarde, « ~/.n*/ ») ;
+                             # « rg app_token backend » cherche le mot dans le code, sans chemin devant.
+                             r"|/(?:app_token|power_token|device_token|cloud\.env|vapid_private|service-account\.json)",
+                             re.I)
 
 
 def nova_api_call(command: str) -> bool:

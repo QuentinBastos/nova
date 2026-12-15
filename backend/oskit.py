@@ -386,8 +386,7 @@ def _bwrap_status() -> tuple[str | None, str]:
     import subprocess
 
     try:
-        probe = subprocess.run(["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
-                                "--die-with-parent", "true"], capture_output=True, text=True, timeout=10)
+        probe = subprocess.run(["bwrap", *_BWRAP_BASE, "true"], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return None, f"bubblewrap installé mais inutilisable ({exc}) : les commandes de lecture tournent sans bac à sable"
     if probe.returncode != 0:
@@ -399,9 +398,39 @@ def _bwrap_status() -> tuple[str | None, str]:
 
 _MAC_SANDBOX = (
     "(version 1)(allow default)(deny file-write*)"
-    '(allow file-write* (literal "/dev/null") (regex #"^/dev/tty") (regex #"^/dev/fd/")'
+    '(allow file-write* (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/")'
     ' (subpath "/private/var/folders") (subpath "/private/tmp"))'
 )
+# Fichiers secrets du dossier de données (jetons d'appareil, clés du cloud, clé privée des notifications) et
+# dossiers qui en contiennent des copies (sauvegardes de la nuit) ou une clé de service (Firebase).
+_SECRET_NAME = re.compile(r"token|\.env|\.pem|\.key", re.I)
+_SECRET_DIRS = ("backups", "firebase")
+
+
+def _secret_paths() -> tuple[list[Path], list[Path]]:
+    """(fichiers, dossiers) qu'une commande de lecture du modèle ne doit jamais lire. Un jeton lu là donnerait les
+    droits d'un appareil appairé sans validation ; une copie de sauvegarde vaut l'original."""
+    from .config import expand as expand_path
+    from .config import settings
+
+    data = settings.data_path
+    files: list[Path] = []
+    try:
+        files += [f for f in data.iterdir() if f.is_file() and _SECRET_NAME.search(f.name)]
+    except OSError:
+        pass
+    extra = [expand_path(settings.desktop.power_token_file)]
+    if custom := os.environ.get("NOVA_FCM_CREDENTIALS", "").strip():
+        extra.append(Path(custom).expanduser())
+    files += [f for f in extra if f.is_file()]
+    dirs = [data / d for d in _SECRET_DIRS if (data / d).is_dir()]
+    return files, dirs
+
+
+def _sbpl_regex(path: str) -> str:
+    """Chemin pour une expression #"..." du profil : échappé pour l'expression ; un guillemet (qui fermerait la
+    chaîne) devient « . », qui l'accepte aussi : un refus un peu plus large, jamais un profil cassé."""
+    return re.escape(path).replace('"', ".")
 
 
 def _mac_sandbox_profile() -> str:
@@ -416,13 +445,28 @@ def _mac_sandbox_profile() -> str:
         ports.add(urlsplit(settings.server.ui_url).port or 8430)
     except ValueError:
         ports.add(8430)
-    # Jetons d'appareil et clés du cloud : jamais lisibles par une commande de lecture du modèle (un jeton lu là
-    # lui donnerait les droits d'un appareil appairé, sans validation).
-    data = str(settings.data_path).replace("\\", "\\\\").replace('"', '\\"')
-    secrets = (f'(deny file-read* (regex #"^{re.escape(data)}/[^/]*(token|\\.env)[^/]*$"))'
-               f'(deny file-read* (regex #"^/private{re.escape(data)}/[^/]*(token|\\.env)[^/]*$"))')
-    return _MAC_SANDBOX + secrets + "".join(
+    # Le chemin tel qu'écrit et le chemin réel : sandbox-exec compare le chemin réel (lien symbolique résolu,
+    # /tmp devenu /private/tmp), un dossier de données atteint par un lien serait sinon lisible en entier.
+    bases = {str(settings.data_path), str(settings.data_path.resolve())}
+    files, _dirs = _secret_paths()
+    rules = ""
+    for base in sorted(bases):
+        b = _sbpl_regex(base)
+        rules += (f'(deny file-read* (regex #"^{b}/[^/]*(token|\\.env|\\.pem|\\.key)[^/]*$"))'
+                  f'(deny file-read* (regex #"^{b}/({"|".join(_SECRET_DIRS)})(/|$)"))'
+                  # Dossier de données sous /tmp (tests) : jamais modifiable, même là où /tmp l'est.
+                  f'(deny file-write* (regex #"^{b}(/|$)"))')
+    for f in files:
+        for path in {str(f), str(f.resolve())}:
+            rules += f'(deny file-read* (regex #"^{_sbpl_regex(path)}$"))'
+    return _MAC_SANDBOX + rules + "".join(
         f'(deny network-outbound (remote tcp "localhost:{int(p)}"))' for p in sorted(ports))
+
+
+# Pour bubblewrap : processus du système invisibles (sinon /proc/<pid>/root du backend rouvre les jetons masqués,
+# et /proc/<pid>/environ montre l'environnement des autres), session à part (pas d'injection dans le terminal).
+_BWRAP_BASE = ["--ro-bind", "/", "/", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--tmpfs", "/tmp",
+               "--new-session", "--die-with-parent"]
 
 
 def shell_argv(command: str, read_only: bool) -> list[str]:
@@ -441,7 +485,7 @@ def shell_argv(command: str, read_only: bool) -> list[str]:
         return ["/usr/bin/sandbox-exec", "-p", _mac_sandbox_profile(), *argv]
     if tool == "bubblewrap":
         # Tout le système en lecture seule, /tmp jetable, réseau gardé (ollama list, tailscale status).
-        # Jetons d'appareil et clés du cloud masqués (remplacés par un fichier vide), comme sous macOS.
+        # Secrets masqués : fichiers remplacés par un fichier vide, dossiers par un dossier vide.
         from .config import settings
 
         hidden: list[str] = []
@@ -450,15 +494,25 @@ def shell_argv(command: str, read_only: bool) -> list[str]:
         data = settings.data_path.resolve()
         if data.is_dir() and (data == Path("/tmp") or Path("/tmp") in data.parents):
             hidden += ["--ro-bind", str(data), str(data)]
-        try:
-            for f in settings.data_path.iterdir():
-                if f.is_file() and ("token" in f.name or f.name.endswith(".env")):
-                    hidden += ["--ro-bind", "/dev/null", str(f)]
-        except OSError:
-            pass
-        return ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
-                *hidden, "--die-with-parent", *argv]
+        files, dirs = _secret_paths()
+        for d in dirs:
+            hidden += ["--tmpfs", str(d.resolve())]
+        for f in files:
+            hidden += ["--ro-bind", "/dev/null", str(f.resolve())]
+        return ["bwrap", *_BWRAP_BASE, *hidden, *argv]
     return argv
+
+
+_SECRET_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSW|CREDENTIAL|COOKIE|AUTH", re.I)
+
+
+def shell_env(read_only: bool) -> dict[str, str]:
+    """Environnement d'une commande du modèle. En lecture (sans validation), sans les variables qui ressemblent
+    à des clés : « echo $ANTHROPIC_API_KEY » ne doit rien rendre quand Nova est lancé depuis un terminal."""
+    env = os.environ | {"PATH": tool_path()}
+    if read_only:
+        env = {k: v for k, v in env.items() if not _SECRET_ENV.search(k)}
+    return env
 
 
 # ====================================================================== mémoire
