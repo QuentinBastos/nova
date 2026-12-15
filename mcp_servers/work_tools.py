@@ -282,7 +282,10 @@ async def ticket_list(
 
 @tool(group=GROUP)
 async def ticket_get(number: Annotated[int, Field(description="Numéro du ticket (#12 -> 12)")]) -> dict[str, Any]:
-    """Un ticket complet : description, étapes à cocher (le plan) et derniers commentaires (le journal)."""
+    """Un ticket complet : description, étapes à cocher (le plan) et derniers commentaires (le journal).
+    `version` : version du corps lu, à repasser à ticket_edit(expected_version=…) pour réécrire le corps.
+    Un ticket lié avec `external: true` vient d'un autre dépôt : `label` le nomme (propriétaire/dépôt#N), `url`
+    l'ouvre ; ce n'est pas le ticket du même numéro de ce dépôt."""
     # Corps et commentaires viennent de GitHub : n'importe qui ayant accès au dépôt a pu les écrire.
     return {"_lecture": DATA_NOTE, **await work.ticket_get(number)}
 
@@ -354,9 +357,15 @@ async def ticket_edit(
     body: Annotated[str | None, Field(description="Nouveau corps COMPLET (garder les cases à cocher)")] = None,
     add_labels: Annotated[list[str] | None, Field(description="Étiquettes à ajouter")] = None,
     remove_labels: Annotated[list[str] | None, Field(description="Étiquettes à retirer")] = None,
+    expected_version: Annotated[str | None, Field(description=(
+        "À donner dès que tu passes `body` : la `version` rendue par ton dernier ticket_get. Si le corps a changé "
+        "depuis (étape cochée dans le Studio, autre session), rien n'est écrit et tu dois relire le ticket "
+        "(ticket_get) puis recommencer à partir du corps à jour."))] = None,
 ) -> dict[str, Any]:
-    """Modifie le titre, le corps ou les étiquettes d'un ticket."""
-    res = await work.ticket_edit(number, title, body, add_labels, remove_labels)
+    """Modifie le titre, le corps ou les étiquettes d'un ticket. Pour cocher une étape ou en ajouter, préfère
+    ticket_step et ticket_add_steps (ils ne réécrivent pas tout le corps). Pour réécrire le corps : ticket_get,
+    puis ticket_edit(body=…, expected_version=<sa version>)."""
+    res = await work.ticket_edit(number, title, body, add_labels, remove_labels, expected_version)
     _changed("ticket")
     return res
 
@@ -381,13 +390,15 @@ async def ticket_board() -> list[dict[str, Any]]:
 @tool(group=GROUP, risk="write_local")
 async def ticket_link(
     number: Annotated[int, Field(description="Le ticket de départ")],
-    other: Annotated[int, Field(description="L'autre ticket")],
+    other: Annotated[int | str, Field(description=(
+        "L'autre ticket : son numéro (12), ou « propriétaire/dépôt#12 » pour un ticket d'un autre dépôt"))],
     kind: Annotated[Literal["parent", "enfant", "bloqué par", "bloque"], Field(
         description="Vu depuis `number` : parent = other est son parent ; enfant = other est une partie de lui ; "
                     "bloqué par = other doit être fini avant ; bloque = number doit être fini avant other")],
     remove: Annotated[bool, Field(description="true = défaire ce lien")] = False,
 ) -> dict[str, Any]:
-    """Lie deux tickets (sous-ticket ou dépendance), comme sur GitHub. Visible dans le tableau du Studio."""
+    """Lie deux tickets (sous-ticket ou dépendance), comme sur GitHub. Visible dans le tableau du Studio. Un
+    blocage qui ferait une boucle (A attend B qui attend A) est refusé."""
     res = await work.ticket_link(number, other, kind, remove)
     _changed("ticket")
     return res

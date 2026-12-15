@@ -26,6 +26,7 @@ import {
   type TicketCard,
   type TicketStatus,
   call,
+  refLabel,
   reminderPresets,
 } from './api';
 
@@ -34,7 +35,8 @@ import {
 // on change le statut d'un ticket depuis sa fiche. Les familles restent groupées : un
 // sous-ticket (« partie 2 ») suit son parent.
 
-const familyRoot = (t: TicketCard) => t.parent?.number ?? t.number;
+// Un parent d'un autre dépôt ne regroupe rien : son numéro désignerait un autre ticket d'ici.
+const familyRoot = (t: TicketCard) => (t.parent && !t.parent.external ? t.parent.number : t.number);
 
 function stamp(iso: string): number {
   const ms = Date.parse(iso);
@@ -161,9 +163,10 @@ function Card({
     t.title,
     `ticket ${t.number}`,
     ...t.labels.slice(0, 2).map((l) => LABEL_NAME[l] ?? l),
-    t.parent && `partie de ${t.parent.number}`,
+    t.parent && `partie de ${refLabel(t.parent).replace('#', '')}`,
     t.children_total > 0 && `${t.children_done} parties faites sur ${t.children_total}`,
-    t.blocked_by.length > 0 && `attend ${t.blocked_by.map((b) => b.number).join(', ')}`,
+    t.blocked_by.length > 0 &&
+      `attend ${t.blocked_by.map((b) => refLabel(b).replace('#', ' ')).join(', ')}`,
     t.files > 0 && plural(t.files, 'fichier joint', 'fichiers joints'),
     t.todos > 0 && plural(t.todos, 'rappel', 'rappels'),
     t.steps_total > 0 && `${t.steps_done} étapes faites sur ${t.steps_total}`,
@@ -281,7 +284,7 @@ function Card({
         {t.parent && (
           <span className="flex min-w-0 items-center gap-1" title={t.parent.title}>
             <CornerDownRight className="h-3 w-3 shrink-0" />
-            partie de #{t.parent.number}
+            partie de {refLabel(t.parent)}
           </span>
         )}
         {t.children_total > 0 && (
@@ -293,9 +296,9 @@ function Card({
         {t.blocked_by.length > 0 && (
           <span
             className="text-sys-red flex items-center gap-1"
-            title={t.blocked_by.map((b) => `#${b.number} ${b.title}`).join('\n')}
+            title={t.blocked_by.map((b) => `${refLabel(b)} ${b.title}`).join('\n')}
           >
-            attend {t.blocked_by.map((b) => `#${b.number}`).join(', ')}
+            attend {t.blocked_by.map(refLabel).join(', ')}
           </span>
         )}
         {t.files > 0 && (
@@ -330,7 +333,9 @@ function Card({
 
 /** Un sous-ticket ne se met en retrait que sous son parent, dans la même colonne. */
 function isNested(t: TicketCard, column: TicketCard[]): boolean {
-  return Boolean(t.parent && column.some((c) => c.number === t.parent!.number));
+  return Boolean(
+    t.parent && !t.parent.external && column.some((c) => c.number === t.parent!.number)
+  );
 }
 
 const MOBILE_ORDER: TicketStatus[] = ['en cours', 'bloqué', 'à faire', 'fait'];

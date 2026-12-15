@@ -491,6 +491,15 @@ export function TodoRail({
                               className="inline-flex lg:hidden"
                             />
                           )}
+                          {/* Ticket d'un autre dépôt (réglage changé) : affiché, jamais ouvert ici. */}
+                          {!t.ticket && t.ticket_elsewhere && (
+                            <span
+                              className="text-label-3 text-footnote lg:text-caption tabular-nums"
+                              title="Ticket d'un autre dépôt que celui des tickets actuel"
+                            >
+                              {t.ticket_elsewhere}
+                            </span>
+                          )}
                         </div>
                       </div>
                       {t.ticket && (

@@ -14,6 +14,7 @@ import {
   UNDO_MS,
   type WorkData,
   call,
+  refLabel,
   requestTodoFocus,
   shortDate,
   ticketBlocked,
@@ -292,10 +293,10 @@ function TicketRow({
               (t.blocked_by.length > 0 ? (
                 <span
                   className="text-sys-red inline-flex items-center gap-1"
-                  title={t.blocked_by.map((b) => `#${b.number} ${b.title}`).join('\n')}
+                  title={t.blocked_by.map((b) => `${refLabel(b)} ${b.title}`).join('\n')}
                 >
                   <Lock className="h-3 w-3" />
-                  attend {t.blocked_by.map((b) => `#${b.number}`).join(', ')}
+                  attend {t.blocked_by.map(refLabel).join(', ')}
                 </span>
               ) : (
                 <span className="text-sys-red inline-flex items-center gap-1">

@@ -62,3 +62,46 @@ export function ticketBlocked(t: { status: string; blocked_by?: { status: string
 export function ticketRunning(t: { status: string; blocked_by?: { status: string }[] }): boolean {
   return t.status === 'en cours' && !ticketBlocked(t);
 }
+
+/** Ticket lié, vu par la fiche et le tableau : `external` s'il vient d'un autre dépôt (backend/work.py `_rel`). */
+export type LinkedRef = { number: number; external?: boolean; label?: string };
+
+/** Nom d'un ticket lié : « #3 » ici, « autre/depot#3 » pour un ticket d'un autre dépôt. */
+export function refLabel(r: LinkedRef): string {
+  return r.external && r.label ? r.label : `#${r.number}`;
+}
+
+const REF =
+  /^(?:https?:\/\/github\.com\/)?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:#|\/issues\/)(\d+)\/?$/;
+
+/** Ticket tapé dans « Lier » : un numéro (« 12 », « #12 ») ou « propriétaire/dépôt#12 » (ou son adresse). */
+export function parseLinkTarget(text: string): number | string | null {
+  const t = text.trim();
+  const n = /^#?(\d+)$/.exec(t);
+  if (n) return Number(n[1]) > 0 ? Number(n[1]) : null;
+  const m = REF.exec(t);
+  return m && Number(m[2]) > 0 ? `${m[1]}#${Number(m[2])}` : null;
+}
+
+/**
+ * Le blocage demandé ferait-il une boucle avec les liens directs de la fiche ? « Bloqué par #7 » alors que #7
+ * attend déjà ce ticket (il est dans `blocking`), ou l'inverse. Les boucles plus longues sont refusées par le
+ * backend, qui voit tout le tableau. Un ticket d'un autre dépôt n'est jamais comparé à un numéro d'ici.
+ */
+export function linkWouldCycle(
+  sheet: { blocked_by_all: LinkedRef[]; blocking: LinkedRef[] },
+  target: number | string,
+  kind: string
+): boolean {
+  if (typeof target !== 'number') return false;
+  const has = (list: LinkedRef[]) => list.some((r) => !r.external && r.number === target);
+  if (kind === 'bloqué par') return has(sheet.blocking);
+  if (kind === 'bloque') return has(sheet.blocked_by_all);
+  return false;
+}
+
+/** Clé du tableau gardé sur l'appareil : propre au dépôt des tickets (un autre dépôt ne le relit pas). */
+export function boardCacheKey(repo: string): string | null {
+  const r = repo.trim().toLowerCase();
+  return r ? `nova.cache.board:${r}` : null;
+}

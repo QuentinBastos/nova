@@ -186,7 +186,7 @@ def _night_activity() -> str:
         with work._activity_db() as con:
             rows = con.execute(
                 "SELECT ticket, actor FROM ticket_activity WHERE at >= ? AND actor NOT IN ('studio', 'nova') "
-                "ORDER BY at", (since,)).fetchall()
+                "AND repo = ? COLLATE NOCASE ORDER BY at", (since, work.REPO.strip())).fetchall()
     except Exception:  # noqa: BLE001
         return ""
     if not rows:

@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { shellSnapshot } from '../NativeAppSection';
 import { profileNow } from '../profile';
 import { macNow } from './clock';
-import { type TodoBucket, todoBucketAt } from './rules';
+import { type TodoBucket, boardCacheKey, todoBucketAt } from './rules';
 
 export type Priority = 'haute' | 'normale' | 'basse';
 export type Todo = {
@@ -21,6 +21,8 @@ export type Todo = {
   remind_ts?: number | null;
   reminded: number;
   ticket: number | null;
+  /** Ticket lié d'un autre dépôt (réglage des tickets changé depuis) : « autre/depot#12 », sans pastille. */
+  ticket_elsewhere?: string | null;
   /** Page de notes liée (identifiant) et son titre ; null si la page n'existe plus. */
   note?: string | null;
   note_title?: string | null;
@@ -38,6 +40,12 @@ export type TicketRef = {
   status: TicketStatus;
   steps_done?: number;
   steps_total?: number;
+  /** Adresse GitHub du ticket lié. */
+  url?: string;
+  /** Ticket d'un autre dépôt : jamais ouvert comme un ticket d'ici, mais sur GitHub. */
+  external?: boolean;
+  /** « #3 » ici, « autre/depot#3 » pour un ticket d'un autre dépôt. */
+  label?: string;
 };
 export type TicketCard = {
   number: number;
@@ -89,6 +97,8 @@ export type PullRequest = {
 export type TicketFile = { name: string; size: number; path: string; mtime: number };
 export type TicketFull = TicketCard & {
   body: string;
+  /** Version du corps lu : à renvoyer (`expected_version`) avec un corps modifié, refusé (409) s'il a changé. */
+  version?: string;
   steps: { index: number; text: string; done: boolean }[];
   children: TicketRef[];
   blocking: TicketRef[];
@@ -284,7 +294,7 @@ export function shortDate(iso: string): string {
   );
 }
 
-export { todoWhen, ticketBlocked, ticketRunning, type TodoBucket } from './rules';
+export { todoWhen, ticketBlocked, ticketRunning, refLabel, type TodoBucket } from './rules';
 
 /** Où tombe une tâche maintenant (heure du Mac) : règle commune de ./rules, reprise par le backend. */
 export function todoBucket(t: Todo): TodoBucket {
@@ -335,10 +345,13 @@ if (typeof window !== 'undefined') {
 
 // Dernière version connue du tableau et de la todo, gardée sur l'appareil : au lancement (le téléphone
 // qui sort de veille, Tailscale qui se reconnecte), l'écran s'affiche tout de suite avec elles, et
-// le bandeau dit leur heure si Nova ne répond pas.
-const CACHE_BOARD = 'nova.cache.board';
+// le bandeau dit leur heure si Nova ne répond pas. Le tableau est rangé sous le dépôt des tickets (profil) :
+// après un changement de dépôt, celui de l'ancien ne s'affiche jamais à la place du nouveau.
+const LEGACY_CACHE_BOARD = 'nova.cache.board';
 const CACHE_TODOS = 'nova.cache.todos';
-function readCache<T>(key: string): { at: number; rows: T } | null {
+const boardKey = () => boardCacheKey(profileNow().tickets_repo);
+function readCache<T>(key: string | null): { at: number; rows: T } | null {
+  if (!key) return null;
   try {
     const raw = localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as { at: number; rows: T }) : null;
@@ -346,7 +359,8 @@ function readCache<T>(key: string): { at: number; rows: T } | null {
     return null;
   }
 }
-function writeCache(key: string, rows: unknown, at = Date.now()) {
+function writeCache(key: string | null, rows: unknown, at = Date.now()) {
+  if (!key) return;
   try {
     localStorage.setItem(key, JSON.stringify({ at, rows }));
   } catch {
@@ -421,7 +435,7 @@ export function useWorkData(refreshKey: number) {
         setError(null);
         setBoardAt(Date.now());
       }
-      writeCache(CACHE_BOARD, rows, staleErr && staleAt ? staleAt : Date.now());
+      writeCache(boardKey(), rows, staleErr && staleAt ? staleAt : Date.now());
     } catch (e) {
       if (mine === seq.current) {
         setError((e as Error).message);
@@ -444,7 +458,12 @@ export function useWorkData(refreshKey: number) {
 
   // Avant la première réponse : la dernière version connue (seulement si rien n'est encore là).
   useEffect(() => {
-    const b = readCache<TicketCard[]>(CACHE_BOARD);
+    try {
+      localStorage.removeItem(LEGACY_CACHE_BOARD); // ancien tableau, sans dépôt : jamais relu
+    } catch {
+      /* stockage indisponible */
+    }
+    const b = readCache<TicketCard[]>(boardKey());
     if (b && Array.isArray(b.rows)) {
       setBoard((cur) => cur ?? b.rows);
       setBoardAt((cur) => cur ?? b.at);

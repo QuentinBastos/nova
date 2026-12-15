@@ -13,6 +13,7 @@ import contextlib
 import contextvars
 import copy
 import functools
+import hashlib
 import inspect
 import json
 import os
@@ -32,6 +33,37 @@ REPO = settings.work.github_repo
 STATUS_LABELS = {"en cours": "1D76DB", "bloqué": "B60205"}
 STATUSES = ("à faire", "en cours", "bloqué", "fait")
 _STEP = re.compile(r"^(\s*[-*] \[)([ xX])(\] )(.*)$")
+
+
+# ---------------------------------------------------------------- dépôt des tickets
+# Changer de dépôt (work.github_repo) ne doit rien mélanger : le cache du tableau, les fichiers joints, le journal
+# d'activité et les tâches liées à un ticket portent le dépôt, et seul celui du dépôt actuel compte. REPO est lu à
+# chaque appel (et non recopié à l'import) : les tests le changent en cours de route.
+
+
+def same_repo(name: str | None) -> bool:
+    """`name` (« propriétaire/dépôt ») est le dépôt des tickets ? GitHub ignore la casse des noms."""
+    return (name or "").strip().lower() == REPO.strip().lower()
+
+
+def _repo_slug() -> str:
+    """Nom de dossier du dépôt actuel : « propriétaire__dépôt », en minuscules."""
+    slug = re.sub(r"[^a-z0-9_.-]+", "_", REPO.strip().lower().replace("/", "__")).strip("._")
+    return slug or "sans-depot"
+
+
+# Migrations faites une fois par processus, base (ou dossier) et dépôt : (chemin, dépôt).
+_migrated: set[tuple[str, str]] = set()
+
+
+def _migrate_once(kind: str, path: Path, fn: Any) -> None:
+    """Rattache une fois au dépôt actuel les données d'avant (sans dépôt). Rien tant qu'aucun dépôt n'est réglé :
+    elles seront rattachées au premier configuré."""
+    key = (f"{kind}:{path}", REPO.strip().lower())
+    if not REPO.strip() or key in _migrated:
+        return
+    _migrated.add(key)
+    fn()
 
 # ---------------------------------------------------------------- todo
 
@@ -58,6 +90,7 @@ def _db() -> sqlite3.Connection:
         ("remind_at", "TEXT NOT NULL DEFAULT ''"),  # AAAA-MM-JJTHH:MM, heure locale du Mac
         ("reminded", "INTEGER NOT NULL DEFAULT 0"),
         ("ticket", "INTEGER"),  # ticket lié, facultatif
+        ("ticket_repo", "TEXT"),  # dépôt de ce ticket (« propriétaire/dépôt ») ; NULL = d'avant, rattaché au dépôt
         ("client_id", "TEXT"),  # identifiant donné par le client à l'ajout (todo_add), facultatif
         ("note", "TEXT"),  # page de notes liée (identifiant de notes.py), facultative
         ("conversation", "TEXT"),  # conversation du chat d'où vient la tâche, facultative
@@ -79,6 +112,12 @@ def _db() -> sqlite3.Connection:
     if missing:
         con.commit()
     con.execute("CREATE UNIQUE INDEX IF NOT EXISTS todo_client_id ON todo (client_id) WHERE client_id IS NOT NULL")
+
+    def assign() -> None:
+        with con:
+            con.execute("UPDATE todo SET ticket_repo = ? WHERE ticket IS NOT NULL AND ticket_repo IS NULL",
+                        (REPO.strip(),))
+    _migrate_once("todo", path, assign)
     return con
 
 
@@ -86,6 +125,13 @@ def _row(r: sqlite3.Row) -> dict[str, Any]:
     d = dict(r)
     d["done"] = d.pop("done_at") is not None
     d.pop("client_id", None)
+    # Ticket d'un autre dépôt (réglage changé depuis) : ni pastille ni lien, son numéro mènerait au ticket du même
+    # numéro du dépôt actuel. Gardé pour l'affichage (« autre/depot#12 »).
+    repo = d.pop("ticket_repo", None)
+    d["ticket_elsewhere"] = None
+    if d.get("ticket") and repo and not same_repo(repo):
+        d["ticket_elsewhere"] = f"{repo}#{d['ticket']}"
+        d["ticket"] = None
     return d
 
 
@@ -289,17 +335,22 @@ def todo_add(title: str, notes: str = "", project: str = "perso", priority: str 
     now = time.time()
     with _db() as con:
         cur = con.execute(
-            "INSERT INTO todo (title, notes, project, priority, due, remind_at, remind_ts, ticket, client_id, note,"
-            " conversation, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            "INSERT INTO todo (title, notes, project, priority, due, remind_at, remind_ts, ticket, ticket_repo,"
+            " client_id, note, conversation, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT (client_id) WHERE client_id IS NOT NULL DO NOTHING",
-            (title, notes, project, priority, due, remind, rts, ticket, client_id or None, note, conversation,
-             now, now),
+            (title, notes, project, priority, due, remind, rts, ticket, _ticket_repo(ticket), client_id or None,
+             note, conversation, now, now),
         )
         if cur.rowcount:
             row = con.execute("SELECT * FROM todo WHERE id = ?", (cur.lastrowid,)).fetchone()
         else:
             row = con.execute("SELECT * FROM todo WHERE client_id = ?", (client_id,)).fetchone()
     return _row(row)
+
+
+def _ticket_repo(ticket: int | None) -> str | None:
+    """Dépôt noté avec un ticket lié : celui des tickets au moment du lien."""
+    return (REPO.strip() or None) if ticket else None
 
 
 def _norm_ticket(v: Any) -> int | None:
@@ -333,8 +384,9 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
             sets.append("remind_at = ?, remind_ts = ?, reminded = 0")
             args.extend(_remind_pair(v, remind_ts))
         elif k == "ticket":
-            sets.append("ticket = ?")
-            args.append(_norm_ticket(v))
+            sets.append("ticket = ?, ticket_repo = ?")
+            n = _norm_ticket(v)
+            args += [n, _ticket_repo(n)]
         elif k == "note":
             sets.append("note = ?")
             args.append(_norm_note(v))
@@ -544,16 +596,22 @@ async def _issue(number: int, comments: bool = False) -> dict[str, Any]:
     return json.loads(await _run_gh("issue", "view", str(number), "-R", REPO, "--json", fields))
 
 
-_OWNER, _, _NAME = REPO.partition("/")
+def _owner_name() -> tuple[str, str]:
+    owner, _, name = REPO.strip().partition("/")
+    return owner, name
 
-_REL = "number title state labels(first:20){nodes{name}} body"
+
+# Un ticket lié peut venir d'un autre dépôt (« autre/depot#3 bloque #12 ») : chaque référence porte son adresse et
+# son dépôt, pour ne jamais l'ouvrir (ni la délier) comme le ticket du même numéro d'ici.
+_WHERE = "url repository{nameWithOwner}"
+_REL = f"number title state {_WHERE} labels(first:20){{nodes{{name}}}} body"
 # Le coût GraphQL se calcule sur les `first` demandés, pas sur ce qui revient : les connexions
 # imbriquées (blockedBy × labels) pesaient l'essentiel. 46 points par tableau avant, 13 après.
 _ISSUE_FIELDS = f"""id number title state body url updatedAt createdAt
   labels(first:15){{nodes{{name}}}}
-  parent{{number title state labels(first:10){{nodes{{name}}}}}}
+  parent{{number title state {_WHERE} labels(first:10){{nodes{{name}}}}}}
   subIssuesSummary{{total completed}}
-  blockedBy(first:10){{nodes{{number title state labels(first:6){{nodes{{name}}}}}}}}"""
+  blockedBy(first:10){{nodes{{number title state {_WHERE} labels(first:6){{nodes{{name}}}}}}}}"""
 
 
 async def _graphql(query: str, **variables: Any) -> dict[str, Any]:
@@ -581,10 +639,16 @@ def _flat_labels(issue: dict[str, Any]) -> dict[str, Any]:
 
 
 def _rel(node: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Ticket lié (parent, partie, blocage). `external` : il vient d'un autre dépôt, `label` le nomme
+    (« autre/depot#3 », « #3 » ici) et `url` l'ouvre sur GitHub."""
     if not node:
         return None
     _flat_labels(node)
-    out = {"number": node["number"], "title": node["title"], "status": _status(node)}
+    repo = ((node.get("repository") or {}).get("nameWithOwner") or "").strip()
+    external = bool(repo) and not same_repo(repo)
+    out = {"number": node["number"], "title": node["title"], "status": _status(node),
+           "url": node.get("url"), "repo": repo or REPO.strip(), "external": external,
+           "label": f"{repo}#{node['number']}" if external else f"#{node['number']}"}
     if "body" in node:
         steps = parse_steps(node.get("body", ""))
         out["steps_done"], out["steps_total"] = sum(x["done"] for x in steps), len(steps)
@@ -617,17 +681,30 @@ def _board_file() -> Path:
 
 
 def _load_board_cache() -> tuple[float, list[dict[str, Any]]] | None:
-    # Relu au démarrage, périmé d'office : sert de secours si GitHub refuse juste après un redémarrage.
+    # Relu au démarrage, périmé d'office : sert de secours si GitHub refuse juste après un redémarrage. Le fichier
+    # porte son dépôt : celui d'un autre (réglage changé) est ignoré, comme l'ancien format qui n'en avait pas.
     try:
-        return (0.0, json.loads(_board_file().read_text()))
+        data = json.loads(_board_file().read_text())
     except (OSError, ValueError):
         return None
+    if not isinstance(data, dict) or not same_repo(data.get("repo")) or not isinstance(data.get("nodes"), list):
+        return None
+    return (0.0, data["nodes"])
 
 
 _board_raw: tuple[float, list[dict[str, Any]]] | None = _load_board_cache()
+# Dépôt du tableau en mémoire : un tableau d'un autre dépôt n'est ni servi ni compté (pastille).
+_board_repo: str = REPO.strip()
+
+
+def _board_mine() -> list[dict[str, Any]] | None:
+    """Tickets bruts du tableau en mémoire, s'ils sont bien ceux du dépôt actuel."""
+    return _board_raw[1] if _board_raw and same_repo(_board_repo) else None
 
 
 def _board_file_mtime() -> float:
+    if _board_raw is None:
+        return 0.0
     try:
         return _board_file().stat().st_mtime
     except OSError:
@@ -711,14 +788,23 @@ def _activity_db() -> sqlite3.Connection:
         )"""
     )
     con.execute("CREATE INDEX IF NOT EXISTS ticket_activity_t ON ticket_activity(ticket, at)")
+    # Dépôt du ticket : le journal d'avant (sans dépôt) est rattaché une fois au dépôt actuel.
+    if "repo" not in {r[1] for r in con.execute("PRAGMA table_info(ticket_activity)")}:
+        con.execute("ALTER TABLE ticket_activity ADD COLUMN repo TEXT NOT NULL DEFAULT ''")
+    con.execute("CREATE INDEX IF NOT EXISTS ticket_activity_r ON ticket_activity(repo, ticket, at)")
+
+    def assign() -> None:
+        with con:
+            con.execute("UPDATE ticket_activity SET repo = ? WHERE repo = ''", (REPO.strip(),))
+    _migrate_once("activity", settings.data_path / "tasks.db", assign)
     return con
 
 
 def record_activity(ticket: int, action: str, actor: str | None = None) -> None:
     try:
         with _activity_db() as con:
-            con.execute("INSERT INTO ticket_activity (ticket, actor, action, at) VALUES (?,?,?,?)",
-                        (int(ticket), actor or current_actor(), action[:200], time.time()))
+            con.execute("INSERT INTO ticket_activity (ticket, actor, action, at, repo) VALUES (?,?,?,?,?)",
+                        (int(ticket), actor or current_actor(), action[:200], time.time(), REPO.strip()))
             # 60 jours suffisent : au-delà, la fiche montre le journal GitHub.
             con.execute("DELETE FROM ticket_activity WHERE at < ?", (time.time() - 60 * 86400,))
     except sqlite3.Error:
@@ -732,8 +818,8 @@ def _activity_row(r: sqlite3.Row) -> dict[str, Any]:
 
 def ticket_activity(ticket: int, limit: int = 15) -> list[dict[str, Any]]:
     with _activity_db() as con:
-        rows = con.execute("SELECT * FROM ticket_activity WHERE ticket=? ORDER BY at DESC LIMIT ?",
-                           (int(ticket), limit)).fetchall()
+        rows = con.execute("SELECT * FROM ticket_activity WHERE ticket=? AND repo=? COLLATE NOCASE "
+                           "ORDER BY at DESC LIMIT ?", (int(ticket), REPO.strip(), limit)).fetchall()
     return [_activity_row(r) for r in rows]
 
 
@@ -741,8 +827,9 @@ def last_activity_map() -> dict[int, dict[str, Any]]:
     """Dernière action de chaque ticket (une requête pour tout le tableau)."""
     with _activity_db() as con:
         rows = con.execute(
-            "SELECT a.* FROM ticket_activity a JOIN (SELECT ticket, MAX(at) m FROM ticket_activity GROUP BY ticket) "
-            "l ON a.ticket = l.ticket AND a.at = l.m").fetchall()
+            "SELECT a.* FROM ticket_activity a JOIN (SELECT ticket, MAX(at) m FROM ticket_activity "
+            "WHERE repo = ?1 COLLATE NOCASE GROUP BY ticket) l ON a.ticket = l.ticket AND a.at = l.m "
+            "WHERE a.repo = ?1 COLLATE NOCASE", (REPO.strip(),)).fetchall()
     return {r["ticket"]: _activity_row(r) for r in rows}
 
 
@@ -767,7 +854,9 @@ def _describe(name: str, args: dict[str, Any], result: Any) -> tuple[int | None,
     if name == "ticket_edit":
         return number, "ticket modifié"
     if name == "ticket_link":
-        return number, f"lien {'retiré' if args.get('remove') else 'ajouté'} ({args.get('kind')} #{args.get('other')})"
+        other = args.get("other")
+        label = f"#{other}" if str(other).strip().isdigit() else str(other).strip()
+        return number, f"lien {'retiré' if args.get('remove') else 'ajouté'} ({args.get('kind')} {label})"
     return number, "ticket modifié"
 
 
@@ -797,8 +886,10 @@ def _writes(fn: Any) -> Any:
 
 
 async def _board_nodes(closed_days: int) -> list[dict[str, Any]]:
-    global _board_raw, _board_ok_at, board_stale
+    global _board_raw, _board_ok_at, board_stale, _board_repo
     async with _board_lock:
+        if _board_raw and not same_repo(_board_repo):
+            _board_raw, board_stale = None, None   # tableau d'un autre dépôt : jamais servi, même en secours
         if _board_raw and time.time() - _board_raw[0] < BOARD_TTL:
             return _board_raw[1]
         # Les fermés sont filtrés par GitHub sur leur dernière mise à jour (une fermeture en est
@@ -810,8 +901,9 @@ async def _board_nodes(closed_days: int) -> list[dict[str, Any]]:
           closed:issues(states:CLOSED,first:40,filterBy:{{since:$s}},orderBy:{{field:UPDATED_AT,direction:DESC}}){{nodes{{{_ISSUE_FIELDS} closedAt}}}}
         }}}}"""
         gen = _board_gen
+        owner, name = _owner_name()
         try:
-            repo = (await _graphql(q, o=_OWNER, n=_NAME, s=since))["repository"]
+            repo = (await _graphql(q, o=owner, n=name, s=since))["repository"]
         except RuntimeError as exc:
             # Quota épuisé ou GitHub en panne : la dernière version connue vaut mieux qu'un tableau vide,
             # mais elle est marquée périmée (board_stale) pour que l'interface le dise.
@@ -824,9 +916,10 @@ async def _board_nodes(closed_days: int) -> list[dict[str, Any]]:
         closed = [i for i in repo["closed"]["nodes"]
                   if datetime.fromisoformat(i["closedAt"].replace("Z", "+00:00")).timestamp() >= cutoff]
         _board_raw = (time.time() if gen == _board_gen else 0.0, repo["open"]["nodes"] + closed)
+        _board_repo = REPO.strip()
         try:
             tmp = _board_file().with_suffix(".tmp")
-            tmp.write_text(json.dumps(_board_raw[1]))
+            tmp.write_text(json.dumps({"repo": _board_repo, "nodes": _board_raw[1]}))
             tmp.replace(_board_file())
         except OSError:
             pass
@@ -854,8 +947,9 @@ def attention_count() -> int:
     bloqués (ticket_blocked) du dernier tableau en cache (aucun appel GitHub ici)."""
     late = len(todos_urgent())
     blocked = 0
-    if _board_raw and settings.work.enabled:
-        blocked = sum(1 for n in _board_raw[1] if _node_blocked(n))
+    nodes = _board_mine()
+    if nodes and settings.work.enabled:
+        blocked = sum(1 for n in nodes if _node_blocked(n))
     return late + blocked
 
 
@@ -878,13 +972,14 @@ async def ticket_get(number: int) -> dict[str, Any]:
     q = f"""query($o:String!,$n:String!,$k:Int!){{repository(owner:$o,name:$n){{issue(number:$k){{
       {_ISSUE_FIELDS}
       subIssues(first:50){{nodes{{{_REL}}}}}
-      blocking(first:20){{nodes{{number title state labels(first:10){{nodes{{name}}}}}}}}
+      blocking(first:20){{nodes{{number title state {_WHERE} labels(first:10){{nodes{{name}}}}}}}}
       comments(last:20){{nodes{{author{{login}} createdAt body}}}}
       closedByPullRequestsReferences(first:10,includeClosedPrs:true){{nodes{{{_PR}}}}}
       timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],last:20){{nodes{{... on CrossReferencedEvent{{source{{... on PullRequest{{{_PR}}}}}}}}}}}
     }}}}}}"""
     try:
-        issue = (await _graphql(q, o=_OWNER, n=_NAME, k=int(number)))["repository"]["issue"]
+        owner, name = _owner_name()
+        issue = (await _graphql(q, o=owner, n=name, k=int(number)))["repository"]["issue"]
     except TicketsDisabled:
         raise
     except RuntimeError as exc:
@@ -895,12 +990,14 @@ async def ticket_get(number: int) -> dict[str, Any]:
         raise TicketNotFound(f"Ticket {number} introuvable")
     out = _board_row(issue)
     out["body"] = issue.get("body", "")
+    # Version du corps : ticket_edit(expected_version=…) refuse d'écraser un corps changé depuis cette lecture.
+    out["version"] = body_version(out["body"])
     out["steps"] = parse_steps(out["body"])
     out["children"] = [_rel(n) for n in issue["subIssues"]["nodes"]]
     out["blocking"] = [_rel(n) for n in issue["blocking"]["nodes"]]
     out["blocked_by_all"] = [_rel(n) for n in (issue.get("blockedBy") or {}).get("nodes", [])]
     out["file_list"] = ticket_files(number)
-    out["todo_list"] = [t for t in todo_list() if t.get("ticket") == number]
+    out["todo_list"] = [t for t in todo_list() if t.get("ticket") == number]   # du dépôt actuel seulement (_row)
     out["comments"] = [
         {"author": (c.get("author") or {}).get("login"), "at": c.get("createdAt"), "body": c.get("body", "")}
         for c in issue["comments"]["nodes"]
@@ -943,7 +1040,9 @@ def _linked_prs(issue: dict[str, Any]) -> list[dict[str, Any]]:
 
 async def _node_ids(*numbers: int) -> list[str]:
     parts = " ".join(f"i{n}:issue(number:{int(n)}){{id}}" for n in numbers)
-    repo = (await _graphql(f"query($o:String!,$n:String!){{repository(owner:$o,name:$n){{{parts}}}}}", o=_OWNER, n=_NAME))["repository"]
+    owner, name = _owner_name()
+    repo = (await _graphql(f"query($o:String!,$n:String!){{repository(owner:$o,name:$n){{{parts}}}}}",
+                           o=owner, n=name))["repository"]
     ids = []
     for n in numbers:
         node = repo.get(f"i{n}")
@@ -953,18 +1052,98 @@ async def _node_ids(*numbers: int) -> list[str]:
     return ids
 
 
+async def _external_node_id(repo: str, number: int) -> str:
+    """Identifiant GraphQL d'un ticket d'un autre dépôt (lien vers « autre/depot#3 »)."""
+    owner, _, name = repo.partition("/")
+    q = "query($o:String!,$n:String!,$k:Int!){repository(owner:$o,name:$n){issue(number:$k){id}}}"
+    try:
+        node = ((await _graphql(q, o=owner, n=name, k=int(number))).get("repository") or {}).get("issue")
+    except TicketsDisabled:
+        raise
+    except RuntimeError as exc:
+        if _NOT_FOUND.search(str(exc)) or "could not resolve to a repository" in str(exc).lower():
+            raise ValueError(f"Ticket {repo}#{number} introuvable (ou dépôt inaccessible)") from exc
+        raise
+    if not node:
+        raise ValueError(f"Ticket {repo}#{number} introuvable (ou dépôt inaccessible)")
+    return node["id"]
+
+
 LINK_KINDS = ("parent", "enfant", "bloqué par", "bloque")
+_REF = re.compile(r"^(?:https?://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:#|/issues/)(\d+)/?$")
+
+
+def parse_ref(other: int | str) -> tuple[str | None, int]:
+    """Ticket à lier : « 12 », « #12 » (dépôt des tickets), « autre/depot#12 » ou son adresse GitHub. Rend
+    (dépôt, numéro), dépôt None pour celui des tickets."""
+    text = str(other).strip()
+    if text.lstrip("#").isdigit():
+        repo, n = None, int(text.lstrip("#"))
+    else:
+        m = _REF.match(text)
+        if not m:
+            raise ValueError(f"Ticket à lier illisible : « {text[:60]} » (attendu 12, #12 ou propriétaire/dépôt#12)")
+        repo, n = (None if same_repo(m.group(1)) else m.group(1)), int(m.group(2))
+    if n <= 0:
+        raise ValueError("Numéro de ticket invalide")
+    return repo, n
+
+
+def _blocking_path(start: int, goal: int, nodes: list[dict[str, Any]]) -> list[int] | None:
+    """Chemin d'attente start → … → goal parmi les tickets ouverts du tableau (« #a attend #b » : b bloque a),
+    ou None. Les blocages venus d'un autre dépôt et les tickets fermés ne comptent pas."""
+    waits: dict[int, list[int]] = {}
+    for node in nodes:
+        if str(node.get("state", "")).upper() != "OPEN":
+            continue
+        for b in (node.get("blockedBy") or {}).get("nodes", []) or []:
+            if not b or str(b.get("state", "")).upper() != "OPEN":
+                continue
+            if not same_repo((b.get("repository") or {}).get("nameWithOwner") or REPO):
+                continue
+            waits.setdefault(int(node["number"]), []).append(int(b["number"]))
+    prev: dict[int, int | None] = {start: None}
+    queue = [start]
+    while queue:
+        cur = queue.pop(0)
+        if cur == goal:
+            path = [cur]
+            while prev[path[-1]] is not None:
+                path.append(prev[path[-1]])  # type: ignore[arg-type]
+            return path[::-1]
+        for nxt in waits.get(cur, []):
+            if nxt not in prev:
+                prev[nxt] = cur
+                queue.append(nxt)
+    return None
+
+
+async def _refuse_cycle(waiter: int, blocker: int) -> None:
+    """« waiter attend blocker » ferait une boucle si blocker attend déjà (de proche en proche) waiter."""
+    path = _blocking_path(blocker, waiter, await _board_nodes(14))
+    if path:
+        chain = f"#{waiter} attendrait #{blocker}" + "".join(f", qui attend #{n}" for n in path[1:])
+        raise ValueError(f"Lien refusé : il créerait une boucle de blocages ({chain}). "
+                         "Retire d'abord l'un de ces liens.")
 
 
 @_writes
-async def ticket_link(number: int, other: int, kind: str, remove: bool = False) -> dict[str, Any]:
+async def ticket_link(number: int, other: int | str, kind: str, remove: bool = False) -> dict[str, Any]:
     """Lie deux tickets. kind (vu depuis `number`) : parent (other est le parent), enfant (other est une
-    partie / un sous-ticket), bloqué par (other doit finir avant), bloque (number doit finir avant other)."""
+    partie / un sous-ticket), bloqué par (other doit finir avant), bloque (number doit finir avant other).
+    `other` : numéro d'un ticket du dépôt, ou « propriétaire/dépôt#N » pour un ticket d'un autre dépôt."""
     if kind not in LINK_KINDS:
         raise ValueError(f"Lien inconnu : {kind} (attendu : {', '.join(LINK_KINDS)})")
-    if number == other:
+    other_repo, other_n = parse_ref(other)
+    if other_repo is None and number == other_n:
         raise ValueError("Un ticket ne se lie pas à lui-même")
-    a, b = await _node_ids(number, other)
+    if not remove and other_repo is None and kind in ("bloqué par", "bloque"):
+        await _refuse_cycle(*((number, other_n) if kind == "bloqué par" else (other_n, number)))
+    if other_repo is None:
+        a, b = await _node_ids(number, other_n)
+    else:
+        (a,) = await _node_ids(number)
+        b = await _external_node_id(other_repo, other_n)
     if kind == "parent":
         parent, child, mut = b, a, "SubIssue"
     elif kind == "enfant":
@@ -1068,9 +1247,27 @@ async def ticket_set_status(number: int, status: str) -> dict[str, Any]:
     return out
 
 
+def body_version(body: str | None) -> str:
+    """Version du corps d'un ticket (rendue par ticket_get) : empreinte courte de son texte."""
+    text = (body or "").replace("\r\n", "\n")
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+class TicketConflict(ValueError):
+    """Le corps du ticket a changé depuis la lecture de l'auteur de l'écriture (409 côté routes)."""
+
+
+CONFLICT_MESSAGE = "Le ticket a changé depuis ta lecture : relis-le (ticket_get) puis recommence"
+
+
 @_writes
 async def ticket_edit(number: int, title: str | None = None, body: str | None = None,
-                      add_labels: list[str] | None = None, remove_labels: list[str] | None = None) -> dict[str, Any]:
+                      add_labels: list[str] | None = None, remove_labels: list[str] | None = None,
+                      expected_version: str | None = None) -> dict[str, Any]:
+    """Modifie titre, corps, étiquettes. `expected_version` (la `version` de ticket_get) : refusé, sans rien
+    écrire, si le corps a changé depuis cette lecture (une étape cochée dans le Studio entre-temps serait
+    défaite par un corps complet réécrit de mémoire). La vérification et l'écriture se font sous le verrou du
+    ticket, partagé avec les étapes cochées (même processus ou non)."""
     args = ["issue", "edit", str(number), "-R", REPO]
     if title:
         args += ["--title", title]
@@ -1078,10 +1275,13 @@ async def ticket_edit(number: int, title: str | None = None, body: str | None = 
         args += ["--add-label", lbl]
     for lbl in remove_labels or []:
         args += ["--remove-label", lbl]
-    if len(args) > 5:
-        await _run_gh(*args)
-    if body is not None:
-        async with _body_lock(number):
+    guard = (expected_version or "").strip()
+    async with _body_lock(number) if body is not None or guard else contextlib.nullcontext():
+        if guard and body_version((await _issue(number)).get("body")) != guard:
+            raise TicketConflict(CONFLICT_MESSAGE)
+        if len(args) > 5:
+            await _run_gh(*args)
+        if body is not None:
             await _write_body(number, body)
     return await ticket_get(number)
 
@@ -1208,8 +1408,40 @@ async def ticket_file_comment(number: int, text: str) -> None:
 _SAFE = re.compile(r"[^\w.\- ()]+", re.UNICODE)
 
 
+def _files_root() -> Path:
+    return settings.data_path / "work-files"
+
+
+def _migrate_files() -> None:
+    """Dossiers d'avant (work-files/ticket-N, sans dépôt) : déplacés une fois sous le dépôt actuel. Un dossier
+    déjà présent des deux côtés est fusionné, un nom déjà pris renuméroté (« log (2).txt »)."""
+    root = _files_root()
+
+    def move() -> None:
+        try:
+            legacy = [d for d in root.iterdir() if d.is_dir() and d.name.startswith("ticket-")]
+        except OSError:
+            return
+        for d in legacy:
+            target = root / _repo_slug() / d.name
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if not target.exists():
+                    d.rename(target)
+                    continue
+                for f in list(d.iterdir()):
+                    f.rename(_free_name(target, f.name) if (target / f.name).exists() else target / f.name)
+                d.rmdir()
+            except OSError:
+                pass   # rien de perdu : le dossier reste où il était, réessayé au prochain démarrage
+    _migrate_once("files", root, move)
+
+
 def files_dir(number: int) -> Path:
-    return settings.data_path / "work-files" / f"ticket-{int(number)}"
+    """Fichiers joints d'un ticket : work-files/<propriétaire>__<dépôt>/ticket-N (un ticket #3 d'un autre dépôt
+    n'a pas les fichiers de celui d'ici)."""
+    _migrate_files()
+    return _files_root() / _repo_slug() / f"ticket-{int(number)}"
 
 
 def ticket_files(number: int) -> list[dict[str, Any]]:
@@ -1281,4 +1513,5 @@ def _open_todos_map() -> dict[int, int]:
     """Nombre de tâches ouvertes liées à chaque ticket (une requête pour tout le tableau)."""
     with _db() as con:
         return {r[0]: r[1] for r in con.execute(
-            "SELECT ticket, COUNT(*) FROM todo WHERE ticket IS NOT NULL AND done_at IS NULL GROUP BY ticket")}
+            "SELECT ticket, COUNT(*) FROM todo WHERE ticket IS NOT NULL AND done_at IS NULL"
+            " AND (ticket_repo IS NULL OR ticket_repo = ? COLLATE NOCASE) GROUP BY ticket", (REPO.strip(),))}
