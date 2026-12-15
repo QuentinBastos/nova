@@ -250,6 +250,7 @@ def test_config_locale_recopiee_sans_jeton_du_pc(isolated, monkeypatch):
     assert all("jeton-en-clair" not in p.read_text(errors="ignore") for p in copy.rglob("*") if p.is_file())
 
 
+@pytest.mark.skipif(os.name == "nt", reason="droits Unix : Windows n'en a pas")
 def test_copie_privee_fichiers_en_600(isolated):
     disque = isolated / "disque"
     disque.mkdir()
