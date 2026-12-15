@@ -41,16 +41,16 @@ def config(tmp_path, monkeypatch):
         yaml_file.write_text(textwrap.dedent(f"""
             servers:
               essai:
-                command: "{sys.executable}"
-                args: ["{script}"]
+                command: {json.dumps(sys.executable)}
+                args: [{json.dumps(str(script))}]
                 targets: [local]
                 expose: [echo, crash, absent]
               mort:
-                command: "{tmp_path / 'absent-bin'}"
+                command: {json.dumps(str(tmp_path / 'absent-bin'))}
                 targets: [local]
               manquant:
                 command: x
-                requires: "{tmp_path / 'rien'}"
+                requires: {json.dumps(str(tmp_path / 'rien'))}
                 targets: [local]
               ailleurs:
                 command: x
@@ -133,8 +133,8 @@ def test_mcp_yaml_relu_sans_redemarrer(config, tmp_path):
         try:
             config(f"""
               second:
-                command: "{sys.executable}"
-                args: ["{tmp_path / 'srv.py'}"]
+                command: {json.dumps(sys.executable)}
+                args: [{json.dumps(str(tmp_path / 'srv.py'))}]
                 targets: [local]
                 expose: [echo]
             """)
@@ -203,3 +203,17 @@ def test_api_connecteurs_appareil_appaire(config):
     assert client.post("/api/mcp/personne/enabled", json={"enabled": False}, headers=auth).status_code == 404
     r = client.get("/api/mcp", headers=auth)
     assert r.status_code == 200 and r.json()["file"].endswith("mcp.yaml")
+
+
+def test_mcp_yaml_casse_message_clair(config, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from backend import devices
+    from backend.main import app
+
+    (tmp_path / "mcp.yaml").write_text("servers: [", encoding="utf-8")
+    token, _ = devices.register("Studio de test", "browser")
+    auth = {"X-Nova": "1", "Authorization": f"Bearer {token}"}
+    client = TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420")
+    r = client.post("/api/mcp/essai/restart", headers=auth)
+    assert r.status_code == 400 and "mcp.yaml illisible" in r.json()["detail"]

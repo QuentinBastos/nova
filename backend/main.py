@@ -19,6 +19,7 @@ from urllib.parse import quote, urlsplit
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
+import yaml
 
 from mcp_servers import macos_tools
 
@@ -919,6 +920,8 @@ async def mcp_restart(name: str, request: Request) -> dict[str, Any]:
         return await mcp_hub.restart(name)
     except KeyError as exc:
         raise HTTPException(404, "Connecteur inconnu") from exc
+    except (yaml.YAMLError, OSError) as exc:
+        raise HTTPException(400, f"mcp.yaml illisible : {exc}") from exc
 
 
 @app.post("/api/mcp/{name}/enabled")
@@ -928,6 +931,8 @@ async def mcp_enabled(name: str, body: McpEnabledBody, request: Request) -> dict
         return await mcp_hub.set_enabled(name, body.enabled)
     except KeyError as exc:
         raise HTTPException(404, "Connecteur inconnu") from exc
+    except (yaml.YAMLError, OSError) as exc:
+        raise HTTPException(400, f"mcp.yaml illisible : {exc}") from exc
 
 
 @app.get("/api/hardware")
