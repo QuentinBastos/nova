@@ -1,0 +1,63 @@
+# Installation de zéro sur une machine vierge (Linux, macOS, Windows) avec les vrais installateurs, puis
+# vérification que Nova répond : backend, interface, assistant de premier lancement. Lancée quand un installateur ou
+# une dépendance change, chaque semaine (les outils téléchargés évoluent sans nous), et à la demande.
+name: Installation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - scripts/install.sh
+      - scripts/install.ps1
+      - scripts/windows/**
+      - scripts/ci_check_install.sh
+      - pyproject.toml
+      - uv.lock
+      - livekit_app/package.json
+      - livekit_app/pnpm-lock.yaml
+      - .github/workflows/install.yml
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+jobs:
+  unix:
+    name: Installation (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: install.sh (sans navigateur)
+        run: ./scripts/install.sh --no-open
+      - name: Nova répond
+        run: ./scripts/ci_check_install.sh
+
+  windows:
+    name: Installation (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: install.ps1 (sans navigateur)
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install.ps1 -NoOpen
+      - name: Nova répond
+        shell: powershell
+        run: |
+          $ok = $false
+          foreach ($i in 1..90) {
+            try { Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8420/api/health -TimeoutSec 5 | Out-Null; $ok = $true; break } catch { Start-Sleep 2 }
+          }
+          if (-not $ok) { Write-Host 'Le backend ne répond pas'; exit 1 }
+          $setup = Invoke-RestMethod http://127.0.0.1:8420/api/setup
+          if (-not $setup.needed) { Write-Host 'Assistant de premier lancement attendu sur une machine vierge'; exit 1 }
+          $ok = $false
+          foreach ($i in 1..90) {
+            try { Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8430/ -TimeoutSec 5 | Out-Null; $ok = $true; break } catch { Start-Sleep 2 }
+          }
+          if (-not $ok) { Write-Host "L'interface ne répond pas"; exit 1 }
+          Write-Host 'Nova installé : backend, interface et assistant de premier lancement répondent'
