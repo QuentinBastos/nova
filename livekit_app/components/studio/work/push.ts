@@ -107,9 +107,13 @@ export function usePushNotifications() {
       const reg = await registerNovaWorker();
       if (!reg) throw new Error('service worker absent');
       await navigator.serviceWorker.ready;
-      const { key } = await (await fetch(`${API}/push/key`)).json();
+      // Nova coupée : un message clair, pas « Unexpected token… is not valid JSON ».
+      const keyResp = await fetch(`${API}/push/key`).catch(() => null);
+      if (!keyResp?.ok) throw new Error('Nova ne répond pas, réessaie quand elle est joignable');
+      const { key } = await keyResp.json();
+      const existing = await reg.pushManager.getSubscription();
       const sub =
-        (await reg.pushManager.getSubscription()) ??
+        existing ??
         (await reg.pushManager.subscribe({
           userVisibleOnly: true,
           applicationServerKey: keyBytes(key),
@@ -118,8 +122,15 @@ export function usePushNotifications() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ subscription: sub.toJSON(), label: deviceLabel() }),
-      });
-      if (!r.ok) throw new Error(`${r.status}`);
+      }).catch(() => null);
+      if (!r?.ok) {
+        // Abonnement du navigateur créé à l'instant, mais pas enregistré par Nova : retiré, sinon le bouton
+        // dirait « Notifs activées » sans qu'aucun rappel n'arrive.
+        if (!existing) await sub.unsubscribe().catch(() => false);
+        throw new Error(
+          r ? `Nova a refusé l'abonnement (${r.status})` : 'Nova ne répond pas, réessaie plus tard'
+        );
+      }
       writeFlag(ATTACHED_KEY, sub.endpoint);
       setState('on');
       return true;

@@ -211,9 +211,12 @@ async function todoAction(action, notification) {
   try {
     await patchTodo(id, body);
   } catch (err) {
-    // Nova ne répond pas, ou cet appareil a été retiré : on le dit plutôt que de laisser croire que
-    // c'est fait.
+    // Tâche supprimée entre-temps (404) : rien à faire, la notification se ferme sans message.
+    if (err && err.status === 404) return;
+    // Nova ne répond pas, refuse la demande, ou cet appareil a été retiré : on le dit plutôt que de laisser
+    // croire que c'est fait.
     const unpaired = Boolean(err && err.status === 401);
+    const refused = Boolean(err && (err.status === 400 || err.status === 422));
     if (unpaired) {
       // Appareil retiré : il ne peut plus rien traiter, inutile de recevoir encore des rappels.
       await self.registration.pushManager
@@ -224,7 +227,9 @@ async function todoAction(action, notification) {
     await self.registration.showNotification('Rappel non mis à jour', {
       body: unpaired
         ? `${notification.body || 'La tâche'} : cet appareil n'est plus appairé à Nova. Ouvre l'appli et entre un code d'appairage.`
-        : `${notification.body || 'La tâche'} : Nova est injoignable, réessaie depuis l'appli.`,
+        : refused
+          ? `${notification.body || 'La tâche'} : Nova a refusé la demande, ouvre la tâche dans l'appli.`
+          : `${notification.body || 'La tâche'} : Nova est injoignable, réessaie depuis l'appli.`,
       tag: notification.tag || undefined,
       icon: ICON,
       badge: BADGE,

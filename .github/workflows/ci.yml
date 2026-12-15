@@ -91,6 +91,14 @@ jobs:
         working-directory: e2e
         env:
           CI: '1'
+      # Téléphone hors connexion (file des tâches, service worker, boutons des notifications) : sa propre config.
+      - run: npx playwright test -c playwright.pwa.config.ts
+        working-directory: e2e
+        env:
+          CI: '1'
+          E2E_API_PORT: '8720'
+          E2E_UI_PORT: '8730'
+          E2E_DIST_DIR: .next-e2e-pwa
       - name: État de la page des tests en échec
         if: failure()
         working-directory: e2e

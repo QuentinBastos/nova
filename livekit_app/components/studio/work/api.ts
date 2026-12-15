@@ -418,6 +418,11 @@ export function useWorkData(refreshKey: number) {
     todoSeq.current++;
     setTodos(v);
   }, []);
+  // Copie de la liste gardée sur l'appareil à chaque changement (ajout, case cochée), pas seulement à la relecture
+  // complète : un rechargement pendant une coupure montre ce qu'on vient de faire.
+  useEffect(() => {
+    if (todos) writeCache(CACHE_TODOS, todos);
+  }, [todos]);
 
   const loadTodos = useCallback(async () => {
     const mine = ++todoSeq.current;

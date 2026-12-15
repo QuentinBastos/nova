@@ -167,6 +167,7 @@ export function TodoRail({
     // Nouvelle heure murale sans instant : l'ancien instant ne vaut plus (le backend recalcule le sien).
     const local =
       'remind_at' in body && !('remind_ts' in body) ? { ...body, remind_ts: null } : body;
+    const before = todos?.find((t) => t.id === id);
     setTodos((prev) => prev?.map((t) => (t.id === id ? { ...t, ...local } : t)) ?? prev);
     let saved = true;
     inflight.current += 1;
@@ -175,6 +176,8 @@ export function TodoRail({
     } catch (e) {
       saved = false;
       toast.error(`Tâche non enregistrée : ${(e as Error).message}`);
+      // Rien d'enregistré : la ligne redevient ce qu'elle était (une case restait cochée hors connexion).
+      if (before) setTodos((prev) => prev?.map((t) => (t.id === id ? before : t)) ?? prev);
     } finally {
       inflight.current -= 1;
     }
@@ -306,8 +309,12 @@ export function TodoRail({
         await call(`/todos/${id}`, { method: 'DELETE' });
       } catch (e) {
         // 404 : déjà supprimée ailleurs, c'est ce qu'on voulait.
-        if (!(e instanceof HttpError && e.status === 404))
+        if (!(e instanceof HttpError && e.status === 404)) {
           toast.error(`Suppression impossible : ${(e as Error).message}`);
+          // Pas supprimée : elle revient dans la liste (hors connexion, elle restait cachée jusqu'à la relecture).
+          if (item)
+            setTodos((prev) => (prev && !prev.some((x) => x.id === id) ? [...prev, item] : prev));
+        }
       }
       pendingDeletes.delete(id);
       // Le message reste tant que la souris est dessus : son « Annuler » ne doit pas survivre à la suppression.
@@ -616,7 +623,7 @@ export function TodoRail({
                     {open === t.id && (
                       <TodoEditor
                         todo={t}
-                        onSave={(b) => void patch(t.id, b)}
+                        onSave={(b) => patch(t.id, b)}
                         onClose={() => setOpen(null)}
                       />
                     )}
@@ -743,7 +750,8 @@ function TodoEditor({
   onClose,
 }: {
   todo: Todo;
-  onSave: (b: Partial<Todo>) => void;
+  /** Vrai une fois enregistré (un message de réussite ne part qu'à ce moment-là). */
+  onSave: (b: Partial<Todo>) => Promise<boolean>;
   /** Échap : la tâche se replie (les champs s'enregistrent en perdant le focus). */
   onClose: () => void;
 }) {
@@ -838,8 +846,9 @@ function TodoEditor({
               key={q.label}
               type="button"
               onClick={() => {
-                onSave(q.ts ? { remind_at: q.value, remind_ts: q.ts } : { remind_at: q.value });
-                toast.success(`Rappel : ${shortDate(q.value)}`);
+                void onSave(
+                  q.ts ? { remind_at: q.value, remind_ts: q.ts } : { remind_at: q.value }
+                ).then((ok) => ok && toast.success(`Rappel : ${shortDate(q.value)}`));
               }}
               className="bg-fill-3 text-label hover:bg-fill-2 text-footnote lg:text-caption h-8 rounded-full px-3 font-medium lg:h-7"
             >
