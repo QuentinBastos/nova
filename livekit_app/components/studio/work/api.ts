@@ -1,7 +1,7 @@
 // Données « travail » partagées par le Studio : todo du Mac et tickets (GitHub Issues).
 // Nova, Claude lancé par Nova et toutes les sessions Claude Code du Mac écrivent les mêmes données
 // (serveur MCP nova-work) : on recharge sur l'événement « work » et toutes les 30 s, page visible.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { shellSnapshot } from '../NativeAppSection';
 import { profileNow } from '../profile';
@@ -407,6 +407,13 @@ export function useWorkData(refreshKey: number) {
   const [boardAt, setBoardAt] = useState<number | null>(null);
   const [todosAt, setTodosAt] = useState<number | null>(null);
 
+  // Modification faite à l'écran (case cochée, tâche ajoutée) : une lecture déjà partie est plus vieille qu'elle,
+  // sa réponse est ignorée (elle décocherait la case un instant) ; la relecture qui suit l'enregistrement compte.
+  const setTodosLocal = useCallback((v: SetStateAction<Todo[] | null>) => {
+    todoSeq.current++;
+    setTodos(v);
+  }, []);
+
   const loadTodos = useCallback(async () => {
     const mine = ++todoSeq.current;
     try {
@@ -519,7 +526,7 @@ export function useWorkData(refreshKey: number) {
       board,
       setBoard,
       todos,
-      setTodos,
+      setTodos: setTodosLocal,
       error,
       boardOffline,
       todosError,
@@ -542,6 +549,7 @@ export function useWorkData(refreshKey: number) {
       loadTodos,
       loadBoard,
       write,
+      setTodosLocal,
     ]
   );
 }

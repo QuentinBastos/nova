@@ -671,10 +671,14 @@ async def websocket(ws: WebSocket) -> None:
                 except HTTPException as exc:
                     await send({"type": "error", "text": exc.detail})
             elif kind == "set_permission":
-                await _set_permission(
-                    data.get("permission_mode"),
-                    data.get("confirm_critical_external"),
-                )
+                # Demande mal formée : une erreur en clair, jamais le socket fermé (exception non rattrapée).
+                try:
+                    await _set_permission(
+                        data.get("permission_mode"),
+                        data.get("confirm_critical_external"),
+                    )
+                except HTTPException as exc:
+                    await send({"type": "error", "text": str(exc.detail)})
             elif kind == "ping":
                 await send({"type": "pong"})
     except (WebSocketDisconnect, RuntimeError):
@@ -720,7 +724,7 @@ async def _set_mode(value: str) -> None:
 
 async def _set_permission(perm_mode: str | None, confirm_critical: bool | None) -> None:
     if perm_mode is not None:
-        if perm_mode not in {"ask", "auto", "unrestricted"}:
+        if not isinstance(perm_mode, str) or perm_mode not in {"ask", "auto", "unrestricted"}:
             raise HTTPException(400, f"Politique inconnue : {perm_mode}")
         agent.permission_mode = perm_mode
         memory.kv_set("permission_mode", perm_mode)
@@ -913,9 +917,10 @@ class RenameBody(BaseModel):
 async def rename_device(device_id: str, body: RenameBody, request: Request) -> dict[str, Any]:
     if not _paired(request):
         raise HTTPException(403, _PAIRED_DEVICES)
-    if not body.label.strip():
-        raise HTTPException(400, "Nom vide")
-    device = devices.rename(device_id, body.label)
+    try:
+        device = devices.rename(device_id, body.label)
+    except ValueError as exc:   # vide, ou fait seulement de caractères invisibles
+        raise HTTPException(400, "Nom vide") from exc
     if device is None:
         raise HTTPException(404, "Appareil inconnu")
     return device
@@ -1197,7 +1202,9 @@ async def chat_sse(body: ChatBody, request: Request) -> StreamingResponse:
             await queue.put({"type": "cancelled"})
         except Exception as exc:  # noqa: BLE001
             log.exception("Échec chat SSE")
-            await queue.put({"type": "error", "text": str(exc)})
+            # Le détail (souvent technique, en anglais, ou vide pour un délai dépassé) va au journal.
+            await queue.put({"type": "error", "text": f"la réponse a échoué ({type(exc).__name__}), détail dans le "
+                                                      "journal de Nova"})
         finally:
             await queue.put(None)
 
@@ -1372,6 +1379,10 @@ async def restore_backup(day: str, body: RestoreBody, request: Request) -> dict[
                 alerts.schedule(memory.reindex())   # même après un échec à mi-chemin (une partie déjà remise)
         else:
             result = await asyncio.to_thread(maintenance.restore, day, body.parts, memory)
+        if "notes" in result.get("restored", []):
+            # Notes restaurées en file ou en cours de traitement : remises dans la file (sinon bloquées jusqu'au
+            # prochain redémarrage, sans pouvoir être relancées ni supprimées).
+            notes.resume_pending()
         if "todo" in result.get("restored", []):
             await _work_changed("todo")   # Todo et Aujourd'hui relus sur tous les appareils
         return result
@@ -1818,7 +1829,10 @@ async def conversations(q: str = "", limit: int = 50, before: str = "", paged: b
     `before=<updated_at>,<id>` : {"conversations": [...], "next": curseur de la page suivante ou null}."""
     limit = max(1, min(limit, 200))
     cursor = _conversation_cursor(before) if before else None
-    rows = memory.list_conversations(limit=limit + 1, query=q[:100], before=cursor)
+    # Recherche dans les messages : parcourt tout l'historique (plusieurs secondes sur un gros historique) ; hors
+    # de la boucle, les réponses en cours et les autres appareils ne gèlent pas pendant ce temps.
+    rows = await asyncio.to_thread(memory.list_conversations, limit=limit + 1, query=q[:100], before=cursor) \
+        if q.strip() else memory.list_conversations(limit=limit + 1, query=q[:100], before=cursor)
     page = rows[:limit]
     if not (paged or before):
         return page
@@ -2460,6 +2474,8 @@ class TodoBody(BaseModel):
     snooze_minutes: int | None = Field(default=None, gt=0, le=7 * 24 * 60)
     # Rappel répété : jour, ouvres, semaine, mois, an (vide = une fois). Cochée, la tâche repart au suivant.
     recur: str | None = Field(default=None, max_length=10)
+    # Bouton d'une notification (service worker, appli Android) : sans effet si elle parle d'une fois déjà passée.
+    from_notification: bool | None = None
     # Ajout fait hors connexion dans Nova Studio : son identifiant, pour ne le créer qu'une fois (work.todo_add).
     client_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{16}$")
 
@@ -2632,7 +2648,12 @@ async def add_todo(body: TodoBody) -> dict[str, Any]:
 
 @app.patch("/api/todos/{todo_id}")
 async def patch_todo(todo_id: int, body: TodoBody) -> dict[str, Any]:
-    fields = body.model_dump(exclude={"snooze_minutes", "client_id"})
+    fields = body.model_dump(exclude={"snooze_minutes", "client_id", "from_notification"})
+    if body.from_notification and (body.done or body.snooze_minutes) and \
+            await asyncio.to_thread(work.todo_stale_notice, todo_id):
+        rows = [t for t in await asyncio.to_thread(work.todo_list, include_done=True) if t["id"] == todo_id]
+        if rows:
+            return (await asyncio.to_thread(_linked, rows))[0]
     # 400 et non 404 : la file hors connexion du Studio prend un 404 pour « tâche déjà supprimée ».
     await _check_todo_ticket(body.ticket)
     if body.snooze_minutes and await asyncio.to_thread(_todo_done, todo_id):
@@ -2671,7 +2692,8 @@ class ReminderActionBody(BaseModel):
 async def todo_reminder_action(todo_id: int, body: ReminderActionBody) -> dict[str, Any]:
     """Boutons « Fait » et « Reporter 1 h » d'un rappel de l'appli Android (NovaActionReceiver.kt) : comme le
     PATCH du service worker de la PWA, en POST (que la pile HTTP d'Android envoie partout)."""
-    change = TodoBody(done=True) if body.action == "done" else TodoBody(snooze_minutes=60)
+    change = TodoBody(done=True, from_notification=True) if body.action == "done" \
+        else TodoBody(snooze_minutes=60, from_notification=True)
     return await patch_todo(todo_id, change)
 
 
@@ -2808,7 +2830,7 @@ async def _patch_ticket(number: int, body: TicketPatch) -> dict[str, Any]:
             item = None
         # Statut et étapes rendent déjà le ticket relu : pas de seconde lecture GitHub.
         if item is None:
-            item = await work.ticket_get(number)
+            item = await work.ticket_reread(number)
     except (RuntimeError, ValueError) as exc:
         raise _work_error(exc) from exc
     return item

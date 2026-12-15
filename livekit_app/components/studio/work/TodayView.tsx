@@ -385,7 +385,7 @@ function TodayViewInner({
 
           {!ticketsOn ? null : error && !board ? (
             <p className="cell rounded-card text-sys-red text-subhead px-4 py-3.5">
-              GitHub injoignable : {error}
+              {data.boardOffline ? 'Hors connexion' : 'GitHub injoignable'} : {error}
             </p>
           ) : !board ? (
             <section aria-hidden>

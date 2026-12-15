@@ -270,6 +270,8 @@ export function NovaStudio() {
   const [permMode, setPermMode] = useState<PermissionMode>('auto');
   const [confirmCritical, setConfirmCritical] = useState<boolean>(true);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  // Liste reçue au moins une fois : avant, « Aucune pour l'instant » serait faux.
+  const [convLoaded, setConvLoaded] = useState(false);
   // Recherche dans les conversations (titres et messages), côté machine maison.
   const [convQuery, setConvQuery] = useState('');
   const [convResults, setConvResults] = useState<ConversationSummary[] | null>(null);
@@ -588,6 +590,9 @@ export function NovaStudio() {
   const [queueKick, setQueueKick] = useState(0);
   // Conversation du flux en cours (et non celle affichée) : c'est elle que « Arrêter » coupe.
   const streamCidRef = useRef<string | null>(null);
+  // Même valeur, pour l'affichage : le bouton Arrêter et « réponse en cours » ne valent que pour la conversation
+  // qui s'écrit, pas pour celle qu'on regarde pendant ce temps.
+  const [streamCid, setStreamCid] = useState<string | null>(null);
   // « Arrêter » touché : l'abandon du flux qui suit est un arrêt voulu, pas une erreur.
   const stoppingRef = useRef(false);
   const activitySeq = useRef(0);
@@ -633,6 +638,7 @@ export function NovaStudio() {
         // Tout tient dans la première page, ou rien de plus ancien n'a été demandé.
         convExtendedRef.current = convExtendedRef.current && page.next !== null;
         setConversations(page.conversations);
+        setConvLoaded(true);
         setConvNext(page.next);
         return;
       }
@@ -1125,6 +1131,7 @@ export function NovaStudio() {
     if (!overrideText) setInput('');
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
     streamCidRef.current = cid;
+    setStreamCid(cid);
     runWatch.current.foreign = false; // ce client suit lui-même ce tour par son flux
     // Le flux ne rattache sa conversation à l'écran que si personne n'a changé de conversation depuis.
     const token = ++streamOwnerRef.current;
@@ -1221,6 +1228,7 @@ export function NovaStudio() {
 
           if (ev.conversation_id && !streamCidRef.current)
             streamCidRef.current = ev.conversation_id;
+          setStreamCid(ev.conversation_id);
           // Nouvelle conversation, ou celle d'avant supprimée ailleurs (Nova en a ouvert une autre) : l'écran suit
           // la conversation où la réponse s'écrit, sinon chaque message suivant en recréerait une sans historique.
           if (
@@ -1231,6 +1239,7 @@ export function NovaStudio() {
             if (cid)
               toast('Cette conversation a été supprimée : la suite continue dans une nouvelle.');
             streamCidRef.current = ev.conversation_id;
+            setStreamCid(ev.conversation_id);
             setActiveCid(ev.conversation_id);
           }
 
@@ -1351,13 +1360,16 @@ export function NovaStudio() {
             finishAs('stopped');
           } else if (ev.type === 'error') {
             gotDone = true;
+            const why = String(ev.text || '').trim() || 'erreur inattendue';
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
-                  ? { ...m, content: `${m.content}\n\n**Erreur :** ${ev.text}` }
+                  ? { ...m, content: `${m.content}${m.content ? '\n\n' : ''}**Erreur :** ${why}` }
                   : m
               )
             );
+            // Outils encore « en cours » : arrêtés avec le tour, et la question peut être renvoyée.
+            finishAs('error', why);
           }
         }
       }
@@ -1387,6 +1399,7 @@ export function NovaStudio() {
     } finally {
       setStreaming(false);
       streamCidRef.current = null;
+      setStreamCid(null);
       abortRef.current = null;
     }
   };
@@ -1514,7 +1527,8 @@ export function NovaStudio() {
   const lastMsg = messages[messages.length - 1];
   const limitMsgId =
     limitCard && lastMsg?.agent?.some((e) => e.kind === 'usage_limit') ? lastMsg.id : null;
-  const isLive = (msg: ChatMessage) => streaming && !msg.status && msg.id === lastMsg?.id;
+  const streamingHere = streaming && streamCid === activeCid;
+  const isLive = (msg: ChatMessage) => streamingHere && !msg.status && msg.id === lastMsg?.id;
   const desk = status?.nodes.desktop;
   // Même règle que la pastille de l'icône (backend : work.attention_count) : un ticket qui attend un autre ticket
   // ouvert est bloqué, et ne compte plus parmi les « en cours ».
@@ -1865,7 +1879,7 @@ export function NovaStudio() {
               />
             </label>
           )}
-          {conversations.length === 0 && (
+          {convLoaded && conversations.length === 0 && (
             <p className="text-label-2 text-footnote px-3 py-2">Aucune pour l&apos;instant.</p>
           )}
           {convResults && convResults.length === 0 && (
@@ -2449,7 +2463,7 @@ export function NovaStudio() {
                           !msg.tools?.length &&
                           !msg.agent?.length &&
                           !msg.status &&
-                          streaming &&
+                          streamingHere &&
                           msg.id === messages[messages.length - 1]?.id && (
                             <p
                               role="status"
@@ -2506,7 +2520,7 @@ export function NovaStudio() {
                           >
                             <span>
                               {msg.status === 'error'
-                                ? `Message non envoyé : ${msg.errorText ?? 'erreur'}`
+                                ? `Réponse impossible : ${msg.errorText ?? 'erreur'}`
                                 : msg.status === 'stopped'
                                   ? 'Réponse arrêtée'
                                   : 'Réponse interrompue (connexion perdue)'}
@@ -2841,7 +2855,7 @@ export function NovaStudio() {
                       requestAnimationFrame(() => textareaRef.current?.focus());
                     }}
                   />
-                  {streaming ? (
+                  {streamingHere ? (
                     <button
                       onClick={() => {
                         // Le serveur arrête le tour (une session de ticket ne s'arrête plus seule
@@ -2860,9 +2874,13 @@ export function NovaStudio() {
                   ) : (
                     <button
                       onClick={() => void sendMessage()}
-                      disabled={!input.trim()}
+                      disabled={!input.trim() || streaming}
                       className="btn-tint hit-44 relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-                      title="Envoyer"
+                      title={
+                        streaming
+                          ? 'Une réponse s’écrit dans une autre conversation : envoi possible à sa fin'
+                          : 'Envoyer'
+                      }
                       aria-label="Envoyer"
                     >
                       <ArrowUp className="h-4.5 w-4.5" strokeWidth={2.5} />

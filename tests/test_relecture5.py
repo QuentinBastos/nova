@@ -1,0 +1,214 @@
+"""Cinquième tour (agents de relecture et test au navigateur sur une copie jetable) : tâches répétées et
+notifications, tickets (réponses partielles de GitHub, relecture ratée, étapes), sauvegardes, appareils, commandes
+arrêtées, phrases de date du Studio."""
+
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+
+from backend import devices, maintenance, work
+from mcp_servers import macos_tools
+
+ROOT = Path(__file__).resolve().parents[1]
+WORK_UI = ROOT / "livekit_app" / "components" / "studio" / "work"
+NODE = shutil.which("node")
+
+
+def _client() -> TestClient:
+    from backend.main import app
+
+    return TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420", headers={"X-Nova": "1"})
+
+
+# ---------------------------------------------------------------- tâches répétées
+def test_notification_d_une_fois_deja_cochee_sans_effet():
+    c = _client()
+    t = work.todo_add(title="Quotidien", remind_at="2099-01-05T09:00", recur="jour")
+    try:
+        with work._db() as db:
+            db.execute("UPDATE todo SET reminded = 1 WHERE id = ?", (t["id"],))
+        done = c.patch(f"/api/todos/{t['id']}", json={"done": True}).json()   # coché dans le Studio
+        assert done["remind_at"] == "2099-01-06T09:00"
+        with work._db() as db:   # au-delà de la fenêtre de 10 minutes
+            db.execute("UPDATE todo SET recur_done_at = recur_done_at - 3600 WHERE id = ?", (t["id"],))
+        # « Fait » puis « Reporter » de la notification d'hier, toujours affichée : rien ne bouge.
+        for action in ("done", "snooze"):
+            r = c.post(f"/api/todos/{t['id']}/reminder", json={"action": action}).json()
+            assert r["remind_at"] == "2099-01-06T09:00"
+        r = c.patch(f"/api/todos/{t['id']}", json={"done": True, "from_notification": True}).json()
+        assert r["remind_at"] == "2099-01-06T09:00"
+        # Le rappel suivant sonne : sa notification compte de nouveau.
+        assert work.todo_mark_reminded(t["id"], "2099-01-06T09:00")
+        r = c.post(f"/api/todos/{t['id']}/reminder", json={"action": "done"}).json()
+        assert r["remind_at"] == "2099-01-07T09:00"
+    finally:
+        work.todo_delete(t["id"])
+
+
+def test_report_passe_minuit_puis_fait_decale_l_echeance_d_un_jour():
+    t = work.todo_add(title="Soir", remind_at="2099-01-10T23:30", due="2099-01-10", recur="jour")
+    try:
+        work.todo_update(t["id"], remind_at="2099-01-11T00:35", keep_anchor=True)   # « Reporter 1 h »
+        out = work.todo_update(t["id"], done=True)
+        assert out["remind_at"] == "2099-01-11T23:30" and out["due"] == "2099-01-11"
+    finally:
+        work.todo_delete(t["id"])
+
+
+def test_ajout_d_une_serie_deja_commencee_decale_l_echeance():
+    t = work.todo_add(title="Hebdo", remind_at="2020-01-06T09:00", due="2020-01-06", recur="semaine",
+                      remind_ts=time.mktime((2020, 1, 6, 9, 0, 0, 0, 0, -1)))
+    try:
+        days = (work.date.fromisoformat(t["due"]) - work.date.fromisoformat(t["remind_at"][:10])).days
+        assert t["remind_at"] > "2020-01-06" and days == 0
+    finally:
+        work.todo_delete(t["id"])
+
+
+def test_fait_et_plus_de_repetition_termine_la_tache():
+    t = work.todo_add(title="Fin", remind_at="2099-01-05T09:00", recur="jour")
+    try:
+        out = work.todo_update(t["id"], done=True, recur="")
+        assert out["done"] and out["recur"] == "" and out["remind_at"] == "2099-01-05T09:00"
+    finally:
+        work.todo_delete(t["id"])
+
+
+def test_repetition_avec_seulement_l_instant_et_rappel_efface():
+    t = work.todo_add(title="Sans rappel")
+    try:
+        ts = time.mktime((2099, 1, 5, 14, 30, 0, 0, 0, -1))
+        out = work.todo_update(t["id"], remind_ts=ts, recur="jour")   # accepté : l'instant est un rappel
+        assert out["recur"] == "jour" and out["remind_at"] == "2099-01-05T14:30"
+        with work._db() as db:
+            assert db.execute("SELECT recur_anchor FROM todo WHERE id = ?", (t["id"],)).fetchone()[0] \
+                == "2099-01-05T14:30"
+        cleared = work.todo_update(t["id"], remind_at="")   # rappel effacé : plus de répétition
+        assert cleared["recur"] == "" and cleared["remind_at"] == ""
+        with pytest.raises(ValueError):
+            work.todo_update(t["id"], remind_at="", recur="semaine")
+    finally:
+        work.todo_delete(t["id"])
+
+
+# ---------------------------------------------------------------- tickets
+def test_graphql_garde_les_donnees_malgre_une_pr_illisible(monkeypatch):
+    monkeypatch.setattr(work.settings.work, "github_repo", "moi/depot")
+    seen = {}
+
+    async def fake_gh(*args, stdin=None, json_ok=False):
+        seen["json_ok"] = json_ok
+        return json.dumps({"data": {"repository": {"issue": {"n": 1}}},
+                           "errors": [{"message": "SAML", "path": ["repository", "issue", "timelineItems"]}]})
+
+    monkeypatch.setattr(work, "_run_gh", fake_gh)
+    out = asyncio.run(work._graphql("query"))
+    assert out["repository"]["issue"] == {"n": 1} and seen["json_ok"]
+
+
+def test_ticket_absent_dans_un_lien_message_en_francais(monkeypatch):
+    monkeypatch.setattr(work.settings.work, "github_repo", "moi/depot")
+
+    async def fake_gh(*args, stdin=None, json_ok=False):
+        return json.dumps({"data": {"repository": {"i3": {"id": "X"}, "i999": None}},
+                           "errors": [{"type": "NOT_FOUND",
+                                       "message": "Could not resolve to an Issue with the number of 999."}]})
+
+    monkeypatch.setattr(work, "_run_gh", fake_gh)
+    with pytest.raises(ValueError, match="#999 introuvable"):
+        asyncio.run(work._node_ids(3, 999))
+
+
+def test_ecriture_faite_mais_relecture_ratee_rend_un_avertissement(monkeypatch):
+    async def fail(number):
+        raise RuntimeError("gh : délai dépassé")
+
+    monkeypatch.setattr(work, "ticket_get", fail)
+    out = asyncio.run(work.ticket_reread(7))
+    assert out["saved"] and out["number"] == 7 and "relue" in out["warning"]
+
+
+def test_etapes_sur_une_ligne_et_jamais_vides():
+    assert work._steps_md(["a\n- [x] piège", "  ", "b"]) == "- [ ] a - [x] piège\n- [ ] b"
+    assert work._steps_md(["", "\n"]) == ""
+
+
+# ---------------------------------------------------------------- sauvegardes, appareils
+def test_copie_de_securite_interrompue_nettoyee(tmp_path):
+    (tmp_path / ".2020-01-01-avant-restauration-101010.tmp").mkdir()
+    (tmp_path / ".2020-01-02.tmp").mkdir()
+    maintenance._prune_debris(tmp_path, "2026-12-15")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_noms_de_sauvegarde_en_francais():
+    assert maintenance._label("2026-12-15") == "15 décembre 2026"
+    assert maintenance._label("2026-02-01-avant-restauration-191542") == "1 février 2026, avant restauration (19 h 15)"
+    assert maintenance._label("autre") == "autre"
+
+
+def test_nom_d_appareil_invisible_refuse():
+    token, dev = devices.register("Tél\x00​\nde Léa", "browser")
+    try:
+        assert dev["label"] == "Télde Léa"
+        with pytest.raises(ValueError):
+            devices.rename(dev["id"], "\x00\x01")
+        c = _client()
+        r = c.patch(f"/api/devices/{dev['id']}", json={"label": "\x00"}, headers={"Authorization": f"Bearer {token}"})
+        assert r.status_code == 400
+    finally:
+        devices.revoke(dev["id"])
+
+
+# ---------------------------------------------------------------- commande arrêtée
+@pytest.mark.skipif(sys.platform == "win32", reason="sleep et touch : Unix")
+def test_commande_arretee_avec_le_tour(tmp_path):
+    mark = tmp_path / "F"
+
+    async def go():
+        task = asyncio.create_task(macos_tools.run_shell(f"sleep 2; touch {mark}", cwd=str(tmp_path)))
+        await asyncio.sleep(0.8)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(2.5)
+
+    asyncio.run(go())
+    assert not mark.exists()
+
+
+# ---------------------------------------------------------------- Studio (Node)
+@pytest.mark.skipif(not NODE, reason="Node requis")
+def test_phrases_de_date_cinquieme_tour(tmp_path):
+    shutil.copy(WORK_UI / "when.ts", tmp_path / "when.ts")
+    (tmp_path / "essai.mts").write_text("""
+import { parseWhen, stripWhen } from './when.ts';
+const now = new Date(2026, 11, 15, 19, 0);
+const w = (t: string, n = now) => { const r = parseWhen(t, n); return r ? [r.remindAt, r.recur ?? '', stripWhen(t, r.match)] : null; };
+console.log(JSON.stringify([
+  w('Fête tous les ans le 14 février'), w('Loyer chaque mois le 5 à 10h'), w('Sport toutes les semaines le lundi'),
+  w('Anniv le 3 mars chaque année'), w('ce soir à 2h'), w('demain soir à 1h30'), w('ce soir à 9h'),
+  w('Rdv 15/01 à 10h'), w('Anniv 1er mars'), w('Rdv lundi en huit'), w('Rdv ce mardi'), w('1/2 litre de lait'),
+  w('lundi 9h', new Date(2026, 11, 14, 1, 0)),
+]));
+""", encoding="utf-8")
+    out = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
+                         capture_output=True, text=True, encoding="utf-8", timeout=60,
+                         env={**os.environ, "TZ": "Europe/Paris"})
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [
+        ["2027-02-14T09:00", "an", "Fête"], ["2027-01-05T10:00", "mois", "Loyer"],
+        ["2026-12-21T09:00", "semaine", "Sport"], ["2027-03-03T09:00", "an", "Anniv"],
+        ["2026-12-16T02:00", "", ""], ["2026-12-17T01:30", "", ""], ["2026-12-15T21:00", "", ""],
+        ["2027-01-15T10:00", "", "Rdv"], ["2027-03-01T09:00", "", "Anniv"], ["2026-12-28T09:00", "", "Rdv"],
+        ["2026-12-22T09:00", "", "Rdv"], None,
+        ["2026-12-14T09:00", "", ""],
+    ]

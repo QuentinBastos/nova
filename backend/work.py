@@ -16,6 +16,7 @@ import functools
 import hashlib
 import inspect
 import json
+import logging
 import os
 import re
 import shutil
@@ -30,6 +31,7 @@ from typing import Any
 from .config import settings
 from .texte import printable
 
+log = logging.getLogger("nova.work")
 REPO = settings.work.github_repo
 STATUS_LABELS = {"en cours": "1D76DB", "bloqué": "B60205"}
 STATUSES = ("à faire", "en cours", "bloqué", "fait")
@@ -398,6 +400,31 @@ def next_occurrence(remind_at: str, recur: str, now: datetime | None = None, anc
         k += 1
 
 
+def _series_occurrence(remind_at: str, recur: str, anchor: str | None) -> str:
+    """Fois de la série à laquelle appartient le rappel actuel : la dernière à `remind_at` ou avant. Un rappel
+    reporté (23 h 30 reporté à 0 h 35 le lendemain) reste la fois de la veille : l'échéance se décale d'après elle."""
+    if not anchor or anchor >= remind_at:
+        return remind_at
+    at = datetime.fromisoformat(remind_at)
+    occ = anchor
+    probe = at - timedelta(days=400)
+    if datetime.fromisoformat(anchor) < probe:   # série ancienne : on part près du but
+        occ = next_occurrence(anchor, recur, now=probe, anchor=anchor)
+    while True:
+        nxt = next_occurrence(occ, recur, now=datetime.fromisoformat(occ), anchor=anchor)
+        if nxt > remind_at:
+            return occ
+        occ = nxt
+
+
+def _shift_due(due: str, old: str, new: str) -> str:
+    """Échéance décalée d'autant de jours que le rappel passe de `old` à `new`."""
+    if not due:
+        return due
+    days = (date.fromisoformat(new[:10]) - date.fromisoformat(old[:10])).days
+    return (date.fromisoformat(due[:10]) + timedelta(days=days)).isoformat()
+
+
 def todo_add(title: str, notes: str = "", project: str = "perso", priority: str = "normale", due: str = "",
              remind_at: str = "", ticket: int | None = None, client_id: str = "", note: str | None = None,
              conversation: str | None = None, remind_ts: float | None = None, recur: str = "") -> dict[str, Any]:
@@ -413,8 +440,11 @@ def todo_add(title: str, notes: str = "", project: str = "perso", priority: str 
         raise ValueError("Une tâche répétée a besoin d'un rappel (sa première date)")
     anchor = remind if recur else ""
     if recur and rts is not None and rts < time.time() - 60:
-        # Ajout fait hors connexion et envoyé plus tard : la première fois est passée, on part de la suivante.
+        # Ajout fait hors connexion et envoyé plus tard : la première fois est passée, on part de la suivante
+        # (l'échéance avec elle : sinon la tâche serait en retard dès son ajout, et pour toute la série).
+        first = remind
         remind, rts = _remind_pair(next_occurrence(remind, recur, anchor=anchor))
+        due = _shift_due(due, first, remind)
     now = time.time()
     with _db() as con:
         cur = con.execute(
@@ -461,7 +491,10 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
         raise TodoNotFound(f"Tâche {todo_id} introuvable")
     # Report d'une notification : l'heure change pour cette fois, pas le début de la série répétée.
     keep_anchor = bool(fields.pop("keep_anchor", False))
-    if fields.get("done") is not None and (handled := _recur_done(todo_id, bool(fields["done"]))) is not None:
+    # « Fait, et ne plus répéter » (done et recur vide ensemble) : la tâche est faite, pas avancée à la suivante.
+    stop_recur = fields.get("recur") is not None and not _norm_recur(fields["recur"])
+    if fields.get("done") is not None and not stop_recur and \
+            (handled := _recur_done(todo_id, bool(fields["done"]))) is not None:
         # Tâche répétée cochée ou décochée : son rappel est géré là (un rappel envoyé avec est ignoré).
         fields = {k: v for k, v in fields.items() if k not in ("done", "remind_at", "remind_ts")}
         if all(v is None for v in fields.values()):
@@ -470,6 +503,10 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
     remind_ts = fields.pop("remind_ts", None)
     if remind_ts is not None and fields.get("remind_at") is None:
         fields["remind_at"] = ""
+    # Heure murale du nouveau rappel (donné par remind_at ou par l'instant remind_ts) : vide si aucun ou effacé.
+    new_wall = _remind_pair(fields["remind_at"], remind_ts)[0] if fields.get("remind_at") is not None else None
+    if new_wall == "" and fields.get("recur") is None:
+        fields["recur"] = ""   # rappel effacé : une tâche répétée sans rappel n'a plus de suite, elle redevient simple
     for k, v in fields.items():
         if v is None:
             continue
@@ -479,8 +516,9 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
             sets.append("remind_at = ?, remind_ts = ?, "
                         "reminded = CASE WHEN remind_at IS ? AND remind_ts IS ? THEN reminded ELSE 0 END")
             args.extend([*pair, *pair])
-            if not keep_anchor:
-                # Nouvelle date choisie : la série répétée repart d'elle, et « Annuler » ne vaut plus.
+            if not keep_anchor and fields.get("recur") is None:
+                # Nouvelle date choisie : la série répétée repart d'elle, et « Annuler » ne vaut plus. (Répétition
+                # changée dans le même appel : c'est elle qui pose le début, une colonne n'a qu'une valeur par UPDATE.)
                 sets.append("recur_anchor = CASE WHEN recur != '' THEN ? ELSE recur_anchor END, recur_prev = NULL")
                 args.append(pair[0])
         elif k == "ticket":
@@ -498,14 +536,17 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
             args.append(time.time() if v else None)
         elif k == "recur":
             recur = _norm_recur(v)
-            if recur and not fields.get("remind_at"):
+            if recur and new_wall == "":
+                raise ValueError("Une tâche répétée a besoin d'un rappel (sa première date)")
+            if recur and new_wall is None:
                 with _db() as con:
                     row = con.execute("SELECT remind_at FROM todo WHERE id = ?", (todo_id,)).fetchone()
                 if row is not None and not row["remind_at"]:
                     raise ValueError("Une tâche répétée a besoin d'un rappel (sa première date)")
-            sets.append("recur = ?, recur_anchor = CASE WHEN ? = '' THEN '' ELSE COALESCE(NULLIF(?, ''), remind_at) END")
-            new_remind = _norm_remind(fields["remind_at"]) if fields.get("remind_at") else ""
-            args.extend([recur, recur, new_remind])
+            # Début de la série : le nouveau rappel s'il change dans le même appel (SET lit les anciennes valeurs).
+            sets.append("recur = ?, recur_anchor = CASE WHEN ? = '' THEN '' ELSE COALESCE(NULLIF(?, ''), remind_at) END,"
+                        " recur_prev = NULL")
+            args.extend([recur, recur, new_wall or ""])
         elif k in _NORM:
             sets.append(f"{k} = ?")
             args.append(_NORM[k](v))
@@ -536,10 +577,9 @@ def _recur_done(todo_id: int, done: bool) -> dict[str, Any] | None:
                 return _row(row)
             nxt = next_occurrence(row["remind_at"], row["recur"], anchor=row["recur_anchor"] or None)
             wall, ts = _remind_pair(nxt)
-            due = row["due"]
-            if due:
-                shift = (date.fromisoformat(wall[:10]) - date.fromisoformat(row["remind_at"][:10])).days
-                due = (date.fromisoformat(due[:10]) + timedelta(days=shift)).isoformat()
+            # Décalage compté depuis la fois de la série, pas depuis l'heure reportée (qui a pu passer minuit).
+            base = _series_occurrence(row["remind_at"], row["recur"], row["recur_anchor"] or None)
+            due = _shift_due(row["due"], base, wall)
             prev = json.dumps({"remind_at": row["remind_at"], "remind_ts": row["remind_ts"],
                                "reminded": row["reminded"], "due": row["due"]})
             con.execute("UPDATE todo SET remind_at = ?, remind_ts = ?, reminded = 0, due = ?, recur_done_at = ?,"
@@ -552,6 +592,15 @@ def _recur_done(todo_id: int, done: bool) -> dict[str, Any] | None:
                         " recur_prev = NULL, updated_at = ? WHERE id = ?",
                         (prev["remind_at"], prev["remind_ts"], prev["reminded"], prev["due"], now, todo_id))
         return _row(con.execute("SELECT * FROM todo WHERE id = ?", (todo_id,)).fetchone())
+
+
+def todo_stale_notice(todo_id: int) -> bool:
+    """« Fait » ou « Reporter » d'une notification d'une tâche répétée déjà cochée depuis (dans le Studio, sur un
+    autre appareil) : la notification parle d'une fois passée, la suivante n'a pas encore sonné. Agir sauterait
+    cette suivante (« Fait ») ou la ferait sonner aujourd'hui (« Reporter »)."""
+    with _db() as con:
+        row = con.execute("SELECT recur, recur_done_at, done_at FROM todo WHERE id = ?", (todo_id,)).fetchone()
+    return bool(row and row["recur"] and row["recur_done_at"] and row["done_at"] is None)
 
 
 def todo_pending_reminders() -> list[dict[str, Any]]:
@@ -569,7 +618,9 @@ def todo_mark_reminded(todo_id: int, remind_at: str, remind_ts: float | None = N
     """Rappel donné. Déplacé entre-temps (autre appareil) : pas marqué, il partira à sa nouvelle heure. Avec
     `remind_ts`, l'instant doit être le même aussi : reporté d'une heure au changement d'heure d'automne, un
     rappel garde son heure murale (« 02:15 » puis « 02:15 »)."""
-    q = "UPDATE todo SET reminded = 1 WHERE id = ? AND remind_at = ? AND reminded = 0"
+    # Rappel répété : la fois cochée plus tôt est dépassée, les notifications d'avant ne valent plus rien de plus
+    # (todo_stale_notice) ; celle-ci est la bonne.
+    q = "UPDATE todo SET reminded = 1, recur_done_at = NULL WHERE id = ? AND remind_at = ? AND reminded = 0"
     args: list[Any] = [todo_id, remind_at]
     if remind_ts is not None:
         q += " AND remind_ts = ?"
@@ -644,7 +695,9 @@ class TicketsDisabled(RuntimeError):
     """Aucun dépôt de tickets configuré (work.github_repo vide) : les vues Tickets se masquent."""
 
 
-async def _run_gh(*args: str, stdin: str | None = None) -> str:
+async def _run_gh(*args: str, stdin: str | None = None, json_ok: bool = False) -> str:
+    """Lance gh. `json_ok` (GraphQL) : gh sort en erreur dès que la réponse contient des « errors », même
+    partielles ; la réponse JSON avec ses données est alors rendue, et _graphql trie ce qui est tolérable."""
     if not settings.work.enabled and "-R" in args:
         raise TicketsDisabled("Aucun dépôt de tickets configuré (work.github_repo)")
     try:
@@ -666,6 +719,12 @@ async def _run_gh(*args: str, stdin: str | None = None) -> str:
         await proc.wait()
         raise RuntimeError("gh : délai dépassé (GitHub ne répond pas)") from None
     if proc.returncode != 0:
+        if json_ok:
+            try:
+                if isinstance(json.loads(out.decode() or "null"), dict):
+                    return out.decode()
+            except ValueError:
+                pass
         raise RuntimeError(err.decode().strip() or f"gh a échoué ({proc.returncode})")
     return out.decode()
 
@@ -770,14 +829,14 @@ async def _graphql(query: str, **variables: Any) -> dict[str, Any]:
     args = ["api", "graphql", "-f", f"query={query}"]
     for k, v in variables.items():
         args += ["-F" if isinstance(v, int) else "-f", f"{k}={v}"]
-    data = json.loads(await _run_gh(*args))
+    data = json.loads(await _run_gh(*args, json_ok=True))
     errors = data.get("errors") or []
     # Une PR liée illisible (dépôt privé, SSO) ne doit pas faire tomber toute la fiche.
     tolerated = ("timelineItems", "closedByPullRequestsReferences")
     if errors and data.get("data") and all(any(k in (e.get("path") or []) for k in tolerated) for e in errors):
         errors = []
-    if errors:
-        raise RuntimeError("; ".join(e.get("message", "?") for e in errors))
+    if errors or not data.get("data"):
+        raise RuntimeError("; ".join(e.get("message", "?") for e in errors) or "réponse de GitHub vide")
     return data["data"]
 
 
@@ -1203,8 +1262,15 @@ def _linked_prs(issue: dict[str, Any]) -> list[dict[str, Any]]:
 async def _node_ids(*numbers: int) -> list[str]:
     parts = " ".join(f"i{n}:issue(number:{int(n)}){{id}}" for n in numbers)
     owner, name = _owner_name()
-    repo = (await _graphql(f"query($o:String!,$n:String!){{repository(owner:$o,name:$n){{{parts}}}}}",
-                           o=owner, n=name))["repository"]
+    try:
+        repo = (await _graphql(f"query($o:String!,$n:String!){{repository(owner:$o,name:$n){{{parts}}}}}",
+                               o=owner, n=name))["repository"]
+    except RuntimeError as exc:
+        # Numéro absent : message de GitHub en anglais, et un 404 sur le ticket qu'on modifie, qui existe.
+        if _NOT_FOUND.search(str(exc)):
+            missing = re.findall(r"number of (\d+)", str(exc)) or [str(n) for n in numbers]
+            raise ValueError(f"Ticket {', '.join('#' + m for m in missing)} introuvable") from None
+        raise
     ids = []
     for n in numbers:
         node = repo.get(f"i{n}")
@@ -1292,6 +1358,19 @@ async def _refuse_cycle(waiter: int, blocker: int) -> None:
                          "Retire d'abord l'un de ces liens.")
 
 
+async def ticket_reread(number: int) -> dict[str, Any]:
+    """Fiche relue après une écriture réussie. Si la relecture échoue (délai, quota), l'écriture est faite : on
+    le dit avec un avertissement au lieu d'une erreur, qui ferait recommencer (ticket, étape ou note en double)."""
+    try:
+        return await ticket_get(number)
+    except TicketNotFound:
+        raise
+    except RuntimeError as exc:
+        log.warning("ticket #%s écrit mais pas relu : %s", number, exc)
+        return {"number": number, "saved": True,
+                "warning": f"Enregistré sur GitHub, mais la fiche n'a pas pu être relue : {exc}"}
+
+
 @_writes
 async def ticket_link(number: int, other: int | str, kind: str, remove: bool = False) -> dict[str, Any]:
     """Lie deux tickets. kind (vu depuis `number`) : parent (other est le parent), enfant (other est une
@@ -1324,7 +1403,7 @@ async def ticket_link(number: int, other: int | str, kind: str, remove: bool = F
     else:
         m = f'mutation{{{verb}BlockedBy(input:{{issueId:"{parent}", blockingIssueId:"{child}"}}){{issue{{number}}}}}}'
     await _graphql(m)
-    return await ticket_get(number)
+    return await ticket_reread(number)
 
 
 _labels_ready: set[str] = set()
@@ -1343,7 +1422,8 @@ async def _ensure_status_labels() -> None:
 
 
 def _steps_md(steps: list[str]) -> str:
-    return "\n".join(f"- [ ] {s.strip()}" for s in steps if s.strip())
+    # Une étape tient sur une ligne : un retour à la ligne y glisserait d'autres lignes (« - [x] … » déjà cochée).
+    return "\n".join(f"- [ ] {t}" for t in (" ".join(str(x).split()) for x in steps) if t)
 
 
 @_writes
@@ -1369,10 +1449,10 @@ async def ticket_create(title: str, body: str = "", steps: list[str] | None = No
             return await ticket_link(number, int(parent), "parent")
         except (RuntimeError, ValueError) as exc:
             # Le ticket existe : on le rend (pas d'erreur, qui ferait recréer un doublon), avec ce qui a manqué.
-            out = await ticket_get(number)
+            out = await ticket_reread(number)
             out["warning"] = f"Ticket #{number} créé, mais pas rattaché au parent #{parent} : {exc}"
             return out
-    return await ticket_get(number)
+    return await ticket_reread(number)
 
 
 async def _write_body(number: int, body: str) -> None:
@@ -1407,7 +1487,7 @@ async def ticket_set_status(number: int, status: str) -> dict[str, Any]:
                 args += ["--remove-label", name]
         if len(args) > 5:
             await _run_gh(*args)
-    out = await ticket_get(number)
+    out = await ticket_reread(number)
     out["previous_status"] = current   # les alertes ne redisent pas « bloqué » à un ticket qui l'était déjà
     return out
 
@@ -1448,7 +1528,7 @@ async def ticket_edit(number: int, title: str | None = None, body: str | None = 
             await _run_gh(*args)
         if body is not None:
             await _write_body(number, body)
-    return await ticket_get(number)
+    return await ticket_reread(number)
 
 
 # Cocher une étape ou en ajouter relit tout le corps puis le réécrit : deux écritures du même ticket en même temps
@@ -1542,7 +1622,7 @@ async def ticket_step(number: int, step: int | str, done: bool = True, text: str
         i, m = target
         lines[i] = f"{m.group(1)}{'x' if done else ' '}{m.group(3)}{m.group(4)}"
         await _write_body(number, "\n".join(lines))
-    return await ticket_get(number)
+    return await ticket_reread(number)
 
 
 @_writes
@@ -1550,10 +1630,13 @@ async def ticket_add_steps(number: int, steps: list[str]) -> dict[str, Any]:
     async with _body_lock(number):
         issue = await _issue(number)
         body = (issue.get("body") or "").rstrip()
+        added = _steps_md(steps)
+        if not added:
+            raise ValueError("Aucune étape à ajouter (texte vide)")
         if not parse_steps(body):
             body += "\n\n## Étapes"
-        await _write_body(number, body + "\n" + _steps_md(steps))
-    return await ticket_get(number)
+        await _write_body(number, body + "\n" + added)
+    return await ticket_reread(number)
 
 
 @_writes

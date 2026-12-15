@@ -47,8 +47,11 @@ import {
   call,
   refLabel,
   shortDate,
+  todoWhenLabel,
 } from './api';
+import { macNow } from './clock';
 import { linkWouldCycle, parseLinkTarget, splitTicketBody, withDescription } from './rules';
+import { RECUR_LABELS, type Recur, parseWhen, stripWhen, whenInstant } from './when';
 
 const LINK_KINDS = [
   ['bloqué par', 'Bloqué par'],
@@ -435,18 +438,35 @@ export function TicketSheet({
     isDesktopRef.current ? 'translate3d(calc(100% + 16px),0,0)' : 'translate3d(0,100%,0)';
 
   const closingRef = useRef(false);
+  const draftRef = useRef(false);
+  /** Texte en cours (journal, étape, description…) : on demande avant de le perdre. */
+  const confirmDiscard = useCallback(
+    () => !draftRef.current || window.confirm('Abandonner ce que tu as écrit dans ce ticket ?'),
+    []
+  );
   const requestClose = useCallback(
     (after?: () => void) => {
       if (closingRef.current) return;
+      if (!confirmDiscard()) {
+        place('translate3d(0,0,0)', true, 1); // glissée vers le bas puis annulée : la fiche revient
+        return;
+      }
       closingRef.current = true;
       place(offscreen(), true, 0);
       const done = after ?? (() => onCloseRef.current());
       if (reducedRef.current) done();
       else setTimeout(done, SHEET_MS);
     },
-    [place]
+    [place, confirmDiscard]
   );
   const requestCloseRef = useRef(requestClose);
+  /** Autre ticket (parent, partie, lien) : même question que pour fermer, puis brouillons vidés (effet sur number). */
+  const openTicket = useCallback(
+    (n: number) => {
+      if (confirmDiscard()) onOpen(n);
+    },
+    [confirmDiscard, onOpen]
+  );
   requestCloseRef.current = requestClose;
 
   // Entrée : posée hors écran avant la première peinture, puis glissée en place.
@@ -492,7 +512,18 @@ export function TicketSheet({
         `?ticket=${numberRef.current}`
       );
     const onPop = () => {
-      if (!ownsHistoryEntry()) requestCloseRef.current();
+      if (ownsHistoryEntry()) return;
+      if (draftRef.current && !window.confirm('Abandonner ce que tu as écrit dans ce ticket ?')) {
+        // Retour annulé : l'entrée de la fiche est remise, la fiche reste ouverte avec le texte.
+        window.history.pushState(
+          { ticketSheet: numberRef.current, sheetId: SHEET_TOKEN },
+          '',
+          `?ticket=${numberRef.current}`
+        );
+        return;
+      }
+      draftRef.current = false; // déjà confirmé
+      requestCloseRef.current();
     };
     window.addEventListener('popstate', onPop);
     return () => {
@@ -710,6 +741,13 @@ export function TicketSheet({
     setEditDesc(null);
     setAdding(null);
     setDescOpen(false);
+    // Brouillons du ticket d'avant : jamais envoyés sur celui-ci.
+    setComment('');
+    setNewStep('');
+    setNewPart('');
+    setRemTitle('');
+    setRemAt('');
+    setLinkNum('');
     scrollRef.current?.scrollTo({ top: 0 });
   }, [number]);
   useEffect(() => {
@@ -731,11 +769,20 @@ export function TicketSheet({
           method: 'PATCH',
           body: JSON.stringify(body),
         });
+        // Enregistré, mais la fiche n'a pas pu être relue (GitHub lent) : on le dit, et elle sera relue.
+        const partial = saved as Partial<TicketFull> & { saved?: boolean; warning?: string };
+        if (partial.saved && partial.title === undefined) {
+          toast.warning(partial.warning ?? 'Enregistré, fiche à relire');
+          failedRef.current = true;
+          return true;
+        }
         if (numberRef.current === forNumber) serverRef.current = saved;
         if (pending.get(forNumber) === 1 && numberRef.current === forNumber) setT(saved);
+        return true;
       } catch (e) {
         toast.error((e as Error).message);
         failedRef.current = true; // l'état affiché est faux : relu quand la file est vide
+        return false;
       } finally {
         const left = (pending.get(forNumber) ?? 1) - 1;
         pending.set(forNumber, left);
@@ -749,7 +796,10 @@ export function TicketSheet({
         }
       }
     });
-    queueRef.current = run.catch(() => undefined);
+    queueRef.current = run.then(
+      () => undefined,
+      () => undefined
+    );
     return run;
   };
 
@@ -769,6 +819,7 @@ export function TicketSheet({
       onChanged();
     } catch (e) {
       toast.error(`Création impossible : ${(e as Error).message}`);
+      setNewPart((cur) => cur || title);
     } finally {
       setBusy(false);
     }
@@ -835,17 +886,27 @@ export function TicketSheet({
   };
 
   const addReminder = async () => {
-    if (!remTitle.trim()) return;
+    const raw = remTitle.trim();
+    if (!raw) return;
+    // Sans date choisie, la date est lue dans le texte, comme dans la Todo (« relancer Paul demain 9h »).
+    const found = remAt ? null : parseWhen(raw, macNow());
+    const recur = found?.recur ?? '';
     try {
-      await call('/todos', {
+      const item = await call<Todo>('/todos', {
         method: 'POST',
         body: JSON.stringify({
-          title: remTitle.trim(),
-          remind_at: remAt,
+          title: (found && stripWhen(raw, found.match)) || raw,
+          remind_at: remAt || found?.remindAt || '',
+          remind_ts: found ? whenInstant(found) : null,
+          recur,
           ticket: number,
           project: profileNow().ticket_project,
         }),
       });
+      if (found && item.remind_at)
+        toast.success(
+          `Rappel posé : ${shortDate(item.remind_at)}${recur ? `, puis ${RECUR_LABELS[recur as Recur]}` : ''}`
+        );
       setRemTitle('');
       setRemAt('');
       setAdding(null);
@@ -860,13 +921,25 @@ export function TicketSheet({
     setT((x) =>
       x ? { ...x, todo_list: x.todo_list.map((y) => (y.id === id ? { ...y, done } : y)) } : x
     );
-    await call(`/todos/${id}`, { method: 'PATCH', body: JSON.stringify({ done }) }).catch(() =>
-      load()
-    );
+    try {
+      await call(`/todos/${id}`, { method: 'PATCH', body: JSON.stringify({ done }) });
+    } catch (e) {
+      toast.error(`Tâche non enregistrée : ${(e as Error).message}`);
+      void load();
+    }
     onChanged();
   };
 
   const description = useMemo(() => splitTicketBody(t?.body ?? '').description, [t?.body]);
+  // Ce qui est écrit et pas encore envoyé : fermer la fiche ou passer à un autre ticket le perdrait.
+  draftRef.current = [
+    editDesc !== null && editDesc.trim() !== description,
+    comment,
+    newStep,
+    newPart,
+    remTitle,
+    linkNum,
+  ].some((x) => (typeof x === 'string' ? x.trim() !== '' : x));
 
   /** Description modifiée : envoyée avec la version lue ; refusée (409) si le corps a changé entre-temps (étape
    * cochée ailleurs, Claude qui l'a réécrit). Le texte tapé reste alors dans le champ, la fiche est relue. */
@@ -916,7 +989,10 @@ export function TicketSheet({
         }
       }
     });
-    queueRef.current = run.catch(() => undefined);
+    queueRef.current = run.then(
+      () => undefined,
+      () => undefined
+    );
   };
 
   // Description repliée au-delà de six lignes.
@@ -1164,7 +1240,7 @@ export function TicketSheet({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => onOpen(t.parent!.number)}
+                    onClick={() => openTicket(t.parent!.number)}
                     className="text-label-2 hover:text-label text-footnote mb-1 flex min-h-11 max-w-full items-center gap-1.5 transition-colors lg:min-h-7"
                   >
                     <CornerDownRight className="h-3.5 w-3.5 shrink-0" />
@@ -1424,6 +1500,7 @@ export function TicketSheet({
                           if (!newStep.trim()) return;
                           const text = newStep.trim();
                           // L'étape apparaît tout de suite ; le serveur rend ensuite la liste exacte.
+                          const forNumber = number;
                           void patch({ add_steps: [text] }, (x) => ({
                             ...x,
                             steps: [
@@ -1434,7 +1511,10 @@ export function TicketSheet({
                                 done: false,
                               },
                             ],
-                          }));
+                          })).then((ok) => {
+                            if (!ok && numberRef.current === forNumber)
+                              setNewStep((cur) => cur || text);
+                          });
                           setNewStep('');
                         }}
                       >
@@ -1547,7 +1627,7 @@ export function TicketSheet({
                           <RefRow
                             key={refLabel(c)}
                             r={c}
-                            onOpen={onOpen}
+                            onOpen={openTicket}
                             onRemove={() => unlink(c, 'enfant')}
                           />
                         ))}
@@ -1586,7 +1666,7 @@ export function TicketSheet({
                             key={`b${refLabel(r)}`}
                             r={r}
                             kind="Bloqué par"
-                            onOpen={onOpen}
+                            onOpen={openTicket}
                             onRemove={() => unlink(r, 'bloqué par')}
                           />
                         ))}
@@ -1595,7 +1675,7 @@ export function TicketSheet({
                             key={`k${refLabel(r)}`}
                             r={r}
                             kind="Bloque"
-                            onOpen={onOpen}
+                            onOpen={openTicket}
                             onRemove={() => unlink(r, 'bloque')}
                           />
                         ))}
@@ -1780,14 +1860,14 @@ export function TicketSheet({
                               {(td.remind_at || td.due) && (
                                 <span className="text-sys-orange text-footnote mt-0.5 flex items-center gap-1 tabular-nums lg:hidden">
                                   <Bell className="h-3 w-3" />
-                                  {shortDate(td.remind_at || td.due)}
+                                  {todoWhenLabel(td).text}
                                 </span>
                               )}
                             </span>
                             {(td.remind_at || td.due) && (
                               <span className="text-sys-orange text-footnote hidden shrink-0 items-center gap-1 tabular-nums lg:flex">
                                 <Bell className="h-3 w-3" />
-                                {shortDate(td.remind_at || td.due)}
+                                {todoWhenLabel(td).text}
                               </span>
                             )}
                           </li>
@@ -1904,8 +1984,13 @@ export function TicketSheet({
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (!comment.trim()) return;
-                    void patch({ comment: comment.trim() });
+                    const text = comment.trim();
+                    const forNumber = number;
                     setComment('');
+                    // Échec : la note revient dans le champ (si rien d'autre n'y a été tapé entre-temps).
+                    void patch({ comment: text }).then((ok) => {
+                      if (!ok && numberRef.current === forNumber) setComment((cur) => cur || text);
+                    });
                   }}
                   className="bg-fill-3 focus-within:ring-sys-blue/40 mt-2 flex items-end gap-2 rounded-[22px] py-1 pr-1 pl-4 transition-shadow focus-within:ring-2"
                 >

@@ -39,7 +39,8 @@ _DATABASES = ("nova.sqlite3", "tasks.db")
 _FILES = ("devices.json", "push_subscriptions.json", "vapid_private.pem", "board-cache.json", "cloud.env")
 RETRY_S = 3600            # sauvegarde de nuit ratée : nouvel essai une heure plus tard
 ERROR_KEY = "backup_error"   # kv : dernière erreur de sauvegarde {"error", "at"}, None après une réussite
-_DEBRIS = re.compile(r"\.(\d{4}-\d{2}-\d{2})\.(tmp|old)")
+# Le jour, suivi s'il y a lieu de « -avant-restauration-HHMMSS » (copie de sécurité interrompue).
+_DEBRIS = re.compile(r"\.(\d{4}-\d{2}-\d{2}(?:-avant-restauration-\d{6})?)\.(tmp|old)")
 
 
 def backups_dir() -> Path:
@@ -235,13 +236,21 @@ def _fill_and_publish(root: Path, day: str, tmp: Path, folder: str) -> dict[str,
         shutil.rmtree(p, ignore_errors=True)
     size = sum(f.stat().st_size for f in final.rglob("*") if f.is_file())
     log.info("sauvegarde %s : %s fichiers, %.1f Mo", folder, len(saved), size / 1e6)
-    return {"day": folder, "files": saved, "size_mb": round(size / 1e6, 2), "path": str(final)}
+    return {"day": folder, "label": _label(folder), "files": saved, "size_mb": round(size / 1e6, 2),
+            "path": str(final)}
+
+
+_MOIS = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
+         "novembre", "décembre")
 
 
 def _label(name: str) -> str:
-    """« 2026-12-15 », ou « 2026-12-15, avant restauration (19 h 15) » pour une copie de sécurité."""
-    m = re.fullmatch(r"(\d{4}-\d{2}-\d{2})-avant-restauration-(\d{2})(\d{2})\d{2}", name)
-    return f"{m.group(1)}, avant restauration ({m.group(2)} h {m.group(3)})" if m else name
+    """« 15 décembre 2026 », ou « 15 décembre 2026, avant restauration (19 h 15) » pour une copie de sécurité."""
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})(?:-avant-restauration-(\d{2})(\d{2})\d{2})?", name)
+    if not m or not 1 <= int(m.group(2)) <= 12:
+        return name
+    day = f"{int(m.group(3))} {_MOIS[int(m.group(2)) - 1]} {m.group(1)}"
+    return f"{day}, avant restauration ({m.group(4)} h {m.group(5)})" if m.group(4) else day
 
 
 def backups() -> list[dict[str, Any]]:

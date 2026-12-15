@@ -17,7 +17,8 @@ export const RECUR_LABELS: Record<Recur, string> = {
 type Hm = [number, number];
 type Span = { start: number; end: number };
 /** Un jour (sans heure ou avec une heure par défaut) ou un instant complet (« dans 2 h »). */
-type DayHit = Span & { kind: 'day'; date: Date; time: Hm | null; recur?: Recur };
+/** `generic` : répétition sans jour à elle (« chaque mois », « tous les ans ») : le jour peut suivre (« le 5 »). */
+type DayHit = Span & { kind: 'day'; date: Date; time: Hm | null; recur?: Recur; generic?: boolean };
 type AtHit = Span & { kind: 'at'; at: Date };
 /** `bare` : « 2h », « 14 h » sans « à » ni minutes, qui peut être une durée (« 2h de parking »). */
 type TimeHit = Span & { kind: 'time'; time: Hm; bare?: boolean };
@@ -188,6 +189,7 @@ const RULES: Rule[] = [
         date: startOfDay(now),
         time: periodTime(m[4]),
         recur,
+        generic: recur !== 'jour',
       };
     },
   },
@@ -244,7 +246,11 @@ const RULES: Rule[] = [
   },
   // « le 12/12 », « le 12/12/2027 »
   {
-    re: new RegExp(`${L}le\\s+(\\d{1,2})\\/(\\d{1,2})(?:\\/(\\d{2}|\\d{4}))?${R}`, 'giu'),
+    // « le 15/01 », ou « 15/01 » sans « le » quand jour et mois ont deux chiffres (« 1/2 litre » reste du texte).
+    re: new RegExp(
+      `${L}(?:le\\s+|(?=\\d{2}\\/\\d{2}))(\\d{1,2})\\/(\\d{1,2})(?:\\/(\\d{2}|\\d{4}))?${R}`,
+      'giu'
+    ),
     hit: (m, now) => {
       const d = Number(m[1]);
       const mo = Number(m[2]) - 1;
@@ -263,7 +269,7 @@ const RULES: Rule[] = [
   // date l'emporte, sinon « jeudi » seul donnerait le prochain jeudi).
   {
     re: new RegExp(
-      `${L}(?:(?:le\\s+)?(?:${WEEKDAY_RE})\\s+(?:le\\s+)?|le\\s+)(\\d{1,2})(?:er)?\\s+(${MONTH_RE})(?:\\s+(\\d{4}))?(?![\\p{L}\\d])`,
+      `${L}(?:(?:le\\s+)?(?:${WEEKDAY_RE})\\s+(?:le\\s+)?|le\\s+|(?=\\d{1,2}er\\s))(\\d{1,2})(?:er)?\\s+(${MONTH_RE})(?:\\s+(\\d{4}))?(?![\\p{L}\\d])`,
       'giu'
     ),
     hit: (m, now) => {
@@ -345,16 +351,23 @@ const RULES: Rule[] = [
   },
   // « lundi », « lundi prochain », « mardi soir » : prochaine occurrence, aujourd'hui exclu.
   {
-    re: new RegExp(`${L}(${WEEKDAY_RE})(?:\\s+prochain)?(?:\\s+(${PERIOD_RE}))?${R}`, 'giu'),
+    // « ce mardi », « lundi en huit » (celui d'après le prochain).
+    re: new RegExp(
+      `${L}(?:ce\\s+)?(${WEEKDAY_RE})(?:\\s+prochain|\\s+(en\\s+huit))?(?:\\s+(${PERIOD_RE}))?${R}`,
+      'giu'
+    ),
     hit: (m, now) => {
       const target = WEEKDAYS[m[1].toLowerCase()];
-      const delta = (target - now.getDay() + 7) % 7 || 7;
+      // Avant 5 h, comme « demain » : la nuit pas encore dormie compte pour la veille (« lundi » dit le lundi
+      // à 1 h, c'est ce lundi-là, pas celui d'après).
+      const base = addDays(now, now.getHours() < 5 ? -1 : 0);
+      const delta = (target - base.getDay() + 7) % 7 || 7;
       return {
         start: m.index,
         end: m.index + m[0].length,
         kind: 'day',
-        date: addDays(now, delta),
-        time: periodTime(m[2]),
+        date: addDays(base, delta + (m[2] ? 7 : 0)),
+        time: periodTime(m[3]),
       };
     },
   },
@@ -388,6 +401,34 @@ const RULES: Rule[] = [
   },
 ];
 
+/**
+ * « chaque mois le 5 », « tous les ans le 14 février », « toutes les semaines le lundi », « le 5 chaque mois » :
+ * la répétition sans jour à elle prend le jour dit juste à côté (au lieu d'aujourd'hui, le jour laissé dans le titre).
+ */
+function mergeRecur(text: string, hits: Hit[]): Hit[] {
+  const rec = hits.find((h): h is DayHit => h.kind === 'day' && !!h.generic);
+  if (!rec) return hits;
+  const near = (a: Span, b: Span) => {
+    const [x, y] = a.start < b.start ? [a, b] : [b, a];
+    return /^[\s,]*(?:le\s+)?$/iu.test(text.slice(x.end, y.start));
+  };
+  const other = hits.find(
+    (h): h is DayHit => h !== rec && h.kind === 'day' && !h.recur && near(rec, h)
+  );
+  if (!other) return hits;
+  const merged: DayHit = {
+    start: Math.min(rec.start, other.start),
+    end: Math.max(rec.end, other.end),
+    kind: 'day',
+    date: other.date,
+    time: other.time ?? rec.time,
+    recur: rec.recur,
+  };
+  return [...hits.filter((h) => h !== rec && h !== other), merged].sort(
+    (a, b) => a.start - b.start
+  );
+}
+
 function collect(text: string, now: Date): Hit[] {
   const hits: Hit[] = [];
   // Chaque règle ne voit que ce que les précédentes n'ont pas pris : « après-demain » n'est pas
@@ -415,7 +456,7 @@ function collect(text: string, now: Date): Hit[] {
  * « 2h » sans « à » ni jour collé, suivi de « de » ou avant 7 h, est une durée (« Payer 2h de parking ») : ignoré.
  */
 export function parseWhen(text: string, now: Date = new Date()): WhenMatch | null {
-  const hits = collect(text, now);
+  const hits = mergeRecur(text, collect(text, now));
   const day = hits.find((h): h is DayHit | AtHit => h.kind === 'day' || h.kind === 'at');
   const touches = (a: Span, b: Span) => {
     const [x, y] = a.start < b.start ? [a, b] : [b, a];
@@ -451,10 +492,11 @@ export function parseWhen(text: string, now: Date = new Date()): WhenMatch | nul
     const [a, b] = day.start < time.start ? [day, time] : [time, day];
     const mn = time.time[1];
     let h = time.time[0];
-    // « ce soir à 9h », « cet après-midi à 3h » : le moment dit l'après-midi ou le soir (21 h, 15 h).
-    if (day.time && day.time[0] >= 14 && h >= 1 && h < 12) h += 12;
-    // « ce soir à minuit », « demain à 0h30 » : la nuit qui suit ce jour-là, donc le lendemain (0 h comme 0 h 30).
+    // « ce soir à minuit », « demain soir à 1h30 », « demain à 0h30 » : la nuit qui suit ce jour-là, donc le
+    // lendemain (0 h comme 1 h 30). Lu sur l'heure dite, avant le passage à l'après-midi ci-dessous.
     const night = h === 0 || (day.time !== null && day.time[0] >= 20 && h < 5);
+    // « ce soir à 9h », « cet après-midi à 3h » : le moment dit l'après-midi ou le soir (21 h, 15 h).
+    if (!night && day.time && day.time[0] >= 14 && h >= 1 && h < 12) h += 12;
     let d = at(night ? addDays(day.date, 1) : day.date, [h, mn]);
     // Heure déjà passée aujourd'hui (« ce soir à 18h » dit à 19 h) : l'heure pile suivante, jamais un rappel
     // dans le passé qui partirait aussitôt et mettrait la tâche en retard dès sa création.

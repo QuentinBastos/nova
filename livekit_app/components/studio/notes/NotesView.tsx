@@ -49,10 +49,10 @@ import {
   cx,
 } from '../ui';
 import { PageHeader } from '../work/Workspace';
-import { fold, shortDate } from '../work/api';
+import { fold, shortDate, todoWhenLabel } from '../work/api';
 import { macNow } from '../work/clock';
 import { LinkChip, gotoConversation, gotoTodo } from '../work/links';
-import { parseWhen, stripWhen, whenInstant } from '../work/when';
+import { RECUR_LABELS, type Recur, parseWhen, stripWhen, whenInstant } from '../work/when';
 import { PageEditor, type PageRef } from './PageEditor';
 import { noteActions } from './actions';
 import { type EditorHandle, QuietSaveError, type SaveState } from './autosave';
@@ -555,6 +555,7 @@ function TodoDialog({
                     title: when ? stripWhen(text, when.match) || text : text,
                     remind_at: when?.remindAt ?? '',
                     remind_ts: whenInstant(when),
+                    recur: when?.recur ?? '',
                     notes: `Depuis la note « ${title} »`,
                     project: 'perso',
                     note: noteId,
@@ -625,11 +626,15 @@ function PageTasks({ noteId, title }: { noteId: string; title: string }) {
           title: (when && stripWhen(raw, when.match)) || raw,
           remind_at: when?.remindAt ?? '',
           remind_ts: whenInstant(when),
+          recur: when?.recur ?? '',
           project: 'perso',
           note: noteId,
         }),
       });
-      if (when) toast.success(`Rappel posé : ${shortDate(when.remindAt)}`);
+      if (when)
+        toast.success(
+          `Rappel posé : ${shortDate(when.remindAt)}${when.recur ? `, puis ${RECUR_LABELS[when.recur as Recur]}` : ''}`
+        );
       await load();
     } catch (e) {
       setDraft((cur) => cur || raw);
@@ -671,7 +676,7 @@ function PageTasks({ noteId, title }: { noteId: string; title: string }) {
       </SectionHeader>
       <div className="cell rounded-card divide-separator divide-y overflow-hidden">
         {[...open, ...(showDone ? done : [])].map((t) => {
-          const when = shortDate(t.remind_at || t.due);
+          const when = todoWhenLabel(t).text;
           return (
             <div key={t.id} className="flex items-center gap-3 px-4 py-2.5">
               <button
@@ -2691,7 +2696,8 @@ function NotesViewInner({
                 onOpen={setOpenId}
                 onAdd={(p) => void createPage(p).catch((e: Error) => toast.error(e.message))}
               />
-            ) : (
+            ) : list === null ? null : (
+              // Liste pas encore arrivée : rien, plutôt qu'un « aucune » qui serait faux une seconde plus tard.
               <p className="text-label-3 text-footnote px-1">Aucune page pour l’instant.</p>
             )}
           </section>

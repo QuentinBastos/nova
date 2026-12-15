@@ -206,9 +206,13 @@ async def send_morning() -> dict[str, str]:
     return summary
 
 
+MORNING_TRIES = 3
+
+
 async def morning_forever() -> None:
     """Toutes les 30 s : le résumé part une fois par jour, à l'heure choisie (rattrapé dans l'heure qui suit
     si la machine dormait)."""
+    tries: dict[str, int] = {}
     while True:
         try:
             at = get_settings()["morning_time"]
@@ -218,8 +222,13 @@ async def morning_forever() -> None:
                 target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
                 today = now.strftime("%Y-%m-%d")
                 if target <= now < target + timedelta(hours=1) and _memory.kv_get("morning_sent") != today:
-                    _memory.kv_set("morning_sent", today)
+                    # Marqué une fois parti. Un échec (base occupée…) est retenté au tour suivant, trois fois au plus
+                    # (une partie a pu partir : pas un résumé toutes les 30 s pendant une heure).
+                    tries[today] = tries.get(today, 0) + 1
+                    if tries[today] >= MORNING_TRIES:
+                        _memory.kv_set("morning_sent", today)
                     await send_morning()
+                    _memory.kv_set("morning_sent", today)
         except Exception:  # noqa: BLE001 - un résumé raté ne doit pas tuer la boucle
             log.exception("résumé du matin")
         await asyncio.sleep(30)

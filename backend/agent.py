@@ -567,12 +567,22 @@ class Agent:
 
         # Réponse en cours d'écriture : gardée si le tour est arrêté avant sa fin (sinon la question restait seule
         # dans la conversation, et tout ce qui avait été écrit était perdu).
-        partial: dict[str, Any] = {"text": "", "engine": "", "done": False}
+        # Même lecture que le Studio : une bascule de moteur reprend l'étape (le début abandonné n'est pas gardé),
+        # reply_reset / reply_set remplacent la réponse, un appel d'outil clôt l'étape écrite jusque-là.
+        partial: dict[str, Any] = {"text": "", "engine": "", "done": False, "base": ""}
 
         async def tracked(ev: dict[str, Any]) -> None:
             kind = ev.get("type")
             if kind == "token":
                 partial["text"] += str(ev.get("text") or "")
+            elif kind == "fallback":
+                partial["text"] = partial["base"]
+            elif kind in ("reply_reset", "reply_set"):
+                partial["text"] = str(ev.get("text") or "") if kind == "reply_set" else ""
+                partial["base"] = ""
+            elif kind == "tool":
+                shown = partial["text"]
+                partial["base"] = shown + "\n\n" if shown and not shown.endswith("\n\n") else shown
             elif kind == "start":
                 partial["engine"] = str(ev.get("engine") or partial["engine"])
             elif kind == "done":
@@ -603,8 +613,20 @@ class Agent:
                 except Exception:  # noqa: BLE001 - l'arrêt passe avant tout
                     log.exception("Réponse arrêtée non gardée")
             raise
-        except Exception:
+        except Exception as exc:
             state = "failed"
+            # Comme pour un arrêt : ce qui était écrit est gardé, suivi de l'échec (au rechargement, la question
+            # n'est pas seule).
+            if not partial["done"]:
+                written = partial["text"].rstrip()
+                try:
+                    self.memory.add_message(
+                        cid, "assistant",
+                        (f"{written}\n\n" if written else "") + f"*(Réponse interrompue par une erreur : "
+                                                                  f"{type(exc).__name__})*",
+                        partial["engine"] or "Nova")
+                except Exception:  # noqa: BLE001
+                    log.exception("Réponse en échec non gardée")
             raise
         finally:
             self.turns.discard(task)
@@ -1333,7 +1355,9 @@ class Agent:
                                 "from": ev.previous.label if ev.previous else "",
                                 "to": ev.engine.label if ev.engine else "", "reason": ev.reason,
                             })
-                            content = ""
+                            # Le moteur suivant reprend l'étape de zéro : les appels d'outils du moteur tombé
+                            # en route ne sont ni exécutés ni gardés (ils s'ajouteraient aux siens).
+                            content, tool_calls, tps = "", [], None
                         elif ev.kind == "engine":
                             engine = ev.engine
                             await send({"type": "engine", "message_id": msg_id, "engine": engine.label, "model": engine.model})

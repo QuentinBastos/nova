@@ -104,7 +104,8 @@ def register(label: str, kind: str = "browser") -> tuple[str, dict[str, Any]]:
     """Nouveau jeton pour un appareil. Rend (jeton en clair, une seule fois ; fiche publique)."""
     token = secrets.token_urlsafe(32)
     now = time.time()
-    device = {"id": secrets.token_hex(6), "label": (label.strip() or "Appareil")[:60], "kind": kind,
+    label = "".join(c for c in label if printable(c)).strip()
+    device = {"id": secrets.token_hex(6), "label": (label or "Appareil")[:60], "kind": kind,
               "hash": _hash(token), "created": now, "last_seen": now}
     with _lock:
         devices = _load()
@@ -153,7 +154,7 @@ def rename(device_id: str, label: str) -> dict[str, Any] | None:
     # Caractères de contrôle retirés (un NUL ou un retour à la ligne cassait l'affichage de la liste).
     label = "".join(c for c in label if printable(c)).strip()[:60]
     if not label:
-        return None
+        raise ValueError("Nom d'appareil vide")
     with _lock:
         devices = _load()
         for d in devices:

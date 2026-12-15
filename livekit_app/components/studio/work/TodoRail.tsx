@@ -6,6 +6,7 @@ import {
   CalendarClock,
   Check,
   CloudOff,
+  Loader2,
   Plus,
   Repeat,
   Ticket,
@@ -183,6 +184,7 @@ export function TodoRail({
   // Double clic sur une case : la tâche cochée quitte la liste et la suivante glisse sous le curseur, que le
   // second clic cochait aussi. Un second clic dans la foulée est ignoré.
   const lastToggle = useRef(0);
+  const lastRemoveAt = useRef(0);
   // Cochée par erreur : « Annuler » la remet à faire, comme la suppression.
   const toggleDone = async (t: Todo) => {
     const clickedAt = Date.now();
@@ -288,6 +290,10 @@ export function TodoRail({
   // délai ne l'envoie plus d'office, et « Annuler » marche encore depuis une autre vue.
   const remove = (id: number) => {
     if (pendingDeletes.has(id)) return;
+    // Double-clic sur la corbeille : la ligne suivante glisse sous le curseur, le second clic la supprimerait aussi.
+    const now = Date.now();
+    if (now - lastRemoveAt.current < 450) return;
+    lastRemoveAt.current = now;
     const item = todos?.find((t) => t.id === id);
     setTodos((prev) => prev?.filter((t) => t.id !== id) ?? prev);
     if (open === id) setOpen(null);
@@ -300,10 +306,12 @@ export function TodoRail({
           toast.error(`Suppression impossible : ${(e as Error).message}`);
       }
       pendingDeletes.delete(id);
+      // Le message reste tant que la souris est dessus : son « Annuler » ne doit pas survivre à la suppression.
+      toast.dismiss(toastId);
       void loadTodos();
     }, UNDO_MS);
     pendingDeletes.set(id, timer);
-    toast('Tâche supprimée', {
+    const toastId = toast('Tâche supprimée', {
       duration: UNDO_MS,
       action: {
         label: 'Annuler',
@@ -455,6 +463,28 @@ export function TodoRail({
             </ul>
           </section>
         )}
+        {todos === null && pending.length === 0 && (
+          // Premier chargement : rien en cache. Une erreur le dit (avec de quoi réessayer) au lieu d'une liste vide.
+          <div className="pt-10 text-center">
+            {data.todosError ? (
+              <>
+                <p className="text-sys-red text-subhead">Todo injoignable : {data.todosError}</p>
+                <button
+                  type="button"
+                  onClick={() => void loadTodos()}
+                  className="text-sys-blue text-subhead mt-2 min-h-11 font-semibold"
+                >
+                  Réessayer
+                </button>
+              </>
+            ) : (
+              <Loader2
+                className="text-label-3 mx-auto h-6 w-6 animate-spin"
+                aria-label="Chargement"
+              />
+            )}
+          </div>
+        )}
         {todos !== null && groups.length === 0 && pending.length === 0 && (
           <p className="text-label-2 text-subhead pt-10 text-center">Rien à faire. Profites-en.</p>
         )}
@@ -579,7 +609,13 @@ export function TodoRail({
                         <Trash2 className="h-[15px] w-[15px] lg:h-3.5 lg:w-3.5" />
                       </button>
                     </div>
-                    {open === t.id && <TodoEditor todo={t} onSave={(b) => void patch(t.id, b)} />}
+                    {open === t.id && (
+                      <TodoEditor
+                        todo={t}
+                        onSave={(b) => void patch(t.id, b)}
+                        onClose={() => setOpen(null)}
+                      />
+                    )}
                   </li>
                 );
               })}
@@ -643,7 +679,9 @@ function DateField({
   }, [value]);
   const ok = (el: HTMLInputElement) => {
     const year = Number(el.value.slice(0, 4));
-    return el.value === '' || (el.validity.valid && year >= 2000 && year <= 2100);
+    // Champ à moitié effacé : sa valeur est vide aussi, mais badInput le distingue d'un champ vidé exprès.
+    if (el.value === '') return !el.validity.badInput;
+    return el.validity.valid && year >= 2000 && year <= 2100;
   };
   const commit = (el: HTMLInputElement, final: boolean) => {
     if (timer.current) clearTimeout(timer.current);
@@ -695,7 +733,16 @@ function quickTimes(): { label: string; value: string; ts?: number }[] {
   ];
 }
 
-function TodoEditor({ todo, onSave }: { todo: Todo; onSave: (b: Partial<Todo>) => void }) {
+function TodoEditor({
+  todo,
+  onSave,
+  onClose,
+}: {
+  todo: Todo;
+  onSave: (b: Partial<Todo>) => void;
+  /** Échap : la tâche se replie (les champs s'enregistrent en perdant le focus). */
+  onClose: () => void;
+}) {
   const [notes, setNotes] = useState(todo.notes);
   // Enregistrées en tapant (après une courte pause) et à la sortie du champ : un rechargement ou une fermeture
   // de l'onglet sans clic ailleurs les perdait.
@@ -726,7 +773,14 @@ function TodoEditor({ todo, onSave }: { todo: Todo; onSave: (b: Partial<Todo>) =
     'bg-fill-3 text-label text-callout lg:text-footnote h-9 rounded-[10px] px-2.5 outline-none focus:ring-2 focus:ring-sys-blue/50 lg:h-7';
   const label = 'text-label-2 text-footnote lg:text-caption flex items-center gap-2';
   return (
-    <div className="animate-rise space-y-2.5 pr-3.5 pb-3.5 pl-[52px] lg:pl-12">
+    <div
+      className="animate-rise space-y-2.5 pr-3.5 pb-3.5 pl-[52px] lg:pl-12"
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing) return;
+        (document.activeElement as HTMLElement | null)?.blur(); // enregistre le champ en cours
+        onClose();
+      }}
+    >
       <input
         // Titre modifiable ici (le titre de la ligne déplie la tâche) ; Entrée ou sortie du champ enregistre.
         key={`title-${todo.title}`}
@@ -738,6 +792,8 @@ function TodoEditor({ todo, onSave }: { todo: Todo; onSave: (b: Partial<Todo>) =
             e.preventDefault();
             e.currentTarget.blur();
           } else if (e.key === 'Escape') {
+            // Titre changé : Échap l'annule seulement ; inchangé, Échap replie la tâche.
+            if (e.currentTarget.value !== todo.title) e.preventDefault();
             e.currentTarget.value = todo.title;
             e.currentTarget.blur();
           }
@@ -858,7 +914,7 @@ function TodoEditor({ todo, onSave }: { todo: Todo; onSave: (b: Partial<Todo>) =
         />
       </div>
       <div className={label}>
-        Page
+        Page liée
         <PageLinkPicker
           value={
             todo.note

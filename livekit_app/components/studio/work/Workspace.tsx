@@ -29,10 +29,10 @@ import {
   compareTodoWhen,
   fold,
   requestTodoFocus,
-  shortDate,
   ticketBlocked,
   ticketRunning,
   todoBucket,
+  todoWhenLabel,
 } from './api';
 import { usePushNotifications } from './push';
 
@@ -358,7 +358,7 @@ function TicketsViewInner({
       <div className="min-h-0 flex-1 lg:pb-5">
         {error && !board ? (
           <p className="text-sys-red text-subhead mt-16 text-center">
-            GitHub injoignable : {error}
+            {data.boardOffline ? 'Hors connexion' : 'GitHub injoignable'} : {error}
           </p>
         ) : !board ? (
           <Loader2 className="text-label-3 mx-auto mt-16 h-6 w-6 animate-spin" />
@@ -478,11 +478,16 @@ function TicketCreate({ onDone }: { onDone: (n?: number) => void }) {
   const [parent, setParent] = useState('');
   const [busy, setBusy] = useState(false);
   // Échap ferme aussi quand le focus est sorti des champs (clic dans une zone vide de la feuille).
-  const onDoneRef = useRef(onDone);
-  onDoneRef.current = onDone;
+  // Fermer sans créer (Échap, voile touché par erreur) : on demande avant de perdre ce qui est écrit.
+  const dirty = [title, body, steps, parent].some((x) => x.trim() !== '');
+  const cancel = () => {
+    if (!dirty || window.confirm('Abandonner ce nouveau ticket ?')) onDone();
+  };
+  const cancelRef = useRef(cancel);
+  cancelRef.current = cancel;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) onDoneRef.current();
+      if (e.key === 'Escape' && !e.defaultPrevented) cancelRef.current();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -544,7 +549,7 @@ function TicketCreate({ onDone }: { onDone: (n?: number) => void }) {
       <button
         tabIndex={-1}
         className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
-        onClick={() => onDone()}
+        onClick={cancel}
         aria-label="Fermer"
       />
       <form
@@ -561,7 +566,7 @@ function TicketCreate({ onDone }: { onDone: (n?: number) => void }) {
           </h2>
           <button
             type="button"
-            onClick={() => onDone()}
+            onClick={cancel}
             aria-label="Fermer"
             className="bg-fill-2 text-label-2 hit-44 relative flex h-8 w-8 items-center justify-center rounded-full"
           >
@@ -723,7 +728,7 @@ export function WorkStrip({
                     )}
                   >
                     {todoBucket(t) === 'retard' ? 'En retard · ' : ''}
-                    {shortDate(t.remind_at || t.due)}
+                    {todoWhenLabel(t).text}
                     {t.ticket ? ` · #${t.ticket}` : ''}
                   </span>
                 </span>

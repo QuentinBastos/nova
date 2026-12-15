@@ -833,6 +833,11 @@ async def run_shell(
         _kill_tree(proc)
         await proc.wait()
         return {"error": f"Délai de {settings.security.shell_timeout_s} s dépassé", "command": command}
+    except asyncio.CancelledError:
+        # Tour arrêté (« Arrêter », conversation supprimée, mise à jour) : la commande s'arrête avec lui, au
+        # lieu de continuer seule, sans délai, à écrire où elle voulait.
+        _kill_tree(proc)
+        raise
     text = tail.decode("utf-8", errors="replace")
     return {"exit_code": proc.returncode, "sandboxed": sandboxed, "output": text[-limit:],
             "truncated": total > len(tail) or len(text) > limit, "seconds": round(time.perf_counter() - started, 2)}

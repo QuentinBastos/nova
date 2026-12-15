@@ -85,6 +85,11 @@ const SERVICE_NAMES: Record<string, string> = {
 // « IA locale éteinte », « Studio éteint » : l'état s'accorde avec le service.
 const FEMININE = new Set(['ollama', 'voice']);
 
+/** Nombre à la française (virgule décimale) : « 994,6 ». */
+const nombre = (n: number) => n.toLocaleString('fr-FR', { maximumFractionDigits: 1 });
+/** Taille d'une sauvegarde : « 0,06 Mo », « 12,4 Mo ». */
+const mo = (n: number) => `${n.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} Mo`;
+
 export function MaintenanceSection({ open }: { open: boolean }) {
   const [health, setHealth] = useState<Health | null>(null);
   const [rereading, setRereading] = useState(false);
@@ -95,7 +100,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
   const [backingUp, setBackingUp] = useState(false);
   const [confirmRollback, setConfirmRollback] = useState(false);
   const [previous, setPrevious] = useState<UpdateInfo['previous']>(null);
-  const [restoring, setRestoring] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState<{ day: string; label: string } | null>(null);
 
   const loadHealth = useCallback(async () => {
     try {
@@ -183,8 +188,8 @@ export function MaintenanceSection({ open }: { open: boolean }) {
         const body = (await r.json().catch(() => null)) as { detail?: unknown } | null;
         throw new Error(typeof body?.detail === 'string' ? body.detail : 'Sauvegarde impossible');
       }
-      const b = (await r.json()) as { day: string; size_mb: number };
-      toast.success(`Sauvegarde du ${b.day} faite (${b.size_mb} Mo)`);
+      const b = (await r.json()) as { day: string; label?: string; size_mb: number };
+      toast.success(`Sauvegarde du ${b.label ?? b.day} faite (${mo(b.size_mb)})`);
     } catch (e) {
       toast.error(
         e instanceof TypeError
@@ -427,7 +432,8 @@ export function MaintenanceSection({ open }: { open: boolean }) {
             </li>
             <li className="text-footnote text-label-2 space-y-0.5 px-4 py-3">
               <p>
-                Disque : {health.disk.free_gb} Go libres sur {health.disk.total_gb} Go
+                Disque : {nombre(health.disk.free_gb)} Go libres sur {nombre(health.disk.total_gb)}{' '}
+                Go
                 {health.disk.free_gb < 10 && (
                   <span className="text-sys-orange"> (peu de place)</span>
                 )}
@@ -435,7 +441,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
               <p>
                 Bases :{' '}
                 {Object.entries(health.databases_mb)
-                  .map(([k, v]) => `${k} ${v} Mo`)
+                  .map(([k, v]) => `${k} ${mo(v)}`)
                   .join(', ')}
               </p>
               {health.github && (
@@ -459,7 +465,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
               <p className="text-label text-subhead">Sauvegarde de nuit</p>
               <p className="text-label-2 text-footnote">
                 {lastBackup
-                  ? `Dernière : ${lastBackup.day} (${lastBackup.size_mb} Mo, ${health.backups.length} gardée${
+                  ? `Dernière : ${lastBackup.label ?? lastBackup.day} (${mo(lastBackup.size_mb)}, ${health.backups.length} gardée${
                       health.backups.length > 1 ? 's' : ''
                     })`
                   : 'Aucune encore : la première part cette nuit à 3 h 30'}
@@ -495,12 +501,12 @@ export function MaintenanceSection({ open }: { open: boolean }) {
                   <p className="text-label text-subhead min-w-0 flex-1">
                     {b.label ?? b.day}{' '}
                     <span className="text-label-2 text-footnote">
-                      {b.size_mb} Mo · {b.files} fichier{b.files > 1 ? 's' : ''}
+                      {mo(b.size_mb)} · {b.files} fichier{b.files > 1 ? 's' : ''}
                     </span>
                   </p>
                   <button
                     type="button"
-                    onClick={() => setRestoring(b.day)}
+                    onClick={() => setRestoring({ day: b.day, label: b.label ?? b.day })}
                     className="text-sys-blue text-subhead shrink-0 font-semibold"
                   >
                     Restaurer…
@@ -513,7 +519,8 @@ export function MaintenanceSection({ open }: { open: boolean }) {
       )}
       {restoring && (
         <RestoreDialog
-          day={restoring}
+          day={restoring.day}
+          label={restoring.label}
           onClose={() => setRestoring(null)}
           onDone={() => void loadHealth()}
         />
@@ -539,10 +546,13 @@ type RestoreResult = {
  *  sont jamais remis (le backend ne le propose pas). */
 function RestoreDialog({
   day,
+  label,
   onClose,
   onDone,
 }: {
   day: string;
+  /** Nom lisible (« 15 décembre 2026, avant restauration (19 h 15) »). */
+  label: string;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -561,7 +571,7 @@ function RestoreDialog({
         throw new Error(typeof body?.detail === 'string' ? body.detail : 'Restauration impossible');
       }
       const res = (await r.json()) as RestoreResult;
-      toast.success(`Restauré depuis le ${day} : ${res.labels.join(', ')}`, {
+      toast.success(`Restauré depuis la sauvegarde du ${label} : ${res.labels.join(', ')}`, {
         description: `L’état d’avant est gardé à part : ${res.safety_label ?? res.safety_day}.`,
       });
       // Liste des conversations, tâches et notes relues sans recharger la page.
@@ -587,7 +597,7 @@ function RestoreDialog({
       closeLabel="Annuler"
     >
       <h2 id="restore-title" className="text-title3 font-semibold">
-        Restaurer la sauvegarde du {day}
+        Restaurer la sauvegarde du {label}
       </h2>
       <p className="text-label-2 text-footnote">
         Ce que tu coches remplace ce que Nova a aujourd’hui. Une copie de l’état actuel est

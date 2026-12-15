@@ -202,7 +202,12 @@ async function patchTodo(id, body) {
 async function todoAction(action, notification) {
   const id = notification.data && notification.data.todoId;
   if (id === null || id === undefined) return;
-  const body = action === 'todo-done' ? { done: true } : { snooze_minutes: 60 }; // heure calculée par le Mac, pas par le téléphone
+  // Heure du report calculée par le Mac, pas par le téléphone. from_notification : sans effet si la tâche répétée a
+  // été cochée ailleurs depuis (la notification parle d'une fois passée).
+  const body =
+    action === 'todo-done'
+      ? { done: true, from_notification: true }
+      : { snooze_minutes: 60, from_notification: true };
   try {
     await patchTodo(id, body);
   } catch (err) {
