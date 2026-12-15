@@ -102,23 +102,28 @@ def _copy_notes(root: Path, day: str, tmp: Path) -> int:
     before = earlier[0] / "Prises de notes" if earlier else None
     count = 0
     for src in src_root.rglob("*"):
-        if not src.is_file() or src.suffix in (".tmp", ".part"):
+        if not src.is_file() or src.suffix in (".tmp", ".part") or src.name.startswith("."):
             continue
         rel = src.relative_to(src_root)
         dst = tmp / "Prises de notes" / rel
         dst.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        st = src.stat()
         old = before / rel if before else None
         try:
-            if old is not None and old.is_file() and old.stat().st_size == st.st_size \
-                    and int(old.stat().st_mtime) == int(st.st_mtime):
-                os.link(old, dst)
-            else:
-                shutil.copy2(src, dst)
+            st = src.stat()
+            try:
+                if old is not None and old.is_file() and old.stat().st_size == st.st_size \
+                        and int(old.stat().st_mtime) == int(st.st_mtime):
+                    os.link(old, dst)
+                else:
+                    shutil.copy2(src, dst)
+                    os.chmod(dst, 0o600)
+            except FileNotFoundError:
+                raise
+            except OSError:
+                shutil.copy2(src, dst)   # système sans liens physiques : copie simple
                 os.chmod(dst, 0o600)
-        except OSError:
-            shutil.copy2(src, dst)   # système sans liens physiques : copie simple
-            os.chmod(dst, 0o600)
+        except FileNotFoundError:
+            continue   # page mise à la corbeille ou fichier remplacé pendant la copie : la suite est sauvée
         count += 1
     return count
 

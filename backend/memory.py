@@ -287,6 +287,10 @@ class MemoryStore:
                     continue
                 if path.suffix.lower() not in INDEXED_SUFFIXES:
                     continue
+                # État d'une page de notes (titre, étape, photos) : réécrit à chaque enregistrement, sans texte
+                # utile à la recherche ; le contenu est dans note.md et transcription.md à côté.
+                if path.name == "note.json" and rel.parts[:1] == ("Prises de notes",):
+                    continue
                 try:
                     if not path.resolve().is_relative_to(root_real):
                         continue   # lien vers un fichier hors de la mémoire : resolve_memory le refuserait

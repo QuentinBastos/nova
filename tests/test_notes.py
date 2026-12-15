@@ -129,6 +129,12 @@ def test_consigne_avec_photos(note):
     assert "[00:00] Voici le schéma" in prompt
 
 
+def _process(nid):
+    """Comme la file : la note est d'abord « en attente », puis traitée."""
+    notes._update(nid, step="queued")
+    asyncio.run(notes.process(nid))
+
+
 def _segments_ok(_nid):
     async def fake(nid):
         (notes.root() / nid / "transcription.md").write_text(
@@ -146,7 +152,7 @@ def test_traitement_complet_photo_jamais_perdue(note, monkeypatch):
         return "```markdown\n# Notes\n\nTexte sans la photo.\n```"
 
     monkeypatch.setattr(notes, "_write_with_claude", claude)
-    asyncio.run(notes.process(nid))
+    _process(nid)
     meta = notes.read(nid)
     assert meta["step"] == "done" and meta["writer"] == "claude"
     md = notes.detail(nid)["markdown"]
@@ -167,7 +173,7 @@ def test_repli_sur_l_ia_locale(note, monkeypatch):
     monkeypatch.setattr(notes, "_write_with_claude", claude)
     monkeypatch.setattr(notes, "_write_locally", local)
     monkeypatch.setattr(settings.notes, "writer", "auto")
-    asyncio.run(notes.process(nid))
+    _process(nid)
     assert notes.read(nid)["writer"] == "local"
 
 
@@ -184,7 +190,7 @@ def test_ecrit_local_seulement_jamais_claude(note, monkeypatch):
     monkeypatch.setattr(notes, "_write_with_claude", claude)
     monkeypatch.setattr(notes, "_write_locally", local)
     monkeypatch.setattr(settings.notes, "writer", "local")
-    asyncio.run(notes.process(nid))
+    _process(nid)
     meta = notes.read(nid)
     assert meta["step"] == "error" and "PC en veille" in meta["error"]
     # Relance de la seule rédaction : la transcription reste.
@@ -196,7 +202,7 @@ def test_ecrit_local_seulement_jamais_claude(note, monkeypatch):
     monkeypatch.setattr(notes, "transcribe", boom)
     notes.retry(nid, "writing")
     notes.queue().get_nowait()
-    asyncio.run(notes.process(nid))
+    _process(nid)
     assert notes.read(nid)["step"] == "done" and notes.detail(nid)["markdown"].startswith("# Enfin")
 
 
@@ -274,7 +280,7 @@ def test_alerte_quand_la_note_est_prete(note, monkeypatch):
 
     monkeypatch.setattr(notes, "_write_with_claude", claude)
     monkeypatch.setattr(notes, "_on_ready", ready)
-    asyncio.run(notes.process(nid))
+    _process(nid)
     assert got == [(nid, note["title"], True, "")]
 
 
@@ -493,6 +499,14 @@ out.afterList = m.replaceRange('- a\\n', 4, 4, '![x](images/001.png)¦', true).v
 out.listAfterList = m.replaceRange('- a\\n', 4, 4, '- [ ] ¦', true).value;
 out.id = m.noteIdFromHref('http://h/?view=notes&note=20261215-1010-a-abc123');
 out.imported = m.splitImported('\\uFEFF# Mon titre\\r\\n\\r\\nCorps', 'x.md');
+const P = '/backend/api/notes/X/files/';
+out.file = [
+  m.editorToFile('```js\\n* x\\n```\\n* y', P),
+  m.editorToFile('- a\\n  ```\\n  * glob\\n  ```\\n* b', P),
+  m.editorToFile('```html\\n<br />\\n\\n```', P),
+  m.editorToFile('a\\n\\n<br />\\n\\nb', P),
+  m.editorToFile('![i](' + P + '001.png) [A](?view=notes\\\\&note=1)', P),
+];
 out.actions = noteActions('- [ ] appeler Léa\\n- [x] fait\\n- idée');
 console.log(JSON.stringify(out));
 """
@@ -520,3 +534,110 @@ console.log(JSON.stringify(out));
     assert r["id"] == "20261215-1010-a-abc123"
     assert r["imported"] == {"title": "Mon titre", "body": "Corps"}
     assert r["actions"] == ["appeler Léa"]
+    # Texte de l'éditeur visuel réécrit pour le fichier : puces « - », sauf dans le code (même en tête ou en retrait).
+    assert r["file"][0] == "```js\n* x\n```\n- y"
+    assert r["file"][1] == "- a\n  ```\n  * glob\n  ```\n- b"
+    assert r["file"][2] == "```html\n<br />\n\n```"
+    assert "<br />" not in r["file"][3]
+    assert r["file"][4] == "![i](images/001.png) [A](?view=notes&note=1)"
+
+
+# ---------------------------------------------------------------- robustesse de la file et des écritures
+def test_note_supprimee_en_attente_n_arrete_pas_la_file(note, monkeypatch):
+    """Une note mise à la corbeille avant son tour est sautée ; la suivante est traitée quand même."""
+    gone = notes.create("Partie", "")
+    nxt = note["id"]
+    notes.add_chunk(gone["id"], 0, b"A")
+    notes.finish(gone["id"])
+    notes.delete(gone["id"])
+    async def run():
+        task = asyncio.create_task(notes.worker_forever())
+        notes._update(nxt, step="queued")
+        notes._enqueue(nxt)
+        await asyncio.sleep(0.05)
+        task.cancel()
+
+    monkeypatch.setattr(notes, "transcribe", _segments_ok(nxt))
+
+    async def claude(prompt):
+        return "# Ok"
+
+    monkeypatch.setattr(notes, "_write_with_claude", claude)
+    notes._queue = None
+    notes._waiting.clear()
+    notes._enqueue(gone["id"])
+    asyncio.run(run())
+    assert notes.read(nxt)["step"] == "done"
+    _wipe(gone["id"])
+
+
+def test_note_traitee_une_seule_fois(note, monkeypatch):
+    nid = note["id"]
+    calls = []
+
+    async def fake(n):
+        calls.append(n)
+        return [(0.0, 1.0, "x")]
+
+    async def claude(prompt):
+        return "# Ok"
+
+    monkeypatch.setattr(notes, "transcribe", fake)
+    monkeypatch.setattr(notes, "_write_with_claude", claude)
+    _process(nid)
+    asyncio.run(notes.process(nid))      # deuxième entrée dans la file (restaurée entre-temps, par exemple)
+    assert calls == [nid]
+
+
+def test_ecritures_en_parallele_sans_perte(page):
+    """Titre, corps, favori et images en même temps (enregistrement au fil de la frappe) : rien ne se perd."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    p = page("Départ")
+    nid = p["id"]
+    with ThreadPoolExecutor(8) as pool:
+        jobs = [pool.submit(notes.save_markdown, nid, f"texte {i}") for i in range(30)]
+        jobs += [pool.submit(notes.rename, nid, f"Titre {i}", None) for i in range(10)]
+        jobs += [pool.submit(notes.set_props, nid, favorite=bool(i % 2)) for i in range(10)]
+        jobs += [pool.submit(notes.add_photo, nid, PNG, None) for _ in range(6)]
+        for j in jobs:
+            j.result()
+    meta = notes.read(nid)
+    assert len(meta["photos"]) == 6 and len({ph["file"] for ph in meta["photos"]}) == 6
+    md = (notes.root() / nid / "note.md").read_text(encoding="utf-8")
+    assert md.startswith(f"# {meta['title']}\n\ntexte ")
+    assert not list((notes.root() / nid).glob("*.tmp")) and not list((notes.root() / nid).glob(".*.tmp"))
+
+
+def test_reprise_au_demarrage_remet_en_file(note):
+    nid = note["id"]
+    notes._update(nid, step="transcribing")
+    notes._queue = None
+    notes._waiting.clear()
+    assert notes.resume_pending() >= 1
+    assert notes.read(nid)["step"] == "queued"
+    notes._queue = None
+    notes._waiting.clear()
+
+
+def test_etat_des_notes_hors_de_la_recherche(note, tmp_path):
+    from backend import memory
+
+    store = memory.MemoryStore(tmp_path / "m.sqlite3", settings.memory_path, "http://127.0.0.1:9", "x")
+    found = store._scan()
+    assert not any(k.endswith("note.json") and k.startswith("Prises de notes/") for k in found)
+
+
+def test_conflit_entre_deux_appareils(page, native):
+    p = page("Partagée", markdown="v0")
+    nid = p["id"]
+    rev = native.get(f"/api/notes/{nid}").json().get("rev", 0)
+    r = native.patch(f"/api/notes/{nid}", json={"markdown": "téléphone", "base_rev": rev})
+    assert r.status_code == 200 and r.json()["rev"] == rev + 1
+    # Le Mac avait ouvert la version d'avant : son envoi est refusé, rien n'est écrasé.
+    r = native.patch(f"/api/notes/{nid}", json={"markdown": "Mac", "base_rev": rev})
+    assert r.status_code == 409
+    assert notes.detail(nid)["markdown"] == "téléphone"
+    # « Garder ma version » : envoi sans version, il passe.
+    assert native.patch(f"/api/notes/{nid}", json={"markdown": "Mac"}).status_code == 200
+    assert notes.detail(nid)["markdown"] == "Mac"

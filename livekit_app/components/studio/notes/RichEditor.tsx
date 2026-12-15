@@ -15,8 +15,9 @@ import { TextSelection } from '@milkdown/kit/prose/state';
 import { insert } from '@milkdown/kit/utils';
 import { ModalDialog, cx } from '../ui';
 import { fold } from '../work/api';
-import type { PageRef, SaveState } from './PageEditor';
-import { noteIdFromHref, pageLink } from './mdEdit';
+import type { PageRef } from './PageEditor';
+import { type EditorHandle, type SaveState, useAutosave } from './autosave';
+import { editorToFile, noteIdFromHref, pageLink } from './mdEdit';
 import './notes-editor.css';
 
 const LINK_ICON =
@@ -128,9 +129,15 @@ export function RichEditor({
   onState,
   readOnly = false,
   autoFocus = false,
+  savedText,
+  handle,
 }: {
   noteId: string;
   initial: string;
+  /** Texte déjà enregistré (différent de `initial` si un envoi a raté avant de changer de mode). */
+  savedText?: string;
+  /** Rempli avec l'accès au texte exact du moment et à l'envoi immédiat. */
+  handle?: React.RefObject<EditorHandle | null>;
   pages: PageRef[];
   onSave: (md: string) => Promise<void>;
   /** Texte à jour à chaque frappe (pour passer au mode Markdown sans rien perdre). */
@@ -151,48 +158,40 @@ export function RichEditor({
   // Chemins relatifs dans le fichier (« images/001.png »), adresse servie par Nova dans l'éditeur.
   const toView = (md: string) =>
     md.replace(/\]\(images\/(\d{3}\.(?:jpg|png|webp|gif))/g, `](${files}$1`);
-  const toFile = (md: string) =>
-    md
-      .split(files)
-      .join('images/')
-      // Lignes vides gardées par l'éditeur (« <br /> ») : une simple ligne vide dans le fichier.
-      .replace(/(^|\n)<br \/>\n(?=\n|$)/g, '$1')
-      // Lien vers une page : « & » n'a pas besoin d'être échappé.
-      .replace(/\?view=notes\\&note=/g, '?view=notes&note=')
-      // Puces écrites « - » comme à la main (l'éditeur écrit « * »), hors blocs de code.
-      .split(/(\n```[\s\S]*?\n```)/)
-      .map((part, i) => (i % 2 ? part : part.replace(/^(\s*)\* (?=\S|\[)/gm, '$1- ')))
-      .join('');
+  const toFile = (md: string) => editorToFile(md, files);
 
-  const latest = useRef({ onSave, onChange, onState, onUploadImage, onCreateSubpage, onOpenPage });
+  const latest = useRef({ onChange, onUploadImage, onCreateSubpage, onOpenPage });
   useEffect(() => {
-    latest.current = { onSave, onChange, onState, onUploadImage, onCreateSubpage, onOpenPage };
+    latest.current = { onChange, onUploadImage, onCreateSubpage, onOpenPage };
   });
-  const saved = useRef(initial);
-  const pending = useRef<string | null>(null);
-  const timer = useRef<number | null>(null);
-
-  const flush = async () => {
-    if (timer.current) {
-      window.clearTimeout(timer.current);
-      timer.current = null;
-    }
-    const md = pending.current;
-    if (md === null || md === saved.current) return;
-    pending.current = null;
-    latest.current.onState?.('saving');
-    try {
-      await latest.current.onSave(md);
-      saved.current = md;
-      latest.current.onState?.(pending.current === null ? 'saved' : 'dirty');
-    } catch (e) {
-      pending.current = pending.current ?? md;
-      latest.current.onState?.('error');
-      toast.error(`Page non enregistrée : ${(e as Error).message}`);
-    }
+  const save = useAutosave(savedText ?? initial, onSave, onState);
+  // Texte repris d'un envoi raté (avant un changement de mode) : renvoyé tout de suite.
+  useEffect(() => {
+    if (savedText !== undefined && savedText !== initial) save.schedule(initial);
+    // Au montage seulement : `initial` et `savedText` ne servent qu'à l'ouverture.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // Texte exact du moment : l'éditeur ne prévient de chaque frappe que 200 ms plus tard.
+  // Modifiée par la personne depuis l'ouverture : une page seulement consultée n'est jamais réécrite au format
+  // de l'éditeur.
+  const touched = useRef(false);
+  const current = () => {
+    const crepe = crepeRef.current;
+    return crepe && touched.current ? toFile(crepe.getMarkdown()) : initial;
   };
-  const flushRef = useRef(flush);
-  flushRef.current = flush;
+  const flushNow = () => {
+    if (crepeRef.current && touched.current) save.schedule(current());
+    return save.flush();
+  };
+  const flushRef = useRef(flushNow);
+  flushRef.current = flushNow;
+  useEffect(() => {
+    if (!handle) return;
+    handle.current = { text: () => current(), flush: () => flushRef.current() };
+    return () => {
+      handle.current = null;
+    };
+  });
 
   const insertMarkdown = (md: string) => {
     const crepe = crepeRef.current;
@@ -337,12 +336,9 @@ export function RichEditor({
     crepe.on((listener) => {
       listener.markdownUpdated((_ctx, md) => {
         const text = toFile(md);
+        touched.current = true;
         latest.current.onChange?.(text);
-        if (text === saved.current) return;
-        pending.current = text;
-        latest.current.onState?.('dirty');
-        if (timer.current) window.clearTimeout(timer.current);
-        timer.current = window.setTimeout(() => void flushRef.current(), 700);
+        save.schedule(text);
       });
     });
     let alive = true;
@@ -355,7 +351,13 @@ export function RichEditor({
     });
     return () => {
       alive = false;
-      void flushRef.current();
+      // Le texte est lu avant de détruire l'éditeur (les dernières frappes n'ont pas encore été signalées).
+      if (crepeRef.current && touched.current) {
+        const text = toFile(crepe.getMarkdown());
+        latest.current.onChange?.(text);
+        save.schedule(text);
+      }
+      void save.flush();
       crepeRef.current = null;
       void crepe.destroy();
     };
@@ -391,7 +393,12 @@ export function RichEditor({
             const view = ctx.get(editorViewCtx);
             const { state } = view;
             const { $from, empty } = state.selection;
-            if (!empty || $from.parent.type.name !== 'paragraph') return;
+            if (!empty || view.composing || $from.parent.type.name !== 'paragraph') return;
+            // Ni dans un tableau, ni dans du code : « a[[0]] » ou « [] » y restent du texte.
+            for (let d = $from.depth; d > 0; d--) {
+              if (/^table/.test($from.node(d).type.name)) return;
+            }
+            if ($from.marks().some((m) => m.type.name === 'inlineCode')) return;
             const before = $from.parent.textBetween(0, $from.parentOffset, undefined, '\ufffc');
             if (before.endsWith('[[')) {
               view.dispatch(state.tr.delete($from.pos - 2, $from.pos));

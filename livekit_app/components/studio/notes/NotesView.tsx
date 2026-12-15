@@ -51,8 +51,9 @@ import { PageHeader } from '../work/Workspace';
 import { fold } from '../work/api';
 import { macNow } from '../work/clock';
 import { parseWhen, stripWhen } from '../work/when';
-import { PageEditor, type PageRef, type SaveState } from './PageEditor';
+import { PageEditor, type PageRef } from './PageEditor';
 import { noteActions } from './actions';
+import { type EditorHandle, QuietSaveError, type SaveState } from './autosave';
 import {
   type Template,
   noteIdFromHref,
@@ -97,6 +98,8 @@ type NoteDetail = Omit<NoteMeta, 'photos' | 'excerpt'> & {
   writer?: string;
   edited?: boolean;
   backlinks: PageRef[];
+  /** Version du texte (augmente à chaque enregistrement) : un éditeur resté ouvert ailleurs ne l'écrase pas. */
+  rev?: number;
 };
 
 const API = '/backend/api';
@@ -121,12 +124,15 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       /* pas de JSON */
     }
-    throw new Error(
-      typeof detail === 'string' && detail
-        ? detail
-        : r.status >= 500
-          ? 'Nova ne répond pas pour l’instant'
-          : `erreur ${r.status}`
+    throw Object.assign(
+      new Error(
+        typeof detail === 'string' && detail
+          ? detail
+          : r.status >= 500
+            ? 'Nova ne répond pas pour l’instant'
+            : `erreur ${r.status}`
+      ),
+      { status: r.status }
     );
   }
   return r.json();
@@ -1010,6 +1016,15 @@ function PageSheet({
   // Texte à jour à chaque frappe, pour passer d'un mode à l'autre sans attendre l'enregistrement.
   const liveMd = useRef<string | null>(null);
   const [saveState, setSaveState] = useState<SaveState>('saved');
+  const saveStateRef = useRef<SaveState>('saved');
+  saveStateRef.current = saveState;
+  // Éditeur ouvert (texte exact du moment, envoi immédiat) et version du texte sur laquelle il travaille.
+  const handle = useRef<EditorHandle | null>(null);
+  const baseRev = useRef<number | null>(null);
+  const savedMd = useRef<string | null>(null);
+  const saveChain = useRef<Promise<void>>(Promise.resolve());
+  const [editorKey, setEditorKey] = useState(0);
+  const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [moving, setMoving] = useState(false);
@@ -1021,6 +1036,17 @@ function PageSheet({
   const load = useCallback(async () => {
     try {
       const n = await call<NoteDetail>(`/notes/${id}`);
+      const rev = n.rev ?? 0;
+      if (baseRev.current === null) {
+        baseRev.current = rev;
+        savedMd.current = n.markdown;
+      } else if (rev > baseRev.current && saveStateRef.current === 'saved') {
+        // Modifiée ailleurs (autre appareil, nouvelle rédaction) et rien d'en cours ici : l'éditeur la reprend.
+        baseRev.current = rev;
+        savedMd.current = n.markdown;
+        liveMd.current = null;
+        setEditorKey((k) => k + 1);
+      }
       setNote(n);
       setMissing(false);
       setMode((m) => {
@@ -1109,9 +1135,48 @@ function PageSheet({
   const fresh = written && note.title === 'Sans titre' && !note.markdown;
   const showBody = written || note.markdown || note.transcript;
 
-  const saveMarkdown = async (text: string) => {
-    await call(`/notes/${id}`, { method: 'PATCH', body: JSON.stringify({ markdown: text }) });
-    setNote((n) => (n ? { ...n, markdown: text } : n));
+  // Envois l'un après l'autre (les deux éditeurs passent par ici quand on change de mode) : chacun part avec la
+  // version obtenue par le précédent, et un texte déjà enregistré n'est pas renvoyé.
+  const saveMarkdown = (text: string, force = false): Promise<void> => {
+    const job = saveChain.current.then(async () => {
+      if (!force && text === savedMd.current) return;
+      try {
+        const meta = await call<{ rev?: number }>(`/notes/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ markdown: text, base_rev: force ? null : baseRev.current }),
+        });
+        baseRev.current = meta.rev ?? (baseRev.current ?? 0) + 1;
+        savedMd.current = text;
+        setConflict(false);
+        setNote((n) => (n ? { ...n, markdown: text, rev: meta.rev } : n));
+      } catch (e) {
+        if ((e as { status?: number }).status === 409) {
+          setConflict(true);
+          throw new QuietSaveError((e as Error).message);
+        }
+        throw e;
+      }
+    });
+    saveChain.current = job.catch(() => undefined);
+    return job;
+  };
+
+  /** Texte exact de l'éditeur, envoyé d'abord (copier, exporter, dupliquer partent de la dernière frappe). */
+  const freshMarkdown = async () => {
+    const text = handle.current?.text() ?? note.markdown;
+    await handle.current?.flush();
+    return text;
+  };
+
+  const reloadFromServer = async () => {
+    const n = await call<NoteDetail>(`/notes/${id}`);
+    baseRev.current = n.rev ?? 0;
+    savedMd.current = n.markdown;
+    liveMd.current = null;
+    setNote(n);
+    setConflict(false);
+    setSaveState('saved');
+    setEditorKey((k) => k + 1);
   };
 
   const toggleBox = (index: number) => {
@@ -1147,9 +1212,9 @@ function PageSheet({
   };
 
   const setModeSaved = (m: 'page' | 'markdown') => {
-    // Le texte tapé dans l'autre mode suit (l'éditeur quitté enregistre aussi ce qui reste).
-    if (liveMd.current !== null && liveMd.current !== note.markdown)
-      setNote({ ...note, markdown: liveMd.current });
+    // Le texte tapé dans l'autre mode suit, jusqu'à la dernière frappe (l'éditeur quitté envoie ce qui reste).
+    const text = handle.current?.text();
+    if (text !== undefined) liveMd.current = text;
     setMode(m);
     try {
       localStorage.setItem(MODE_KEY, m);
@@ -1194,8 +1259,10 @@ function PageSheet({
   const editor =
     mode === 'markdown' ? (
       <PageEditor
-        key={`md-${id}`}
+        key={`md-${id}-${editorKey}`}
         initial={liveMd.current ?? note.markdown}
+        savedText={savedMd.current ?? note.markdown}
+        handle={handle}
         pages={pageRefs}
         selfId={id}
         autoFocus={focusBody}
@@ -1207,9 +1274,11 @@ function PageSheet({
       />
     ) : (
       <RichEditor
-        key={`page-${id}`}
+        key={`page-${id}-${editorKey}`}
         noteId={id}
         initial={liveMd.current ?? note.markdown}
+        savedText={savedMd.current ?? note.markdown}
+        handle={handle}
         pages={pageRefs}
         autoFocus={focusBody}
         onState={setSaveState}
@@ -1404,6 +1473,7 @@ function PageSheet({
                   onClick={() => {
                     close();
                     void run('dup', async () => {
+                      await freshMarkdown();
                       const c = await call<NoteMeta>(`/notes/${id}/duplicate`, { method: 'POST' });
                       onChanged();
                       toast.success('Page dupliquée', {
@@ -1421,8 +1491,9 @@ function PageSheet({
                   label="Copier le Markdown"
                   onClick={() => {
                     close();
+                    const text = handle.current?.text() ?? note.markdown;
                     void navigator.clipboard
-                      .writeText(`# ${note.title}\n\n${note.markdown}`)
+                      .writeText(`# ${note.title}\n\n${text}`)
                       .then(() => toast.success('Markdown copié'))
                       .catch(() => toast.error('Copie impossible'));
                   }}
@@ -1435,9 +1506,10 @@ function PageSheet({
                   label="Exporter en .md"
                   onClick={() => {
                     close();
+                    const text = handle.current?.text() ?? note.markdown;
                     const a = document.createElement('a');
                     a.href = URL.createObjectURL(
-                      new Blob([`# ${note.title}\n\n${note.markdown}`], { type: 'text/markdown' })
+                      new Blob([`# ${note.title}\n\n${text}`], { type: 'text/markdown' })
                     );
                     a.download = `${note.title.replace(/[\\/:*?"<>|]/g, '-')}.md`;
                     a.click();
@@ -1453,7 +1525,7 @@ function PageSheet({
                   hint={`${actions.length} action${actions.length > 1 ? 's' : ''}`}
                   onClick={() => {
                     close();
-                    setTodoItems(actions);
+                    setTodoItems(noteActions(handle.current?.text() ?? note.markdown));
                   }}
                 />
               )}
@@ -1608,6 +1680,39 @@ function PageSheet({
         </div>
       )}
 
+      {conflict && (
+        <div role="alert" className="bg-sys-orange/10 mt-4 rounded-[14px] px-4 py-3">
+          <p className="text-sys-orange text-subhead">
+            Cette page a été modifiée sur un autre appareil pendant que tu écrivais. Tes dernières
+            modifications ne sont pas encore enregistrées.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              className={action}
+              onClick={() =>
+                void run('mine', async () => {
+                  await saveMarkdown(
+                    handle.current?.text() ?? liveMd.current ?? note.markdown,
+                    true
+                  );
+                  setSaveState('saved');
+                  toast.success('Ta version est enregistrée');
+                })
+              }
+            >
+              Garder ma version
+            </button>
+            <button
+              type="button"
+              className={action}
+              onClick={() => void run('theirs', reloadFromServer)}
+            >
+              Prendre l’autre version
+            </button>
+          </div>
+        </div>
+      )}
       {showBody && (
         <>
           <div className="mt-4 flex flex-wrap items-center gap-2">

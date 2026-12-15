@@ -26,6 +26,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import threading
 import time
 import unicodedata
 from datetime import datetime
@@ -50,6 +51,10 @@ SOURCES = ("micro", "import", "texte")
 MAX_MARKDOWN = 2_000_000
 TRASH_DAYS = 30
 ICON_MAX = 16
+
+
+class NoteConflict(RuntimeError):
+    """Texte changé ailleurs (autre appareil, nouvelle rédaction) depuis que l'éditeur l'a ouvert."""
 
 
 class NoteNotFound(LookupError):
@@ -88,10 +93,25 @@ def _audio_dir(note_id: str) -> Path:
     return audio_root() / note_id
 
 
+# Un seul verrou pour toutes les écritures : la page s'enregistre au fil de la frappe pendant qu'on la renomme, la
+# déplace ou y colle une image, et la transcription écrit son avancement. Sans lui, une écriture lue avant une
+# autre la défait (fin de frappe perdue, photo écrasée, boucle entre deux pages déplacées en même temps).
+_mutex = threading.RLock()
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """Écrit puis remplace : un nom de fichier temporaire propre à chaque écriture (note.md et note.json ne
+    partagent jamais le même)."""
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _write_json(path: Path, data: dict[str, Any]) -> None:
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, path)
+    _atomic_write(path, json.dumps(data, ensure_ascii=False, indent=1))
 
 
 def read(note_id: str) -> dict[str, Any]:
@@ -99,10 +119,23 @@ def read(note_id: str) -> dict[str, Any]:
 
 
 def _update(note_id: str, **changes: Any) -> dict[str, Any]:
-    meta = read(note_id)
-    meta.update(changes, updated=time.time())
-    _write_json(_dir(note_id) / "note.json", meta)
-    return meta
+    with _mutex:
+        meta = read(note_id)
+        meta.update(changes, updated=time.time())
+        _write_json(_dir(note_id) / "note.json", meta)
+        return meta
+
+
+def _locked(fn: Any) -> Any:
+    """Toute la fonction sous le verrou des écritures (lecture, calcul et écriture ensemble)."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(*args: Any, **kwargs: Any) -> Any:
+        with _mutex:
+            return fn(*args, **kwargs)
+
+    return run
 
 
 def _clean_title(title: str) -> str:
@@ -139,6 +172,7 @@ def _check_parent(parent: str | None, moving: str | None = None) -> str | None:
     return parent
 
 
+@_locked
 def create(title: str = "", subject: str = "", source: str = "micro", parent: str | None = None,
            markdown: str = "", icon: str = "") -> dict[str, Any]:
     """Nouvelle note : prête à recevoir l'audio (étape « recording »), ou page écrite (« texte ») tout de suite prête."""
@@ -166,6 +200,7 @@ def create(title: str = "", subject: str = "", source: str = "micro", parent: st
     return meta
 
 
+@_locked
 def add_chunk(note_id: str, seq: int, data: bytes) -> dict[str, Any]:
     """Morceau d'audio numéro `seq` (à partir de 0). Renvoyé deux fois (réponse perdue) : gardé une fois."""
     meta = read(note_id)
@@ -189,7 +224,8 @@ def add_chunk(note_id: str, seq: int, data: bytes) -> dict[str, Any]:
 
 
 def import_audio(note_id: str, data: bytes, filename: str) -> dict[str, Any]:
-    """Fichier audio ou vidéo déjà enregistré (dictaphone, Zoom) : remplace les morceaux, puis la file."""
+    """Fichier audio ou vidéo déjà enregistré (dictaphone, Zoom) : remplace les morceaux, puis la file. Hors du
+    verrou des écritures pendant la copie (jusqu'à 2 Go) : les autres pages restent enregistrables."""
     meta = read(note_id)
     if meta["step"] != "recording":
         raise ValueError("Enregistrement déjà terminé")
@@ -203,10 +239,11 @@ def import_audio(note_id: str, data: bytes, filename: str) -> dict[str, Any]:
     ext = Path(filename or "").suffix.lower()
     ext = ext if re.fullmatch(r"\.[a-z0-9]{1,5}", ext) else ".audio"
     (d / f"import{ext}").write_bytes(data)
-    _update(note_id, source="fichier", chunks=1)
+    _update(note_id, source="import", chunks=1)
     return finish(note_id)
 
 
+@_locked
 def add_photo(note_id: str, data: bytes, at_s: float | None) -> dict[str, Any]:
     """Photo du tableau ou d'une diapo, rangée au moment `at_s` (secondes depuis le début) de l'enregistrement."""
     meta = read(note_id)
@@ -248,6 +285,7 @@ def _assemble(note_id: str) -> Path:
     return out
 
 
+@_locked
 def finish(note_id: str) -> dict[str, Any]:
     """Fin de l'enregistrement : la note part dans la file (transcription puis rédaction)."""
     meta = read(note_id)
@@ -259,10 +297,11 @@ def finish(note_id: str) -> dict[str, Any]:
     if not any(d.glob("chunk-*.part")) and not any(d.glob("import.*")) and not (d / "audio.webm").exists():
         raise ValueError("Aucun audio reçu : rien à transcrire")
     meta = _update(note_id, step="queued", progress=0.0, error="")
-    queue().put_nowait(note_id)
+    _enqueue(note_id)
     return meta
 
 
+@_locked
 def retry(note_id: str, step: str = "transcribing") -> dict[str, Any]:
     """Relance après une erreur, ou rédige de nouveau les notes (step « writing » : la transcription reste)."""
     meta = read(note_id)
@@ -273,7 +312,7 @@ def retry(note_id: str, step: str = "transcribing") -> dict[str, Any]:
     if step == "writing" and not (_dir(note_id) / "transcription.md").is_file():
         step = "transcribing"
     meta = _update(note_id, step="queued", progress=0.0, error="", redo=step)
-    queue().put_nowait(note_id)
+    _enqueue(note_id)
     return meta
 
 
@@ -394,21 +433,24 @@ def detail(note_id: str) -> dict[str, Any]:
 
 
 def _write_md(note_id: str, md: str) -> None:
-    path = _dir(note_id) / "note.md"
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(md, encoding="utf-8")
-    os.replace(tmp, path)
+    _atomic_write(_dir(note_id) / "note.md", md)
 
 
-def save_markdown(note_id: str, markdown: str) -> dict[str, Any]:
-    """Notes retouchées ou page écrite dans le Studio (enregistrée au fil de la frappe)."""
+@_locked
+def save_markdown(note_id: str, markdown: str, base_rev: int | None = None) -> dict[str, Any]:
+    """Notes retouchées ou page écrite dans le Studio (enregistrée au fil de la frappe). `base_rev` : version du
+    texte que l'éditeur a ouvert ; si le texte a changé depuis (autre appareil), rien n'est écrasé."""
     if len(markdown) > MAX_MARKDOWN:
         raise ValueError("Notes trop longues")
     meta = read(note_id)
+    rev = int(meta.get("rev") or 0)
+    if base_rev is not None and base_rev != rev:
+        raise NoteConflict("La page a été modifiée sur un autre appareil")
     _write_md(note_id, _header(meta["title"], markdown) if meta.get("source") == "texte" else markdown)
-    return _update(note_id, edited=True)
+    return _update(note_id, edited=True, rev=rev + 1)
 
 
+@_locked
 def rename(note_id: str, title: str | None, subject: str | None) -> dict[str, Any]:
     changes: dict[str, Any] = {}
     meta = read(note_id)
@@ -427,6 +469,7 @@ def rename(note_id: str, title: str | None, subject: str | None) -> dict[str, An
     return _update(note_id, **changes)
 
 
+@_locked
 def set_props(note_id: str, *, favorite: bool | None = None, icon: str | None = None,
               parent: str | None = None, move: bool = False) -> dict[str, Any]:
     """Favori, icône (un emoji) et place dans l'arbre (`move` : `parent` vide = à la racine)."""
@@ -441,6 +484,7 @@ def set_props(note_id: str, *, favorite: bool | None = None, icon: str | None = 
     return _update(note_id, **changes)
 
 
+@_locked
 def duplicate(note_id: str) -> dict[str, Any]:
     """Copie d'une page (texte et images, sans l'audio ni les sous-pages), juste à côté de l'originale."""
     meta = read(note_id)
@@ -485,6 +529,7 @@ def file_path(note_id: str, name: str) -> Path:
     return p
 
 
+@_locked
 def delete(note_id: str) -> int:
     """Met la page et ses sous-pages à la corbeille (restaurables 30 jours). Renvoie le nombre de pages."""
     _dir(note_id)
@@ -545,6 +590,7 @@ def _trash_dir(note_id: str) -> Path:
     return d
 
 
+@_locked
 def restore(note_id: str) -> dict[str, Any]:
     """Remet la page (et les sous-pages supprimées avec elle) à sa place, ou à la racine si sa parente n'est plus là."""
     _trash_dir(note_id)
@@ -563,7 +609,7 @@ def restore(note_id: str) -> dict[str, Any]:
             meta["parent"] = None
         _write_json(root() / i / "note.json", meta)
         if meta["step"] == "queued":   # supprimée en attente de traitement : elle reprend sa place dans la file
-            queue().put_nowait(i)
+            _enqueue(i)
     return read(note_id)
 
 
@@ -572,6 +618,7 @@ def _purge_one(note_id: str) -> None:
     shutil.rmtree(audio_root() / note_id, ignore_errors=True)
 
 
+@_locked
 def purge(note_id: str) -> int:
     """Efface pour de bon une page de la corbeille, avec ses sous-pages et l'audio."""
     _trash_dir(note_id)
@@ -832,8 +879,9 @@ async def write_notes(note_id: str, segments: list[tuple[float, float, str]]) ->
         try:
             md = await (_write_with_claude(prompt) if who == "claude" else _write_locally(prompt))
             md = _ensure_photos(_strip_fences(md).strip() + "\n", meta)
-            (_dir(note_id) / "note.md").write_text(md, encoding="utf-8")
-            _update(note_id, writer=who)
+            with _mutex:
+                _write_md(note_id, md)
+                _update(note_id, writer=who, rev=int(read(note_id).get("rev") or 0) + 1)
             return md
         except Exception as exc:  # noqa: BLE001 - rédacteur suivant
             log.warning("Notes %s : rédaction par %s impossible : %s", note_id, who, exc)
@@ -854,8 +902,24 @@ def queue() -> asyncio.Queue[str]:
     return _queue
 
 
+_waiting: set[str] = set()
+
+
+def _enqueue(note_id: str) -> None:
+    """Dans la file une seule fois (une note supprimée puis restaurée avant son tour n'y est pas deux fois)."""
+    if note_id not in _waiting:
+        _waiting.add(note_id)
+        queue().put_nowait(note_id)
+
+
 async def process(note_id: str) -> None:
-    meta = read(note_id)
+    _waiting.discard(note_id)
+    try:
+        meta = read(note_id)
+    except (NoteNotFound, OSError, ValueError):
+        return   # supprimée (ou illisible) avant son tour
+    if meta.get("step") != "queued":
+        return   # déjà traitée, ou plus à traiter
     redo = meta.get("redo") or "transcribing"
     try:
         if redo == "writing":
@@ -900,7 +964,9 @@ def resume_pending() -> int:
     n = 0
     for m in listing():
         if m["step"] in ("queued", "transcribing", "writing"):
-            queue().put_nowait(m["id"])
+            if m["step"] != "queued":
+                _update(m["id"], step="queued")   # interrompue en route : elle reprend depuis la file
+            _enqueue(m["id"])
             n += 1
     return n
 
@@ -918,5 +984,7 @@ async def worker_forever(on_change: Any = None, on_ready: Any = None) -> None:
         note_id = await queue().get()
         try:
             await process(note_id)
+        except Exception:  # noqa: BLE001 - une note en échec n'arrête jamais la file
+            log.exception("Traitement de la note %s", note_id)
         finally:
             queue().task_done()

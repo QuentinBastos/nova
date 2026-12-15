@@ -1865,6 +1865,8 @@ class NotePatch(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     subject: str | None = Field(default=None, max_length=100)
     markdown: str | None = None
+    # Version du texte ouverte par l'éditeur : un texte changé ailleurs depuis n'est pas écrasé (409).
+    base_rev: int | None = None
     favorite: bool | None = None
     icon: str | None = Field(default=None, max_length=32)
     # Présent (même nul) : la page change de place (nul = à la racine).
@@ -1974,9 +1976,11 @@ async def notes_patch(note_id: str, body: NotePatch) -> dict[str, Any]:
             await asyncio.to_thread(notes.set_props, note_id, favorite=body.favorite, icon=body.icon,
                                     parent=body.parent, move=move)
         if body.markdown is not None:
-            await asyncio.to_thread(notes.save_markdown, note_id, body.markdown)
+            await asyncio.to_thread(notes.save_markdown, note_id, body.markdown, body.base_rev)
             _reindex_notes_soon()
         meta = await asyncio.to_thread(notes.read, note_id)
+    except notes.NoteConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
     except (notes.NoteNotFound, ValueError) as exc:
         raise _note_error(exc) from exc
     await _notes_changed()

@@ -411,3 +411,44 @@ export function templates(now: Date): Template[] {
     },
   ];
 }
+
+// ---------------------------------------------------------------- texte de l'éditeur visuel → fichier
+/**
+ * Markdown sorti de l'éditeur visuel, réécrit comme à la main pour le fichier : chemins d'images relatifs
+ * (« images/001.png »), puces « - » au lieu de « * », pas de « <br /> » pour les lignes vides, liens de page
+ * sans « \& ». Les blocs de code (``` ou ~~~, même en retrait dans une liste) restent intacts.
+ */
+export function editorToFile(md: string, filesPrefix: string): string {
+  const out: string[] = [];
+  let fence: { char: string; len: number } | null = null;
+  for (const raw of md.split(filesPrefix).join('images/').split('\n')) {
+    const open = /^\s*(`{3,}|~{3,})/.exec(raw);
+    if (fence) {
+      out.push(raw);
+      if (
+        open &&
+        open[1][0] === fence.char &&
+        open[1].length >= fence.len &&
+        !raw.trim().slice(open[1].length).trim()
+      )
+        fence = null;
+      continue;
+    }
+    if (open) {
+      fence = { char: open[1][0], len: open[1].length };
+      out.push(raw);
+      continue;
+    }
+    if (raw === '<br />' && (out.length === 0 || out[out.length - 1] === '')) {
+      out.push('\u0000'); // ligne vide gardée par l'éditeur : retirée plus bas avec la ligne vide qui suit
+      continue;
+    }
+    out.push(
+      raw.replace(/^(\s*)\* (?=\S)/, '$1- ').replace(/\?view=notes\\&note=/g, '?view=notes&note=')
+    );
+  }
+  return out
+    .join('\n')
+    .replace(/\u0000\n(?=\n|$)/g, '')
+    .replace(/\u0000/g, '<br />');
+}

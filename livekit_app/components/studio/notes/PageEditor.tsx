@@ -4,10 +4,11 @@
 // « / » ouvre la liste des blocs (titre, case à cocher, tableau, image, sous-page…), « [[ » lie une autre page,
 // Entrée continue une liste, Tab la décale, ⌘B ⌘I ⌘E ⌘K mettent en forme, une image collée ou déposée est
 // rangée avec la page.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FileText, Image as ImageIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { cx } from '../ui';
+import { type EditorHandle, type SaveState, useAutosave } from './autosave';
 import {
   type Edit,
   type SlashCommand,
@@ -23,7 +24,6 @@ import {
 } from './mdEdit';
 
 export type PageRef = { id: string; title: string; icon: string };
-export type SaveState = 'saved' | 'saving' | 'dirty' | 'error';
 
 type Menu = { kind: 'slash' | 'link'; from: number; query: string; index: number };
 
@@ -76,8 +76,13 @@ export function PageEditor({
   onState,
   onChange,
   autoFocus,
+  savedText,
+  handle,
 }: {
   initial: string;
+  /** Texte déjà enregistré (différent de `initial` si un envoi a raté avant de changer de mode). */
+  savedText?: string;
+  handle?: React.RefObject<EditorHandle | null>;
   /** Pages proposées par « [[ ». */
   pages: PageRef[];
   selfId: string;
@@ -99,36 +104,26 @@ export function PageEditor({
   const fileRef = useRef<HTMLInputElement | null>(null);
   const pendingSel = useRef<[number, number] | null>(null);
   const insertAt = useRef<[number, number] | null>(null);
-  // Enregistrement : le dernier texte enregistré, et celui qui attend.
-  const saved = useRef(initial);
   const latest = useRef(initial);
-  const timer = useRef<number | null>(null);
-  const saveRef = useRef(onSave);
-  const stateRef = useRef(onState);
   const changeRef = useRef(onChange);
   useEffect(() => {
-    saveRef.current = onSave;
-    stateRef.current = onState;
     changeRef.current = onChange;
   });
-
-  const flush = useCallback(async () => {
-    if (timer.current) {
-      window.clearTimeout(timer.current);
-      timer.current = null;
-    }
-    const md = latest.current;
-    if (md === saved.current) return;
-    stateRef.current?.('saving');
-    try {
-      await saveRef.current(md);
-      saved.current = md;
-      stateRef.current?.(latest.current === md ? 'saved' : 'dirty');
-    } catch (e) {
-      stateRef.current?.('error');
-      toast.error(`Page non enregistrée : ${(e as Error).message}`);
-    }
+  const save = useAutosave(savedText ?? initial, onSave, onState);
+  // Texte repris d'un envoi raté (avant un changement de mode) : renvoyé tout de suite.
+  useEffect(() => {
+    if (savedText !== undefined && savedText !== initial) save.schedule(initial);
+    // Au montage seulement : `initial` et `savedText` ne servent qu'à l'ouverture.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  const { flush } = save;
+  useEffect(() => {
+    if (!handle) return;
+    handle.current = { text: () => latest.current, flush: () => save.flush() };
+    return () => {
+      handle.current = null;
+    };
+  });
 
   // En quittant la page (autre page, autre onglet du Studio, fermeture) : ce qui reste part tout de suite.
   useEffect(() => {
@@ -148,9 +143,7 @@ export function PageEditor({
     setValue(next);
     latest.current = next;
     changeRef.current?.(next);
-    stateRef.current?.('dirty');
-    if (timer.current) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => void flush(), 700);
+    save.schedule(next);
   };
 
   const apply = (e: Edit) => {
@@ -221,8 +214,14 @@ export function PageEditor({
     for (const f of images) {
       const t = toast.loading('Ajout de l’image…');
       try {
+        const before = latest.current;
         const path = await onUploadImage(f);
         const cur = latest.current;
+        // Texte modifié pendant l'envoi : l'image va au curseur du moment, sans rien remplacer.
+        if (cur !== before) {
+          const caret = area.current?.selectionStart ?? cur.length;
+          from = to = caret;
+        }
         const md = `![${f.name.replace(/\.[^.]+$/, '').replace(/[[\]]/g, '') || 'Image'}](${path})`;
         const e = replaceRange(cur, from, to, `${md}\n¦`, true);
         apply(e);
