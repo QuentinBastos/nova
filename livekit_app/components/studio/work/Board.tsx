@@ -169,7 +169,8 @@ function Card({
       `attend ${t.blocked_by.map((b) => refLabel(b).replace('#', ' ')).join(', ')}`,
     t.files > 0 && plural(t.files, 'fichier joint', 'fichiers joints'),
     t.todos > 0 && plural(t.todos, 'rappel', 'rappels'),
-    t.steps_total > 0 && `${t.steps_done} étapes faites sur ${t.steps_total}`,
+    t.steps_total > 0 &&
+      `${t.steps_done} étape${t.steps_done > 1 ? 's' : ''} faite${t.steps_done > 1 ? 's' : ''} sur ${t.steps_total}`,
     working && 'Claude travaille dessus',
     !working &&
       t.last_activity &&

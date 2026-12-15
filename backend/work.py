@@ -1421,9 +1421,15 @@ async def _ensure_status_labels() -> None:
     _labels_ready.add(REPO)
 
 
+_MISSING_LABEL = re.compile(r"could not add label: '([^']+)' not found", re.I)
+# Puce tapée par habitude devant une étape (« - », « * », « 1. », « [ ] », « - [x] ») : la case est ajoutée par Nova.
+_STEP_MARK = re.compile(r"^(?:[-*+•]\s+|\d+[.)]\s+)?(?:\[[ xX]?\]\s*)?")
+
+
 def _steps_md(steps: list[str]) -> str:
     # Une étape tient sur une ligne : un retour à la ligne y glisserait d'autres lignes (« - [x] … » déjà cochée).
-    return "\n".join(f"- [ ] {t}" for t in (" ".join(str(x).split()) for x in steps) if t)
+    lines = (_STEP_MARK.sub("", " ".join(str(x).split()), count=1).strip() for x in steps)
+    return "\n".join(f"- [ ] {t}" for t in lines if t)
 
 
 @_writes
@@ -1442,7 +1448,20 @@ async def ticket_create(title: str, body: str = "", steps: list[str] | None = No
     args = ["issue", "create", "-R", REPO, "--title", title, "--body-file", "-"]
     for lbl in labels or []:
         args += ["--label", lbl]
-    url = (await _run_gh(*args, stdin=text or " ")).strip().splitlines()[-1]
+    try:
+        out = await _run_gh(*args, stdin=text or " ")
+    except RuntimeError as exc:
+        # Étiquette absente du dépôt (« plan » n'existe pas par défaut sur GitHub) : gh refuse AVANT de créer le
+        # ticket. On la crée (sans --force : une étiquette du même nom n'est jamais repeinte), puis on réessaie.
+        missing = _MISSING_LABEL.findall(str(exc))
+        if not missing:
+            raise
+        for name in missing:
+            with contextlib.suppress(RuntimeError):   # créée entre-temps ailleurs : rien à faire
+                await _run_gh("label", "create", name, "-R", REPO, "--color", "BFD4F2",
+                              "--description", "Étiquette (Nova)")
+        out = await _run_gh(*args, stdin=text or " ")
+    url = out.strip().splitlines()[-1]
     number = int(url.rstrip("/").rsplit("/", 1)[-1])
     if parent:
         try:

@@ -1018,10 +1018,25 @@ export function TicketSheet({
       sectionRefs.current[kind]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
     );
   };
+  /** Champ d'ajout refermé (Échap, Annuler) : son texte part avec lui, après une question s'il y en avait. Gardé
+   * caché, il faisait demander « Abandonner ce que tu as écrit ? » à la fermeture sans rien de visible. */
+  const cancelAdding = () => {
+    const fields: Partial<Record<AddKind, [string, (v: string) => void]>> = {
+      step: [newStep, setNewStep],
+      part: [newPart, setNewPart],
+      link: [linkNum, setLinkNum],
+      reminder: [remTitle, setRemTitle],
+    };
+    const field = adding ? fields[adding] : undefined;
+    if (field && field[0].trim() && !window.confirm('Abandonner ce que tu as écrit ?')) return;
+    field?.[1]('');
+    if (adding === 'reminder') setRemAt('');
+    setAdding(null);
+  };
   const stopOnEscape = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.stopPropagation();
-      setAdding(null);
+      cancelAdding();
     }
   };
 
@@ -1458,6 +1473,7 @@ export function TicketSheet({
                               type="button"
                               role="checkbox"
                               aria-checked={s.done}
+                              aria-label={s.text}
                               // Cochée tout de suite ; les enregistrements passent dans l'ordre (patch).
                               onClick={() =>
                                 // Le texte accompagne l'index : si le plan a changé ailleurs entre-temps,
@@ -1729,12 +1745,12 @@ export function TicketSheet({
                           onChange={(e) => setLinkNum(e.target.value)}
                           placeholder="#123 ou dépôt#12"
                           aria-label="Numéro du ticket"
-                          className={cx(FIELD, 'w-24 flex-1 lg:flex-none')}
+                          className={cx(FIELD, 'w-24 flex-1 lg:w-44 lg:flex-none')}
                         />
                         <button type="submit" className={PILL_BTN}>
                           Lier
                         </button>
-                        <button type="button" onClick={() => setAdding(null)} className={TEXT_BTN}>
+                        <button type="button" onClick={cancelAdding} className={TEXT_BTN}>
                           Annuler
                         </button>
                       </form>
@@ -1909,7 +1925,7 @@ export function TicketSheet({
                         <button type="submit" className={PILL_BTN}>
                           Ajouter
                         </button>
-                        <button type="button" onClick={() => setAdding(null)} className={TEXT_BTN}>
+                        <button type="button" onClick={cancelAdding} className={TEXT_BTN}>
                           Annuler
                         </button>
                       </form>

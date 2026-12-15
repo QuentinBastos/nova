@@ -267,3 +267,31 @@ def test_traitement_d_une_note_restauree_n_ecrit_plus(tmp_path, monkeypatch):
     assert json.loads((d / "note.json").read_text(encoding="utf-8"))["step"] == "done"
     assert not (d / "note.md").exists()
     assert notes._update(nid, title="Restaurée")["step"] == "done"   # hors traitement : écritures normales
+
+
+# ---------------------------------------------------------------- tickets testés au navigateur (dépôt jetable)
+def test_etiquette_absente_creee_puis_ticket_cree(monkeypatch):
+    monkeypatch.setattr(work.settings.work, "github_repo", "moi/depot")
+    monkeypatch.setattr(work, "REPO", "moi/depot")
+    calls: list[tuple] = []
+
+    async def fake_gh(*args, stdin=None, json_ok=False):
+        calls.append(args)
+        if args[:2] == ("issue", "create") and not any(c[:2] == ("label", "create") for c in calls):
+            raise RuntimeError("could not add label: 'plan' not found")
+        return "https://github.com/moi/depot/issues/9\n"
+
+    async def fake_reread(number):
+        return {"number": number}
+
+    monkeypatch.setattr(work, "_run_gh", fake_gh)
+    monkeypatch.setattr(work, "ticket_reread", fake_reread)
+    out = asyncio.run(work.ticket_create("Plan", labels=["plan"]))
+    assert out["number"] == 9
+    label = [c for c in calls if c[:2] == ("label", "create")]
+    assert len(label) == 1 and label[0][2] == "plan" and "--force" not in label[0]   # jamais repeinte
+
+
+def test_puces_tapees_devant_les_etapes_retirees():
+    assert work._steps_md(["- Une", "[ ] Deux", "1. Trois", "- [x] Quatre", "Cinq - six"]) == \
+        "- [ ] Une\n- [ ] Deux\n- [ ] Trois\n- [ ] Quatre\n- [ ] Cinq - six"

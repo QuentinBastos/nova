@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   BellOff,
@@ -480,21 +480,60 @@ function TicketCreate({ onDone }: { onDone: (n?: number) => void }) {
   // Échap ferme aussi quand le focus est sorti des champs (clic dans une zone vide de la feuille).
   // Fermer sans créer (Échap, voile touché par erreur) : on demande avant de perdre ce qui est écrit.
   const dirty = [title, body, steps, parent].some((x) => x.trim() !== '');
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  // Retour (navigateur, geste d'Android) : une entrée d'historique pour le formulaire, comme la fiche d'un ticket.
+  // Le Retour ferme le formulaire (en demandant s'il y a du texte) au lieu de changer de vue et tout perdre.
+  const ownsEntry = () => (window.history.state as { ticketCreate?: boolean } | null)?.ticketCreate;
+  const leaving = useRef(false);
+  const closeThen = useCallback((next: () => void) => {
+    if (!ownsEntry()) return next();
+    leaving.current = true;
+    const fallback = setTimeout(go, 300);
+    function go() {
+      clearTimeout(fallback);
+      window.removeEventListener('popstate', go);
+      next();
+    }
+    window.addEventListener('popstate', go);
+    window.history.back();
+  }, []);
   const cancel = () => {
-    if (!dirty || window.confirm('Abandonner ce nouveau ticket ?')) onDone();
+    if (!dirty || window.confirm('Abandonner ce nouveau ticket ?')) closeThen(() => onDone());
   };
   const cancelRef = useRef(cancel);
   cancelRef.current = cancel;
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) cancelRef.current();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    if (!ownsEntry()) window.history.pushState({ ...window.history.state, ticketCreate: true }, '');
+    const onPop = () => {
+      if (leaving.current || ownsEntry()) return;
+      if (dirtyRef.current && !window.confirm('Abandonner ce nouveau ticket ?')) {
+        window.history.pushState({ ...window.history.state, ticketCreate: true }, '');
+        return;
+      }
+      leaving.current = true;
+      onDoneRef.current();
+    };
+    window.addEventListener('popstate', onPop);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('popstate', onPop);
+    };
   }, []);
 
   const submit = async () => {
     if (!title.trim()) return;
+    // « abc » ou « 12b » : refusé au lieu de créer un ticket sans parent sans rien dire.
+    if (parent.trim() && !/^#?\s*\d+$/.test(parent.trim())) {
+      toast.error('Numéro du ticket parent invalide : écris par exemple 12 ou #12');
+      return;
+    }
     setBusy(true);
     try {
       const t = await call<TicketFull & { warning?: string }>('/tickets', {
@@ -507,14 +546,14 @@ function TicketCreate({ onDone }: { onDone: (n?: number) => void }) {
             .map((s) => s.trim())
             .filter(Boolean),
           labels: kind ? [kind] : [],
-          parent: Number(parent.replace('#', '')) || null,
+          parent: Number(parent.replace(/[#\s]/g, '')) || null,
         }),
       });
       // Créé mais pas rattaché au parent (lien refusé par GitHub) : le ticket existe, on le dit sans erreur
       // (un nouvel essai ferait un doublon).
       if (t.warning) toast.warning(t.warning, { duration: 10000 });
       else toast.success(`Ticket #${t.number} créé`);
-      onDone(t.number);
+      closeThen(() => onDone(t.number));
     } catch (e) {
       toast.error(`Création impossible : ${(e as Error).message}`);
       setBusy(false);
@@ -599,6 +638,7 @@ function TicketCreate({ onDone }: { onDone: (n?: number) => void }) {
             <input
               value={parent}
               onChange={(e) => setParent(e.target.value)}
+              aria-label="Partie du ticket numéro"
               inputMode="numeric"
               className="bg-fill-3 text-label focus:ring-sys-blue/60 h-8 w-16 rounded-full px-3 text-[16px] outline-none focus:ring-2 lg:text-[13px]"
             />
