@@ -48,6 +48,8 @@ type Health = {
   backup_late: boolean;
   /** Dernière sauvegarde ratée (nuit ou bouton), effacée par la suivante réussie. */
   backup_error?: { error: string; at: number } | null;
+  /** Copie de chaque sauvegarde hors de la machine : dossier choisi, et résultat de la dernière copie. */
+  backup_mirror?: { path: string; at?: number; day?: string; error?: string | null } | null;
 };
 type UpdateInfo = {
   supported: boolean;
@@ -515,6 +517,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
               ))}
             </ul>
           )}
+          <MirrorRow mirror={health.backup_mirror ?? null} onChanged={() => void loadHealth()} />
         </>
       )}
       {restoring && (
@@ -526,6 +529,99 @@ export function MaintenanceSection({ open }: { open: boolean }) {
         />
       )}
     </section>
+  );
+}
+
+/** Copie de chaque sauvegarde ailleurs que sur cette machine (disque externe, NAS, dossier synchronisé avec un
+ *  cloud) : une panne ou un vol du Mac n'emporte plus les sauvegardes avec les données. */
+function MirrorRow({
+  mirror,
+  onChanged,
+}: {
+  mirror: NonNullable<Health['backup_mirror']> | null;
+  onChanged: () => void;
+}) {
+  const current = mirror?.path ?? '';
+  const [path, setPath] = useState(current);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setPath(current), [current]);
+  const save = async (value: string) => {
+    setBusy(true);
+    try {
+      const r = await fetch('/backend/api/backups/mirror', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: value }),
+      });
+      const body = (await r.json().catch(() => null)) as {
+        detail?: string;
+        error?: string | null;
+        path?: string;
+      } | null;
+      if (!r.ok) throw new Error(body?.detail || `Erreur ${r.status}`);
+      if (!value) toast.success('Copie ailleurs arrêtée');
+      else if (body?.error)
+        toast.warning(`Dossier enregistré, mais la copie a échoué : ${body.error}`);
+      else toast.success('Dossier enregistré : la dernière sauvegarde y est copiée');
+      onChanged();
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const when = (at?: number) =>
+    at
+      ? new Date(at * 1000).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })
+      : '';
+  return (
+    <div className="cell rounded-card space-y-2 px-4 py-3">
+      <p className="text-label text-subhead">Copie ailleurs</p>
+      <p className="text-label-2 text-footnote">
+        Chaque sauvegarde est aussi copiée dans ce dossier (disque externe, NAS, dossier synchronisé
+        avec un cloud), les 7 dernières gardées. Les jetons et clés restent sur cette machine. La
+        copie n’est pas chiffrée : choisis un disque chiffré.
+      </p>
+      <form
+        className="flex flex-wrap items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void save(path.trim());
+        }}
+      >
+        <input
+          value={path}
+          onChange={(e) => setPath(e.target.value)}
+          placeholder="/Volumes/Mon disque"
+          aria-label="Dossier de la copie des sauvegardes"
+          className="bg-fill-3 text-label placeholder:text-label-3 focus:ring-sys-blue/50 h-9 min-w-0 flex-1 rounded-[10px] px-3 text-[16px] outline-none focus:ring-2 lg:h-8 lg:text-[13px]"
+        />
+        <button
+          type="submit"
+          disabled={busy || path.trim() === current}
+          className="text-sys-blue text-subhead font-semibold disabled:opacity-50"
+        >
+          {busy ? 'Copie…' : 'Enregistrer'}
+        </button>
+        {current && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void save('')}
+            className="text-label-2 text-subhead disabled:opacity-50"
+          >
+            Arrêter
+          </button>
+        )}
+      </form>
+      {current && mirror?.at && (
+        <p className={cx('text-footnote', mirror.error ? 'text-sys-orange' : 'text-label-2')}>
+          {mirror.error
+            ? `Dernière copie ratée (${when(mirror.at)}) : ${mirror.error}`
+            : `Dernière copie : ${when(mirror.at)}`}
+        </p>
+      )}
+    </div>
   );
 }
 

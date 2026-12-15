@@ -10,7 +10,7 @@ ui_port="${E2E_UI_PORT:-8530}"
 dir="${E2E_DIR:-$here/.data}"
 
 rm -rf "$dir"
-mkdir -p "$dir/data" "$dir/memoire"
+mkdir -p "$dir/data" "$dir/memoire" "$dir/disque"
 
 cat > "$dir/defaults.yaml" <<EOF
 data_dir: $dir/data

@@ -295,3 +295,38 @@ def test_etiquette_absente_creee_puis_ticket_cree(monkeypatch):
 def test_puces_tapees_devant_les_etapes_retirees():
     assert work._steps_md(["- Une", "[ ] Deux", "1. Trois", "- [x] Quatre", "Cinq - six"]) == \
         "- [ ] Une\n- [ ] Deux\n- [ ] Trois\n- [ ] Quatre\n- [ ] Cinq - six"
+
+
+# ---------------------------------------------------------------- copie des sauvegardes hors de la machine
+def test_copie_des_sauvegardes_ailleurs_sans_les_secrets(tmp_path, monkeypatch):
+    from backend.config import settings
+    from backend.memory import MemoryStore
+
+    data = tmp_path / "donnees"
+    data.mkdir()
+    monkeypatch.setattr(type(settings), "data_path", property(lambda self: data))
+    monkeypatch.setattr(settings, "memory_dir", str(tmp_path / "memoire"))
+    monkeypatch.setattr(maintenance, "LOCAL_CONFIG_PATH", tmp_path / "absent.yaml")
+    (data / "devices.json").write_text("{}", encoding="utf-8")
+    disque = tmp_path / "disque"
+    disque.mkdir()
+    store = MemoryStore(data / "nova.sqlite3", settings.memory_path, "http://127.0.0.1:1", "x")
+    try:
+        with pytest.raises(ValueError):
+            maintenance.check_mirror(str(data / "backups"))        # dans les données de Nova : refusé
+        with pytest.raises(ValueError):
+            maintenance.check_mirror("relatif/dossier")
+        with pytest.raises(ValueError):
+            maintenance.check_mirror(str(tmp_path / "absent"))
+        store.kv_set(maintenance.MIRROR_KEY, str(disque))
+        made = maintenance.backup_now(store)
+        copy = disque / maintenance.MIRROR_FOLDER / made["day"]
+        assert (copy / "nova.sqlite3").is_file() and not (copy / "devices.json").exists()
+        state = store.kv_get(maintenance.MIRROR_STATE_KEY)
+        assert state["error"] is None and state["day"] == made["day"]
+        # Disque débranché : la sauvegarde réussit quand même, l'échec de la copie est noté.
+        store.kv_set(maintenance.MIRROR_KEY, str(tmp_path / "debranche"))
+        maintenance.backup_now(store)
+        assert "introuvable" in store.kv_get(maintenance.MIRROR_STATE_KEY)["error"]
+    finally:
+        store.close() if hasattr(store, "close") else None

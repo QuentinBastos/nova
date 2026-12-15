@@ -69,6 +69,73 @@ def _copy_db(src: Path, dst: Path) -> None:
 _BACKUP_LOCK = threading.Lock()
 
 
+# ---------------------------------------------------------------- copie hors de la machine (disque, NAS, cloud)
+MIRROR_KEY = "backup_mirror"          # kv : dossier choisi dans Réglages > Entretien ("" = aucune copie)
+MIRROR_STATE_KEY = "backup_mirror_state"   # kv : {"at", "day", "error"} de la dernière copie
+MIRROR_FOLDER = "Nova sauvegardes"
+# Jamais recopiés ailleurs : de quoi piloter le PC ou se faire passer pour Nova (jetons, clés). La copie sert à
+# retrouver ses données, pas à cloner l'installation.
+_MIRROR_SKIP = {"power_token", "vapid_private.pem", "cloud.env", "devices.json", "push_subscriptions.json"}
+
+
+def mirror_root(path: str) -> Path:
+    return Path(path).expanduser() / MIRROR_FOLDER
+
+
+def check_mirror(path: str) -> str:
+    """Dossier de copie valable ou ValueError en clair : chemin absolu, dossier existant où l'on peut écrire,
+    hors des données de Nova (une copie dans ses propres données ne protège de rien)."""
+    p = Path(path).expanduser()
+    if not p.is_absolute():
+        raise ValueError("Chemin complet attendu (ex. /Volumes/Disque ou ~/Library/Mobile Documents/…)")
+    if not p.is_dir():
+        raise ValueError(f"Dossier introuvable : {p} (disque branché ?)")
+    data = settings.data_path.resolve()
+    target = p.resolve()
+    if target == data or data in target.parents:
+        raise ValueError("Choisis un dossier hors des données de Nova (un autre disque, un NAS, un dossier synchronisé)")
+    if not os.access(target, os.W_OK):
+        raise ValueError(f"Écriture refusée dans {p}")
+    return str(p)
+
+
+def mirror_backup(folder: str, path: str) -> dict[str, Any]:
+    """Recopie la sauvegarde `folder` dans <path>/Nova sauvegardes/<folder> (dossier temporaire puis renommage :
+    jamais de copie à moitié faite sous le bon nom), puis n'y garde que les KEEP plus récentes. Les fichiers
+    secrets (_MIRROR_SKIP) restent sur la machine."""
+    src = backups_dir() / folder
+    dest_root = mirror_root(check_mirror(path))
+    dest_root.mkdir(exist_ok=True)
+    tmp, final, old = dest_root / f".{folder}.tmp", dest_root / folder, dest_root / f".{folder}.old"
+    shutil.rmtree(tmp, ignore_errors=True)
+    shutil.copytree(src, tmp, ignore=lambda _d, names: [n for n in names if n in _MIRROR_SKIP])
+    shutil.rmtree(old, ignore_errors=True)
+    if final.exists():
+        final.rename(old)
+    tmp.rename(final)
+    shutil.rmtree(old, ignore_errors=True)
+    days = sorted((p for p in dest_root.iterdir() if p.is_dir() and _DAY.fullmatch(p.name)), reverse=True)
+    for p in days[KEEP:]:
+        shutil.rmtree(p, ignore_errors=True)
+    return {"day": folder, "path": str(final)}
+
+
+def mirror_after_backup(result: dict[str, Any], memory: Any) -> None:
+    """Après une sauvegarde réussie : la copie ailleurs, si un dossier est choisi. Son échec (disque débranché)
+    est noté pour les Réglages, sans faire échouer la sauvegarde elle-même."""
+    if memory is None:
+        return
+    path = memory.kv_get(MIRROR_KEY) or ""
+    if not path or _SAFETY.fullmatch(result["day"]):
+        return
+    try:
+        mirror_backup(result["day"], path)
+        memory.kv_set(MIRROR_STATE_KEY, {"at": time.time(), "day": result["day"], "error": None})
+    except Exception as exc:  # noqa: BLE001 - montré dans les Réglages
+        log.warning("copie de la sauvegarde vers %s impossible : %s", path, exc)
+        memory.kv_set(MIRROR_STATE_KEY, {"at": time.time(), "day": result["day"], "error": str(exc)[:300]})
+
+
 def backup_now(memory: Any = None) -> dict[str, Any]:
     """Copie du jour (remplace celle du même jour), puis ne garde que les KEEP plus récentes. Avec `memory`,
     la dernière erreur (ou son absence après une réussite) est notée pour Réglages > Entretien."""
@@ -81,6 +148,7 @@ def backup_now(memory: Any = None) -> dict[str, Any]:
             raise
     if memory is not None:
         memory.kv_set(ERROR_KEY, None)
+    mirror_after_backup(result, memory)
     return result
 
 
@@ -588,4 +656,6 @@ async def health(memory: Any = None) -> dict[str, Any]:
         "backup_late": not [b for b in last if not b["safety"]]
         or datetime.now() - datetime.fromtimestamp(next(b for b in last if not b["safety"])["at"]) > timedelta(days=2),
         "backup_error": memory.kv_get(ERROR_KEY) if memory is not None else None,
+        "backup_mirror": {"path": memory.kv_get(MIRROR_KEY) or "", **(memory.kv_get(MIRROR_STATE_KEY) or {})}
+        if memory is not None else None,
     }

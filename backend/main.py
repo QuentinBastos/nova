@@ -1404,6 +1404,33 @@ async def backup_now() -> dict[str, Any]:
         raise HTTPException(500, f"Sauvegarde impossible : {exc}") from exc
 
 
+class MirrorBody(BaseModel):
+    path: str = Field(max_length=1000)
+
+
+@app.put("/api/backups/mirror")
+async def set_backup_mirror(body: MirrorBody, request: Request) -> dict[str, Any]:
+    """Dossier où recopier chaque sauvegarde (disque externe, NAS, dossier synchronisé) ; vide = plus de copie.
+    Appareils appairés seulement : un programme de la machine ne détourne pas les sauvegardes ailleurs. La
+    dernière sauvegarde y est recopiée tout de suite, pour vérifier que ça marche."""
+    if not _paired(request):
+        raise HTTPException(403, _PAIRED_ONLY)
+    path = body.path.strip()
+    if not path:
+        memory.kv_set(maintenance.MIRROR_KEY, "")
+        memory.kv_set(maintenance.MIRROR_STATE_KEY, None)
+        return {"path": ""}
+    try:
+        path = maintenance.check_mirror(path)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    memory.kv_set(maintenance.MIRROR_KEY, path)
+    last = [b for b in maintenance.backups() if not b["safety"]]
+    if last:
+        await asyncio.to_thread(maintenance.mirror_after_backup, {"day": last[0]["day"]}, memory)
+    return {"path": path, **(memory.kv_get(maintenance.MIRROR_STATE_KEY) or {})}
+
+
 @app.post("/api/backups/{day}/restore")
 async def restore_backup(day: str, body: RestoreBody, request: Request) -> dict[str, Any]:
     """Restaure des parties d'une sauvegarde (Réglages > Entretien) : todo, conversations, notes. L'état actuel est
