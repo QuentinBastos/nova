@@ -1765,11 +1765,17 @@ async def _ai_session_open(body: AiSessionRef) -> dict[str, Any]:
     info = await asyncio.to_thread(ai_sessions.describe, body.provider, body.id, body.profile)
     if info is None or not info.get("project_exists"):
         raise HTTPException(404, "Session introuvable, ou son dossier n'existe plus")
+    diverged = False
     if body.provider == "claude":
         adopted = await asyncio.to_thread(ai_sessions.adopt_claude, body.id, info["profile"])
         if adopted is None:
             raise HTTPException(409, "Session impossible à reprendre (profil de Nova absent)")
-    cid = memory.create_conversation(info["title"] or "Session reprise")
+        # Ce que Nova reprend, c'est sa copie (remise à jour si la session a continué dans le terminal).
+        fresh = await asyncio.to_thread(ai_sessions.describe, "claude", body.id, "nova")
+        if fresh:
+            info = {**info, **{k: fresh[k] for k in ("title", "first", "last", "last_role", "limit")}}
+        diverged = await asyncio.to_thread(ai_sessions.copy_diverged, body.id)
+    cid =memory.create_conversation(info["title"] or "Session reprise")
     limit = info.get("limit")
     if limit:
         limit = {**limit, "task": "", "project": info["project"], "at": time.time()}
@@ -1785,6 +1791,8 @@ async def _ai_session_open(body: AiSessionRef) -> dict[str, Any]:
                      f"{info['last']}")
     if limit:
         lines.append(f"{_AI_NAMES[body.provider]} avait atteint sa limite d'utilisation.")
+    if diverged:
+        lines.append(ai_sessions.DIVERGED_NOTICE)
     memory.add_message(cid, "assistant", "\n\n".join(lines), "Nova")
     return {"conversation_id": cid, "mode": body.provider}
 
