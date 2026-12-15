@@ -1702,7 +1702,7 @@ export function NovaStudio() {
                       />
                     )}
                     <span className="min-w-0 flex-1 py-1">
-                      <span className="block truncate">{c.title}</span>
+                      <span className="line-clamp-2 block">{c.title}</span>
                       {c.excerpt && (
                         <span className="text-label-3 line-clamp-2 block text-[12px] leading-snug">
                           {c.excerpt}

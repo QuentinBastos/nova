@@ -71,6 +71,15 @@ def chunk_text(text: str) -> list[str]:
     return chunks
 
 
+def conversation_title(first_text: str, limit: int = 80) -> str:
+    """Titre tiré du premier message : coupé entre deux mots, avec « … », jamais au milieu d'un mot."""
+    text = " ".join(first_text.split())
+    if len(text) <= limit:
+        return text or "Conversation"
+    cut = text[:limit].rsplit(" ", 1)[0] if " " in text[:limit] else text[:limit]
+    return cut.rstrip(" ,;:.-") + "…"
+
+
 def normalize(text: str) -> str:
     """Texte sans casse ni accents (« Été » -> « ete ») : la recherche par mots-clés les ignore des deux côtés."""
     decomposed = unicodedata.normalize("NFKD", text.casefold())
@@ -140,8 +149,7 @@ class MemoryStore:
         (clients externes comme l'app Enchanted, qui ont leur propre identité de conversation)."""
         if cid and self._q("SELECT 1 FROM conversations WHERE id=?", (cid,)):
             return cid
-        title = first_text.strip().replace("\n", " ")[:60] or "Conversation"
-        return self.create_conversation(title, cid if create_with_id else None)
+        return self.create_conversation(conversation_title(first_text), cid if create_with_id else None)
 
     def add_message(self, cid: str, role: str, content: str, engine: str | None = None,
                     model: str | None = None, tokens_per_s: float | None = None,

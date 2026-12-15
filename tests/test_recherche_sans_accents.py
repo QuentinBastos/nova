@@ -21,3 +21,15 @@ def test_titre_et_messages_sans_accents(tmp_path):
     assert "ÉTÉ" in hit["excerpt"]
     assert ids("100%") == set() and ids("a_b") == set()   # jokers de LIKE pris à la lettre
 
+
+
+def test_titre_coupe_entre_deux_mots():
+    from backend.memory import conversation_title
+
+    assert conversation_title("  Bonjour\n  toi ") == "Bonjour toi"
+    assert conversation_title("") == "Conversation"
+    long = "Cherche mes fiches de paie sur la machine et résume les dernières, puis range-les dans un dossier"
+    t = conversation_title(long)
+    assert t.endswith("…") and len(t) <= 81 and long.startswith(t[:-1]) and not t[:-1].endswith(" ")
+    assert t[:-1].split()[-1] in long.split()   # dernier mot entier
+    assert conversation_title("x" * 200) == "x" * 80 + "…"
