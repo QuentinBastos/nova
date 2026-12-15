@@ -232,3 +232,36 @@ def test_route_erreurs_en_francais(donnees):
     (maintenance.backups_dir() / "2020-01-01").mkdir(parents=True)
     r = c.post("/api/backups/2020-01-01/restore", json={"parts": ["devices"]}, headers=h)
     assert r.status_code == 400 and "inconnue" in r.json()["detail"]
+
+
+def test_route_bloque_l_indexation_puis_reindexe(donnees, monkeypatch):
+    """Conversations ou notes : la restauration se fait index verrouillé (une indexation en cours n'écrit pas
+    après coup des morceaux d'avant), puis l'index est refait, même après un échec. Todo seule : rien de tout ça."""
+    from backend import devices
+    from backend import main as m
+
+    seen: list[tuple[str, bool]] = []
+
+    def fake_restore(day, parts, memory):
+        seen.append(("restore", memory._index_lock.locked()))
+        if parts == ["notes"]:
+            raise RuntimeError("disque plein")
+        return {"day": day, "restored": list(parts)}
+
+    async def done() -> dict:
+        return {}
+
+    def fake_reindex():   # noté à l'appel : la tâche lancée peut ne pas tourner avant la fin de la requête
+        seen.append(("reindex", False))
+        return done()
+
+    monkeypatch.setattr(m.maintenance, "restore", fake_restore)
+    monkeypatch.setattr(m.memory, "reindex", fake_reindex)
+    token, _ = devices.register("Studio de test", "browser")
+    h = {"X-Nova": "1", "Authorization": f"Bearer {token}"}
+    c = TestClient(m.app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420")
+    assert c.post("/api/backups/2020-01-01/restore", json={"parts": ["conversations"]}, headers=h).status_code == 200
+    assert c.post("/api/backups/2020-01-01/restore", json={"parts": ["notes"]}, headers=h).status_code == 500
+    assert c.post("/api/backups/2020-01-01/restore", json={"parts": ["todo"]}, headers=h).status_code == 200
+    assert seen == [("restore", True), ("reindex", False), ("restore", True), ("reindex", False),
+                    ("restore", False)]

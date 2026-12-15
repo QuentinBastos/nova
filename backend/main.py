@@ -1359,8 +1359,19 @@ async def restore_backup(day: str, body: RestoreBody, request: Request) -> dict[
     page piégée) n'efface pas tes données par une vieille copie."""
     if not _paired(request):
         raise HTTPException(403, "Jeton d'appareil requis : seul un appareil appairé restaure une sauvegarde")
+    # Conversations ou notes : l'index de la mémoire est dans la base restaurée, et les notes en font partie.
+    # Une indexation en cours écrirait, après la restauration, des morceaux calculés avant ; on l'attend, on la
+    # bloque pendant la restauration, puis on réindexe d'après les fichiers vraiment présents.
+    touches_index = bool({"conversations", "notes"} & set(body.parts))
     try:
-        result = await asyncio.to_thread(maintenance.restore, day, body.parts, memory)
+        if touches_index:
+            try:
+                async with memory._index_lock:
+                    result = await asyncio.to_thread(maintenance.restore, day, body.parts, memory)
+            finally:
+                alerts.schedule(memory.reindex())   # même après un échec à mi-chemin (une partie déjà remise)
+        else:
+            result = await asyncio.to_thread(maintenance.restore, day, body.parts, memory)
         if "todo" in result.get("restored", []):
             await _work_changed("todo")   # Todo et Aujourd'hui relus sur tous les appareils
         return result
