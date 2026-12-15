@@ -1083,6 +1083,8 @@ class Agent:
             return None
         if emit is None and not self.memory.has_conversation(cid):
             return None   # conversation inconnue : personne ne pourra jamais y répondre
+        if qid in self._questions:
+            return None   # même identifiant déjà en attente : jamais remplacée (la réponse irait à l'autre appel)
         future: asyncio.Future[dict[str, str]] = asyncio.get_running_loop().create_future()
         self._questions[qid] = (cid, future)
         if emit is not None:

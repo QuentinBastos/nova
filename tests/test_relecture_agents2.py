@@ -297,6 +297,7 @@ def test_demande_abandonnee_quand_claude_s_en_va(monkeypatch):
             return started.is_set()
 
     monkeypatch.setattr(main.agent, "decide_external", wait_forever)
+    monkeypatch.setattr(main, "_paired", lambda _req: True)   # le pont de Nova envoie son jeton
 
     async def go():
         out = await asyncio.wait_for(

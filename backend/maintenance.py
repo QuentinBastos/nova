@@ -75,7 +75,12 @@ MIRROR_STATE_KEY = "backup_mirror_state"   # kv : {"at", "day", "error"} de la d
 MIRROR_FOLDER = "Nova sauvegardes"
 # Jamais recopiés ailleurs : de quoi piloter le PC ou se faire passer pour Nova (jetons, clés). La copie sert à
 # retrouver ses données, pas à cloner l'installation.
-_MIRROR_SKIP = {"power_token", "vapid_private.pem", "cloud.env", "devices.json", "push_subscriptions.json"}
+# config.local.yaml aussi : le jeton du PC peut y être écrit en clair (desktop.power_token).
+_MIRROR_SKIP = {"power_token", "vapid_private.pem", "cloud.env", "devices.json", "push_subscriptions.json",
+                "config.local.yaml"}
+# Marque posée dans chaque copie faite par Nova : seules celles-là sont supprimées au-delà de KEEP (jamais un dossier
+# daté qui appartient à quelqu'un d'autre, ni ce que vise un lien symbolique).
+_MIRROR_MARK = ".copie-nova"
 
 
 def mirror_root(path: str) -> Path:
@@ -90,10 +95,15 @@ def check_mirror(path: str) -> str:
         raise ValueError("Chemin complet attendu (ex. /Volumes/Disque ou ~/Library/Mobile Documents/…)")
     if not p.is_dir():
         raise ValueError(f"Dossier introuvable : {p} (disque branché ?)")
-    data = settings.data_path.resolve()
     target = p.resolve()
-    if target == data or data in target.parents:
-        raise ValueError("Choisis un dossier hors des données de Nova (un autre disque, un NAS, un dossier synchronisé)")
+    for inside in (settings.data_path.resolve(), settings.memory_path.resolve()):
+        # Données ou mémoire de Nova : chaque sauvegarde recopierait les précédentes, et l'index de la mémoire y
+        # retrouverait les notes mises à la corbeille.
+        if target == inside or inside in target.parents:
+            raise ValueError("Choisis un dossier hors des données et de la mémoire de Nova (un autre disque, un NAS, "
+                             "un dossier synchronisé)")
+    if mirror_root(str(p)).is_symlink():
+        raise ValueError(f"« {MIRROR_FOLDER} » est un lien symbolique dans {p} : remplace-le par un vrai dossier")
     if not os.access(target, os.W_OK):
         raise ValueError(f"Écriture refusée dans {p}")
     return str(p)
@@ -108,13 +118,17 @@ def mirror_backup(folder: str, path: str) -> dict[str, Any]:
     dest_root.mkdir(exist_ok=True)
     tmp, final, old = dest_root / f".{folder}.tmp", dest_root / folder, dest_root / f".{folder}.old"
     shutil.rmtree(tmp, ignore_errors=True)
-    shutil.copytree(src, tmp, ignore=lambda _d, names: [n for n in names if n in _MIRROR_SKIP])
+    # symlinks=True : un lien est recopié comme lien, jamais suivi (son contenu peut être n'importe quel fichier).
+    shutil.copytree(src, tmp, symlinks=True, ignore=lambda _d, names: [n for n in names if n in _MIRROR_SKIP])
+    (tmp / _MIRROR_MARK).write_text("Copie d'une sauvegarde de Nova\n", encoding="utf-8")
+    os.chmod(tmp / _MIRROR_MARK, 0o600)
     shutil.rmtree(old, ignore_errors=True)
     if final.exists():
         final.rename(old)
     tmp.rename(final)
     shutil.rmtree(old, ignore_errors=True)
-    days = sorted((p for p in dest_root.iterdir() if p.is_dir() and _DAY.fullmatch(p.name)), reverse=True)
+    days = sorted((p for p in dest_root.iterdir() if p.is_dir() and not p.is_symlink() and _DAY.fullmatch(p.name)
+                   and (p / _MIRROR_MARK).is_file()), reverse=True)
     for p in days[KEEP:]:
         shutil.rmtree(p, ignore_errors=True)
     return {"day": folder, "path": str(final)}
@@ -185,7 +199,9 @@ def _copy_notes(root: Path, day: str, tmp: Path) -> int:
     before = earlier[0] / "Prises de notes" if earlier else None
     count = 0
     for src in src_root.rglob("*"):
-        if not src.is_file() or src.suffix in (".tmp", ".part") or src.name.startswith("."):
+        # Lien symbolique jamais suivi : posé dans le dossier des notes (synchronisé), il ferait entrer n'importe quel
+        # fichier de la machine (clés, jetons) dans la sauvegarde, puis dans sa copie ailleurs.
+        if src.is_symlink() or not src.is_file() or src.suffix in (".tmp", ".part") or src.name.startswith("."):
             continue
         rel = src.relative_to(src_root)
         dst = tmp / "Prises de notes" / rel
@@ -220,7 +236,7 @@ def _copy_trash(tmp: Path) -> int:
         return 0
     count = 0
     for src in src_root.rglob("*"):
-        if not src.is_file() or src.suffix in (".tmp", ".part"):
+        if src.is_symlink() or not src.is_file() or src.suffix in (".tmp", ".part"):
             continue
         dst = tmp / "Corbeille des notes" / src.relative_to(src_root)
         dst.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

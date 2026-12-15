@@ -42,4 +42,4 @@ yarn-error.log*
 next-env.d.ts
 
 # Tests de bout en bout : build, données et rapports jetables
-/.next-e2e/
+/.next-e2e*/

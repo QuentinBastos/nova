@@ -1422,7 +1422,8 @@ async def set_backup_mirror(body: MirrorBody, request: Request) -> dict[str, Any
         memory.kv_set(maintenance.MIRROR_STATE_KEY, None)
         return {"path": ""}
     try:
-        path = maintenance.check_mirror(path)
+        # Hors de la boucle : un NAS qui ne répond plus bloquerait sinon tout Nova pendant la vérification.
+        path = await asyncio.to_thread(maintenance.check_mirror, path)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     memory.kv_set(maintenance.MIRROR_KEY, path)
@@ -1674,7 +1675,11 @@ async def quit_app(body: QuitAppBody) -> dict[str, Any]:
 
 @app.post("/api/agent-permission")
 async def agent_permission(body: AgentPermissionBody, request: Request = None) -> dict[str, Any]:  # type: ignore[assignment]
-    """Appelé par nova-permission : Claude Code demande s'il peut lancer un outil."""
+    """Appelé par nova-permission : Claude Code demande s'il peut lancer un outil. Réservé aux appareils appairés
+    (le pont envoie ~/.nova/app_token) : un programme de la machine sans jeton ne pose pas de fausse question à la
+    place de Claude (et ne reçoit pas la réponse), ni n'envoie de notifications au texte de son choix."""
+    if request is not None and not _paired(request):
+        raise HTTPException(403, _PAIRED_ONLY)
     if body.tool_name == "AskUserQuestion":
         # Pas une permission : une question pour toi. La réponse du chat revient à Claude dans l'appel lui-même.
         answers = await agent.ask_agent_question(body.conversation_id or "", body.tool_use_id or uuid.uuid4().hex,

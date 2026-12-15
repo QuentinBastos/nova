@@ -7,7 +7,8 @@ const UI = Number(process.env.E2E_UI_PORT ?? 8530);
 const env = {
   ...process.env,
   NOVA_BACKEND_URL: `http://127.0.0.1:${API}`,
-  NOVA_DIST_DIR: '.next-e2e',
+  // Build à part (E2E_DIST_DIR) : plusieurs séries de tests peuvent tourner en même temps sans se gêner.
+  NOVA_DIST_DIR: process.env.E2E_DIST_DIR ?? '.next-e2e',
   // Interface qui n'écoute que sur 127.0.0.1 : le navigateur de test s'appaire sans code (comme celui de la
   // machine maison), une fois, dans global-setup.
   NOVA_UI_HOST: '127.0.0.1',
