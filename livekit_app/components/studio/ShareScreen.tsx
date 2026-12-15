@@ -59,10 +59,15 @@ function SharedFiles({ ids, onDone }: { ids: string[]; onDone: (text: string) =>
   const [ticket, setTicket] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [unpaired, setUnpaired] = useState(false);
 
   useEffect(() => {
     fetch(`/backend/api/share/files?ids=${ids.join(',')}`, { cache: 'no-store' })
-      .then((r) => (r.ok ? (r.json() as Promise<SharedFile[]>) : []))
+      .then((r) => {
+        // Appareil pas appairé : les fichiers sont peut-être bien là, ce n'est pas « introuvables ».
+        if (r.status === 401) setUnpaired(true);
+        return r.ok ? (r.json() as Promise<SharedFile[]>) : [];
+      })
       .then(setFiles)
       .catch(() => setFiles([]));
   }, [ids]);
@@ -102,6 +107,16 @@ function SharedFiles({ ids, onDone }: { ids: string[]; onDone: (text: string) =>
   const action =
     'cell cell-press rounded-card text-label text-body flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left disabled:opacity-50';
   if (files === null) return <Loader2 className="text-label-2 mx-auto h-5 w-5 animate-spin" />;
+  if (unpaired)
+    return (
+      <p className="cell rounded-card text-label-2 text-subhead px-4 py-3.5">
+        Cet appareil n’est pas appairé :{' '}
+        <Link href="/" className="text-sys-blue">
+          ouvre Nova
+        </Link>{' '}
+        une fois pour l’appairer, puis partage de nouveau.
+      </p>
+    );
   if (!files.length)
     return (
       <p className="cell rounded-card text-label-2 text-subhead px-4 py-3.5">

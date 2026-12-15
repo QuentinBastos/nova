@@ -19,6 +19,7 @@ from . import work
 from .config import settings
 
 MAX_BYTES = 50 * 1024 * 1024
+MAX_PENDING_BYTES = 1024 * 1024 * 1024
 TTL_S = 24 * 3600
 _ID = re.compile(r"^[0-9a-f]{16}$")
 
@@ -47,6 +48,10 @@ def put(name: str, data: bytes) -> dict[str, Any]:
     if len(data) > MAX_BYTES:
         raise ValueError("Fichier de plus de 50 Mo")
     cleanup()
+    # Fichiers en attente (24 h) bornés en tout : un appareil ne peut pas remplir le disque à coups de partages.
+    pending = sum(f.stat().st_size for f in _folder().glob("*/*") if f.is_file()) if _folder().is_dir() else 0
+    if pending + len(data) > MAX_PENDING_BYTES:
+        raise ValueError("Trop de fichiers partagés en attente : range ou supprime les précédents")
     fid = secrets.token_hex(8)
     d = _folder() / fid
     d.mkdir(parents=True, mode=0o700)

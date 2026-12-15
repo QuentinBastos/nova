@@ -30,8 +30,9 @@ type Device = {
 
 function since(ts: number): string {
   const d = Math.max(0, Date.now() / 1000 - ts);
-  if (d < 600) return 'à l’instant';
-  if (d < 86400) return `il y a ${Math.round(d / 3600) || 1} h`;
+  if (d < 120) return 'à l’instant';
+  if (d < 3600) return `il y a ${Math.round(d / 60)} min`;
+  if (d < 86400) return `il y a ${Math.round(d / 3600)} h`;
   return `il y a ${Math.round(d / 86400)} j`;
 }
 

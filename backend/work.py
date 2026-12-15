@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import copy
 import functools
@@ -19,6 +20,7 @@ import re
 import shutil
 import sqlite3
 import time
+from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime
 from datetime import time as dtime
 from pathlib import Path
@@ -896,12 +898,19 @@ async def ticket_link(number: int, other: int, kind: str, remove: bool = False) 
     return await ticket_get(number)
 
 
+_labels_ready: set[str] = set()
+
+
 async def _ensure_status_labels() -> None:
-    existing = json.loads(await _run_gh("label", "list", "-R", REPO, "-L", "200", "--json", "name"))
-    names = {lbl["name"] for lbl in existing}
+    """Étiquettes de statut présentes dans le dépôt. « --force » : créer une étiquette qui existe déjà (deux cartes
+    déplacées en même temps, ou le Studio et Claude) n'est pas une erreur, et aucune liste limitée à 200
+    étiquettes n'est lue. Une fois par dépôt et par processus."""
+    if REPO in _labels_ready:
+        return
     for name, color in STATUS_LABELS.items():
-        if name not in names:
-            await _run_gh("label", "create", name, "-R", REPO, "--color", color, "--description", "Statut (Nova)")
+        await _run_gh("label", "create", name, "-R", REPO, "--color", color, "--description", "Statut (Nova)",
+                      "--force")
+    _labels_ready.add(REPO)
 
 
 def _steps_md(steps: list[str]) -> str:
@@ -993,13 +1002,55 @@ async def ticket_edit(number: int, title: str | None = None, body: str | None = 
 
 
 # Cocher une étape ou en ajouter relit tout le corps puis le réécrit : deux écritures du même ticket en même temps
-# (deux cases cochées coup sur coup) feraient perdre la première. Un verrou par ticket les met en file dans ce
-# processus (backend, ou serveur MCP nova-work).
+# (deux cases cochées coup sur coup) feraient perdre la première. Un verrou par ticket les met en file, dans ce
+# processus et entre processus (le Studio passe par le backend, Claude Code par le serveur MCP nova-work) : un
+# fichier verrouillé dans le dossier de données, commun aux deux.
 _body_locks: dict[int, asyncio.Lock] = {}
 
 
-def _body_lock(number: int) -> asyncio.Lock:
-    return _body_locks.setdefault(int(number), asyncio.Lock())
+def _lock_file(path: Path) -> Any:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "a+b")  # noqa: SIM115 - fermé par _unlock_file
+    if os.name == "nt":
+        import msvcrt
+
+        while True:
+            try:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+                break
+            except OSError:   # LK_LOCK abandonne après 10 s : on attend encore
+                time.sleep(0.05)
+    else:
+        import fcntl
+
+        fcntl.flock(f, fcntl.LOCK_EX)
+    return f
+
+
+def _unlock_file(f: Any) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(f, fcntl.LOCK_UN)
+    finally:
+        f.close()
+
+
+@contextlib.asynccontextmanager
+async def _body_lock(number: int) -> AsyncIterator[None]:
+    async with _body_locks.setdefault(int(number), asyncio.Lock()):
+        f = await asyncio.to_thread(_lock_file, settings.data_path / "locks" / f"ticket-{int(number)}.lock")
+        try:
+            yield
+        finally:
+            _unlock_file(f)
 
 
 @_writes
@@ -1022,7 +1073,20 @@ async def ticket_step(number: int, step: int | str, done: bool = True, text: str
                     raise ValueError(f"Le plan du ticket {number} a changé : l'étape {k + 1} n'est plus "
                                      f"« {text.strip()[:60]} ». Recharge le ticket puis recommence.")
         else:
-            target = next((f for f in found if str(step).lower() in f[1].group(4).lower()), None)
+            # Par le texte : le texte exact d'abord, sinon un bout de texte parmi les étapes pas encore dans l'état
+            # voulu (« tests » ne recoche pas « Écrire les tests », déjà faite, au lieu de « Lancer les tests »).
+            want = str(step).strip().lower()
+            exact = [f for f in found if f[1].group(4).strip().lower() == want]
+            todo = [f for f in found if want in f[1].group(4).lower() and (f[1].group(2).lower() == "x") != done]
+            if exact:
+                target = exact[0]
+            elif len(todo) > 1:
+                names = " ; ".join(f"« {f[1].group(4).strip()[:50]} »" for f in todo[:4])
+                raise ValueError(f"Plusieurs étapes correspondent à « {step} » : {names}. Donne le texte exact.")
+            elif todo:
+                target = todo[0]
+            else:
+                target = next((f for f in found if want in f[1].group(4).lower()), None)
         if target is None:
             raise ValueError(f"Étape « {step} » introuvable dans le ticket {number}")
         i, m = target
@@ -1046,6 +1110,12 @@ async def ticket_add_steps(number: int, steps: list[str]) -> dict[str, Any]:
 async def ticket_comment(number: int, text: str) -> dict[str, Any]:
     await _run_gh("issue", "comment", str(number), "-R", REPO, "--body-file", "-", stdin=text)
     return {"ok": True, "number": number}
+
+
+async def ticket_file_comment(number: int, text: str) -> None:
+    """Commentaire automatique d'un fichier joint : le journal a déjà sa ligne « fichier joint : … », pas une
+    seconde « note au journal »."""
+    await _run_gh("issue", "comment", str(number), "-R", REPO, "--body-file", "-", stdin=text)
 
 
 # ---------------------------------------------------------------- fichiers joints (sur le Mac)

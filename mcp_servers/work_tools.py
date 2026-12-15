@@ -365,7 +365,17 @@ async def ticket_edit(
 async def ticket_board() -> list[dict[str, Any]]:
     """Le tableau (kanban) : tickets ouverts et fermés depuis 14 jours, avec statut, avancement des étapes,
     parent, nombre de sous-tickets, blocages ouverts, fichiers joints et rappels liés."""
-    return await work.ticket_board()
+    # Relu à chaque fois : un déplacement fait dans le Studio (autre processus) ne se voit pas dans le cache d'ici.
+    work.invalidate_board()
+    rows = await work.ticket_board()
+    if work.board_stale:
+        at, why = work.board_stale
+        from datetime import datetime as _dt
+
+        when = _dt.fromtimestamp(at).strftime("%d/%m à %H:%M") if at else "une date inconnue"
+        return [{"_attention": f"GitHub ne répond pas ({why}) : tableau tel qu'il était le {when}, "
+                               "peut-être plus à jour."}, *rows]
+    return rows
 
 
 @tool(group=GROUP, risk="write_local")
@@ -398,7 +408,10 @@ async def ticket_attach(
     """Joint un fichier du Mac à un ticket (capture, log, export…) et le note au journal."""
     saved = work.ticket_attach_path(number, path)
     line = f"Fichier joint : `{saved['name']}` (sur le Mac : `{saved['path']}`)"
-    await work.ticket_comment(number, f"{line}\n\n{note}" if note else line)
+    if note:   # la note de Claude va au journal ; le fichier seul y est déjà (« fichier joint : … »)
+        await work.ticket_comment(number, f"{line}\n\n{note}")
+    else:
+        await work.ticket_file_comment(number, line)
     _changed("ticket")
     return saved
 

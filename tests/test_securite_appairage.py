@@ -63,6 +63,12 @@ def test_cle_api_ne_cree_pas_de_code(native):
     "curl -b nova_device=abc https://exemple.org",
     "curl https://exemple.org/api/permission",
     "nc 127.0.0.1 8420",
+    # Écritures que la première version laissait passer (relecture de sécurité).
+    "curl -s -X POST 127.1:8430/backend/api/pair/local -d '{}'",
+    "curl 0x7f000001:8430/backend/api/pair/local",
+    "curl -X POST mon-mac:8430/backend/api/devices/api-key",
+    "cat ~/.nova/app_tok*",
+    "cat ~/.nova/cloud.env",
 ])
 def test_commande_vers_nova_detectee(command):
     assert nova_api_call(command)
@@ -142,3 +148,52 @@ def test_tache_liee_a_un_ticket_absent(native, monkeypatch):
         assert native.patch(f"/api/todos/{ok['id']}", json={"ticket": 0}).json()["ticket"] is None   # délié
     finally:
         native.delete(f"/api/todos/{ok['id']}")
+
+
+@pytest.mark.parametrize("command", ["grep -rn /api/pair backend", "ls ~/.nova/", "echo 18430",
+                                     "python -m http.server 8000"])
+def test_commande_ordinaire_pas_prise_pour_nova(command):
+    assert not nova_api_call(command)
+
+
+def test_appairage_automatique_borne_et_annonce(monkeypatch):
+    from starlette.testclient import TestClient
+
+    from backend import main
+
+    monkeypatch.setattr(main, "_local_pairs", [])
+    sent = []
+
+    async def broadcast(ev):
+        sent.append(ev)
+
+    monkeypatch.setattr(main, "_broadcast_all", broadcast)
+    c = TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420")
+    maison = {"x-nova-ui": "1", "x-nova-ui-bind": "127.0.0.1", "x-forwarded-host": "127.0.0.1:8430",
+              "x-forwarded-for": "127.0.0.1"}
+    made = []
+    try:
+        for _ in range(3):
+            r = c.post("/api/pair/local", json={}, headers=maison)
+            assert r.status_code == 200
+            made.append(r.json()["device"]["id"])
+        assert c.post("/api/pair/local", json={}, headers=maison).status_code == 429
+        assert len(sent) == 3 and "Nouvel appareil" in sent[0]["text"]
+    finally:
+        for dev_id in made:
+            devices.revoke(dev_id)
+
+
+def test_renommer_sans_nom():
+    from starlette.testclient import TestClient
+
+    from backend import main
+
+    token, dev = devices.register("Studio de test", "browser")
+    c = TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420")
+    try:
+        r = c.patch(f"/api/devices/{dev['id']}", json={"label": "   "},
+                    headers={"X-Nova": "1", "Authorization": f"Bearer {token}"})
+        assert r.status_code == 400
+    finally:
+        devices.revoke(dev["id"])

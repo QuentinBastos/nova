@@ -158,11 +158,23 @@ def test_gemini_ne_reprend_pas_sa_session_dans_un_autre_dossier(tmp_path, monkey
     cid = agent.memory.ensure_conversation(None, "x")
     agent.memory.set_meta(cid, gemini_session="ancienne", gemini_dir=str(REPO))
     _, send = _sink()
-    asyncio.run(agent.handle(f"@gemini regarde {TESTS}", cid, Mode.GEMINI, send))
-    assert calls[0]["workdir"] == str(TESTS) and calls[0]["session"] is None
+    other = REPO.parent   # un dossier hors du projet de la session
+    asyncio.run(agent.handle(f"@gemini regarde {other}", cid, Mode.GEMINI, send))
+    assert calls[0]["workdir"] == str(other) and calls[0]["session"] is None
     # Échec : ni l'ancienne session notée avec le nouveau dossier, ni rien de changé.
     meta = agent.memory.get_meta(cid)
     assert meta["gemini_session"] == "ancienne" and meta["gemini_dir"] == str(REPO)
+
+
+def test_chemin_cite_dans_le_projet_garde_la_session(tmp_path, monkeypatch):
+    """« regarde …/projet/tests » : la session continue dans son projet, avec son historique."""
+    calls: list = []
+    agent = _gemini_agent(tmp_path, monkeypatch, {"ok": True, "result": "ok", "session_id": "s1"}, calls)
+    cid = agent.memory.ensure_conversation(None, "x")
+    agent.memory.set_meta(cid, gemini_session="s1", gemini_dir=str(REPO))
+    _, send = _sink()
+    asyncio.run(agent.handle(f"@gemini regarde {TESTS}", cid, Mode.GEMINI, send))
+    assert calls[0]["workdir"] == str(REPO) and calls[0]["session"] == "s1"
 
 
 def test_gemini_reprend_sa_session_dans_son_dossier(tmp_path, monkeypatch):

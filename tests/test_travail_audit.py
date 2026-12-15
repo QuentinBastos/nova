@@ -492,3 +492,55 @@ console.log(JSON.stringify([
         ["2026-12-16T09:00", "Pense à Marie"],
         ["2026-12-16T09:00", "Rappelle-moi"],
     ]
+
+
+# ---------------------------------------------------------------- relecture des tickets
+def test_etape_par_texte_vise_la_bonne(gh):
+    _, state = gh
+    state["body"] = "- [x] Écrire les tests\n- [ ] Lancer les tests"
+    asyncio.run(work.ticket_step(7, "tests", True))
+    assert state["body"] == "- [x] Écrire les tests\n- [x] Lancer les tests"
+    state["body"] = "- [ ] Écrire les tests\n- [ ] Lancer les tests"
+    with pytest.raises(ValueError, match="Plusieurs étapes"):
+        asyncio.run(work.ticket_step(7, "tests", True))
+    asyncio.run(work.ticket_step(7, "Lancer les tests", True))      # texte exact
+    assert state["body"] == "- [ ] Écrire les tests\n- [x] Lancer les tests"
+
+
+def test_etiquettes_de_statut_creees_sans_erreur(gh, monkeypatch):
+    calls, _ = gh
+    monkeypatch.setattr(work, "_labels_ready", set())
+    asyncio.run(work._ensure_status_labels())
+    creates = [a for a in calls if a[:2] == ("label", "create")]
+    assert creates and all("--force" in a for a in creates)
+    assert not any(a[:2] == ("label", "list") for a in calls)
+    n = len(calls)
+    asyncio.run(work._ensure_status_labels())            # une fois par processus
+    assert len(calls) == n
+
+
+def test_verrou_des_tickets_entre_processus(tmp_path):
+    """Le verrou d'un ticket est aussi un fichier verrouillé : un autre processus attend son tour."""
+    import subprocess
+    import sys
+    import textwrap
+
+    async def hold():
+        async with work._body_lock(9):
+            script = textwrap.dedent(f"""
+                import sys, time
+                sys.path.insert(0, {str(Path(__file__).resolve().parent.parent)!r})
+                from backend import work
+                t = time.time()
+                f = work._lock_file(__import__('pathlib').Path({str(settings.data_path / 'locks' / 'ticket-9.lock')!r}))
+                work._unlock_file(f)
+                print(round(time.time() - t, 2))
+            """)
+            proc = await asyncio.create_subprocess_exec(sys.executable, "-c", script,
+                                                        stdout=asyncio.subprocess.PIPE)
+            await asyncio.sleep(1.0)
+        out, _ = await proc.communicate()
+        return float(out.decode().strip().splitlines()[-1])
+
+    waited = asyncio.run(hold())
+    assert waited >= 0.8

@@ -451,6 +451,19 @@ def _still_authorized(conn: Any, dev_id: str | None, allow_query: bool = False) 
 
 
 @app.middleware("http")
+async def _limit_uploads(request: Request, call_next: Any) -> Any:
+    """Envoi de fichier trop gros refusé avant d'être lu : sinon il est écrit en entier sur le disque avant le contrôle
+    de taille (fichiers partagés, pièces de ticket, images des notes)."""
+    length = request.headers.get("content-length")
+    if request.method == "POST" and length and length.isdigit():
+        limit = (sharing.MAX_BYTES + 1024 * 1024 if request.url.path == "/api/share/files"
+                 else notes.MAX_IMPORT + 16 * 1024 * 1024)   # import d'un enregistrement : jusqu'à 2 Go
+        if int(length) > limit:
+            return JSONResponse({"detail": "Fichier trop gros"}, status_code=413)
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def _require_device(request: Request, call_next: Any) -> Any:
     """L'API et le flux exigent un appareil appairé (jeton), sauf les clients natifs de la machine maison.
     Une clé API (clients Ollama et OpenAI) n'ouvre que /ollama/ et /v1/."""
@@ -728,9 +741,21 @@ async def pair_local(body: PairBody, request: Request, response: Response) -> di
     """Le navigateur de la machine maison reçoit son jeton sans code."""
     if not _home_browser(request):
         raise HTTPException(403, "Appairage automatique réservé au navigateur de la machine maison")
+    # Un navigateur ne s'appaire qu'une fois (son cookie reste) : au-delà de quelques fois par heure, c'est un
+    # programme de la machine qui se fabrique des jetons. Chaque appareil créé ainsi est annoncé partout.
+    now = time.time()
+    _local_pairs[:] = [t for t in _local_pairs if now - t < 3600]
+    if len(_local_pairs) >= 3:
+        raise HTTPException(429, "Trop d'appairages automatiques cette heure-ci : appaire avec un code")
+    _local_pairs.append(now)
     token, device = devices.register(body.label or "Navigateur de la machine maison", "browser")
     _set_device_cookie(request, response, token)
+    await _broadcast_all({"type": "notice", "level": "info",
+                          "text": f"Nouvel appareil appairé sur cette machine : {device['label']}"})
     return {"ok": True, "device": device}
+
+
+_local_pairs: list[float] = []
 
 
 @app.post("/api/pair/claim")
@@ -779,6 +804,8 @@ class RenameBody(BaseModel):
 async def rename_device(device_id: str, body: RenameBody, request: Request) -> dict[str, Any]:
     if not _paired(request):
         raise HTTPException(403, _PAIRED_DEVICES)
+    if not body.label.strip():
+        raise HTTPException(400, "Nom vide")
     device = devices.rename(device_id, body.label)
     if device is None:
         raise HTTPException(404, "Appareil inconnu")
@@ -1071,9 +1098,14 @@ async def chat_sse(body: ChatBody, request: Request) -> StreamingResponse:
     _tasks.add(task)
     task.add_done_callback(_forget_run)
 
+    dev_id = _device_of(request)
+
     async def gen() -> AsyncIterator[bytes]:
         try:
             while True:
+                # Appareil retiré pendant la réponse (Réglages > Appareils) : le flux s'arrête là.
+                if not _still_authorized(request, dev_id):
+                    break
                 # Un tour peut se taire longtemps (validation en attente, longue commande, modèle qui se charge) :
                 # sans signe de vie, le proxy du Studio coupe le flux au bout de 30 s et le tour est annulé.
                 try:
@@ -1708,8 +1740,11 @@ async def ai_sessions_list(provider: str = "claude", limit: int = 40) -> list[di
         item["conversation_id"] = cid
         item["running"] = _running(cid)
         item["resume_at"] = _resume_at(cid) if cid else None
-        if cid and (lim := memory.get_meta(cid).get("limit")) and lim.get("provider") == provider:
-            item["limit"] = lim   # la limite vue par Nova (heure de retour donnée par l'API)
+        if cid:
+            lim = memory.get_meta(cid).get("limit")
+            # La conversation de Nova fait foi : limite levée, passée ailleurs ou finie, la ligne ne propose plus
+            # de reprendre (sinon « Reprendre » relançait un travail fini).
+            item["limit"] = lim if lim and lim.get("provider") == provider else None
     return items
 
 
@@ -1717,6 +1752,14 @@ async def ai_sessions_list(provider: str = "claude", limit: int = 40) -> list[di
 async def ai_session_open(body: AiSessionRef) -> dict[str, Any]:
     """Conversation de Nova qui reprend une session : celle qui la porte déjà, sinon une nouvelle (une session de
     Claude Code lancée à la main est copiée dans le profil de Nova, l'original reste tel quel)."""
+    async with _open_lock:   # deux clics rapides (ou deux appareils) : une seule conversation pour la session
+        return await _ai_session_open(body)
+
+
+_open_lock = asyncio.Lock()
+
+
+async def _ai_session_open(body: AiSessionRef) -> dict[str, Any]:
     if (cid := memory.sessions_in_conversations().get(body.id)):
         return {"conversation_id": cid, "mode": body.provider}
     info = await asyncio.to_thread(ai_sessions.describe, body.provider, body.id, body.profile)
@@ -1732,7 +1775,8 @@ async def ai_session_open(body: AiSessionRef) -> dict[str, Any]:
         limit = {**limit, "task": "", "project": info["project"], "at": time.time()}
     memory.set_meta(cid, **{_SESSION_KEY[body.provider]: body.id, _DIR_KEY[body.provider]: info["project"]},
                     limit=limit, imported_from=info["profile"])
-    lines = [f"Session de {info['profile_label']} reprise dans Nova, projet `{info['project']}`."]
+    lines = [f"Session reprise, projet `{info['project']}`." if info["profile"] == "nova" else
+             f"Session de {info['profile_label']} reprise dans Nova, projet `{info['project']}`."]
     if body.provider == "claude" and info["profile"] != "nova":
         lines[0] += " Elle continue avec le compte Claude de Nova (l'original reste intact)."
     lines.append(f"**Demande de départ** : {info['first']}")
@@ -1759,7 +1803,8 @@ async def ai_session_handoff(body: AiConversationRef) -> dict[str, Any]:
     built = (await asyncio.to_thread(ai_sessions.handoff_prompt, provider, sid, None, history, bool(lim))
              if sid else None)
     if built is None:
-        task = lim.get("task") or next((m["content"] for m in history if m.get("role") == "user"), "")
+        task = lim.get("task") or next((m["content"] for m in history
+                                        if m.get("role") == "user" and not ai_sessions.generated(m["content"])), "")
         project = lim.get("project") or meta.get(_DIR_KEY[provider]) or ""
         if not task:
             raise HTTPException(404, "Rien à reprendre dans cette conversation")
@@ -1767,6 +1812,8 @@ async def ai_session_handoff(body: AiConversationRef) -> dict[str, Any]:
                  f"Dossier du projet : {project}\n\nDemande de départ :\n{task}\n\nRegarde l'état actuel du "
                  "projet, puis termine ce qui reste à faire. Dis d'abord en deux phrases où tu en es.", project)
     prompt, project = built
+    # Le travail part vers une autre IA : la relance prévue de la première est annulée.
+    memory.kv_set(_RESUME_KEY, [e for e in _resume_queue() if e["cid"] != body.conversation_id])
     memory.set_meta(body.conversation_id, **{_DIR_KEY[to]: project})
     return {"prompt": prompt, "project": project, "to": to}
 
@@ -1784,7 +1831,7 @@ async def ai_session_resume_later(body: AiConversationRef) -> dict[str, Any]:
         resets = lim.get("resets_at") if isinstance(lim.get("resets_at"), (int, float)) else None
         # Une minute et demie de marge : la limite tombe à l'heure dite, pas toujours à la seconde.
         at = max(time.time() + 5, (resets or time.time()) + 90)
-        queue.append({"cid": cid, "at": at, "provider": provider})
+        queue.append({"cid": cid, "at": at, "provider": provider, "queued": time.time()})
     memory.kv_set(_RESUME_KEY, queue)
     return {"resume_at": at}
 
@@ -1814,6 +1861,11 @@ async def _resume_due(now: float | None = None) -> None:
         meta = memory.get_meta(cid)
         if not meta:
             continue   # conversation supprimée
+        lim = meta.get("limit") or {}
+        # Plus de limite (reprise à la main, passée à une autre IA, finie) ou limite plus récente que la relance
+        # prévue (une autre heure de retour) : rien à relancer, sinon l'IA referait un travail déjà fait.
+        if not lim or lim.get("provider", provider) != provider or float(lim.get("at") or 0) > entry.get("queued", 1e18):
+            continue
         has_session = bool(meta.get(_SESSION_KEY[provider]))
         text = _RESUME_TEXT if has_session else ((meta.get("limit") or {}).get("task") or _RESUME_TEXT)
         _launch_turn(text, cid, Mode(provider), f"{_AI_NAMES[provider]} reprend la session")
@@ -2373,7 +2425,8 @@ async def patch_todo(todo_id: int, body: TodoBody) -> dict[str, Any]:
     # 400 et non 404 : la file hors connexion du Studio prend un 404 pour « tâche déjà supprimée ».
     await _check_todo_ticket(body.ticket)
     if body.snooze_minutes:
-        later = datetime.now() + timedelta(minutes=body.snooze_minutes)
+        # Temps réel écoulé, puis heure locale : au changement d'heure, « dans 1 h » reste une heure.
+        later = (datetime.now().astimezone() + timedelta(minutes=body.snooze_minutes)).astimezone()
         fields["remind_at"] = later.strftime("%Y-%m-%dT%H:%M")
     try:
         item = work.todo_update(todo_id, **fields)
@@ -2556,7 +2609,7 @@ async def upload_ticket_file(number: int, file: UploadFile = File(...)) -> dict[
         raise HTTPException(413, "Fichier de plus de 200 Mo")
     saved = work.ticket_save_file(number, file.filename or "fichier", data)
     try:
-        await work.ticket_comment(number, f"Fichier joint : `{saved['name']}` (sur le Mac : `{saved['path']}`)")
+        await work.ticket_file_comment(number, f"Fichier joint : `{saved['name']}` (sur le Mac : `{saved['path']}`)")
     except RuntimeError:
         pass
     await _work_changed("ticket")
@@ -2564,9 +2617,10 @@ async def upload_ticket_file(number: int, file: UploadFile = File(...)) -> dict[
 
 
 @app.post("/api/share/files")
-async def share_file(file: UploadFile = File(...)) -> dict[str, Any]:
+async def share_file(request: Request, file: UploadFile = File(...)) -> dict[str, Any]:
     """« Partager > Nova » d'un fichier (appli Android) : déposé en attendant le choix fait sur la page de partage."""
     data = await file.read(sharing.MAX_BYTES + 1)
+    await file.close()
     try:
         return sharing.put(file.filename or "fichier", data)
     except ValueError as exc:
@@ -2603,7 +2657,7 @@ async def attach_shared_file(fid: str, body: ShareTicketBody) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     try:
-        await work.ticket_comment(body.number, f"Fichier joint depuis le téléphone : `{saved['name']}`")
+        await work.ticket_file_comment(body.number, f"Fichier joint depuis le téléphone : `{saved['name']}`")
     except RuntimeError:
         pass
     await _work_changed("ticket")

@@ -970,7 +970,7 @@ class Agent:
         if isinstance(meta.get("ticket"), int) and meta.get("claude_project"):
             project = meta["claude_project"]
         else:
-            project = project_path_in(text) or meta.get("claude_project") or self.s.claude.default_project
+            project = _pick_project(project_path_in(text), meta.get("claude_project"), self.s.claude.default_project)
         await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Claude Code", "model": self.s.claude.model or "claude"})
         if not explicit and self.permission_mode != "unrestricted":
             dec = await self.broker.ask(
@@ -1076,6 +1076,8 @@ class Agent:
     def _limit_reached(self, cid: str, limit: dict[str, Any], task: str, project: str) -> str:
         """Limite d'utilisation de Claude ou de Gemini : gardée dans la conversation (le Studio propose de reprendre
         à l'heure dite ou de passer la main à l'autre IA) et dite en clair."""
+        if ai_sessions.generated(task):   # relance de Nova : la vraie demande reste celle d'avant
+            task = (self.memory.get_meta(cid).get("limit") or {}).get("task") or task
         info = {**limit, "task": task[:4000], "project": project, "at": time.time()}
         self.memory.set_meta(cid, limit=info)
         name = ai_sessions.NAMES.get(str(limit.get("provider")), "L'IA")
@@ -1092,7 +1094,7 @@ class Agent:
     # ------------------------------------------------------------------ Gemini CLI
     async def _run_gemini(self, text: str, cid: str, msg_id: str, explicit: bool, send: Sender, finish: Any) -> None:
         meta = self.memory.get_meta(cid)
-        workdir = project_path_in(text) or meta.get("gemini_dir") or self.s.gemini.default_project
+        workdir = _pick_project(project_path_in(text), meta.get("gemini_dir"), self.s.gemini.default_project)
         await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Gemini CLI", "model": self.s.gemini.model or "gemini"})
         # Demander : Gemini CLI garde son mode configuré (gemini.approval_mode ; en headless, « default » ne le
         # laisserait rien modifier) et ses actions ne passent pas une à une par le Studio : c'est la délégation
@@ -1489,6 +1491,18 @@ class Agent:
         if dec.approved and getattr(dec, "always_session", False) and lasting and conversation_id:
             allowed.add(key)
         return dec.approved, "" if dec.approved else "Refusé depuis Nova."
+
+
+def _pick_project(cited: str | None, saved: str | None, default: str) -> str:
+    """Dossier où travaille l'IA de code. Un chemin cité dans le projet de la session en cours (« corrige
+    …/projet/src/app.py ») ne la fait pas repartir dans ce sous-dossier sans son historique."""
+    if cited and saved:
+        try:
+            if Path(cited).expanduser().resolve().is_relative_to(Path(saved).expanduser().resolve()):
+                return saved
+        except (OSError, ValueError):
+            pass
+    return cited or saved or default
 
 
 _CLAUDE_READ = {"Read", "Glob", "Grep", "LS", "WebSearch", "TodoWrite", "Task", "NotebookRead"}

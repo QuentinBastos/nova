@@ -203,8 +203,11 @@ def _nova_ports() -> set[int]:
 _LOOPBACK_HOST = r"(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1\]?|\[?::ffff:127(?:\.\d{1,3}){3}\]?|[\w.-]*\.local|[\w.-]*\.ts\.net)"
 # Jeton ou cookie d'appareil, routes d'appairage, de validation et de politique, quel que soit l'hôte.
 # Une recherche dans le code de Nova (« grep -rn /api/pair backend ») n'est pas un appel : seule une adresse compte.
-_NOVA_API_WORDS = re.compile(r"https?://[^\s'\"]*/api/(?:pair|confirm|permission|agent-permission|agent-question"
-                             r"|setup|devices)\b|nova_device=|\.nova/(?:app|voice|power)_token", re.I)
+# Une adresse, avec ou sans « http:// » et quelle que soit l'écriture de l'hôte (127.1, 0x7f000001, nom du Mac) :
+# un hôte collé devant « /api/… » ou « /backend/api/… ». « grep /api/pair backend » (un espace devant) n'en est pas.
+_NOVA_API_WORDS = re.compile(r"[\w.\[\]:%@-]/(?:backend/)?api/(?:pair|confirm|permission|agent-permission"
+                             r"|agent-question|setup|devices|mcp)\b|nova_device="
+                             r"|\.nova/(?:[^\s'\"/]*(?:tok|\*|\?)|cloud\.env)", re.I)
 
 
 def nova_api_call(command: str) -> bool:
@@ -214,7 +217,10 @@ def nova_api_call(command: str) -> bool:
     if _NOVA_API_WORDS.search(command):
         return True
     ports = "|".join(str(p) for p in sorted(_nova_ports()))
-    return re.search(rf"{_LOOPBACK_HOST}\s*[:\s,]\s*['\"]?(?:{ports})\b", command, re.I) is not None
+    if re.search(rf"{_LOOPBACK_HOST}\s*[:\s,]\s*['\"]?(?:{ports})\b", command, re.I):
+        return True
+    # N'importe quel hôte suivi d'un port de Nova (127.1:8430, 0x7f000001:8420, [::]:8430).
+    return re.search(rf"[\w.\]-]:(?:{ports})\b", command) is not None
 
 
 def _command_destructive(command: str) -> bool:

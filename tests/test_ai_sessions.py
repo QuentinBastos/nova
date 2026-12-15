@@ -425,3 +425,91 @@ def test_commande_de_codex_sans_le_shell():
 
     item = {"type": "command_execution", "command": "/bin/zsh -lc 'git status --short'"}
     assert codex_delegate._summarize(item) == "commande · git status --short"
+
+
+# ---------------------------------------------------------------- relecture (bugs trouvés en relecture)
+def test_relance_annulee_si_le_travail_a_continue(client, monkeypatch):
+    """Reprise prévue, puis la limite tombe autrement (reprise à la main, autre IA) : rien n'est relancé."""
+    from backend import main
+
+    cid = main.memory.create_conversation("x")
+    main.memory.set_meta(cid, claude_session=SID, limit={"provider": "claude", "resets_at": None, "at": 1.0})
+    client.post("/api/ai-sessions/resume-later", json={"conversation_id": cid})
+    main.memory.set_meta(cid, limit=None)            # le tour suivant a fini sans limite
+    turns = []
+
+    async def handle(text, conv_id, mode, send):
+        turns.append(text)
+
+    monkeypatch.setattr(main.agent, "handle", handle)
+
+    async def due():
+        await main._resume_due(now=time.time() + 200)
+        await asyncio.gather(*list(main._tasks))
+
+    asyncio.run(due())
+    assert turns == []
+    main.memory.delete_conversation(cid)
+
+
+def test_relais_annule_la_relance_et_garde_la_vraie_demande(client, monkeypatch):
+    from backend import main
+
+    cid = main.memory.create_conversation("x")
+    main.memory.add_message(cid, "user", main._RESUME_TEXT)
+    main.memory.add_message(cid, "user", "Ajoute un export PDF")
+    main.memory.set_meta(cid, limit={"provider": "claude", "resets_at": None, "at": 1.0, "task": "", "project": "/p"})
+    client.post("/api/ai-sessions/resume-later", json={"conversation_id": cid})
+    h = client.post("/api/ai-sessions/handoff", json={"conversation_id": cid, "to": "gemini"})
+    assert h.status_code == 200
+    assert "Ajoute un export PDF" in h.json()["prompt"] and "limite d'utilisation est levée" not in h.json()["prompt"]
+    assert main._resume_at(cid) is None
+    main.memory.delete_conversation(cid)
+
+
+def test_heure_de_retour_comptee_depuis_le_message(profiles):
+    """« resets 7:40pm » écrit à 15 h, relu à 20 h après un redémarrage : la limite est levée, pas demain."""
+    said = datetime(2026, 12, 15, 15, 0, tzinfo=ZoneInfo("Europe/Paris"))
+    lim = ai_sessions.usage_limit("You've hit your 5-hour limit · resets 7:40pm (Europe/Paris)", None,
+                                  said.timestamp())
+    at = datetime.fromtimestamp(lim["resets_at"], ZoneInfo("Europe/Paris"))
+    assert at.strftime("%d %H:%M") == "15 19:40"
+
+
+def test_separateurs_unicode_et_grosse_image_au_debut(profiles, monkeypatch):
+    folder = re.sub(r"[^A-Za-z0-9]", "-", str(profiles.project))
+    image = "A" * (400 * 1024)
+    recs = [
+        {"type": "user", "cwd": str(profiles.project), "sessionId": SID,
+         "message": {"role": "user", "content": [{"type": "image", "source": {"data": image}},
+                                                  {"type": "text", "text": "Corrige ce bug vu dans le PDF"}]}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "C'est corrigé voilà."}]}},
+    ]
+    path = profiles.nova / "projects" / folder / f"{SID}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Comme JSON.stringify : U+2028 et U+2029 restent tels quels dans la ligne.
+    path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in recs) + "\n", encoding="utf-8")
+    monkeypatch.setattr(ai_sessions, "TAIL_BYTES", 64 * 1024)
+    items = ai_sessions.list_claude()
+    assert len(items) == 1
+    assert items[0]["first"].startswith("Corrige ce bug") and "voilà" in items[0]["last"]
+
+
+def test_liste_suit_la_conversation_de_nova(client, profiles):
+    from backend import main
+
+    _claude_session(profiles.mac, profiles.project, limited=True)
+    cid = client.post("/api/ai-sessions/open", json={"provider": "claude", "id": SID, "profile": "mac"}).json()[
+        "conversation_id"]
+    main.memory.set_meta(cid, limit=None)            # passée à une autre IA, finie
+    assert client.get("/api/ai-sessions?provider=claude").json()[0]["limit"] is None
+    main.memory.delete_conversation(cid)
+
+
+def test_dossier_cite_dans_le_projet():
+    from backend.agent import _pick_project
+
+    root = Path(__file__).resolve().parent.parent
+    assert _pick_project(str(root / "tests"), str(root), "/defaut") == str(root)
+    assert _pick_project(str(root.parent), str(root), "/defaut") == str(root.parent)
+    assert _pick_project(None, None, "/defaut") == "/defaut"

@@ -442,7 +442,7 @@ export function AiSessionsView({
           <div
             role="tablist"
             aria-label="IA"
-            className="bg-fill-2 mb-4 flex w-fit gap-1 rounded-full p-1"
+            className="bg-fill-2 mb-4 flex w-fit max-w-full gap-1 rounded-full p-1"
           >
             {tabs.map((p) => (
               <button
@@ -456,7 +456,7 @@ export function AiSessionsView({
                   setProvider(p);
                 }}
                 className={cx(
-                  'h-8 rounded-full px-4 text-[14px] font-semibold transition-colors lg:text-[13px]',
+                  'h-8 min-w-0 rounded-full px-3 text-[14px] font-semibold transition-colors sm:px-4 lg:text-[13px]',
                   provider === p ? 'glass-selected text-label' : 'text-label-2'
                 )}
               >

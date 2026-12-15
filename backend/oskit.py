@@ -416,7 +416,13 @@ def _mac_sandbox_profile() -> str:
         ports.add(urlsplit(settings.server.ui_url).port or 8430)
     except ValueError:
         ports.add(8430)
-    return _MAC_SANDBOX + "".join(f'(deny network-outbound (remote tcp "localhost:{int(p)}"))' for p in sorted(ports))
+    # Jetons d'appareil et clés du cloud : jamais lisibles par une commande de lecture du modèle (un jeton lu là
+    # lui donnerait les droits d'un appareil appairé, sans validation).
+    data = str(settings.data_path).replace("\\", "\\\\").replace('"', '\\"')
+    secrets = (f'(deny file-read* (regex #"^{re.escape(data)}/[^/]*(token|\\.env)[^/]*$"))'
+               f'(deny file-read* (regex #"^/private{re.escape(data)}/[^/]*(token|\\.env)[^/]*$"))')
+    return _MAC_SANDBOX + secrets + "".join(
+        f'(deny network-outbound (remote tcp "localhost:{int(p)}"))' for p in sorted(ports))
 
 
 def shell_argv(command: str, read_only: bool) -> list[str]:
@@ -435,8 +441,18 @@ def shell_argv(command: str, read_only: bool) -> list[str]:
         return ["/usr/bin/sandbox-exec", "-p", _mac_sandbox_profile(), *argv]
     if tool == "bubblewrap":
         # Tout le système en lecture seule, /tmp jetable, réseau gardé (ollama list, tailscale status).
+        # Jetons d'appareil et clés du cloud masqués (remplacés par un fichier vide), comme sous macOS.
+        from .config import settings
+
+        hidden: list[str] = []
+        try:
+            for f in settings.data_path.iterdir():
+                if f.is_file() and ("token" in f.name or f.name.endswith(".env")):
+                    hidden += ["--ro-bind", "/dev/null", str(f)]
+        except OSError:
+            pass
         return ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
-                "--die-with-parent", *argv]
+                *hidden, "--die-with-parent", *argv]
     return argv
 
 

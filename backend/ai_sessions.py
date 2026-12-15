@@ -67,11 +67,25 @@ def parse_resets(text: str, now: float | None = None) -> float | None:
     return at.timestamp()
 
 
-def usage_limit(text: str, resets_at: float | None = None) -> dict[str, Any] | None:
-    """Limite d'utilisation de Claude dans un message (texte de la CLI, ou heure donnée par l'API)."""
+def usage_limit(text: str, resets_at: float | None = None, said_at: float | None = None) -> dict[str, Any] | None:
+    """Limite d'utilisation de Claude dans un message (texte de la CLI, ou heure donnée par l'API). `said_at` :
+    quand le message a été écrit, pour que « resets 7:40pm » soit compté depuis ce moment, pas depuis maintenant
+    (relu le soir même après un redémarrage, il tombait le lendemain)."""
     if not text or not _LIMIT_TEXT.search(text):
         return None
-    return {"provider": "claude", "message": text.strip()[:300], "resets_at": resets_at or parse_resets(text)}
+    return {"provider": "claude", "message": text.strip()[:300],
+            "resets_at": resets_at or parse_resets(text, said_at)}
+
+
+def _record_time(r: dict[str, Any]) -> float | None:
+    """Heure d'un enregistrement de transcription (champ « timestamp » ISO de Claude Code)."""
+    ts = r.get("timestamp")
+    if not isinstance(ts, str):
+        return None
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 
 
 def codex_limit(text: str, resets_at: float | None = None) -> dict[str, Any] | None:
@@ -112,18 +126,40 @@ def find_resets_at(data: Any) -> float | None:
 
 
 # ---------------------------------------------------------------------------------------------- lecture
+def _lines(data: bytes) -> list[str]:
+    """Lignes d'un JSONL coupées sur « \\n » seulement : splitlines() coupe aussi sur U+2028, U+2029 et U+0085, que
+    JSON.stringify n'échappe pas (texte collé d'un PDF ou de Word), et l'enregistrement entier était perdu."""
+    return [ln.rstrip("\r") for ln in data.decode("utf-8", errors="replace").split("\n")]
+
+
+HEAD_MAX_BYTES = 16 * 1024 * 1024
+
+
 def _head_tail(path: Path) -> tuple[list[str], list[str]]:
     size = path.stat().st_size
     with path.open("rb") as f:
-        head = f.read(HEAD_BYTES)
         if size <= HEAD_BYTES:
-            lines = head.decode("utf-8", errors="replace").splitlines()
+            lines = [ln for ln in _lines(f.read()) if ln]
             return lines, lines
-        f.seek(max(HEAD_BYTES, size - TAIL_BYTES))
+        # Début lu ligne par ligne : une image collée dans le premier message (base64 dans l'enregistrement) fait
+        # une ligne de plusieurs centaines de Ko ; coupée, la session disparaissait de la liste.
+        head: list[bytes] = []
+        read = 0
+        while read < HEAD_MAX_BYTES and (read < HEAD_BYTES or len(head) < 4):
+            line = f.readline()
+            if not line:
+                break
+            read += len(line)
+            if line.endswith(b"\n"):
+                head.append(line)
+        start = max(0, size - TAIL_BYTES)
+        f.seek(start)
         tail = f.read()
-    head_lines = head.decode("utf-8", errors="replace").splitlines()[:-1]   # dernière ligne coupée
-    tail_lines = tail.decode("utf-8", errors="replace").splitlines()[1:]
-    return head_lines, tail_lines
+    head_lines = [ln for ln in _lines(b"".join(head)) if ln]
+    tail_lines = _lines(tail)
+    if start > 0:
+        tail_lines = tail_lines[1:]   # première ligne coupée
+    return head_lines, [ln for ln in tail_lines if ln]
 
 
 def _records(lines: list[str]) -> list[dict[str, Any]]:
@@ -205,7 +241,7 @@ def _claude_session(path: Path, profile: str, label: str) -> dict[str, Any] | No
         elif r.get("type") == "assistant" and not r.get("isSidechain"):
             t = _assistant_text(r)
             if r.get("apiError") == "usage_limit_reached" or (r.get("isApiErrorMessage") and usage_limit(t)):
-                limit = usage_limit(t, find_resets_at(r)) or {"provider": "claude", "message": t,
+                limit = usage_limit(t, find_resets_at(r), _record_time(r)) or {"provider": "claude", "message": t,
                                                                 "resets_at": find_resets_at(r)}
             elif t:
                 last_text, last_role, limit = t, "assistant", None
@@ -283,7 +319,7 @@ def _gemini_messages(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         pass
     header: dict[str, Any] = {}
     messages: list[dict[str, Any]] = []
-    for rec in _records(text.splitlines()):
+    for rec in _records([ln for ln in text.split("\n") if ln.strip()]):
         if "sessionId" in rec and "type" not in rec:
             header = rec
         elif isinstance(rec.get("$set"), dict):
@@ -310,12 +346,19 @@ def list_gemini(limit: int = 40) -> list[dict[str, Any]]:
     root = gemini_root()
     if not root.is_dir():
         return []
-    files = sorted(root.glob("*/chats/session-*.json*"), key=lambda p: p.stat().st_mtime, reverse=True)
+    def mtime(p: Path) -> float:
+        try:
+            return p.stat().st_mtime
+        except OSError:   # effacée par le ménage de Gemini pendant la lecture
+            return 0.0
+
+    files = sorted(root.glob("*/chats/session-*.json*"), key=mtime, reverse=True)
     out: list[dict[str, Any]] = []
     for f in files:
         if len(out) >= limit:
             break
         try:
+            st = f.stat()
             header, messages = _gemini_messages(f)
             project = (f.parent.parent / ".project_root").read_text(encoding="utf-8").strip()
         except OSError:
@@ -333,7 +376,7 @@ def list_gemini(limit: int = 40) -> list[dict[str, Any]]:
             "project": project, "project_exists": Path(project).is_dir(), "title": _short(users[0], 80),
             "first": _short(users[0]), "last": _short(last_text),
             "last_role": "user" if last and last.get("type") == "user" else "assistant",
-            "updated_at": f.stat().st_mtime, "limit": lim, "size": f.stat().st_size,
+            "updated_at": st.st_mtime, "limit": lim, "size": st.st_size,
         })
     return out
 
@@ -595,6 +638,15 @@ def _gemini_digest(path: Path) -> tuple[list[str], list[tuple[str, str]]]:
     return [], talk[-8:]
 
 
+# Messages écrits par Nova au nom de l'utilisateur (relance après une limite, passage de relais) : jamais pris pour
+# la demande de départ, sinon un relais après une relance perdait la vraie demande.
+_GENERATED = ("La limite d'utilisation est levée", "Tu reprends un travail")
+
+
+def generated(text: str) -> bool:
+    return (text or "").lstrip().startswith(_GENERATED)
+
+
 def handoff_prompt(provider: str, session_id: str, profile: str | None = None,
                    history: list[dict[str, Any]] | None = None, limited: bool = True) -> tuple[str, str] | None:
     """Consigne pour que l'autre IA reprenne le travail d'une session arrêtée : (texte, dossier du projet)."""
@@ -631,7 +683,8 @@ def handoff_prompt(provider: str, session_id: str, profile: str | None = None,
         first = talk[0][1] if talk else ""
         who = "Gemini CLI"
     if history:   # tours de la conversation de Nova, quand la session y est rattachée
-        first = next((m["content"] for m in history if m.get("role") == "user" and m.get("content")), first)
+        first = next((m["content"] for m in history
+                      if m.get("role") == "user" and m.get("content") and not generated(m["content"])), first)
     lines = [
         f"Tu reprends un travail commencé avec {who}"
         + (", arrêté avant la fin (limite d'utilisation atteinte)." if limited else "."),
