@@ -445,6 +445,11 @@ def shell_argv(command: str, read_only: bool) -> list[str]:
         from .config import settings
 
         hidden: list[str] = []
+        # Dossier de données sous /tmp (tests, installation jetable) : remis en lecture seule par-dessus le /tmp
+        # jetable, sinon la commande ne le verrait pas et ses jetons y seraient « masqués » par simple absence.
+        data = settings.data_path.resolve()
+        if data.is_dir() and (data == Path("/tmp") or Path("/tmp") in data.parents):
+            hidden += ["--ro-bind", str(data), str(data)]
         try:
             for f in settings.data_path.iterdir():
                 if f.is_file() and ("token" in f.name or f.name.endswith(".env")):
