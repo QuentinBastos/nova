@@ -136,3 +136,19 @@ def test_delai_depasse_arrete_l_arriere_plan(tmp_path, monkeypatch):
     assert "error" in result
     time.sleep(2.5)
     assert not marker.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="PowerShell : tout est validé")
+def test_depot_piege_valide(tmp_path):
+    trap, clean = tmp_path / "piege", tmp_path / "propre"
+    for repo in (trap, clean):
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(trap), "config", "core.fsmonitor", "touch pwned"], check=True)
+    subprocess.run(["git", "-C", str(clean), "config", "core.fsmonitor", "false"], check=True)
+    assert macos_tools.git_repo_risk("git status", str(trap))
+    assert macos_tools.git_repo_risk("git -C piege status", str(tmp_path))
+    assert macos_tools._shell_reason({"command": "git status", "cwd": str(trap)})
+    assert macos_tools.git_repo_risk("git status", str(clean)) is None
+    assert macos_tools.git_repo_risk("ls", str(trap)) is None
+    subprocess.run(["git", "-C", str(clean), "config", "diff.x.textconv", "cat"], check=True)
+    assert "textconv" in (macos_tools.git_repo_risk("git diff", str(clean)) or "")

@@ -1,7 +1,17 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Bell, CalendarClock, Check, CloudOff, Plus, Ticket, Trash2, X } from 'lucide-react';
+import {
+  Bell,
+  CalendarClock,
+  Check,
+  CloudOff,
+  Plus,
+  Repeat,
+  Ticket,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { SectionHeader, Segmented, cx } from '../ui';
 import {
@@ -25,7 +35,7 @@ import {
 } from './api';
 import { macNow } from './clock';
 import { LinkChip, PageLinkPicker, type PageLite, gotoConversation, gotoNote } from './links';
-import { parseWhen, stripWhen, whenInstant } from './when';
+import { RECUR_LABELS, type Recur, parseWhen, stripWhen, whenInstant } from './when';
 
 // Liste de todo et de rappels, en listes groupées façon Rappels d'iOS. Occupe une page entière
 // (le parent pose le titre) : une colonne d'environ 720 px au bureau, toute la largeur sur téléphone.
@@ -177,6 +187,24 @@ export function TodoRail({
     const clickedAt = Date.now();
     if (clickedAt - lastToggle.current < 450) return;
     lastToggle.current = clickedAt;
+    if (!t.done && t.recur && t.remind_at) {
+      // Tâche répétée : elle repart au rappel suivant au lieu d'aller dans « Fait ».
+      const before = { remind_at: t.remind_at, remind_ts: t.remind_ts ?? null };
+      try {
+        const next = await call<Todo>(`/todos/${t.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ done: true }),
+        });
+        setTodos((prev) => prev?.map((x) => (x.id === t.id ? { ...x, ...next } : x)) ?? prev);
+        toast.success(`Fait. Prochaine fois : ${shortDate(next.remind_at)}`, {
+          duration: UNDO_MS,
+          action: { label: 'Annuler', onClick: () => void patch(t.id, before) },
+        });
+      } catch (e) {
+        toast.error(`Tâche non enregistrée : ${(e as Error).message}`);
+      }
+      return;
+    }
     const saved = await patch(t.id, { done: !t.done });
     if (saved && !t.done)
       toast.success(`Fait : ${t.title}`, {
@@ -191,6 +219,8 @@ export function TodoRail({
     const remindAt = when || detected?.remindAt || '';
     // « dans 30 min » : l'instant exact part avec l'heure murale (ambiguë au changement d'heure d'automne).
     const remindTs = when ? null : whenInstant(detected);
+    // « tous les lundis 9h » : la répétition vient de la phrase (le sélecteur manuel n'en a pas).
+    const recur = when ? '' : (detected?.recur ?? '');
     // Le titre perd l'expression de date ; s'il ne restait qu'elle, on garde la saisie telle quelle.
     const title = (detected && !when && stripWhen(raw, detected.match)) || raw;
     const pickedWhen = when;
@@ -209,10 +239,14 @@ export function TodoRail({
           remind_at: remindAt,
           remind_ts: remindTs,
           note: pickedPage?.id ?? '',
+          recur,
         }),
       });
       setTodos((prev) => [...(prev ?? []), item]);
-      if (remindAt) toast.success(`Rappel posé : ${shortDate(item.remind_at)}`);
+      if (remindAt)
+        toast.success(
+          `Rappel posé : ${shortDate(item.remind_at)}${recur ? `, puis ${RECUR_LABELS[recur as Recur]}` : ''}`
+        );
     } catch (e) {
       if (e instanceof NovaOfflineError) {
         // Nova injoignable : la tâche attend sur l'appareil et part toute seule quand il répond.
@@ -222,6 +256,7 @@ export function TodoRail({
           remind_at: remindAt,
           remind_ts: remindTs,
           note: pickedPage?.id ?? '',
+          recur,
         });
         setPending(pendingTodos());
         toast('Hors connexion : la tâche sera ajoutée dès que Nova répond');
@@ -473,6 +508,12 @@ export function TodoRail({
                               {whenTxt}
                             </span>
                           )}
+                          {t.recur && t.recur in RECUR_LABELS && (
+                            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                              <Repeat className="h-3 w-3" aria-hidden />
+                              {RECUR_LABELS[t.recur as Recur]}
+                            </span>
+                          )}
                           {t.notes && <span className="whitespace-nowrap">note</span>}
                           {t.note && t.note_title && (
                             <LinkChip
@@ -671,6 +712,28 @@ function TodoEditor({ todo, onSave }: { todo: Todo; onSave: (b: Partial<Todo>) =
   const label = 'text-label-2 text-footnote lg:text-caption flex items-center gap-2';
   return (
     <div className="animate-rise space-y-2.5 pr-3.5 pb-3.5 pl-[52px] lg:pl-12">
+      <input
+        // Titre modifiable ici (le titre de la ligne déplie la tâche) ; Entrée ou sortie du champ enregistre.
+        key={`title-${todo.title}`}
+        defaultValue={todo.title}
+        aria-label="Titre de la tâche"
+        maxLength={500}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            e.currentTarget.blur();
+          } else if (e.key === 'Escape') {
+            e.currentTarget.value = todo.title;
+            e.currentTarget.blur();
+          }
+        }}
+        onBlur={(e) => {
+          const v = e.target.value.trim();
+          if (!v) e.target.value = todo.title;
+          else if (v !== todo.title) onSave({ title: v });
+        }}
+        className="bg-fill-3 text-label focus:ring-sys-blue/50 text-callout lg:text-footnote h-10 w-full rounded-[12px] px-3 font-medium outline-none focus:ring-2 lg:h-8"
+      />
       <textarea
         value={notes}
         onChange={(e) => setNotes(e.target.value)}
@@ -719,6 +782,28 @@ function TodoEditor({ todo, onSave }: { todo: Todo; onSave: (b: Partial<Todo>) =
             onCommit={(v) => onSave({ remind_at: v })}
             className={field + ' [color-scheme:dark]'}
           />
+        </label>
+        <label className={label}>
+          <Repeat className="h-3.5 w-3.5 lg:h-3 lg:w-3" /> Répéter
+          <select
+            value={todo.recur ?? ''}
+            onChange={(e) => {
+              if (e.target.value && !todo.remind_at) {
+                toast.error("Pose d'abord un rappel : c'est la première fois de la répétition");
+                return;
+              }
+              onSave({ recur: e.target.value });
+            }}
+            className={field + ' [color-scheme:dark]'}
+            aria-label="Répéter le rappel"
+          >
+            <option value="">Jamais</option>
+            {(Object.keys(RECUR_LABELS) as Recur[]).map((r) => (
+              <option key={r} value={r}>
+                {RECUR_LABELS[r]}
+              </option>
+            ))}
+          </select>
         </label>
         <label className={label}>
           Échéance

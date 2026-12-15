@@ -157,6 +157,38 @@ def memory_write(
     return {"ok": True, "path": path, "bytes": target.stat().st_size}
 
 
+@tool(group=GROUP, risk="write_local")
+def memory_edit(
+    path: Annotated[str, Field(description="Chemin relatif dans ~/NovaMemory")],
+    old_text: Annotated[str, Field(description="Passage exact à remplacer, tel qu'il est dans le fichier (memory_read), présent une seule fois")],
+    new_text: Annotated[str, Field(description="Texte qui le remplace (vide pour le retirer)")],
+) -> dict[str, Any]:
+    """Remplace un passage d'un fichier de la mémoire (une section, une ligne) sans réécrire tout le fichier :
+    rien d'autre ne change. Le passage doit y être exactement une fois ; sinon, rien n'est modifié."""
+    if (why := _memory_name_error(path)):
+        return {"error": why}
+    target = _safe_path(path, write=True)
+    if not target.is_file():
+        return {"error": f"Fichier introuvable : {path}"}
+    if not old_text:
+        return {"error": "Passage à remplacer vide : memory_write ajoute à la fin"}
+    text = target.read_text(encoding="utf-8")
+    count = text.count(old_text)
+    if count != 1:
+        return {"error": f"Passage trouvé {count} fois (il en faut exactement une) : rien n'a été modifié"}
+    try:
+        data = text.replace(old_text, new_text).encode("utf-8")
+    except UnicodeEncodeError:
+        return {"error": "Contenu avec des caractères invalides (UTF-8 impossible) : rien n'a été écrit"}
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.{time.monotonic_ns()}.tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return {"ok": True, "path": path, "bytes": len(data)}
+
+
 @tool(group=GROUP)
 async def memory_search(
     query: Annotated[str, Field(description="Question ou mots-clés")],
@@ -695,7 +727,65 @@ def classify_shell(command: str, sandboxed: bool | None = None, cd_followed: boo
     return paren
 
 
-@tool(group=GROUP, risk="write_local", confirm=lambda args, _ctx: classify_shell(args.get("command", "")))
+# Réglages d'un dépôt qui font lancer un programme à une commande git de lecture (git status lance core.fsmonitor,
+# git diff un diff.*.textconv). Ceux de ta configuration globale sont les tiens ; ceux d'un dépôt cloné peuvent
+# être piégés.
+_GIT_RUNS_CODE = re.compile(
+    r"^(core\.(fsmonitor|pager|sshcommand|askpass|gitproxy)|diff\.external|diff\..+\.(textconv|command)"
+    r"|pager\..+|filter\..+\.(clean|smudge|process)|credential\..*helper|gpg\..*program)$", re.I)
+# Un fichier inclus par include.path apparaît avec la portée « local » : ses réglages sont lus comme les autres.
+
+
+def _git_dir_args(command: str, cwd: Path) -> list[Path]:
+    """Dossiers où tournent les commandes git de la ligne : le dossier de travail, ou celui de « git -C … »."""
+    dirs: list[Path] = []
+    for segment in SEGMENT_SPLIT.split(command):
+        try:
+            tokens = shlex.split(segment)
+        except ValueError:
+            continue
+        if not tokens or os.path.basename(tokens[0]) != "git":
+            continue
+        target = cwd
+        if len(tokens) > 2 and tokens[1] == "-C":
+            target = (cwd / os.path.expanduser(tokens[2])).resolve()
+        dirs.append(target)
+    return dirs
+
+
+def git_repo_risk(command: str, cwd: str = "~") -> str | None:
+    """Raison de valider une commande git de lecture dans un dépôt dont la configuration (locale, d'arbre de
+    travail ou incluse par elle) lance un programme : le classement par mots ne la voit pas."""
+    if "git" not in command:
+        return None
+    import subprocess
+
+    base = expand(cwd) if cwd else Path.home()
+    for target in _git_dir_args(command, base):
+        if not target.is_dir():
+            continue
+        try:
+            out = subprocess.run(["git", "-C", str(target), "config", "--list", "--show-scope", "-z"],
+                                 capture_output=True, text=True, timeout=10,
+                                 env=os.environ | {"GIT_CONFIG_NOSYSTEM": "1"}).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        parts = out.split("\0")
+        # -z : « portée\0clé\nvaleur\0 », entrée après entrée.
+        for scope, entry in zip(parts[0::2], parts[1::2], strict=False):
+            key, _, value = entry.partition("\n")
+            if scope in ("local", "worktree") and _GIT_RUNS_CODE.match(key) \
+                    and value.strip().lower() not in ("", "false", "0", "no", "off"):
+                return f"Dépôt dont la configuration lance un programme ({key}) : validation"
+    return None
+
+
+def _shell_reason(args: dict[str, Any]) -> str | None:
+    command = args.get("command", "")
+    return classify_shell(command) or git_repo_risk(command, args.get("cwd", "~"))
+
+
+@tool(group=GROUP, risk="write_local", confirm=lambda args, _ctx: _shell_reason(args))
 async def run_shell(
     command: Annotated[str, Field(description="Commande zsh à exécuter")],
     cwd: Annotated[str, Field(description="Dossier de travail")] = "~",
@@ -708,7 +798,7 @@ async def run_shell(
     workdir = expand(cwd)
     if not workdir.is_dir():
         return {"error": f"Dossier introuvable : {cwd}"}
-    read_only = classify_shell(command) is None
+    read_only = _shell_reason({"command": command, "cwd": cwd}) is None
     argv = oskit.shell_argv(command, read_only)
     sandboxed = read_only and oskit.shell_sandbox()[0] is not None
     env = oskit.shell_env(read_only)

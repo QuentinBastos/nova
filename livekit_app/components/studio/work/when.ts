@@ -3,12 +3,21 @@
 // et le texte reconnu, tel qu'il est écrit dans le titre, pour pouvoir l'en retirer.
 
 /** `inMs` : rappel relatif (« dans 30 min »), son délai depuis `now` ; l'instant exact s'en tire (whenInstant). */
-export type WhenMatch = { remindAt: string; match: string; inMs?: number };
+export type WhenMatch = { remindAt: string; match: string; inMs?: number; recur?: Recur };
+/** Rappel répété (« tous les lundis », « chaque mois ») : la tâche cochée repart au suivant (backend/work.py). */
+export type Recur = 'jour' | 'ouvres' | 'semaine' | 'mois' | 'an';
+export const RECUR_LABELS: Record<Recur, string> = {
+  jour: 'chaque jour',
+  ouvres: 'en semaine',
+  semaine: 'chaque semaine',
+  mois: 'chaque mois',
+  an: 'chaque année',
+};
 
 type Hm = [number, number];
 type Span = { start: number; end: number };
 /** Un jour (sans heure ou avec une heure par défaut) ou un instant complet (« dans 2 h »). */
-type DayHit = Span & { kind: 'day'; date: Date; time: Hm | null };
+type DayHit = Span & { kind: 'day'; date: Date; time: Hm | null; recur?: Recur };
 type AtHit = Span & { kind: 'at'; at: Date };
 /** `bare` : « 2h », « 14 h » sans « à » ni minutes, qui peut être une durée (« 2h de parking »). */
 type TimeHit = Span & { kind: 'time'; time: Hm; bare?: boolean };
@@ -86,7 +95,102 @@ type Rule = { re: RegExp; hit: (m: RegExpExecArray, now: Date) => Hit | null };
 
 const WEEKDAY_RE = 'lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche';
 
+function nextWeekday(d: Date): Date {
+  let x = d;
+  while (x.getDay() === 0 || x.getDay() === 6) x = addDays(x, 1);
+  return x;
+}
+
+/** Une période de plus (rappel répété dont la première heure est déjà passée aujourd'hui). */
+function stepRecur(d: Date, recur: Recur): Date {
+  const hm: Hm = [d.getHours(), d.getMinutes()];
+  if (recur === 'jour') return at(addDays(d, 1), hm);
+  if (recur === 'ouvres') return at(nextWeekday(addDays(d, 1)), hm);
+  if (recur === 'semaine') return at(addDays(d, 7), hm);
+  const months = recur === 'mois' ? 1 : 12;
+  const y = d.getFullYear() + Math.floor((d.getMonth() + months) / 12);
+  const m = (d.getMonth() + months) % 12;
+  const last = new Date(y, m + 1, 0).getDate();
+  return new Date(y, m, Math.min(d.getDate(), last), d.getHours(), d.getMinutes());
+}
+
 const RULES: Rule[] = [
+  // Répétitions, en premier : « tous les lundis » n'est pas relu comme « lundi », ni « le 5 de chaque mois »
+  // comme « le 5 ».
+  {
+    re: new RegExp(
+      `${L}(?:(?:tous\\s+les|chaque)\\s+jours?\\s+(?:ouvr[ée]s?|de\\s+(?:la\\s+)?semaine)|en\\s+semaine)${R}`,
+      'giu'
+    ),
+    hit: (m, now) => ({
+      start: m.index,
+      end: m.index + m[0].length,
+      kind: 'day',
+      date: nextWeekday(startOfDay(now)),
+      time: null,
+      recur: 'ouvres',
+    }),
+  },
+  {
+    re: new RegExp(
+      `${L}(?:tous\\s+les|chaque)\\s+(${WEEKDAY_RE})s?(?:\\s+(${PERIOD_RE}))?${R}`,
+      'giu'
+    ),
+    hit: (m, now) => {
+      const target = WEEKDAYS[m[1].toLowerCase()];
+      return {
+        start: m.index,
+        end: m.index + m[0].length,
+        kind: 'day',
+        date: addDays(startOfDay(now), (target - now.getDay() + 7) % 7),
+        time: periodTime(m[2]),
+        recur: 'semaine',
+      };
+    },
+  },
+  {
+    re: new RegExp(
+      `${L}(?:le\\s+(\\d{1,2})(?:er)?\\s+(?:de\\s+)?chaque\\s+mois|(?:tous\\s+les|chaque)\\s+(\\d{1,2})(?:er)?\\s+du\\s+mois)${R}`,
+      'giu'
+    ),
+    hit: (m, now) => {
+      const d = Number(m[1] ?? m[2]);
+      if (d < 1 || d > 31) return null;
+      const span = { start: m.index, end: m.index + m[0].length };
+      for (let k = 0; k < 13; k++) {
+        const ref = new Date(now.getFullYear(), now.getMonth() + k, 1);
+        const last = new Date(ref.getFullYear(), ref.getMonth() + 1, 0).getDate();
+        const date = new Date(ref.getFullYear(), ref.getMonth(), Math.min(d, last));
+        if (date >= startOfDay(now))
+          return { ...span, kind: 'day', date, time: null, recur: 'mois' };
+      }
+      return null;
+    },
+  },
+  {
+    re: new RegExp(
+      `${L}(?:tous\\s+les\\s+(jours|mois|ans)|toutes\\s+les\\s+(semaines)|chaque\\s+(jour|semaine|mois|ann[ée]e|an))(?:\\s+(${PERIOD_RE}))?${R}`,
+      'giu'
+    ),
+    hit: (m, now) => {
+      const w = (m[1] ?? m[2] ?? m[3]).toLowerCase();
+      const recur: Recur = w.startsWith('jour')
+        ? 'jour'
+        : w.startsWith('sem')
+          ? 'semaine'
+          : w.startsWith('mois')
+            ? 'mois'
+            : 'an';
+      return {
+        start: m.index,
+        end: m.index + m[0].length,
+        kind: 'day',
+        date: startOfDay(now),
+        time: periodTime(m[4]),
+        recur,
+      };
+    },
+  },
   // « dans 1h30 », « dans 1 h 30 », « dans 2 heures 15 min » : heures et minutes. Après une espace, les minutes
   // sont deux chiffres ou suivies de leur unité : « dans 1h 2 baguettes » reste « 2 baguettes » dans le titre.
   {
@@ -147,6 +251,9 @@ const RULES: Rule[] = [
       let y = m[3] ? Number(m[3].length === 2 ? '20' + m[3] : m[3]) : now.getFullYear();
       let date = validDate(y, mo, d);
       if (!date) return null;
+      // Date passée avec son année (« le 12/12/2025 ») : pas de rappel, plutôt qu'un rappel à l'heure suivante.
+      if (m[3] && date < startOfDay(now))
+        return { start: m.index, end: m.index + m[0].length, kind: 'void' };
       if (!m[3] && date < startOfDay(now)) date = validDate(++y, mo, d);
       if (!date) return null;
       return { start: m.index, end: m.index + m[0].length, kind: 'day', date, time: null };
@@ -167,8 +274,11 @@ const RULES: Rule[] = [
       const span = { start: m.index, end: m.index + m[0].length };
       if (m[3]) {
         const date = validDate(Number(m[3]), mo, d);
-        // Date impossible (« le 30 février 2027 ») : rien, et surtout pas « le 30 » de ce mois-ci.
-        return date ? { ...span, kind: 'day', date, time: null } : { ...span, kind: 'void' };
+        // Date impossible (« le 30 février 2027 ») ou passée (« le 3 mars 2025 ») : rien, et surtout pas
+        // « le 30 » de ce mois-ci ni un rappel à l'heure suivante.
+        return date && date >= startOfDay(now)
+          ? { ...span, kind: 'day', date, time: null }
+          : { ...span, kind: 'void' };
       }
       // Sans année : la prochaine fois que ce jour existe (« le 29 février » : la prochaine année bissextile).
       for (let y = now.getFullYear(); y <= now.getFullYear() + 8; y++) {
@@ -184,6 +294,14 @@ const RULES: Rule[] = [
     hit: (m, now) => {
       const d = Number(m[1]);
       if (d < 1 || d > 31) return null;
+      // « Ranger le 1er tiroir » : un rang suivi d'un nom, pas une date.
+      if (
+        /er$/i.test(m[0]) &&
+        /^\s+(?!(?:à|a|au|matin|midi|soir|après|apres|aprem|minuit|vers|dès|des)(?![\p{L}\d]))\p{Ll}/u.test(
+          m.input.slice(m.index + m[0].length)
+        )
+      )
+        return null;
       // Le jour courant reste valable (« le 9 à 18h » le 9 au matin) ; passé, on avance d'un mois.
       for (let k = 0; k < 13; k++) {
         const ref = new Date(now.getFullYear(), now.getMonth() + k, 1);
@@ -307,12 +425,26 @@ export function parseWhen(text: string, now: Date = new Date()): WhenMatch | nul
   // (« demain 2h ») : seule, elle reste dans le titre.
   const time = hits.find(
     (h): h is TimeHit =>
-      h.kind === 'time' && (!h.bare || (day !== undefined && day.kind === 'day' && touches(day, h)))
+      h.kind === 'time' &&
+      // Une heure « nue » ne compte qu'après le jour (« demain 1h30 ») : « épisode 1:30 ce soir » garde son
+      // numéro d'épisode, et le rappel est ce soir.
+      (!h.bare ||
+        (day !== undefined && day.kind === 'day' && day.start < h.start && touches(day, h)))
   );
-  const out = (d: Date, s: Span) => ({
+  const recur = day?.kind === 'day' ? day.recur : undefined;
+  const out = (d: Date, s: Span): WhenMatch => ({
     remindAt: toLocalIso(d),
     match: text.slice(s.start, s.end).trim(),
+    ...(recur ? { recur } : {}),
   });
+  // Rappel répété dont l'heure est passée aujourd'hui : la fois suivante, pas l'heure pile d'après.
+  const later = (d: Date): Date => {
+    if (!recur)
+      return new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours() + 1);
+    let x = d;
+    while (x <= now) x = stepRecur(x, recur);
+    return x;
+  };
 
   if (day?.kind === 'at') return { ...out(day.at, day), inMs: +day.at - +now };
   if (day && time && touches(day, time)) {
@@ -326,16 +458,14 @@ export function parseWhen(text: string, now: Date = new Date()): WhenMatch | nul
     let d = at(night ? addDays(day.date, 1) : day.date, [h, mn]);
     // Heure déjà passée aujourd'hui (« ce soir à 18h » dit à 19 h) : l'heure pile suivante, jamais un rappel
     // dans le passé qui partirait aussitôt et mettrait la tâche en retard dès sa création.
-    if (d <= now)
-      d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours() + 1);
+    if (d <= now) d = later(d);
     return out(d, { start: a.start, end: b.end });
   }
   if (day) {
     // Jour sans heure dite (9 h, ou l'heure du moment : « ce matin » à 9 h) : aujourd'hui, une fois cette heure
     // passée, le rappel partirait aussitôt. Il tombe alors à l'heure pile suivante (« aujourd'hui » à 15 h 20 : 16 h).
     let d = at(day.date, day.time ?? DEFAULT_TIME);
-    if (d <= now)
-      d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours() + 1);
+    if (d <= now) d = later(d);
     return out(d, day);
   }
   if (time) {

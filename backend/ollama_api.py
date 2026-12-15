@@ -37,7 +37,8 @@ VIRTUAL_MODELS: dict[str, tuple[Mode, str]] = {
     "nova-antigravity": (Mode.ANTIGRAVITY, "Antigravity (compte Google)"),
 }
 TOOL_LABELS = {
-    "memory_search": "mémoire", "memory_read": "mémoire", "memory_write": "écriture mémoire", "memory_list": "mémoire",
+    "memory_search": "mémoire", "memory_read": "mémoire", "memory_write": "écriture mémoire",
+    "memory_edit": "écriture mémoire", "memory_list": "mémoire",
     "clipboard_read": "presse-papier", "web_search": "web", "run_shell": "shell", "create_timer": "minuteur",
     "wake_desktop_pc": "réveil du PC", "sleep_desktop_pc": "veille du PC", "desktop_status": "état du PC",
     "delegate_to_claude_code": "Claude Code", "claude": "Claude Code",

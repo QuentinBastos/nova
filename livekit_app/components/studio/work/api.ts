@@ -30,6 +30,8 @@ export type Todo = {
   /** Conversation du chat d'où vient la tâche, et son titre. */
   conversation?: string | null;
   conversation_title?: string | null;
+  /** Rappel répété (jour, ouvres, semaine, mois, an ; vide = une fois). Cochée, la tâche repart au suivant. */
+  recur?: string;
   done: boolean;
 };
 
@@ -208,6 +210,7 @@ export type PendingTodo = {
   /** Instant exact d'un rappel relatif (« dans 30 min »), fixé à la saisie. */
   remind_ts?: number | null;
   note?: string;
+  recur?: string;
 };
 
 export function pendingTodos(): PendingTodo[] {

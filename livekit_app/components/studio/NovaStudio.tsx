@@ -1853,7 +1853,12 @@ export function NovaStudio() {
           </button>
           <button
             type="button"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => {
+              // Au téléphone, le tiroir se ferme : il restait ouvert derrière la feuille des Réglages.
+              if (window.history.state?.drawer) closeDrawer();
+              else setSidebarOpen(false);
+              setSettingsOpen(true);
+            }}
             className="text-label-2 hover:text-label flex h-10 w-full items-center gap-3 rounded-[13px] px-3 text-[14px] font-medium transition-colors hover:bg-white/[0.06] lg:h-9 lg:text-[13px]"
           >
             <Settings className="h-[18px] w-[18px]" />

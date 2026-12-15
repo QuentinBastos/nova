@@ -332,3 +332,87 @@ console.log(JSON.stringify([
         "2026-12-17T00:00", "2026-12-17T00:30", "le mardi 15 décembre à 18h",
         None, "2026-12-16T12:00",
     ]
+
+
+# ---------------------------------------------------------------- troisième tour : fonctions ajoutées
+def test_modifier_un_passage_de_la_memoire(mem):
+    (mem / "p.md").write_text("# A\nun\n# B\ndeux\n# B\n", encoding="utf-8")
+    assert macos_tools.memory_edit("p.md", "un", "UN")["ok"]
+    assert (mem / "p.md").read_text(encoding="utf-8") == "# A\nUN\n# B\ndeux\n# B\n"
+    assert "2 fois" in macos_tools.memory_edit("p.md", "# B", "x")["error"]
+    assert "0 fois" in macos_tools.memory_edit("p.md", "absent", "x")["error"]
+    assert "error" in macos_tools.memory_edit("absent.md", "a", "b")
+    assert "error" in macos_tools.memory_edit("p.md", "", "b")
+
+
+def test_tache_repetee_repart_au_suivant():
+    from datetime import datetime
+
+    assert work.next_occurrence("2026-12-14T09:00", "jour", datetime(2026, 12, 15, 10, 30)) == "2026-12-16T09:00"
+    assert work.next_occurrence("2026-12-18T09:00", "ouvres", datetime(2026, 12, 18, 10)) == "2026-12-21T09:00"
+    assert work.next_occurrence("2026-01-31T09:00", "mois", datetime(2026, 2, 1)) == "2026-02-28T09:00"
+    assert work.next_occurrence("2026-01-31T09:00", "mois", datetime(2026, 3, 1)) == "2026-03-31T09:00"
+    assert work.next_occurrence("2024-02-29T08:00", "an", datetime(2026, 12, 15)) == "2027-02-28T08:00"
+    t = work.todo_add(title="Sport", remind_at="2099-01-05T09:00", recur="semaine")
+    try:
+        done = work.todo_update(t["id"], done=True)
+        assert not done["done"] and done["remind_at"] == "2099-01-12T09:00" and done["reminded"] == 0
+        stopped = work.todo_update(t["id"], recur="")
+        assert work.todo_update(stopped["id"], done=True)["done"]
+    finally:
+        work.todo_delete(t["id"])
+    with pytest.raises(ValueError):
+        work.todo_add(title="Sans date", recur="jour")
+    with pytest.raises(ValueError):
+        work.todo_add(title="x", remind_at="2099-01-01T09:00", recur="toutes")
+    plain = work.todo_add(title="Simple")
+    try:
+        with pytest.raises(ValueError):
+            work.todo_update(plain["id"], recur="jour")
+    finally:
+        work.todo_delete(plain["id"])
+
+
+def test_titre_sans_caracteres_de_controle():
+    t = work.todo_add(title="A\x00b\nc")
+    try:
+        assert t["title"] == "A b c"
+    finally:
+        work.todo_delete(t["id"])
+
+
+def test_report_d_une_tache_faite_et_ajout_dans_n_minutes():
+    c = _client()
+    t = c.post("/api/todos", json={"title": "Dans dix", "snooze_minutes": 10}).json()
+    try:
+        assert t["remind_at"] and t["remind_ts"]
+        c.patch(f"/api/todos/{t['id']}", json={"done": True})
+        after = c.patch(f"/api/todos/{t['id']}", json={"snooze_minutes": 60}).json()
+        assert after["done"] and after["remind_ts"] == t["remind_ts"]
+    finally:
+        c.delete(f"/api/todos/{t['id']}")
+
+
+def test_repetitions_et_cas_restants_du_studio(tmp_path):
+    if not NODE:
+        pytest.skip("Node requis")
+    shutil.copy(WORK_UI / "when.ts", tmp_path / "when.ts")
+    (tmp_path / "essai.mts").write_text("""
+import { parseWhen } from './when.ts';
+const now = new Date(2026, 11, 15, 10, 30);
+const w = (t: string) => { const r = parseWhen(t, now); return r ? [r.remindAt, r.recur ?? ''] : null; };
+console.log(JSON.stringify([
+  w('Sport tous les lundis 9h'), w('Vitamines tous les jours à 8h'), w('Loyer le 5 de chaque mois'),
+  w('Standup en semaine à 9h30'), w('Arroser chaque semaine'), w('épisode 1:30 ce soir'),
+  w('Ranger le 1er tiroir'), w('le 1er à 9h'), w('le 3 mars 2025'), w('le 12/12/2025'),
+]));
+""", encoding="utf-8")
+    out = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
+                         capture_output=True, text=True, encoding="utf-8", timeout=60,
+                         env={**os.environ, "TZ": "Europe/Paris"})
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == [
+        ["2026-12-21T09:00", "semaine"], ["2026-12-16T08:00", "jour"], ["2027-01-05T09:00", "mois"],
+        ["2026-12-16T09:30", "ouvres"], ["2026-12-22T09:00", "semaine"], ["2026-12-15T20:00", ""],
+        None, ["2027-01-01T09:00", ""], None, None,
+    ]

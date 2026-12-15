@@ -2397,6 +2397,8 @@ class TodoBody(BaseModel):
     # « Reporter 1 h » d'une notification : l'heure est calculée ici, à l'heure du Mac, et non sur
     # le téléphone (qui peut être réglé sur un autre fuseau).
     snooze_minutes: int | None = Field(default=None, gt=0, le=7 * 24 * 60)
+    # Rappel répété : jour, ouvres, semaine, mois, an (vide = une fois). Cochée, la tâche repart au suivant.
+    recur: str | None = Field(default=None, max_length=10)
     # Ajout fait hors connexion dans Nova Studio : son identifiant, pour ne le créer qu'une fois (work.todo_add).
     client_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{16}$")
 
@@ -2552,10 +2554,15 @@ async def list_todos(include_done: bool = False, project: str = "", note: str = 
 @app.post("/api/todos")
 async def add_todo(body: TodoBody) -> dict[str, Any]:
     await _check_todo_ticket(body.ticket)
+    remind_at, remind_ts = body.remind_at or "", body.remind_ts
+    if body.snooze_minutes:
+        # « Dans N minutes » à l'ajout, compté ici comme pour le report (il était ignoré).
+        later = datetime.now(UTC) + timedelta(minutes=body.snooze_minutes)
+        remind_at, remind_ts = later.astimezone().strftime("%Y-%m-%dT%H:%M"), later.timestamp()
     try:
         item = work.todo_add(body.title or "", body.notes or "", body.project or "perso", body.priority or "normale",
-                             body.due or "", body.remind_at or "", body.ticket, body.client_id or "", body.note,
-                             body.conversation, body.remind_ts)
+                             body.due or "", remind_at, body.ticket, body.client_id or "", body.note,
+                             body.conversation, remind_ts, body.recur or "")
     except ValueError as exc:
         raise _work_error(exc) from exc
     await _work_changed("todo")
@@ -2567,6 +2574,11 @@ async def patch_todo(todo_id: int, body: TodoBody) -> dict[str, Any]:
     fields = body.model_dump(exclude={"snooze_minutes", "client_id"})
     # 400 et non 404 : la file hors connexion du Studio prend un 404 pour « tâche déjà supprimée ».
     await _check_todo_ticket(body.ticket)
+    if body.snooze_minutes and await asyncio.to_thread(_todo_done, todo_id):
+        # « Reporter » d'une notification restée affichée alors que la tâche est faite (cochée ailleurs) : rien
+        # à reporter, la tâche reste faite et sans nouveau rappel.
+        fields.pop("snooze_minutes", None)
+        body.snooze_minutes = None
     if body.snooze_minutes:
         # Temps réel écoulé, gardé comme instant : au changement d'heure, « dans 1 h » reste une heure, même
         # quand l'heure murale revient la même (02:15 reporté d'une heure à l'automne donne 02:15).
@@ -2583,6 +2595,10 @@ async def patch_todo(todo_id: int, body: TodoBody) -> dict[str, Any]:
         raise _work_error(exc) from exc
     await _work_changed("todo")
     return (await asyncio.to_thread(_linked, [item]))[0]
+
+
+def _todo_done(todo_id: int) -> bool:
+    return any(t["id"] == todo_id and t["done"] for t in work.todo_list(include_done=True))
 
 
 class ReminderActionBody(BaseModel):

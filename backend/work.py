@@ -22,7 +22,7 @@ import shutil
 import sqlite3
 import time
 from collections.abc import AsyncIterator
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from datetime import time as dtime
 from pathlib import Path
 from typing import Any
@@ -100,6 +100,8 @@ def _db() -> sqlite3.Connection:
         # ne sert plus qu'à l'affichage et aux clients : au changement d'heure d'automne, « 02:15 » vaut deux
         # instants, et comparer des heures murales ferait partir un rappel une heure trop tôt.
         ("remind_ts", "REAL"),
+        # Rappel répété (jour, ouvres, semaine, mois, an ; vide = une fois) : cochée, la tâche repart au suivant.
+        ("recur", "TEXT NOT NULL DEFAULT ''"),
     ):
         if name not in cols:
             con.execute(f"ALTER TABLE todo ADD COLUMN {name} {ddl}")
@@ -195,7 +197,8 @@ def _year_ok(y: int, value: str) -> None:
 
 
 def _norm_title(title: str) -> str:
-    title = (title or "").strip()
+    # Caractères de contrôle (NUL, retour à la ligne) retirés : ils cassaient l'affichage et les notifications.
+    title = "".join(c if c.isprintable() else " " for c in (title or "")).strip()
     if not title:
         raise ValueError("Titre vide")
     if len(title) > TITLE_MAX:
@@ -341,9 +344,49 @@ def _remind_instant(t: dict[str, Any]) -> float | None:
         return None
 
 
+RECUR = {"jour": "chaque jour", "ouvres": "en semaine", "semaine": "chaque semaine", "mois": "chaque mois",
+         "an": "chaque année"}
+
+
+def _norm_recur(v: Any) -> str:
+    v = (v or "").strip().lower()
+    if v and v not in RECUR:
+        raise ValueError(f"Répétition inconnue : {v[:20]} (attendu : {', '.join(RECUR)}, ou vide)")
+    return v
+
+
+def next_occurrence(remind_at: str, recur: str, now: datetime | None = None) -> str:
+    """Prochaine heure murale d'un rappel répété, strictement après `now` : même heure, jour suivant (ouvrés :
+    sans samedi ni dimanche), semaine, mois (le 31 devient le dernier jour d'un mois plus court, sans dériver :
+    le jour d'origine est gardé d'un mois à l'autre) ou année (29 février : 28 les autres années)."""
+    import calendar
+
+    start = datetime.fromisoformat(remind_at)
+    now = now or datetime.now()
+    day0 = start.day
+    k = 0
+    cur = start
+    while cur <= now or k == 0:
+        k += 1
+        if recur in ("jour", "ouvres"):
+            cur = cur + timedelta(days=1)
+            while recur == "ouvres" and cur.weekday() >= 5:
+                cur = cur + timedelta(days=1)
+        elif recur == "semaine":
+            cur = start + timedelta(weeks=k)
+        else:
+            months = k if recur == "mois" else 12 * k
+            y, m = divmod(start.month - 1 + months, 12)
+            y, m = start.year + y, m + 1
+            cur = start.replace(year=y, month=m, day=min(day0, calendar.monthrange(y, m)[1]))
+        if k > 100_000:
+            break
+    return cur.strftime("%Y-%m-%dT%H:%M")
+
+
 def todo_add(title: str, notes: str = "", project: str = "perso", priority: str = "normale", due: str = "",
              remind_at: str = "", ticket: int | None = None, client_id: str = "", note: str | None = None,
-             conversation: str | None = None, remind_ts: float | None = None) -> dict[str, Any]:
+             conversation: str | None = None, remind_ts: float | None = None, recur: str = "") -> dict[str, Any]:
     """Ajoute une tâche. Avec `client_id` (changement fait hors connexion dans Nova Studio), l'ajout ne se fait
     qu'une fois : renvoyé après une réponse perdue, il rend la tâche déjà créée au lieu d'un doublon.
     Une donnée mal écrite (titre vide ou trop long, priorité inconnue, date illisible) lève ValueError."""
@@ -351,15 +394,17 @@ def todo_add(title: str, notes: str = "", project: str = "perso", priority: str 
     notes, project, priority = _norm_notes(notes), _norm_project(project), _norm_priority(priority)
     due, (remind, rts) = _norm_due(due), _remind_pair(remind_at, remind_ts)
     note, conversation = _norm_note(note), _norm_conversation(conversation)
-    ticket = _norm_ticket(ticket)
+    ticket, recur = _norm_ticket(ticket), _norm_recur(recur)
+    if recur and not remind:
+        raise ValueError("Une tâche répétée a besoin d'un rappel (sa première date)")
     now = time.time()
     with _db() as con:
         cur = con.execute(
             "INSERT INTO todo (title, notes, project, priority, due, remind_at, remind_ts, ticket, ticket_repo,"
-            " client_id, note, conversation, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            " client_id, note, conversation, recur, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT (client_id) WHERE client_id IS NOT NULL DO NOTHING",
             (title, notes, project, priority, due, remind, rts, ticket, _ticket_repo(ticket), client_id or None,
-             note, conversation, now, now),
+             note, conversation, recur, now, now),
         )
         if cur.rowcount:
             row = con.execute("SELECT * FROM todo WHERE id = ?", (cur.lastrowid,)).fetchone()
@@ -419,8 +464,23 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
             sets.append("conversation = ?")
             args.append(_norm_conversation(v))
         elif k == "done":
+            if v and (nxt := _recur_next(todo_id, fields)):
+                # Tâche répétée cochée : elle repart au prochain rappel au lieu d'être faite.
+                pair = _remind_pair(nxt)
+                sets.append("remind_at = ?, remind_ts = ?, reminded = 0, done_at = NULL")
+                args.extend(pair)
+                continue
             sets.append("done_at = ?")
             args.append(time.time() if v else None)
+        elif k == "recur":
+            recur = _norm_recur(v)
+            if recur and not fields.get("remind_at"):
+                with _db() as con:
+                    row = con.execute("SELECT remind_at FROM todo WHERE id = ?", (todo_id,)).fetchone()
+                if row is not None and not row["remind_at"]:
+                    raise ValueError("Une tâche répétée a besoin d'un rappel (sa première date)")
+            sets.append("recur = ?")
+            args.append(recur)
         elif k in _NORM:
             sets.append(f"{k} = ?")
             args.append(_NORM[k](v))
@@ -431,6 +491,20 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
     if row is None:
         raise TodoNotFound(f"Tâche {todo_id} introuvable")
     return _row(row)
+
+
+def _recur_next(todo_id: int, fields: dict[str, Any]) -> str | None:
+    """Prochaine heure d'une tâche répétée qu'on coche (avec la répétition et le rappel de cette même modification
+    s'ils changent aussi) ; None pour une tâche simple."""
+    with _db() as con:
+        row = con.execute("SELECT recur, remind_at FROM todo WHERE id = ?", (todo_id,)).fetchone()
+    if row is None:
+        return None
+    recur = _norm_recur(fields["recur"]) if fields.get("recur") is not None else row["recur"]
+    remind = _norm_remind(fields["remind_at"]) if fields.get("remind_at") else row["remind_at"]
+    if not recur or not remind:
+        return None
+    return next_occurrence(remind, recur)
 
 
 def todo_pending_reminders() -> list[dict[str, Any]]:

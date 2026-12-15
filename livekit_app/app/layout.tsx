@@ -67,7 +67,9 @@ export default function RootLayout({ children }: RootLayoutProps) {
           disableTransitionOnChange
         >
           {children}
-          <Toaster position="top-center" />
+          {/* En bas : en haut, les messages couvraient le titre de la vue (« Todo »). Au téléphone, au-dessus de
+              la barre d'onglets. */}
+          <Toaster position="bottom-center" mobileOffset={{ bottom: 104 }} />
         </ThemeProvider>
       </body>
     </html>

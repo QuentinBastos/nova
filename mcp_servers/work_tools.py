@@ -120,13 +120,14 @@ def todo_add(
     remind_at: Annotated[str, Field(description="Rappel « AAAA-MM-JJ HH:MM » (heure locale de la machine maison), ou un instant exact avec décalage (« 2026-10-25T02:15+01:00 », utile pour « dans 30 min » au changement d'heure) : notification sur le Mac, dans le Studio et sur le téléphone (push). Vide = aucun")] = "",
     ticket: Annotated[int | None, Field(description="Ticket lié, s'il y en a un")] = None,
     page: Annotated[str, Field(description="Page de notes liée (identifiant ou titre, ex. « Anglais » pour un devoir de ce cours), vide si aucune")] = "",
+    recur: Annotated[Literal["", "jour", "ouvres", "semaine", "mois", "an"], Field(description="Rappel répété (« tous les lundis » : semaine, avec remind_at au prochain lundi) ; cochée, la tâche repart au suivant. Vide = une fois")] = "",
 ) -> dict[str, Any]:
     """Ajoute une tâche à la todo. C'est LE canal des rappels : « pense à… », « relance… le 12 »,
     « vérifie Sentry demain » vont ici avec remind_at, jamais dans un ticket ni dans un message.
     Une tâche qui concerne un cours, une réunion ou un projet noté dans les notes se lie à sa page (page) ;
     la conversation en cours est liée d'office (l'utilisateur la retrouve depuis la tâche)."""
     res = work.todo_add(title, notes, project, priority, due, remind_at, ticket, note=_page_id(page),
-                        conversation=_current_conversation())
+                        conversation=_current_conversation(), recur=recur)
     _changed("todo")
     return res
 
@@ -143,10 +144,11 @@ def todo_update(
     remind_at: Annotated[str | None, Field(description="Nouveau rappel « AAAA-MM-JJ HH:MM » (heure locale) ou instant avec décalage (« …+01:00 »), chaîne vide pour le retirer")] = None,
     ticket: Annotated[int | None, Field(description="Ticket lié (0 pour délier)")] = None,
     page: Annotated[str | None, Field(description="Page de notes liée (identifiant ou titre), chaîne vide pour délier")] = None,
+    recur: Annotated[Literal["", "jour", "ouvres", "semaine", "mois", "an"] | None, Field(description="Répétition du rappel, chaîne vide pour l'arrêter")] = None,
 ) -> dict[str, Any]:
-    """Coche, rouvre ou modifie une tâche de la todo."""
+    """Coche, rouvre ou modifie une tâche de la todo. Cocher une tâche répétée la fait repartir au rappel suivant."""
     res = work.todo_update(todo_id, done=done, title=title, notes=notes, priority=priority, due=due, project=project,
-                           remind_at=remind_at, ticket=ticket,
+                           remind_at=remind_at, ticket=ticket, recur=recur,
                            note=None if page is None else (_page_id(page) or ""))
     _changed("todo")
     return res

@@ -376,6 +376,7 @@ _TOOL_LABELS = {
     "memory_search": "fouille sa mémoire",
     "memory_read": "relit sa mémoire",
     "memory_write": "note dans sa mémoire",
+    "memory_edit": "corrige sa mémoire",
     "delegate_to_claude_code": "passe la main à Claude",
     "delegate_to_gemini": "passe la main à Gemini",
     "bitwarden_unlock": "attend ton mot de passe Bitwarden (fenêtre sur le Mac)",
