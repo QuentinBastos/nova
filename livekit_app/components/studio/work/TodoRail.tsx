@@ -32,6 +32,7 @@ import {
   shortDate,
   takeTodoFocus,
   todoBucket,
+  todoWhenLabel,
 } from './api';
 import { macNow } from './clock';
 import { LinkChip, PageLinkPicker, type PageLite, gotoConversation, gotoNote } from './links';
@@ -458,7 +459,7 @@ export function TodoRail({
             </SectionHeader>
             <ul className="cell rounded-card overflow-hidden">
               {g.items.map((t, i) => {
-                const whenTxt = shortDate(t.remind_at || t.due);
+                const { text: whenTxt, byDue } = todoWhenLabel(t);
                 return (
                   <li key={t.id} data-todo={t.id} className="group relative">
                     {i > 0 && (
@@ -504,7 +505,7 @@ export function TodoRail({
                                     : ''
                               )}
                             >
-                              {t.remind_at && <Bell className="h-3 w-3" />}
+                              {t.remind_at && !byDue && <Bell className="h-3 w-3" />}
                               {whenTxt}
                             </span>
                           )}

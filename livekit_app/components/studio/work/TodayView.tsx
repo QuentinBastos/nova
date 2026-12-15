@@ -17,11 +17,10 @@ import {
   compareTodoWhen,
   refLabel,
   requestTodoFocus,
-  shortDate,
   ticketBlocked,
   ticketRunning,
   todoBucket,
-  todoWhen,
+  todoWhenLabel,
 } from './api';
 import { macNow } from './clock';
 
@@ -206,7 +205,7 @@ function TodoRows({
     <ul className="cell rounded-card overflow-hidden">
       {rows.map(({ t, bucket }, i) => {
         const late = bucket === 'retard';
-        const when = shortDate(todoWhen(t));
+        const { text: when, byDue } = todoWhenLabel(t);
         return (
           <li key={t.id} data-today-todo={t.id} className="relative">
             {i > 0 && <Separator inset="left-[52px] lg:left-12" />}
@@ -237,7 +236,7 @@ function TodoRows({
                           late ? 'text-sys-red' : t.remind_at ? 'text-sys-orange' : 'text-label-2'
                         )}
                       >
-                        {t.remind_at && <Bell className="h-3 w-3" />}
+                        {t.remind_at && !byDue && <Bell className="h-3 w-3" />}
                         {late ? `En retard · ${when}` : when}
                       </span>
                     )}

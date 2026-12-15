@@ -274,6 +274,18 @@ export function nowLocal(): string {
   return `${todayIso()}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+/** Date montrée sur une ligne de tâche. En retard à cause de son échéance passée (le rappel, lui, peut être à
+ *  venir) : l'échéance, nommée comme telle (« En retard · 21 déc. 09h00 » se lisait comme une date à venir). */
+export function todoWhenLabel(t: { due: string; remind_at: string; done?: boolean }): {
+  text: string;
+  byDue: boolean;
+} {
+  const due = (t.due || '').slice(0, 10);
+  if (!t.done && due && due < todayIso() && t.remind_at && t.remind_at.slice(0, 10) >= todayIso())
+    return { text: `échéance ${shortDate(due)}`, byDue: true };
+  return { text: shortDate(t.remind_at || t.due), byDue: false };
+}
+
 export function shortDate(iso: string): string {
   if (!iso) return '';
   const day = iso.slice(0, 10);
