@@ -560,6 +560,14 @@ export function NovaStudio() {
   const activitySeq = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // Hauteur de la zone de saisie suivie à chaque changement du texte, d'où qu'il vienne (frappe, dictée,
+  // texte partagé, message rendu après une erreur, effacement après l'envoi) : jamais de ligne cachée.
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [input]);
 
   // Collé au bas du fil : vrai tant qu'on y est (à 120 px près). Remonter pour relire le décolle, la
   // réponse en cours ne ramène alors plus en bas ; redescendre le recolle.
@@ -2474,8 +2482,6 @@ export function NovaStudio() {
                   value={input}
                   onChange={(e) => {
                     setInput(e.target.value);
-                    e.target.style.height = 'auto';
-                    e.target.style.height = `${Math.min(e.target.scrollHeight, 180)}px`;
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {

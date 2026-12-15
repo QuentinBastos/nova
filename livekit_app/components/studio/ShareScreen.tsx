@@ -29,6 +29,24 @@ function readShared(): Shared {
   return { title: p.get('title') ?? '', text, url, files };
 }
 
+// Titres que des applis envoient sans rien dire de la page (« Article », « Partager », un nom de domaine) :
+// le texte partagé en dit plus.
+const GENERIC_TITLE =
+  /^(article|partager|partage|share|lien|link|page|vidéo|video|post|publication|untitled|sans titre)$/i;
+
+function shareTitle(s: Shared): string {
+  const first = s.text.split('\n')[0].trim().slice(0, 120);
+  const title = s.title.trim();
+  let host = '';
+  try {
+    host = s.url ? new URL(s.url).hostname.replace(/^www\./, '') : '';
+  } catch {
+    /* lien mal formé */
+  }
+  const generic = !title || GENERIC_TITLE.test(title) || (host && title.toLowerCase() === host);
+  return (generic ? first || title : title) || s.url;
+}
+
 function size(n: number): string {
   return n >= 1e6
     ? `${(n / 1e6).toFixed(1).replace('.', ',')} Mo`
@@ -162,7 +180,7 @@ export function ShareScreen() {
   useEffect(() => {
     const s = readShared();
     setShared(s);
-    setTitle(s.title || s.text.split('\n')[0].slice(0, 120) || s.url);
+    setTitle(shareTitle(s));
   }, []);
 
   const post = async (kind: string, path: string, body: unknown, then: string) => {
@@ -187,7 +205,11 @@ export function ShareScreen() {
 
   if (!shared) return <div className="min-h-dvh" aria-busy="true" />;
   // Coupées à la limite du backend (NOTES_MAX de backend/work.py) : un long texte partagé s'ajoute quand même.
-  const notes = [shared.url, shared.text].filter(Boolean).join('\n\n').slice(0, TODO_NOTES_MAX);
+  // Le texte devenu titre n'est pas répété dans les notes (seulement le lien, s'il y en a un).
+  const notes = [shared.url, shared.text.trim() !== title.trim() ? shared.text : '']
+    .filter(Boolean)
+    .join('\n\n')
+    .slice(0, TODO_NOTES_MAX);
   const prompt = [title, shared.url, shared.text && shared.text !== title ? shared.text : '']
     .filter(Boolean)
     .join('\n');
@@ -272,6 +294,12 @@ export function ShareScreen() {
               Demander à Nova
             </Link>
           </div>
+          <Link
+            href="/"
+            className="text-label-2 hover:text-label text-body hit-44 relative mx-auto mt-5 block w-fit"
+          >
+            Annuler
+          </Link>
           {error && (
             <p
               role="alert"
