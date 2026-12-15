@@ -309,9 +309,7 @@ def _spoken_turn(client, monkeypatch, **headers):
 
 
 def test_voix_vue_a_un_tour_parle_local(client, launched, monkeypatch):
-    from backend import main
-
-    from backend import devices
+    from backend import devices, main
 
     _spoken_turn(client, monkeypatch, **{"x-nova-session": "livekit-salon",
                                          "Authorization": f"Bearer {devices.ensure_voice_token()}"})

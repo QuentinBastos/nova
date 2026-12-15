@@ -7,7 +7,7 @@ test('sans moteur : un message clair, la conversation gardée', async ({ page })
   const box = page.getByRole('textbox', { name: 'Message à Nova' });
   await box.fill('Bonjour, test de bout en bout');
   await box.press('Enter');
-  await expect(page.getByText(/Aucun moteur n'a pu répondre|Réponse impossible|a échoué|introuvable|indisponible/).first()).toBeVisible({
+  await expect(page.getByText(/IA locale .* est coupée|Aucun moteur n'a pu répondre|Réponse impossible/).first()).toBeVisible({
     timeout: 45_000,
   });
   await expect(page.getByText('Bonjour, test de bout en bout').first()).toBeVisible();

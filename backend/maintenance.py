@@ -586,6 +586,6 @@ async def health(memory: Any = None) -> dict[str, Any]:
         "databases_mb": sizes,
         "backups": [b for b in last if not b["safety"]][:KEEP] + [b for b in last if b["safety"]],
         "backup_late": not [b for b in last if not b["safety"]]
-        or datetime.now() - datetime.fromtimestamp([b for b in last if not b["safety"]][0]["at"]) > timedelta(days=2),
+        or datetime.now() - datetime.fromtimestamp(next(b for b in last if not b["safety"])["at"]) > timedelta(days=2),
         "backup_error": memory.kv_get(ERROR_KEY) if memory is not None else None,
     }

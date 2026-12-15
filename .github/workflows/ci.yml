@@ -18,6 +18,8 @@ jobs:
       # Bac à sable des commandes de lecture (bubblewrap) : testé pour de vrai sous Linux (jetons masqués).
       - run: sudo apt-get install -y bubblewrap
       - run: uv run python -c "import backend.main"
+      # Erreurs réelles, imports, pièges courants (règles dans pyproject.toml) ; version fixée : même verdict partout.
+      - run: uvx ruff@0.17.7 check .
       - run: uv run pytest -q
 
   windows:
@@ -89,6 +91,10 @@ jobs:
         working-directory: e2e
         env:
           CI: '1'
+      - name: État de la page des tests en échec
+        if: failure()
+        working-directory: e2e
+        run: find test-results -name error-context.md -exec sh -c 'echo "=== $1"; cat "$1"' _ {} \;
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

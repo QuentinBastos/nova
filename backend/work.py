@@ -712,7 +712,7 @@ async def _run_gh(*args: str, stdin: str | None = None, json_ok: bool = False) -
                            "puis lance « gh auth login »") from exc
     try:
         out, err = await asyncio.wait_for(proc.communicate(stdin.encode() if stdin is not None else None), 30)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         # GitHub qui ne répond pas : on tue gh (sinon les sondages du Studio l'empilent) et on
         # renvoie une erreur que les routes savent traduire.
         proc.kill()

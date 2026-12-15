@@ -186,7 +186,7 @@ def suffix_for(content_type: str | None, filename: str | None) -> str:
         (content_type or "").split(";")[0], ".webm")
 
 
-def decode_audio(data: bytes, rate: int = 16000) -> "Any":
+def decode_audio(data: bytes, rate: int = 16000) -> Any:
     """Tout format lu par FFmpeg (webm/opus, m4a, wav…) vers un tableau float32 mono à `rate` Hz."""
     import av
     import numpy as np

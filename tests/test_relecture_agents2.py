@@ -136,7 +136,7 @@ def test_copie_du_jour_remise_apres_un_arret(donnees):
 
 def test_retention_ignore_un_dossier_date_dans_le_futur(donnees):
     root = maintenance.backups_dir()
-    for d in ("2020-01-0%d" % i for i in range(1, 10)):
+    for d in (f"2020-01-0{i}" for i in range(1, 10)):
         (root / d).mkdir(parents=True)
     (root / "2099-01-01").mkdir()
     maintenance.backup_now()

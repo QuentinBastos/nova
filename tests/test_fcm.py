@@ -57,7 +57,7 @@ def test_google_ne_voit_que_du_chiffre():
     data = fcm.seal(key, {"title": "Rappel : banque", "body": "Payer le loyer", "url": "/?view=todo"})
     assert "banque" not in json.dumps(data) and "loyer" not in json.dumps(data)
     assert _open(key, data) == {"title": "Rappel : banque", "body": "Payer le loyer", "url": "/?view=todo"}
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017 - toute erreur de déchiffrement convient
         _open(_key(), data)                    # une autre clé ne lit rien
 
 

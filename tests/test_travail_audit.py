@@ -525,7 +525,6 @@ def test_etiquettes_de_statut_creees_sans_erreur(gh, monkeypatch):
 
 def test_verrou_des_tickets_entre_processus(tmp_path):
     """Le verrou d'un ticket est aussi un fichier verrouillé : un autre processus attend son tour."""
-    import subprocess
     import sys
     import textwrap
 

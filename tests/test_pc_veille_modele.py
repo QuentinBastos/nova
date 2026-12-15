@@ -208,7 +208,7 @@ def test_veille_auto_apres_un_reveil_de_nova(tmp_path, monkeypatch):
 def test_veille_auto_annulee_si_le_pc_est_vu_endormi_entre_temps(pc, tmp_path, monkeypatch):
     """Le PC s'est endormi (ou a été éteint à la main) puis rallumé par quelqu'un : plus « allumé par Nova »."""
     pc.windows = False
-    router, slept = _auto_sleep_router(tmp_path, monkeypatch)
+    router, _slept = _auto_sleep_router(tmp_path, monkeypatch)
     router.desktop_woken_by_nova = True
     asyncio.run(router.status_payload(force=True))
     assert router.desktop_woken_by_nova is False
@@ -291,7 +291,7 @@ def test_allumage_a_la_main_pas_pour_une_tache(tmp_path, monkeypatch):
 
 
 def test_reveil_pour_une_tache_charge_le_modele(tmp_path, monkeypatch):
-    router, power, warmups = _waking(tmp_path, monkeypatch, was_on=False)
+    _router, power, warmups = _waking(tmp_path, monkeypatch, was_on=False)
     result = asyncio.run(power.wake(warmup=True))
     assert result["ok"] and warmups == ["gemma4:26b"]
 

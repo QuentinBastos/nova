@@ -177,7 +177,7 @@ def changes(project: Path) -> dict[str, Any] | None:
         code, out = _git(project, "diff", "--relative", "--name-status", "-z", "--no-renames", base, "--")
         if code == 0:
             parts = out.split("\x00")
-            for status, path in zip(parts[::2], parts[1::2]):
+            for status, path in zip(parts[::2], parts[1::2], strict=False):
                 if path in files:
                     files[path]["status"] = {"A": "added", "D": "deleted"}.get(status[:1], "modified")
     code, out = _git(project, "ls-files", "--others", "--exclude-standard", "-z")

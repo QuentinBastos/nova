@@ -139,7 +139,7 @@ def _queue(device_id: str, message: dict[str, Any]) -> str:
         # « id » croissant : l'appli dit le dernier reçu, rien n'est perdu si une relève échoue en route.
         last = max((m.get("id", 0) for m in kept), default=0)
         entry = {"id": max(last + 1, int(now * 1000)), "at": now, "message": message}
-        data[device_id] = (kept + [entry])[-_OUTBOX_KEEP:]
+        data[device_id] = [*kept, entry][-_OUTBOX_KEEP:]
         _outbox_save(data)
     return "ok"
 
@@ -317,7 +317,7 @@ async def send_all(title: str, body: str, url: str = "/", tag: str = "", todo_id
         message["body"] = _cut(message["body"], len(message["body"]) // 2)
         payload = json.dumps(message, ensure_ascii=False)
     results = await asyncio.gather(*(asyncio.to_thread(_send_one, s, payload) for s in subs))
-    gone = {s["endpoint"] for s, r in zip(subs, results) if r == "dead"}
+    gone = {s["endpoint"] for s, r in zip(subs, results, strict=True) if r == "dead"}
     if gone:
         _save([s for s in _load() if s["endpoint"] not in gone])
     failed = sum(r == "fail" for r in results)

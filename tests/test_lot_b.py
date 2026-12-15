@@ -116,7 +116,7 @@ def test_appareil_retire_avant_la_route_sse(monkeypatch):
     """Le middleware a vu le jeton, l'appareil est retiré avant que la route lise son id : 401."""
     from backend import main
 
-    token, device = devices.register("Client volé", "browser")
+    token, _device = devices.register("Client volé", "browser")
     verify = devices.verify
 
     def verify_then_revoked(tok):

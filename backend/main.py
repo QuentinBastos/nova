@@ -18,16 +18,36 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 
+import yaml
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
-import yaml
 
 from mcp_servers import macos_tools
 
-from . import ai_sessions, alerts, apps_memory, desktop_notify, devices, fcm, hardware, llm, maintenance, native, notes, oskit, push, services, session_info, setup, sharing, updater, work
+from . import (
+    ai_sessions,
+    alerts,
+    apps_memory,
+    desktop_notify,
+    devices,
+    fcm,
+    hardware,
+    llm,
+    maintenance,
+    native,
+    notes,
+    oskit,
+    push,
+    services,
+    session_info,
+    setup,
+    sharing,
+    updater,
+    work,
+)
 from .agent import Agent, ConfirmBroker
 from .config import settings
 from .desktop import DesktopPower
@@ -36,8 +56,8 @@ from .mcp_hub import CONFIG_FILE as _MCP_FILE
 from .mcp_hub import mcp_hub, write_client_configs
 from .memory import get_store
 from .ollama_api import build_router as build_ollama_router
-from .openai_api import build_router as build_openai_router
 from .openai_api import VOICE_IDLE_S, voice_live
+from .openai_api import build_router as build_openai_router
 from .router import Mode, Router
 from .spoken import MODE_NAMES
 from .voice import Voice, suffix_for
@@ -1029,7 +1049,7 @@ async def notify_stream(request: Request) -> StreamingResponse:
                     break
                 try:
                     ev = await asyncio.wait_for(queue.get(), 15)
-                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8")
+                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode()
                 except TimeoutError:
                     yield b": keepalive\n\n"
         finally:
@@ -1163,12 +1183,12 @@ async def sse_events(request: Request) -> StreamingResponse:
             initial = await router.status_payload()
             if not live():
                 return
-            yield f"data: {json.dumps(initial, ensure_ascii=False)}\n\n".encode("utf-8")
+            yield f"data: {json.dumps(initial, ensure_ascii=False)}\n\n".encode()
             for req in broker.pending_requests():
-                yield f"data: {json.dumps(req, ensure_ascii=False)}\n\n".encode("utf-8")
+                yield f"data: {json.dumps(req, ensure_ascii=False)}\n\n".encode()
             # Questions d'une IA de code en attente : un écran rechargé (ou le téléphone revenu) peut y répondre.
             for req in agent.pending_questions():
-                yield f"data: {json.dumps(req, ensure_ascii=False)}\n\n".encode("utf-8")
+                yield f"data: {json.dumps(req, ensure_ascii=False)}\n\n".encode()
             while True:
                 if await request.is_disconnected() or not live():
                     break
@@ -1176,7 +1196,7 @@ async def sse_events(request: Request) -> StreamingResponse:
                     ev = await asyncio.wait_for(queue.get(), 15)
                     if not live():
                         break
-                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8")
+                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode()
                 except TimeoutError:
                     yield b": keepalive\n\n"
         finally:
@@ -1263,7 +1283,7 @@ async def chat_sse(body: ChatBody, request: Request) -> StreamingResponse:
                     break
                 if await request.is_disconnected():
                     break
-                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8")
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode()
         finally:
             if not detached and not task.done():
                 task.cancel()
@@ -1794,7 +1814,9 @@ async def wake_desktop() -> dict[str, Any]:
     router.cancel_auto_sleep()
     if desktop.waking:
         return {"ok": True, "already_waking": True}
-    asyncio.create_task(_wake_and_report())
+    task = asyncio.create_task(_wake_and_report())
+    _tasks.add(task)   # gardée : une tâche sans référence peut être ramassée en route
+    task.add_done_callback(_tasks.discard)
     return {"ok": True, "started": True}
 
 
@@ -2470,7 +2492,9 @@ async def tts(body: TtsBody) -> Response:
 
 @app.post("/api/voice/preload")
 async def voice_preload() -> dict[str, Any]:
-    asyncio.create_task(voice.preload())
+    task = asyncio.create_task(voice.preload())
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
     return {"ok": True}
 
 

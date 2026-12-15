@@ -55,10 +55,11 @@ EOF
 
 echo 'servers: {}' > "$dir/mcp.yaml"
 
-# Chemin réduit au strict nécessaire : une IA de code installée sur la machine (claude, codex, agy) n'est jamais
-# trouvée, même par son nom seul.
-uv_bin="$(command -v uv)"
+# Chemin réduit et dossier personnel à part : une IA de code installée sur la machine (claude, codex, agy, cherchés
+# aussi dans ~/.local/bin et Homebrew) n'est jamais trouvée, et rien n'est lu ni écrit dans le vrai ~/.nova.
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+export HOME="$dir/home"
+mkdir -p "$HOME"
 export NOVA_CONFIG_DEFAULTS="$dir/defaults.yaml" NOVA_CONFIG_LOCAL="$dir/local.yaml" NOVA_MCP_CONFIG="$dir/mcp.yaml"
 cd "$root"
-exec "$uv_bin" run --frozen uvicorn backend.main:app --host 127.0.0.1 --port "$port"
+exec "$root/.venv/bin/python" -m uvicorn backend.main:app --host 127.0.0.1 --port "$port"

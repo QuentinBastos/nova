@@ -206,7 +206,7 @@ def _voice() -> dict[str, str]:
 
 
 def test_voix_tranche_une_ecriture_simple(api):
-    client, agent, broker, suspended = api
+    client, _agent, _broker, suspended = api
     assert "Tu confirmes" in _say(client, "écris x", **_voice())
     assert suspended
     assert "Fait" in _say(client, "oui", **_voice())
@@ -214,7 +214,7 @@ def test_voix_tranche_une_ecriture_simple(api):
 
 @pytest.mark.parametrize("text", ["supprime x", "envoie le mail"])
 def test_voix_ne_tranche_ni_suppression_ni_action_critique(api, text):
-    client, agent, broker, suspended = api
+    client, _agent, broker, suspended = api
     broker.studio = True   # validée dans le Studio
     reply = _say(client, text, **_voice())
     assert "À valider dans le Studio" in reply and "Tu confirmes" not in reply and "Fait" in reply
@@ -222,14 +222,14 @@ def test_voix_ne_tranche_ni_suppression_ni_action_critique(api, text):
 
 
 def test_voix_suppression_refusee_dans_le_studio(api):
-    client, agent, broker, suspended = api
+    client, _agent, broker, suspended = api
     broker.studio = False
     reply = _say(client, "supprime x", **_voice())
     assert "Annulé" in reply and not suspended
 
 
 def test_cle_api_ne_tranche_jamais_sa_demande(api):
-    client, agent, broker, suspended = api
+    client, _agent, broker, suspended = api
     token, _ = devices.register("Clé de test", "api")
     broker.studio = True
     reply = _say(client, "écris x", Authorization=f"Bearer {token}")
@@ -238,7 +238,7 @@ def test_cle_api_ne_tranche_jamais_sa_demande(api):
 
 
 def test_client_sans_jeton_ne_tranche_pas(api):
-    client, agent, broker, suspended = api
+    client, _agent, broker, suspended = api
     broker.studio = False
     reply = _say(client, "écris x")
     assert "À valider dans le Studio" in reply and "Annulé" in reply and not suspended

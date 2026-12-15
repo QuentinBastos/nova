@@ -149,7 +149,7 @@ def test_mcp_yaml_relu_sans_redemarrer(config, tmp_path):
             listing = await hub.reload()
             names = sorted(hub.specs)
             (tmp_path / "mcp.yaml").write_text("servers: [", encoding="utf-8")
-            with pytest.raises(Exception):
+            with pytest.raises(Exception):  # noqa: B017 - YAML illisible : l'erreur du lecteur, quelle qu'elle soit
                 await hub.reload()
             return {s["name"]: s["state"] for s in listing}, names, sorted(hub.specs)
         finally:

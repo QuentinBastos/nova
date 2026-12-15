@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from backend import devices
 from backend.main import app
 from mcp_servers.macos_tools import classify_shell
-from mcp_servers.registry import REGISTRY, NOVA_API_REASON, nova_api_call
+from mcp_servers.registry import NOVA_API_REASON, REGISTRY, nova_api_call
 
 
 @pytest.fixture

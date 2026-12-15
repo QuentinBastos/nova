@@ -105,8 +105,8 @@ def test_readme_regles_ask_des_secrets():
 
 def test_readme_commandes_destructives_reconnues_par_le_code(monkeypatch):
     from backend import oskit
-    from mcp_servers.registry import _is_destructive_shell, _prog_destructive
     from mcp_servers.macos_tools import classify_shell
+    from mcp_servers.registry import _is_destructive_shell, _prog_destructive
 
     # Règle POSIX (macOS, Linux) : sous Windows, toute commande est déjà validée, sans distinguer sort.
     monkeypatch.setattr(oskit, "IS_WIN", False)

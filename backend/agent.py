@@ -4,10 +4,10 @@ sans filtre du PC, sans outils), outils perso, 3 modes de permission (Demander, 
 from __future__ import annotations
 
 import asyncio
-import json
-import logging
 import fnmatch
 import glob
+import json
+import logging
 import re
 import shutil
 import time
@@ -15,13 +15,14 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlparse
 from typing import Any
+from urllib.parse import urlparse
 
-from mcp_servers import antigravity_delegate, codex_delegate
 from mcp_servers import (  # noqa: F401 - enregistre les outils maison dans REGISTRY
+    antigravity_delegate,
     apps_tools,
     claude_delegate,
+    codex_delegate,
     files_tools,
     gemini_delegate,
     macos_tools,
@@ -975,7 +976,7 @@ class Agent:
         host = (urlparse(self.s.mac.base_url).hostname or "").lower()
         if host != "localhost" and not host.startswith("127.") and host != "::1":
             return "et elle tourne sur une autre machine, que Nova ne peut pas allumer"
-        from . import services   # import tardif, comme ailleurs dans Nova pour les interrupteurs
+        from . import services  # import tardif, comme ailleurs dans Nova pour les interrupteurs
         await self.router.broadcast({"type": "notice", "level": "info",
                                      "text": f"J'allume l'IA locale ({self.s.mac.label})…"})
         try:
@@ -1131,7 +1132,7 @@ class Agent:
         return True
 
     def _drop_questions(self, cid: str) -> None:
-        for qid, (owner, future) in list(self._questions.items()):
+        for _qid, (owner, future) in list(self._questions.items()):
             if owner == cid and not future.done():
                 future.set_result({})   # session finie : plus de réponse attendue
 
@@ -1856,7 +1857,7 @@ def _secret_glob_path(raw: str, recursive: bool = False, base: Path | None = Non
             continue
         if (recursive or len(pat) >= len(dirs)) and all(
                 fnmatch.fnmatchcase(d, p) and (p.startswith(".") or not d.startswith("."))
-                for d, p in zip(dirs, pat)):
+                for d, p in zip(dirs, pat, strict=False)):
             return True
     return False
 
@@ -2165,7 +2166,7 @@ def _inert_scripts(words: list[str]) -> set[int]:
     include ni import, script de sed fait d'une seule substitution sans les drapeaux w et e. « .[0].id » ou
     « s/^.*Z // » ne sont pas des chemins : ni secret possible, ni « \\(…) » de jq à faire valider."""
     inert: set[int] = set()
-    progs, at = _programs(words)
+    _progs, at = _programs(words)
     for i in sorted(at):
         name = _prog_name(words[i])
         j = i + 1

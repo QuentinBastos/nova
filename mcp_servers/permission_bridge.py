@@ -12,6 +12,7 @@ import os
 from typing import Any
 
 import httpx
+
 try:  # mcp 2.x a renommé FastMCP en MCPServer
     from mcp.server.mcpserver import MCPServer as FastMCP
 except ImportError:

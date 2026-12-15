@@ -29,8 +29,8 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from . import updater
 from .ollama_api import VIRTUAL_MODELS, _mode_for, device_of, read_json, remember_shown, resolve_conversation
-from .voice import suffix_for
 from .spoken import MODE_NAMES, MODE_SWITCH, NO, approves, plain
+from .voice import suffix_for
 
 if TYPE_CHECKING:
     from .agent import Agent, ConfirmBroker
@@ -283,4 +283,4 @@ def _flatten(message: dict[str, Any]) -> dict[str, Any]:
 def _sse(completion_id: str, model: str, delta: dict[str, Any], finish: str | None = None) -> bytes:
     chunk = {"id": completion_id, "object": "chat.completion.chunk", "created": int(time.time()), "model": model,
              "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
-    return f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode("utf-8")
+    return f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode()

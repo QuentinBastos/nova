@@ -366,7 +366,7 @@ def test_sessions_de_codex(profiles, monkeypatch):
     assert (s["id"], s["first"], s["last"], s["project"]) == (CODEX_SID, "Corrige le test qui échoue",
                                                              "Le test passe.", str(profiles.project))
     assert s["limit"]["resets_at"] == 1796888933
-    prompt, project = ai_sessions.handoff_prompt("codex", CODEX_SID)
+    prompt, _project = ai_sessions.handoff_prompt("codex", CODEX_SID)
     assert "commencé avec Codex" in prompt and "- src/a.py" in prompt and "[Codex] Le test passe." in prompt
 
 

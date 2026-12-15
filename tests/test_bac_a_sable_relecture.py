@@ -3,7 +3,6 @@ options abrégées, copies des secrets dans les sauvegardes, dossier de données
 variables secrètes de l'environnement, délai dépassé qui arrête aussi les commandes lancées en arrière-plan."""
 
 import asyncio
-import os
 import subprocess
 import sys
 import time

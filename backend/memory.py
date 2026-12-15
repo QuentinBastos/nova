@@ -399,7 +399,12 @@ class MemoryStore:
                 pieces = chunk_text(text) or [text[:CHUNK_CHARS]]
                 vectors: list[Any] = [None] * len(pieces)
                 try:
-                    vectors = await self._embed_pieces(rel, pieces)
+                    got = await self._embed_pieces(rel, pieces)
+                    if len(got) != len(pieces):
+                        # Serveur qui rend moins de vecteurs que de morceaux : texte gardé sans vecteur (retenté plus
+                        # tard), jamais des morceaux perdus en route.
+                        raise ValueError(f"{len(got)} vecteurs pour {len(pieces)} morceaux")
+                    vectors = got
                 except EmbeddingsUnavailable:
                     pass   # serveur éteint : signalé une fois par _embed, le texte est gardé sans vecteur
                 except Exception as exc:  # noqa: BLE001
@@ -415,7 +420,7 @@ class MemoryStore:
                         self._db.executemany(
                             "INSERT INTO chunks (path, idx, text, embedding, norm) VALUES (?,?,?,?,?)",
                             [(rel, i, p, _blob(v), normalize(f"{rel}\n{p}"))
-                             for i, (p, v) in enumerate(zip(pieces, vectors))],
+                             for i, (p, v) in enumerate(zip(pieces, vectors, strict=True))],
                         )
                         mtime, size = on_disk[rel]
                         self._db.execute("INSERT OR REPLACE INTO files (path, mtime, size) VALUES (?,?,?)",
@@ -483,6 +488,8 @@ class MemoryStore:
                 break
             try:
                 vectors = await self._embed_pieces(rel, [r["text"] or "" for r in items])
+                if len(vectors) != len(items):
+                    raise ValueError(f"{len(vectors)} vecteurs pour {len(items)} morceaux")
             except EmbeddingsUnavailable:
                 break
             except Exception as exc:  # noqa: BLE001
@@ -490,7 +497,7 @@ class MemoryStore:
                 continue
             with self._lock:
                 self._db.executemany("UPDATE chunks SET embedding=? WHERE id=?",
-                                     [(_blob(v), r["id"]) for r, v in zip(items, vectors)])
+                                     [(_blob(v), r["id"]) for r, v in zip(items, vectors, strict=True)])
             done += len(items)
         return done
 

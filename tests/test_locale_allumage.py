@@ -79,7 +79,7 @@ def _turn(agent, wait_s=None):
 
 def test_ia_coupee_est_allumee_puis_repond(tmp_path, world):
     agent = _agent(tmp_path)
-    events, text = _turn(agent)
+    _events, text = _turn(agent)
     assert world.started == [("ollama", True)]
     assert text == "OK" and world.calls == 1
     assert any(e.get("type") == "notice" and "J'allume" in e["text"] for e in agent.broadcasts)

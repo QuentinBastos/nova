@@ -807,7 +807,7 @@ def _clock(seconds: float) -> str:
 _DENOISE = "highpass=f=80,lowpass=f=7600,afftdn=nf=-25,dynaudnorm=f=250"
 
 
-def prepare_audio(src: Path) -> "Any":
+def prepare_audio(src: Path) -> Any:
     """Signal 16 kHz mono float32. Avec FFmpeg : filtre de bruit (souffle, ronflement, aigus parasites) et volume
     égalisé (prof loin du micro). Sans FFmpeg, le décodeur de Nova (PyAV), sans filtre."""
     import numpy as np

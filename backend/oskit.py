@@ -9,8 +9,8 @@ le reste ne marche pas, l'interface l'affiche, et aucune route ne lève d'erreur
 from __future__ import annotations
 
 import asyncio
-import ctypes
 import csv
+import ctypes
 import functools
 import io
 import logging
@@ -149,7 +149,7 @@ def _post_to_backend(title: str, text: str, sound: str, url: str | None) -> bool
     import json
     import urllib.request
 
-    from .devices import local_headers   # jeton des outils locaux (~/.nova/app_token)
+    from .devices import local_headers  # jeton des outils locaux (~/.nova/app_token)
 
     req = urllib.request.Request(
         _API.rstrip("/") + "/api/notify/desktop",

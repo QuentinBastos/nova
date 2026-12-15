@@ -17,7 +17,6 @@ import logging
 import os
 
 import aiohttp
-
 from dotenv import load_dotenv
 from livekit.agents import Agent, AgentSession, JobContext, JobProcess, WorkerOptions, cli
 from livekit.plugins import openai, silero

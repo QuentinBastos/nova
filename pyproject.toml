@@ -36,3 +36,16 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["livekit_app", "native_app", "e2e"]
+
+[tool.ruff.lint]
+# Erreurs réelles (pyflakes, syntaxe), imports triés, pièges courants (bugbear), écriture à jour (pyupgrade), règles
+# propres à ruff. Écartées : B008 (File(...) et Depends(...) de FastAPI en valeur par défaut, voulus), RUF001-003
+# (guillemets « », espaces fines et apostrophes typographiques : le français les veut), RUF100 (les « noqa: BLE001 »
+# documentent l'intention pour d'autres outils).
+select = ["E4", "E7", "E9", "F", "W", "I", "B", "UP", "RUF"]
+ignore = ["B008", "RUF001", "RUF002", "RUF003", "RUF100"]

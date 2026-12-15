@@ -122,7 +122,7 @@ def graphql(monkeypatch):
 def test_lier_et_delier_un_ticket_d_un_autre_depot(depot, graphql):
     calls, _ = graphql
     asyncio.run(work.ticket_link(12, "autre/depot#3", "bloqué par"))
-    (q, v), (m, _) = calls[-2], calls[-1]
+    (_q, v), (m, _) = calls[-2], calls[-1]
     assert v == {"o": "autre", "n": "depot", "k": 3}
     assert 'addBlockedBy(input:{issueId:"ID12", blockingIssueId:"EXT3"})' in m
     asyncio.run(work.ticket_link(12, "autre/depot#3", "bloqué par", remove=True))

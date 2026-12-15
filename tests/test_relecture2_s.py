@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend import oskit
-from backend.agent import Agent, _native, _secret_path_in, _secret_word_in
+from backend.agent import Agent, _native, _secret_word_in
 from mcp_servers.macos_tools import classify_shell
 
 
