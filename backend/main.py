@@ -11,7 +11,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote, urlsplit
@@ -2266,6 +2266,9 @@ class TodoBody(BaseModel):
     due: str | None = None
     done: bool | None = None
     remind_at: str | None = None
+    # Instant exact du rappel (secondes depuis 1970) : rappel relatif du Studio (« dans 30 min »), qui ne doit pas
+    # dépendre de la lecture de l'heure murale au changement d'heure. Il l'emporte sur remind_at (work._remind_pair).
+    remind_ts: float | None = None
     ticket: int | None = None
     # Page de notes et conversation du chat liées (vide = délier).
     note: str | None = Field(default=None, max_length=80)
@@ -2339,7 +2342,7 @@ async def reminders_forever() -> None:
                 tries = _reminder_tries.get(t["id"], 0) + 1
                 if delivered or tries >= 5:
                     _reminder_tries.pop(t["id"], None)
-                    await asyncio.to_thread(work.todo_mark_reminded, t["id"], t["remind_at"])
+                    await asyncio.to_thread(work.todo_mark_reminded, t["id"], t["remind_at"], t.get("remind_ts"))
                 else:
                     _reminder_tries[t["id"]] = tries
         except Exception:  # noqa: BLE001 - un rappel raté ne doit pas tuer la boucle
@@ -2420,7 +2423,7 @@ async def add_todo(body: TodoBody) -> dict[str, Any]:
     try:
         item = work.todo_add(body.title or "", body.notes or "", body.project or "perso", body.priority or "normale",
                              body.due or "", body.remind_at or "", body.ticket, body.client_id or "", body.note,
-                             body.conversation)
+                             body.conversation, body.remind_ts)
     except ValueError as exc:
         raise _work_error(exc) from exc
     await _work_changed("todo")
@@ -2433,9 +2436,11 @@ async def patch_todo(todo_id: int, body: TodoBody) -> dict[str, Any]:
     # 400 et non 404 : la file hors connexion du Studio prend un 404 pour « tâche déjà supprimée ».
     await _check_todo_ticket(body.ticket)
     if body.snooze_minutes:
-        # Temps réel écoulé, puis heure locale : au changement d'heure, « dans 1 h » reste une heure.
-        later = (datetime.now().astimezone() + timedelta(minutes=body.snooze_minutes)).astimezone()
-        fields["remind_at"] = later.strftime("%Y-%m-%dT%H:%M")
+        # Temps réel écoulé, gardé comme instant : au changement d'heure, « dans 1 h » reste une heure, même
+        # quand l'heure murale revient la même (02:15 reporté d'une heure à l'automne donne 02:15).
+        later = datetime.now(UTC) + timedelta(minutes=body.snooze_minutes)
+        fields["remind_at"] = later.astimezone().strftime("%Y-%m-%dT%H:%M")  # affichage ; l'instant l'emporte
+        fields["remind_ts"] = later.timestamp()
     try:
         item = work.todo_update(todo_id, **fields)
     except work.TodoNotFound as exc:

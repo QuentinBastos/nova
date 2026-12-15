@@ -17,6 +17,8 @@ export type Todo = {
   priority: Priority;
   due: string;
   remind_at: string;
+  /** Instant du rappel (secondes depuis 1970) : c'est lui qui compte pour « en retard ». */
+  remind_ts?: number | null;
   reminded: number;
   ticket: number | null;
   /** Page de notes liée (identifiant) et son titre ; null si la page n'existe plus. */
@@ -193,6 +195,8 @@ export type PendingTodo = {
   title: string;
   project: string;
   remind_at: string;
+  /** Instant exact d'un rappel relatif (« dans 30 min »), fixé à la saisie. */
+  remind_ts?: number | null;
   note?: string;
 };
 
@@ -284,7 +288,7 @@ export { todoWhen, ticketBlocked, ticketRunning, type TodoBucket } from './rules
 
 /** Où tombe une tâche maintenant (heure du Mac) : règle commune de ./rules, reprise par le backend. */
 export function todoBucket(t: Todo): TodoBucket {
-  return todoBucketAt(t, nowLocal());
+  return todoBucketAt(t, nowLocal(), Date.now() / 1000);
 }
 
 /**

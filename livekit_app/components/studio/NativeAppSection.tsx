@@ -335,7 +335,14 @@ let lastSnapshotAt = 0;
  *  l'appli. Envoyée quand elle change, au plus toutes les 30 minutes sinon. Rien hors de l'appli. `now` : heure du
  *  Mac (AAAA-MM-JJTHH:MM). Même rangement que la vue Aujourd'hui (work/rules.ts) : en retard, du jour, puis à venir. */
 export function shellSnapshot(
-  todos: { id: number; title: string; due: string; remind_at: string; done: boolean }[],
+  todos: {
+    id: number;
+    title: string;
+    due: string;
+    remind_at: string;
+    remind_ts?: number | null;
+    done: boolean;
+  }[],
   now: string
 ) {
   const shell = novaShell();
@@ -357,7 +364,7 @@ export function shellSnapshot(
           : '';
   const items = todos
     .filter((t) => !t.done)
-    .map((t) => ({ t, bucket: todoBucketAt(t, now) }))
+    .map((t) => ({ t, bucket: todoBucketAt(t, now, Date.now() / 1000) }))
     .sort(
       (a, b) =>
         rank[a.bucket] - rank[b.bucket] ||

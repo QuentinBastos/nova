@@ -52,7 +52,7 @@ import { PageHeader } from '../work/Workspace';
 import { fold, shortDate } from '../work/api';
 import { macNow } from '../work/clock';
 import { LinkChip, gotoConversation, gotoTodo } from '../work/links';
-import { parseWhen, stripWhen } from '../work/when';
+import { parseWhen, stripWhen, whenInstant } from '../work/when';
 import { PageEditor, type PageRef } from './PageEditor';
 import { noteActions } from './actions';
 import { type EditorHandle, QuietSaveError, type SaveState } from './autosave';
@@ -551,6 +551,7 @@ function TodoDialog({
                   body: JSON.stringify({
                     title: when ? stripWhen(text, when.match) || text : text,
                     remind_at: when?.remindAt ?? '',
+                    remind_ts: whenInstant(when),
                     notes: `Depuis la note « ${title} »`,
                     project: 'perso',
                     note: noteId,
@@ -620,6 +621,7 @@ function PageTasks({ noteId, title }: { noteId: string; title: string }) {
         body: JSON.stringify({
           title: (when && stripWhen(raw, when.match)) || raw,
           remind_at: when?.remindAt ?? '',
+          remind_ts: whenInstant(when),
           project: 'perso',
           note: noteId,
         }),

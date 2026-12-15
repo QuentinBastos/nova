@@ -3,7 +3,8 @@
 // la pastille de l'icône, le résumé du matin et l'écran disent les mêmes nombres. Aucune dépendance : testable seul.
 
 export type TodoBucket = 'retard' | 'aujourdhui' | 'bientot' | 'plustard' | 'fait';
-type TodoDates = { due: string; remind_at: string; done: boolean };
+/** `remind_ts` : instant du rappel (secondes depuis 1970) donné par le backend ; remind_at n'est que l'heure murale. */
+type TodoDates = { due: string; remind_at: string; remind_ts?: number | null; done: boolean };
 
 /** Quand une tâche « tombe » (affichage, tri) : son rappel s'il y en a un, sinon son échéance. */
 export function todoWhen(t: { due: string; remind_at: string }): string {
@@ -14,13 +15,16 @@ export function todoWhen(t: { due: string; remind_at: string }): string {
  * Où tombe une tâche, à `now` (AAAA-MM-JJTHH:MM, heure du Mac). En retard : échéance passée, ou, sans
  * échéance, rappel passé. Un rappel du jour (passé ou non) range la tâche dans « aujourd'hui », même si son
  * échéance est plus loin ; un rappel d'un jour passé ne compte plus quand il y a une échéance à venir.
+ * « Rappel passé » compare des instants quand on les a (`remind_ts` et `nowTs`, secondes) : au changement d'heure
+ * d'automne, le 02:15 du second passage n'est pas en retard au premier 02:45. Sinon, les heures murales.
  */
-export function todoBucketAt(t: TodoDates, now: string): TodoBucket {
+export function todoBucketAt(t: TodoDates, now: string, nowTs?: number): TodoBucket {
   if (t.done) return 'fait';
   const today = now.slice(0, 10);
   const due = (t.due || '').slice(0, 10);
   const rem = t.remind_at || '';
-  if (due ? due < today : rem !== '' && rem <= now) return 'retard';
+  const remPassed = t.remind_ts != null && nowTs !== undefined ? t.remind_ts <= nowTs : rem <= now;
+  if (due ? due < today : rem !== '' && remPassed) return 'retard';
   const remDay = rem.slice(0, 10);
   if (due === today || remDay === today) return 'aujourdhui';
   const days = [due, remDay].filter((d) => d && d > today).sort();
