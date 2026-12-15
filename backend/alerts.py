@@ -134,8 +134,12 @@ async def morning_summary() -> dict[str, str]:
     due = work.todos_urgent()
     parts: list[str] = []
     if due:
+        late = sum(1 for t in due if work.todo_bucket(t) == "retard")
+        today = len(due) - late
+        counts = " et ".join(x for x in (f"{late} en retard" if late else "",
+                                          f"{today} aujourd'hui" if today else "") if x)
         titles = ", ".join(_short(t["title"], 38) for t in due[:3])
-        parts.append(f"{len(due)} à faire aujourd'hui ou en retard ({titles}{', …' if len(due) > 3 else ''})")
+        parts.append(f"{counts} ({titles}{', …' if len(due) > 3 else ''})")
     else:
         parts.append("rien à faire aujourd'hui ni en retard")
     if settings.work.enabled:
@@ -144,7 +148,8 @@ async def morning_summary() -> dict[str, str]:
             # Un ticket en cours qui attend un autre ticket compte parmi les bloqués, pas deux fois.
             blocked = sum(1 for t in board if t["blocked"])
             running = sum(1 for t in board if t["status"] == "en cours" and not t["blocked"])
-            parts.append(f"{running} ticket{'s' if running > 1 else ''} en cours"
+            parts.append((f"{running} ticket{'s' if running > 1 else ''} en cours" if running
+                          else "aucun ticket en cours")
                          + (f", {blocked} bloqué{'s' if blocked > 1 else ''}" if blocked else ""))
         except Exception:  # noqa: BLE001 - GitHub injoignable : le résumé part sans les tickets
             pass

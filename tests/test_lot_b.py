@@ -42,6 +42,18 @@ def test_deux_notes_de_meme_titre_dans_la_minute(native):
     assert "SECONDE" in (settings.memory_path / b).read_text(encoding="utf-8")
 
 
+def test_note_partagee_cherchable_tout_de_suite(native, monkeypatch):
+    """La note est indexée juste après le partage, pas à la passe des 5 minutes."""
+    from backend import alerts, main
+
+    scheduled: list = []
+    monkeypatch.setattr(alerts, "schedule", lambda coro: (scheduled.append(coro), coro.close()))
+    r = native.post("/api/memory/note", json={"title": "Portail", "text": "Le code est ZQX4512B."})
+    assert r.status_code == 200 and len(scheduled) == 1
+    assert scheduled[0].cr_code is main.memory.reindex.__func__.__code__
+    (settings.memory_path / r.json()["path"]).unlink()
+
+
 # ---------------------------------------------------------------- retrait d'un appareil
 def _coupe(ws) -> bool:
     """Vrai si le serveur ferme le socket au lieu d'appliquer la demande (un « pong » prouverait le contraire)."""

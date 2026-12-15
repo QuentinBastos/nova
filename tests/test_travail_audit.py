@@ -65,7 +65,7 @@ def test_pastille_et_resume_du_matin_suivent_la_regle(todo_vide, monkeypatch):
     assert work.attention_count() == 2
     monkeypatch.setattr(settings.work, "github_repo", "", raising=False)
     summary = asyncio.run(alerts.morning_summary())
-    assert "2 à faire aujourd'hui ou en retard (En retard, Du jour)" in summary["body"]
+    assert "1 en retard et 1 aujourd'hui (En retard, Du jour)" in summary["body"]
 
 
 # ---------------------------------------------------------------- 16. une seule définition de « bloqué »

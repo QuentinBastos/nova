@@ -1841,6 +1841,9 @@ async def memory_note(body: MemoryNote) -> dict[str, Any]:
             continue
     else:
         raise HTTPException(409, "Trop de notes du même nom dans la minute")
+    # Cherchable tout de suite (« le code du portail ? » juste après l'avoir partagé), sans attendre la passe
+    # des 5 minutes : la réindexation ne relit que les fichiers changés.
+    alerts.schedule(memory.reindex())
     return {"ok": True, "path": str(path.relative_to(settings.memory_path))}
 
 
@@ -2239,9 +2242,11 @@ class ShareTicketBody(BaseModel):
 @app.post("/api/share/files/{fid}/keep")
 async def keep_shared_file(fid: str) -> dict[str, Any]:
     try:
-        return sharing.keep(fid)
+        kept = sharing.keep(fid)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
+    alerts.schedule(memory.reindex())   # rangé dans la mémoire : cherchable tout de suite
+    return kept
 
 
 @app.post("/api/share/files/{fid}/ticket")
