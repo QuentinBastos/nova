@@ -259,7 +259,8 @@ export function DevicesSection({ open }: { open: boolean }) {
                 {code.urls.length === 0 && ' (ou l’adresse Tailscale de la machine maison)'} et
                 entre ce code, ou scanne le QR code avec l’appareil photo du téléphone. L’appli Nova
                 d’Android le scanne aussi à son premier lancement (« Scanner le QR code »). Usage
-                unique.
+                unique. L’adresse ne s’ouvre pas ? Sur la machine maison : « tailscale serve --bg
+                --https=8430 http://127.0.0.1:8430 » (ou l’installateur avec --tailscale).
               </p>
             ) : (
               <p className="text-label-2 text-footnote">
@@ -274,7 +275,7 @@ export function DevicesSection({ open }: { open: boolean }) {
           <>
             {exhausted && (
               <p className="text-sys-red text-footnote mb-2" role="alert">
-                Code épuisé, génères-en un autre
+                Code épuisé, génère-en un autre
               </p>
             )}
             <button

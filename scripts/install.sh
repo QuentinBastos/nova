@@ -59,6 +59,9 @@ step() { printf '\n\033[1;35m▸ %s\033[0m\n' "$*"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
 die()  { printf '\n\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
+# Une commande qui échoue sous set -e (téléchargement, uv sync, build) arrêtait le script sur son seul message brut.
+on_error() { printf '\n\033[31m✗ Installation interrompue (code %s). Relis le message juste au-dessus (souvent la connexion à Internet), puis relance la même commande : rien n%sest cassé.\033[0m\n' "$1" "'" >&2; }
+trap 'on_error $?' ERR
 # uv sync --frozen : installe exactement le uv.lock du dépôt sans le réécrire (un uv.lock modifié hors de git
 # bloquerait toutes les mises à jour). Repli sur uv sync, qui peut le réécrire, seulement si --frozen échoue.
 uv_sync() {
@@ -140,7 +143,7 @@ if ! node_ok; then
   rm -rf "$TMP"
   export PATH="$NODE_HOME/bin:$PATH"
 fi
-node_ok || die "Node.js 20 ou plus requis"
+node_ok || die "Node.js $NODE_MAJOR ou plus requis"
 NODE_BIN="$(command -v node)"
 ok "node $(node --version) ($NODE_BIN)"
 if [[ "$NODE_BIN" == "$HOME/.local/share/nova/node/"* ]]; then
@@ -198,7 +201,7 @@ if [[ $DOCS_MISSING == 0 ]]; then
 elif [[ "$OS" == macos ]]; then
   # Annoncé avant : tesseract-lang apporte toutes les langues de Tesseract (seules fra et eng servent), un gros téléchargement.
   if command -v brew >/dev/null \
-    && ok "lecteurs de documents : brew install poppler tesseract tesseract-lang (toutes les langues de Tesseract, plusieurs centaines de Mo)" \
+    && printf '  … lecteurs de documents : brew install poppler tesseract tesseract-lang (toutes les langues de Tesseract, plusieurs centaines de Mo)\n' \
     && brew install poppler tesseract tesseract-lang; then
     ok "poppler et tesseract (lecture des PDF et des scans)"
   else
@@ -250,14 +253,16 @@ if [[ $WITH_OLLAMA == 1 ]]; then
   step "Ollama (IA locale)"
   if ! command -v ollama >/dev/null; then
     if [[ "$OS" == macos ]]; then
-      command -v brew >/dev/null || die "Homebrew requis pour Ollama sur macOS (https://brew.sh), ou installe Ollama.app depuis ollama.com"
-      brew install ollama
+      # Pas d'arrêt ici : le reste (services, assistant) s'installe quand même, l'IA cloud reste possible.
+      if command -v brew >/dev/null; then brew install ollama
+      else warn "Homebrew absent : Ollama non installé (installe Ollama.app depuis https://ollama.com/download, ou Homebrew depuis https://brew.sh, puis relance avec --ollama)"; WITH_OLLAMA=0
+      fi
     else
       warn "L'installateur officiel d'Ollama demande sudo (service système ollama)"
       curl -fsSL https://ollama.com/install.sh | sh
     fi
   fi
-  ok "ollama $(ollama --version 2>/dev/null | awk '{print $NF}')"
+  if command -v ollama >/dev/null; then ok "ollama $(ollama --version 2>/dev/null | awk '{print $NF}')"; fi
 fi
 
 # ---------------------------------------------------------------- voix (facultatif)
@@ -663,7 +668,7 @@ cat <<MSG
 
 $(printf '\033[1;32m')Nova est installée.$(printf '\033[0m')
   Sur cette machine : $URL  $FIRST
-  Téléphone et autres appareils : installe Tailscale des deux côtés, relance ce script avec --tailscale, puis
+  Téléphone et autres appareils : installe Tailscale des deux côtés, relance "$REPO/scripts/install.sh" --tailscale, puis
   ouvre https://<nom-de-la-machine>.<tailnet>.ts.net:$UI_PORT/ et entre le code d'appairage
   (Réglages > Appareils, ou : cd "$REPO" && "$PY" -m backend.devices code).
   Guide complet : $REPO/README.md
@@ -676,7 +681,7 @@ elif [[ $VOICE_READY == 1 ]]; then
   echo "  Voix : la dictée (bouton micro) marche déjà. LiveKit et l'agent vocal (commandes ci-dessus) ne servent"
   echo "  qu'à un client LiveKit que tu relies toi-même (le Studio n'a pas de conversation vocale)."
 elif [[ $WITH_VOICE == 0 && $KEEP_VOICE == 0 ]]; then
-  echo "  Voix (dictée du bouton micro) : relance ce script avec --voice."
+  echo "  Voix (dictée du bouton micro) : relance \"$REPO/scripts/install.sh\" --voice."
 fi
 if [[ "$OS" == macos && ! -d "$HOME/Applications/Nova.app" ]]; then
   echo "  Notifications avec la planète (facultatif) : xcode-select --install, puis $REPO/scripts/install_mac.sh --app-only"

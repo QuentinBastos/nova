@@ -111,7 +111,7 @@ PLIST
 case "$REPO" in
   "$HOME/Desktop"*|"$HOME/Documents"*|"$HOME/Downloads"*)
     echo "Le dépôt est dans un dossier protégé par macOS ($REPO)." >&2
-    echo "Un service launchd y reste bloqué sur une autorisation invisible : déplace-le, ex. ~/Developer/nova." >&2
+    echo "Un service launchd y reste bloqué sur une autorisation invisible : déplace-le, ex. ~/nova." >&2
     exit 1 ;;
 esac
 

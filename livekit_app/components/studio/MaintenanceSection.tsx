@@ -125,8 +125,9 @@ export function MaintenanceSection({ open }: { open: boolean }) {
         const r = await fetch('/backend/api/update?cached=1', { cache: 'no-store' });
         if (!r.ok || !alive) return;
         const info = (await r.json()) as UpdateInfo;
-        // Sans vérification réussie depuis le démarrage, seule la version précédente est connue.
-        if (info.checked_at) setUpd((u) => u ?? info);
+        // Sans vérification réussie depuis le démarrage, seule la version précédente est connue ; une
+        // vérification ratée se montre quand même (réseau coupé au démarrage : c'est là qu'elle compte).
+        if (info.checked_at || info.check_error) setUpd((u) => u ?? info);
         setPrevious(info.previous ?? null);
       } catch {
         /* hors connexion */
@@ -298,7 +299,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
               <p className="text-sys-orange">
                 Modifications locales (non poussées ou non commitées) : mets à jour à la main.
               </p>
-            ) : (upd.behind ?? 0) === 0 ? (
+            ) : !upd.checked_at ? null : (upd.behind ?? 0) === 0 ? (
               <p className="text-sys-green">Nova est à jour.</p>
             ) : (
               <>
@@ -410,7 +411,8 @@ export function MaintenanceSection({ open }: { open: boolean }) {
             <li className="px-4 py-3">
               {health.logs_found === false ? (
                 <p className="text-label-2 text-footnote">
-                  Journaux hors de Nova (Docker : docker compose logs nova)
+                  Journaux introuvables dans ~/.nova/logs : Nova lancée à la main (sortie du
+                  terminal) ou dans Docker (docker compose logs nova)
                 </p>
               ) : health.errors.length === 0 ? (
                 <p className="text-sys-green text-footnote flex items-center gap-1.5">

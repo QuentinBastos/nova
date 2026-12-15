@@ -60,6 +60,8 @@ echo 'servers: {}' > "$dir/mcp.yaml"
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 export HOME="$dir/home"
 mkdir -p "$HOME"
+# Jamais de mise à jour ni de relance des services depuis ce Nova de test : il tourne dans le vrai dépôt.
+export NOVA_UPDATES_OFF=1 NOVA_UPDATE_NO_RESTART=1
 export NOVA_CONFIG_DEFAULTS="$dir/defaults.yaml" NOVA_CONFIG_LOCAL="$dir/local.yaml" NOVA_MCP_CONFIG="$dir/mcp.yaml"
 cd "$root"
 exec "$root/.venv/bin/python" -m uvicorn backend.main:app --host 127.0.0.1 --port "$port"

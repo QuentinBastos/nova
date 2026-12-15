@@ -116,7 +116,7 @@ def _claude_login_command() -> str:
 
 
 def _node_from_nova() -> bool:
-    """Le Node trouvé est celui qu'install.sh a posé dans ~/.local/share/nova/node (pas de Node 20 sur la
+    """Le Node trouvé est celui qu'install.sh a posé dans ~/.local/share/nova/node (pas de Node 24 sur la
     machine) : `npm install -g` sans --prefix y mettrait claude, dans un dossier qu'aucun terminal ne regarde."""
     node = shutil.which("node", path=oskit.tool_path())
     if not node:

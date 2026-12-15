@@ -168,8 +168,9 @@ const PERM_OPTIONS: {
 const QUICK_PROMPTS = [
   {
     icon: FolderSearch,
-    title: 'Fiches de paie',
-    prompt: 'Cherche mes fiches de paie sur la machine et résume les dernières.',
+    title: 'Retrouver un document',
+    prompt:
+      'Cherche sur la machine mes derniers documents PDF (factures, contrats, fiches de paie) et résume-les.',
   },
   {
     icon: HardDrive,
@@ -194,9 +195,9 @@ const QUICK_PROMPTS = [
   },
   {
     icon: TrendingUp,
-    title: 'Veille concurrents',
+    title: 'Veille sur un sujet',
     prompt:
-      '@claude Fais une veille rapide des concurrents de mon projet et propose 5 idées de posts.',
+      '@claude Fais une veille rapide sur le sujet que je te donne et résume les nouveautés : ',
   },
 ];
 

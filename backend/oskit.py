@@ -53,9 +53,11 @@ def os_label() -> str:
 
 
 async def run(*argv: str, timeout: float = 20, stdin: bytes | None = None,
-              env: dict[str, str] | None = None, no_window: bool = False) -> tuple[int, str]:
+              env: dict[str, str] | None = None, no_window: bool = False,
+              stdout_only: bool = False) -> tuple[int, str]:
     """Lance un programme sans shell. (127, …) s'il est absent, (124, …) au-delà du délai.
-    `no_window` (Windows) : le programme n'a aucune console, ni la sienne ni celle de Nova."""
+    `no_window` (Windows) : le programme n'a aucune console, ni la sienne ni celle de Nova.
+    `stdout_only` : la sortie d'erreur est écartée (un avertissement ne se mêle pas à une valeur lue)."""
     extra: dict[str, Any] = {}
     if no_window and IS_WIN:
         import subprocess
@@ -64,7 +66,8 @@ async def run(*argv: str, timeout: float = 20, stdin: bytes | None = None,
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv, stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL if stdout_only else asyncio.subprocess.STDOUT,
             env=(os.environ | env) if env else None, **extra,
         )
     except (FileNotFoundError, PermissionError, NotImplementedError) as exc:

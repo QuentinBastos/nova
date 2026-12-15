@@ -57,7 +57,9 @@ Guides : [IA locale, PC à GPU ou cloud](docs/ia-locale.md) ·
 
 ### « J'ai seulement un Mac »
 
-Mac Apple Silicon conseillé (16 Go ou plus pour l'IA locale ; 8 Go : IA cloud).
+Mac Apple Silicon conseillé (16 Go ou plus pour l'IA locale ; 8 Go : IA cloud). Avant : les outils de
+développement d'Apple (`xcode-select --install`, pour `git`) et, pour `--ollama`, [Homebrew](https://brew.sh)
+(sans Homebrew : installe Ollama.app depuis [ollama.com](https://ollama.com/download) et retire `--ollama`).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/QuentinBastos/nova/main/scripts/install.sh | bash -s -- --ollama --tailscale
@@ -374,8 +376,8 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
     conversation (outils `note_search`, `note_read`, `note_create`, `note_append`, `todo_add page=…`, aussi
     servis aux sessions Claude Code par le serveur MCP nova-work). Le panneau Session d'une conversation liste
     ses tâches.
- du téléphone ou du Mac (ou importe un enregistrement :
-    dictaphone, visio), prends le tableau en photo au passage ; Nova transcrit et rend des notes propres.
+  - *Prise de notes* : enregistre un cours ou une réunion au micro du téléphone ou du Mac (ou importe un
+    enregistrement : dictaphone, visio), prends le tableau en photo au passage ; Nova transcrit et rend des notes propres.
   - *Enregistrement* : l'audio part par morceaux de 30 s pendant l'enregistrement. Un réseau qui coupe ne fait
     rien perdre (le morceau est renvoyé), un morceau renvoyé deux fois ne compte qu'une fois. Changer d'onglet
     n'arrête pas le micro (pastille « Enregistrement · Revenir ») ; un enregistrement interrompu (page fermée,
@@ -575,7 +577,8 @@ car la commande `e` de GNU sed lance un programme (sauf l'affichage de lignes pa
 | Notifications sur un appareil qu'on ne veut plus | `.venv/bin/python -m backend.devices push` liste les abonnements, `push-off N` coupe le N-ième (ou retire l'appareil dans Réglages > Appareils) |
 | Lancé à la main (`--no-service`, WSL) : backend arrêté après l'assistant | Normal, il redémarre pour relire la configuration : relance la commande du backend affichée par le script |
 | Pas d'interrupteur pour l'IA locale, avec « systemd absent (conteneur ?) » ou « service non installé » | Normal sans gestionnaire de services (Docker, WSL) : les services se gèrent hors de Nova |
-| Le port 8430 ou 8420 est déjà pris | Arrête l'autre programme (`lsof -i :8430` sur Mac et Linux, `netstat -ano` sous Windows) |
+| Le port 8430 ou 8420 est déjà pris | Arrête l'autre programme (`lsof -i :8430` sur Mac et Linux, `netstat -ano` sous Windows). Les ports sont fixes dans les installateurs : en changer demande `server.port` et `server.ui_url` dans `config.local.yaml`, et `NOVA_BACKEND_URL` au moment de construire l'interface (`pnpm build`) |
+| L'installateur s'arrête sur une erreur de téléchargement (`dns error`, `Request failed`) | Connexion à Internet (GitHub, PyPI, npm) ; relance la même commande, il reprend où il en était |
 | Refaire la configuration | Réglages > « Relancer l'assistant », ou supprime `config.local.yaml` puis recharge la page |
 
 **Services et journaux**

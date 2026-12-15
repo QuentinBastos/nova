@@ -282,13 +282,13 @@ export function SetupWizard({
               </Field>
               <Field
                 label="Nom de cette machine"
-                hint="Affiché dans l'interface, ex. « Mac mini », « PC du salon »."
+                hint="Affiché dans l'interface, ex. « Mac mini », « PC du salon ». Vide : « Machine maison »."
               >
                 <input
                   className={field}
                   value={machine}
                   onChange={(e) => setMachine(e.target.value)}
-                  placeholder={hw?.os_label ?? 'Machine maison'}
+                  placeholder="Machine maison"
                   maxLength={40}
                 />
               </Field>
@@ -306,7 +306,7 @@ export function SetupWizard({
                   {ai === 'both' &&
                     "Le modèle local répond d'abord ; le code et les longues tâches partent à Claude Code."}
                   {ai === 'cloud' &&
-                    'Claude Code répond à tout : rien à télécharger, mais un compte Claude est nécessaire.'}
+                    'Claude Code répond à tout : pas de modèle à télécharger, mais Claude Code doit être installé sur cette machine, avec un compte Claude ou une clé API.'}
                 </p>
               </div>
 
@@ -413,10 +413,17 @@ export function SetupWizard({
                     </Field>
                     <Field
                       label="Adresse du PC"
-                      hint="IP Tailscale donnée par windows_node/setup_windows.ps1, sans http:// ni port."
+                      hint={
+                        deskOk
+                          ? 'IP Tailscale donnée par windows_node/setup_windows.ps1, sans http:// ni port.'
+                          : 'Adresse attendue : une IP ou un nom seuls, sans http:// ni port (ex. 100.101.102.103).'
+                      }
                     >
                       <input
-                        className={field}
+                        className={cx(
+                          field,
+                          !deskOk && deskIp.trim() !== '' && 'ring-sys-red ring-2'
+                        )}
                         value={deskIp}
                         onChange={(e) => setDeskIp(e.target.value)}
                         maxLength={64}
@@ -707,6 +714,12 @@ export function HardwareSummary({ hw }: { hw: HardwareInfo }) {
             ? 'installé, arrêté'
             : 'absent'}
       </p>
+      {hw.ollama.installed && !hw.ollama.running && (
+        <p className="text-label-2">
+          Pour l’IA locale, lance Ollama (l’app Ollama, ou « ollama serve ») puis télécharge le
+          modèle choisi (« ollama pull » suivi de son nom) : sinon le chat ne pourra pas répondre.
+        </p>
+      )}
       {!hw.ollama.installed && (
         <p className="text-label-2">
           {hw.install.title} : <code className="text-label break-all">{hw.install.command}</code>

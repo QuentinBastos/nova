@@ -9,7 +9,8 @@ test.beforeEach(async ({ page }) => {
 test('une date dans le texte devient un rappel et sort du titre', async ({ page }) => {
   const title = unique('Payer EDF');
   await addTodo(page, `${title} demain 9h`);
-  await expect(toast(page, /Rappel posé : demain 09h00/)).toBeVisible();
+  // Avant 5 h, « demain » compte depuis la nuit pas encore dormie : c'est alors « aujourd'hui ».
+  await expect(toast(page, /Rappel posé : (demain|aujourd'hui) 09h00/)).toBeVisible();
   await expect(page.getByRole('checkbox', { name: title, exact: true })).toBeVisible();
 });
 

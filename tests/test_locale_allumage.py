@@ -95,7 +95,7 @@ def test_allumage_impossible_message_clair(tmp_path, world):
     world.start_ok = False
     _, text = _turn(_agent(tmp_path))
     assert world.calls == 0
-    assert "coupée" in text and "Réglages > Services" in text and "service non installé" in text
+    assert "coupée" in text and "panneau Machines" in text and "service non installé" in text
     assert "ConnectError" not in text
 
 

@@ -68,7 +68,10 @@ else
   URL="$(git remote get-url origin)"
   HTTPS="${URL/git@github.com:/https://github.com/}"
   BRANCH="$(git rev-parse --abbrev-ref HEAD)"
-  git fetch -q "$HTTPS" "$BRANCH" || git fetch -q origin "$BRANCH" || {
+  # Réseau qui pend : abandon au lieu de bloquer Nova (qui refuse les nouveaux tours pendant une mise à jour).
+  FETCH=(git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 fetch -q)
+  export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o ConnectTimeout=20 -o BatchMode=yes}"
+  "${FETCH[@]}" "$HTTPS" "$BRANCH" || "${FETCH[@]}" origin "$BRANCH" || {
     status failed "Dépôt injoignable : mise à jour annulée (voir logs/update.log)"; exit 1; }
   if ! git merge --ff-only FETCH_HEAD; then
     # Commits locaux (avance rapide impossible), ou fichier non suivi que la nouvelle version écraserait, etc.
@@ -192,11 +195,23 @@ if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
     exit 1   # pas de restart : les services encore lancés sont ceux d'avant la mise à jour
   fi
 fi
-git reset --hard "$OLD"
+# Retour vérifié : un autre programme git (éditeur, terminal) peut tenir le verrou de l'index un instant. Sans
+# retour réel, ne rien reconstruire ni relancer : les services encore lancés sont ceux d'avant.
+back=0
+for _ in 1 2 3 4 5; do
+  if git reset --hard "$OLD" && [[ "$(git rev-parse HEAD)" == "$(git rev-parse "$OLD")" ]]; then back=1; break; fi
+  sleep 2
+done
+if [[ $back == 0 ]]; then
+  status failed "$WHAT, et le retour à $OLD n'a pas pu se faire (git occupé ?) : Nova tourne encore sur l'ancienne version, relance la mise à jour ou « Revenir à la version précédente » (voir logs/update.log)$KEPT"
+  exit 1
+fi
 if build; then
   status rolled_back "$WHAT : Nova est restée en $OLD (voir logs/update.log)$KEPT"
+  restart
 else
-  status failed "$WHAT, et le retour à $OLD aussi : voir logs/update.log$KEPT"
+  # L'ancienne version ne se construit plus non plus (dépendance disparue, disque plein) : pas de relance, qui
+  # remplacerait le backend encore en mémoire par un qui ne démarre pas, et le Studio ne pourrait plus rien dire.
+  status failed "$WHAT, et la reconstruction de $OLD aussi : Nova n'a pas été relancée, voir logs/update.log$KEPT"
 fi
-restart
 exit 1

@@ -107,7 +107,7 @@ $env:CLAUDE_CONFIG_DIR="$env:USERPROFILE\.nova\claude"; claude   # puis /login a
 
 Si `npm` ou `claude` restent introuvables : sous Windows, ouvre un nouveau terminal ; sous Linux, reconnecte-toi
 (ou lance `. ~/.profile` dans le terminal), un nouveau terminal ne suffit pas toujours. Sur macOS, quand Node a
-été installé par Nova (pas de Node 20 ou plus sur le Mac à l'installation ; il est alors dans
+été installé par Nova (pas de Node 24 ou plus sur le Mac à l'installation ; il est alors dans
 `~/.local/share/nova/node`), ses commandes sont dans `~/.local/bin`, qu'aucun terminal ne regarde par défaut :
 ajoute-le une fois avec `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile`, puis ouvre un nouveau
 terminal.

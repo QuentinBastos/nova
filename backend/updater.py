@@ -85,6 +85,10 @@ def _pending_file() -> Path:
 
 
 def supported() -> tuple[bool, str]:
+    # Nova de test (e2e/serve-backend.sh) lancé depuis un vrai dépôt : jamais de git fetch ni de mise à jour de ce
+    # dépôt, ni de relance des vrais services.
+    if os.environ.get("NOVA_UPDATES_OFF"):
+        return False, "Mises à jour désactivées pour cette instance (NOVA_UPDATES_OFF)"
     if oskit.IS_WIN:
         return False, "Sous Windows : relance scripts/install.ps1 pour mettre Nova à jour"
     if not (ROOT / ".git").exists():
@@ -95,39 +99,65 @@ def supported() -> tuple[bool, str]:
     return True, ""
 
 
-async def _git(*args: str, timeout: float = 30) -> tuple[int, str]:
+async def _git(*args: str, timeout: float = 30, values: bool = False) -> tuple[int, str]:
     # Jamais de demande d'identifiants au terminal : le backend n'en a pas, git attendrait jusqu'au délai.
     # Sans verrou facultatif : la vérification horaire (git status) ne fait pas échouer un commit lancé au même moment.
-    return await oskit.run("git", "-C", str(ROOT), *args, timeout=timeout, env=_GIT_ENV)
+    # `values` : sortie lue comme une valeur (commit, nombre, branche) ; un avertissement de git sur la sortie
+    # d'erreur ne s'y mêle pas.
+    return await oskit.run("git", "-C", str(ROOT), *args, timeout=timeout, env=_GIT_ENV, stdout_only=values)
+
+
+def _count(text: str) -> int:
+    """Nombre rendu par git rev-list --count ; 0 si la sortie n'en est pas un (au lieu d'une erreur 500)."""
+    try:
+        return int(text.strip() or 0)
+    except ValueError:
+        return 0
+
+
+def _fetch_error(detail: str, code: int) -> str:
+    """Échec de git fetch en français, sans la sortie brute de git (en anglais, avec des chemins de la machine)."""
+    low = detail.lower()
+    if code == 124 or "timed out" in low or "timeout" in low:
+        return "Dépôt injoignable : délai dépassé (réseau lent ou coupé)"
+    if "could not resolve host" in low or "network" in low or "connection" in low or "unable to access" in low:
+        return "Dépôt injoignable : réseau coupé ou GitHub inaccessible"
+    if "not found" in low or "does not appear to be a git repository" in low or "repository" in low:
+        return "Dépôt injoignable : dépôt introuvable (adresse de origin à vérifier)"
+    if "authentication" in low or "permission denied" in low or "could not read username" in low:
+        return "Dépôt injoignable : accès refusé (gh auth login ou clé SSH)"
+    return "Dépôt injoignable (réseau, adresse ou accès) ; le détail est dans le journal de Nova"
 
 
 async def check() -> dict[str, Any]:
     ok, why = supported()
-    code, current = await _git("rev-parse", "--short", "HEAD")
+    code, current = await _git("rev-parse", "--short", "HEAD", values=True)
     out: dict[str, Any] = {"supported": ok, "reason": why, "current": current.strip() if code == 0 else None}
     if not ok:
         return out
-    _, branch = await _git("rev-parse", "--abbrev-ref", "HEAD")
-    _, url = await _git("remote", "get-url", "origin")
+    _, branch = await _git("rev-parse", "--abbrev-ref", "HEAD", values=True)
+    _, url = await _git("remote", "get-url", "origin", values=True)
     # Le service n'a pas l'agent SSH : adresse HTTPS d'abord (identifiants de gh, dépôt privé compris), puis origin.
     https = url.strip().replace("git@github.com:", "https://github.com/")
-    code, first = await _git("fetch", "-q", https, branch.strip())
+    # Délai court : la vérification à la main passe par le relais de l'interface, qui coupe à 30 s.
+    code, first = await _git("fetch", "-q", https, branch.strip(), timeout=12)
     err = ""
     if code != 0:
-        code, err = await _git("fetch", "-q", "origin", branch.strip())
+        code, err = await _git("fetch", "-q", "origin", branch.strip(), timeout=12)
     if code != 0:
         detail = err.strip() or first.strip()
-        out.update(error=f"Dépôt injoignable : {detail[:160]}")
+        log.warning("vérification des mises à jour : git fetch a échoué (%s)", detail[:300])
+        out.update(error=_fetch_error(detail, code))
         _failure.update(error=out["error"], at=time.time())
         return out
-    _, remote = await _git("rev-parse", "--short", "FETCH_HEAD")
-    _, behind = await _git("rev-list", "--count", "HEAD..FETCH_HEAD")
-    _, ahead = await _git("rev-list", "--count", "FETCH_HEAD..HEAD")
-    _, log = await _git("log", "--format=%h %s", "-n", "10", "HEAD..FETCH_HEAD")
-    _, dirty = await _git("status", "--porcelain", "--untracked-files=no")
+    _, remote = await _git("rev-parse", "--short", "FETCH_HEAD", values=True)
+    _, behind = await _git("rev-list", "--count", "HEAD..FETCH_HEAD", values=True)
+    _, ahead = await _git("rev-list", "--count", "FETCH_HEAD..HEAD", values=True)
+    _, log_lines = await _git("log", "--format=%h %s", "-n", "10", "HEAD..FETCH_HEAD", values=True)
+    _, dirty = await _git("status", "--porcelain", "--untracked-files=no", values=True)
     out.update(
-        behind=int(behind.strip() or 0), ahead=int(ahead.strip() or 0),
-        commits=[line for line in log.splitlines() if line.strip()],
+        behind=_count(behind), ahead=_count(ahead),
+        commits=[line for line in log_lines.splitlines() if line.strip()],
         dirty=bool(dirty.strip()), remote=remote.strip(), checked_at=time.time(),
     )
     _last.clear()
@@ -246,8 +276,11 @@ async def check_forever(on_new: Callable[[dict[str, Any]], Awaitable[None]]) -> 
                 if can_update(info) and remote and remote != _read(_notified_file()):
                     _notified_file().write_text(remote, encoding="utf-8")
                     await on_new(info)
-        except Exception:  # noqa: BLE001 - une vérification ratée ne coupe pas la boucle
+        except Exception as exc:  # noqa: BLE001 - une vérification ratée ne coupe pas la boucle
             log.exception("vérification des mises à jour")
+            # Montrée dans les Réglages (« Dernière vérification ratée ») au lieu de disparaître dans le journal.
+            _failure.update(error=f"Vérification impossible ({type(exc).__name__}) ; détail dans le journal",
+                            at=time.time())
         await asyncio.sleep(CHECK_EVERY_S)
 
 
