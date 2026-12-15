@@ -166,7 +166,9 @@ const RULES: Rule[] = [
     ),
     hit: (m, now) => {
       const w = m[1].toLowerCase();
-      const n = w.startsWith('apr') ? 2 : w.startsWith('dem') ? 1 : 0;
+      // Avant 5 h, « demain » (et « après-demain ») se comptent depuis la nuit qu'on n'a pas encore dormie.
+      const night = now.getHours() < 5 ? 1 : 0;
+      const n = w.startsWith('apr') ? 2 - night : w.startsWith('dem') ? 1 - night : 0;
       return {
         start: m.index,
         end: m.index + m[0].length,
@@ -286,13 +288,23 @@ export function parseWhen(text: string, now: Date = new Date()): WhenMatch | nul
   return null;
 }
 
-/** Retire l'expression reconnue du titre, et les liaisons qu'elle laisse orphelines. */
+// Formules de rappel en tête (souvent dictées) : le rappel est posé, il ne reste que la chose à faire.
+const ASK_RE =
+  /^(?:(?:rappelle|rappelez)[- ](?:moi|nous)\s+(?:de\s+|d['’])|n['’]oublie pas\s+(?:de\s+|d['’])|je dois\s+)/iu;
+
+/** Retire l'expression reconnue du titre, les liaisons qu'elle laisse orphelines, le point final d'une
+ *  dictée et la formule « rappelle-moi de » : « Rappelle-moi d'appeler le garage demain à 14h. » donne
+ *  « Appeler le garage ». */
 export function stripWhen(text: string, match: string): string {
   const i = text.indexOf(match);
-  if (i < 0) return text.trim();
-  return (text.slice(0, i) + ' ' + text.slice(i + match.length))
+  const base = i < 0 ? text : text.slice(0, i) + ' ' + text.slice(i + match.length);
+  const out = base
     .replace(/\s+/g, ' ')
     .replace(/\s+([,.;:!?])/g, '$1')
-    .replace(/^[\s,;:]+|[\s,;:]+$/g, '')
+    .replace(/^[\s,;:]+|[\s,;:.]+$/g, '')
     .trim();
+  const rest = out.replace(ASK_RE, '');
+  // Formule seule (« Rappelle-moi ») : le titre reste tel quel.
+  if (!rest || rest === out) return out;
+  return rest.charAt(0).toLocaleUpperCase('fr-FR') + rest.slice(1);
 }

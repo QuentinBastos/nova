@@ -432,3 +432,36 @@ console.log(JSON.stringify({
     assert out["dimanche"] == ["Ce soir 18h=2026-12-20T18:00", "Demain 9h=2026-12-21T09:00"]
     assert out["lundiTot"] == ["Lundi 9h=2026-12-21T09:00", "Ce soir 18h=2026-12-21T18:00",
                                "Demain 9h=2026-12-22T09:00"]   # dans l'ordre du temps
+
+
+@needs_node
+def test_saisie_dictee_et_nuit(tmp_path):
+    """Phrase dictée : point final et « rappelle-moi de » retirés du titre ; après minuit, « demain » est le jour
+    qui suit la nuit (comme « ce matin 9h » des rappels en un geste)."""
+    shutil.copy(WORK_UI / "when.ts", tmp_path / "when.ts")
+    (tmp_path / "essai.mts").write_text("""
+import { parseWhen, stripWhen } from './when.ts';
+const night = new Date(2026, 11, 15, 1, 30), day = new Date(2026, 11, 15, 15, 0);
+const f = (t: string, now: Date) => { const r = parseWhen(t, now); return [r?.remindAt ?? null, r ? stripWhen(t, r.match) : t]; };
+console.log(JSON.stringify([
+  f("Rappelle-moi d'appeler le garage demain à 14h.", night),
+  f("Appeler le garage demain à 14h.", day),
+  f("rappelle moi de sortir les poubelles ce soir", day),
+  f("N'oublie pas d'acheter du pain dans 2 heures.", day),
+  f("Pense à Marie après-demain", night),
+  f("Rappelle-moi demain", day),
+]));
+""", encoding="utf-8")
+    p = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if p.returncode and "strip-types" in p.stderr:
+        pytest.skip("Node trop ancien pour --experimental-strip-types")
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout.strip().splitlines()[-1]) == [
+        ["2026-12-15T14:00", "Appeler le garage"],
+        ["2026-12-16T14:00", "Appeler le garage"],
+        ["2026-12-15T20:00", "Sortir les poubelles"],
+        ["2026-12-15T17:00", "Acheter du pain"],
+        ["2026-12-16T09:00", "Pense à Marie"],
+        ["2026-12-16T09:00", "Rappelle-moi"],
+    ]
