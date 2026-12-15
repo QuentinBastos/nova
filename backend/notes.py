@@ -1,0 +1,628 @@
+"""Prise de notes : un cours ou une réunion enregistré au micro, transcrit puis mis en notes propres par l'IA.
+
+Une note vit dans la mémoire de Nova (cherchable par Nova, sauvegardée la nuit) :
+    ~/NovaMemory/Prises de notes/<id>/note.md          notes rédigées (modifiables dans le Studio)
+    ~/NovaMemory/Prises de notes/<id>/transcription.md transcription horodatée, gardée pour vérifier un passage
+    ~/NovaMemory/Prises de notes/<id>/images/          photos prises pendant l'enregistrement (tableau, diapo)
+    ~/NovaMemory/Prises de notes/<id>/note.json        état et réglages (titre, matière, étape, photos…)
+L'audio reste hors de la mémoire (gros, et inutile à la recherche) : ~/.nova/notes-audio/<id>/.
+
+L'audio arrive par morceaux numérotés (toutes les 30 s environ) : un téléphone qui perd le réseau ou la batterie
+pendant un cours de deux heures ne perd que les dernières secondes, et un morceau renvoyé ne compte qu'une fois.
+À la fin, une file unique (une note à la fois : Whisper est gourmand) transcrit puis fait rédiger les notes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import time
+import unicodedata
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from .config import settings
+
+log = logging.getLogger("nova.notes")
+
+FOLDER = "Prises de notes"
+MAX_CHUNK = 25 * 1024 * 1024          # un morceau de 30 s pèse ~100 Ko ; un fichier importé, bien plus
+MAX_IMPORT = 2 * 1024 * 1024 * 1024   # 2 Go : un cours de 3 h en wav pèse ~350 Mo
+MAX_PHOTO = 20 * 1024 * 1024
+MAX_CHUNKS = 2000                     # ~16 h à 30 s le morceau
+TITLE_MAX = 120
+_ID = re.compile(r"^[0-9]{8}-[0-9]{4}-[a-z0-9-]{1,40}-[0-9a-f]{6}$")
+_PHOTO_TYPES = {b"\xff\xd8\xff": ".jpg", b"\x89PNG": ".png", b"RIFF": ".webp", b"GIF8": ".gif"}
+STEPS = ("recording", "queued", "transcribing", "writing", "done", "error")
+
+
+class NoteNotFound(LookupError):
+    """Note absente (ou identifiant mal formé) : les routes répondent 404."""
+
+
+def root() -> Path:
+    # Dossier à part : « Notes/ » sert déjà aux notes libres écrites par l'IA ou à la main (memory_write).
+    return settings.memory_path / FOLDER
+
+
+def audio_root() -> Path:
+    return settings.data_path / "notes-audio"
+
+
+def _slug(text: str) -> str:
+    plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:40] or "note"
+
+
+def _dir(note_id: str) -> Path:
+    if not _ID.match(note_id or ""):
+        raise NoteNotFound("Note inconnue")
+    d = root() / note_id
+    if not (d / "note.json").is_file():
+        raise NoteNotFound("Note introuvable")
+    return d
+
+
+def _audio_dir(note_id: str) -> Path:
+    _dir(note_id)
+    return audio_root() / note_id
+
+
+def _write_json(path: Path, data: dict[str, Any]) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def read(note_id: str) -> dict[str, Any]:
+    return json.loads((_dir(note_id) / "note.json").read_text(encoding="utf-8"))
+
+
+def _update(note_id: str, **changes: Any) -> dict[str, Any]:
+    meta = read(note_id)
+    meta.update(changes, updated=time.time())
+    _write_json(_dir(note_id) / "note.json", meta)
+    return meta
+
+
+def _clean_title(title: str) -> str:
+    return " ".join((title or "").split())[:TITLE_MAX]
+
+
+def create(title: str = "", subject: str = "") -> dict[str, Any]:
+    """Nouvelle note, prête à recevoir l'audio (étape « recording »)."""
+    title = _clean_title(title) or f"Notes du {datetime.now():%d/%m/%Y à %H:%M}"
+    subject = _clean_title(subject)[:60]
+    note_id = f"{datetime.now():%Y%m%d-%H%M}-{_slug(title)}-{secrets.token_hex(3)}"
+    d = root() / note_id
+    d.mkdir(parents=True)
+    (d / "images").mkdir()
+    (audio_root() / note_id).mkdir(parents=True, exist_ok=True)
+    meta = {"id": note_id, "title": title, "subject": subject, "created": time.time(), "updated": time.time(),
+            "step": "recording", "progress": 0.0, "error": "", "duration_s": None, "photos": [],
+            "chunks": 0, "writer": "", "source": "micro"}
+    _write_json(d / "note.json", meta)
+    return meta
+
+
+def add_chunk(note_id: str, seq: int, data: bytes) -> dict[str, Any]:
+    """Morceau d'audio numéro `seq` (à partir de 0). Renvoyé deux fois (réponse perdue) : gardé une fois."""
+    meta = read(note_id)
+    if meta["step"] != "recording":
+        raise ValueError("Enregistrement déjà terminé")
+    if not 0 <= seq < MAX_CHUNKS:
+        raise ValueError("Numéro de morceau invalide")
+    if not data:
+        raise ValueError("Morceau vide")
+    if len(data) > MAX_CHUNK:
+        raise ValueError("Morceau trop gros")
+    d = _audio_dir(note_id)
+    d.mkdir(parents=True, exist_ok=True)
+    part = d / f"chunk-{seq:05d}.part"
+    if not part.exists():
+        tmp = part.with_suffix(".tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, part)
+    count = len(list(d.glob("chunk-*.part")))
+    return _update(note_id, chunks=count)
+
+
+def import_audio(note_id: str, data: bytes, filename: str) -> dict[str, Any]:
+    """Fichier audio ou vidéo déjà enregistré (dictaphone, Zoom) : remplace les morceaux, puis la file."""
+    meta = read(note_id)
+    if meta["step"] != "recording":
+        raise ValueError("Enregistrement déjà terminé")
+    if not data:
+        raise ValueError("Fichier vide")
+    if len(data) > MAX_IMPORT:
+        raise ValueError("Fichier de plus de 2 Go")
+    d = _audio_dir(note_id)
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir(parents=True)
+    ext = Path(filename or "").suffix.lower()
+    ext = ext if re.fullmatch(r"\.[a-z0-9]{1,5}", ext) else ".audio"
+    (d / f"import{ext}").write_bytes(data)
+    _update(note_id, source="fichier", chunks=1)
+    return finish(note_id)
+
+
+def add_photo(note_id: str, data: bytes, at_s: float | None) -> dict[str, Any]:
+    """Photo du tableau ou d'une diapo, rangée au moment `at_s` (secondes depuis le début) de l'enregistrement."""
+    meta = read(note_id)
+    if not data:
+        raise ValueError("Photo vide")
+    if len(data) > MAX_PHOTO:
+        raise ValueError("Photo de plus de 20 Mo")
+    ext = next((e for magic, e in _PHOTO_TYPES.items() if data.startswith(magic)), None)
+    if ext is None or (ext == ".webp" and data[8:12] != b"WEBP"):
+        raise ValueError("Image non reconnue (JPEG, PNG, WebP ou GIF)")
+    n = len(meta["photos"]) + 1
+    name = f"{n:03d}{ext}"
+    images = _dir(note_id) / "images"
+    images.mkdir(exist_ok=True)
+    (images / name).write_bytes(data)
+    at = max(0.0, float(at_s)) if isinstance(at_s, int | float) else None
+    photos = [*meta["photos"], {"file": name, "at": at}]
+    return _update(note_id, photos=photos)
+
+
+def _assemble(note_id: str) -> Path:
+    """Les morceaux bout à bout (MediaRecorder découpe un seul flux : leur concaténation se lit d'un trait), ou le
+    fichier importé. Un trou dans la numérotation (morceau jamais arrivé) est signalé, la suite reste utilisée."""
+    d = _audio_dir(note_id)
+    imported = sorted(d.glob("import.*"))
+    if imported:
+        return imported[0]
+    parts = sorted(d.glob("chunk-*.part"))
+    if not parts:
+        raise ValueError("Aucun audio reçu")
+    seqs = [int(p.stem.split("-")[1]) for p in parts]
+    missing = sorted(set(range(seqs[-1] + 1)) - set(seqs))
+    if missing:
+        log.warning("Note %s : morceaux manquants %s", note_id, missing[:10])
+    out = d / "audio.webm"
+    with out.open("wb") as fh:
+        for p in parts:
+            fh.write(p.read_bytes())
+    return out
+
+
+def finish(note_id: str) -> dict[str, Any]:
+    """Fin de l'enregistrement : la note part dans la file (transcription puis rédaction)."""
+    meta = read(note_id)
+    if meta["step"] not in ("recording", "error"):
+        return meta
+    d = _audio_dir(note_id)
+    if not any(d.glob("chunk-*.part")) and not any(d.glob("import.*")) and not (d / "audio.webm").exists():
+        raise ValueError("Aucun audio reçu : rien à transcrire")
+    meta = _update(note_id, step="queued", progress=0.0, error="")
+    queue().put_nowait(note_id)
+    return meta
+
+
+def retry(note_id: str, step: str = "transcribing") -> dict[str, Any]:
+    """Relance après une erreur, ou rédige de nouveau les notes (step « writing » : la transcription reste)."""
+    meta = read(note_id)
+    if meta["step"] in ("queued", "transcribing", "writing"):
+        raise ValueError("Note déjà en cours de traitement")
+    if step == "writing" and not (_dir(note_id) / "transcription.md").is_file():
+        step = "transcribing"
+    meta = _update(note_id, step="queued", progress=0.0, error="", redo=step)
+    queue().put_nowait(note_id)
+    return meta
+
+
+def listing() -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    base = root()
+    if not base.is_dir():
+        return out
+    for d in base.iterdir():
+        try:
+            meta = json.loads((d / "note.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        excerpt = ""
+        try:
+            body = (d / "note.md").read_text(encoding="utf-8")
+            excerpt = " ".join(line for line in body.splitlines()[1:8] if line and not line.startswith(("#", "!", ">")))
+        except OSError:
+            pass
+        out.append({**{k: meta.get(k) for k in ("id", "title", "subject", "created", "updated", "step",
+                                                  "progress", "error", "duration_s")},
+                    "photos": len(meta.get("photos", [])), "excerpt": excerpt[:200]})
+    out.sort(key=lambda m: m.get("created") or 0, reverse=True)
+    return out
+
+
+def detail(note_id: str) -> dict[str, Any]:
+    d = _dir(note_id)
+    meta = read(note_id)
+
+    def text(name: str) -> str:
+        try:
+            return (d / name).read_text(encoding="utf-8")
+        except OSError:
+            return ""
+
+    return {**meta, "markdown": text("note.md"), "transcript": text("transcription.md")}
+
+
+def save_markdown(note_id: str, markdown: str) -> dict[str, Any]:
+    """Notes retouchées à la main dans le Studio."""
+    if len(markdown) > 2_000_000:
+        raise ValueError("Notes trop longues")
+    path = _dir(note_id) / "note.md"
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(markdown, encoding="utf-8")
+    os.replace(tmp, path)
+    return _update(note_id, edited=True)
+
+
+def rename(note_id: str, title: str | None, subject: str | None) -> dict[str, Any]:
+    changes: dict[str, Any] = {}
+    if title is not None:
+        if not _clean_title(title):
+            raise ValueError("Titre vide")
+        changes["title"] = _clean_title(title)
+    if subject is not None:
+        changes["subject"] = _clean_title(subject)[:60]
+    return _update(note_id, **changes)
+
+
+def file_path(note_id: str, name: str) -> Path:
+    """Image d'une note (servie au Studio) : jamais hors du dossier images."""
+    if not re.fullmatch(r"[0-9]{3}\.(jpg|png|webp|gif)", name or ""):
+        raise NoteNotFound("Fichier inconnu")
+    p = _dir(note_id) / "images" / name
+    if not p.is_file():
+        raise NoteNotFound("Fichier introuvable")
+    return p
+
+
+def delete(note_id: str) -> None:
+    """Supprime la note et son audio (les notes ne sont pas dans la corbeille du Studio : la fiche confirme)."""
+    d = _dir(note_id)
+    if read(note_id)["step"] in ("transcribing", "writing"):
+        raise ValueError("Note en cours de traitement : attends la fin")
+    shutil.rmtree(audio_root() / note_id, ignore_errors=True)
+    shutil.rmtree(d)
+
+
+# ---------------------------------------------------------------- transcription
+def _clock(seconds: float) -> str:
+    s = int(seconds)
+    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60:02d}:{s % 60:02d}"
+
+
+_DENOISE = "highpass=f=80,lowpass=f=7600,afftdn=nf=-25,dynaudnorm=f=250"
+
+
+def prepare_audio(src: Path) -> "Any":
+    """Signal 16 kHz mono float32. Avec FFmpeg : filtre de bruit (souffle, ronflement, aigus parasites) et volume
+    égalisé (prof loin du micro). Sans FFmpeg, le décodeur de Nova (PyAV), sans filtre."""
+    import numpy as np
+
+    from .voice import decode_audio
+
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        cmd = [ffmpeg, "-nostdin", "-loglevel", "error", "-i", str(src)]
+        if settings.notes.denoise:
+            cmd += ["-af", _DENOISE]
+        cmd += ["-ac", "1", "-ar", "16000", "-f", "s16le", "-"]
+        proc = subprocess.run(cmd, capture_output=True, timeout=3600)
+        if proc.returncode == 0 and proc.stdout:
+            return np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+        log.warning("FFmpeg n'a pas lu %s (%s) : décodage sans filtre", src.name, proc.stderr[-200:])
+    return decode_audio(src.read_bytes())
+
+
+_whisper: Any = None
+_whisper_lock = asyncio.Lock()
+
+
+async def _model() -> Any:
+    """Whisper des notes, chargé une fois (et à part de celui de la dictée, plus léger)."""
+    global _whisper
+    async with _whisper_lock:
+        if _whisper is None:
+            from faster_whisper import WhisperModel
+
+            from .voice import stt_device
+
+            device, compute = await asyncio.to_thread(stt_device, settings.voice.stt_device,
+                                                      settings.voice.stt_compute_type)
+            log.info("Whisper des notes : %s (%s)", settings.notes.stt_model, device)
+            try:
+                _whisper = await asyncio.to_thread(WhisperModel, settings.notes.stt_model, device=device,
+                                                   compute_type=compute)
+            except Exception:
+                if device == "cpu":
+                    raise
+                log.exception("Whisper des notes sur %s impossible : processeur", device)
+                _whisper = await asyncio.to_thread(WhisperModel, settings.notes.stt_model, device="cpu",
+                                                   compute_type=settings.voice.stt_compute_type)
+        return _whisper
+
+
+def segments_to_markdown(title: str, segments: list[tuple[float, float, str]]) -> str:
+    """Transcription lisible : un paragraphe par pause ou toutes les ~60 s, chacun précédé de son heure."""
+    lines = [f"# {title} : transcription", ""]
+    para: list[str] = []
+    start = None
+    last_end = 0.0
+    for s, e, text in segments:
+        text = text.strip()
+        if not text:
+            continue
+        if para and (s - last_end > 2.5 or s - (start or 0) > 60):
+            lines += [f"**[{_clock(start or 0)}]** " + " ".join(para), ""]
+            para, start = [], None
+        if start is None:
+            start = s
+        para.append(text)
+        last_end = e
+    if para:
+        lines += [f"**[{_clock(start or 0)}]** " + " ".join(para), ""]
+    return "\n".join(lines)
+
+
+async def transcribe(note_id: str) -> list[tuple[float, float, str]]:
+    meta = read(note_id)
+    src = await asyncio.to_thread(_assemble, note_id)
+    samples = await asyncio.to_thread(prepare_audio, src)
+    duration = len(samples) / 16000
+    _update(note_id, step="transcribing", progress=0.0, duration_s=round(duration, 1))
+    if duration < 1:
+        raise ValueError("Enregistrement vide ou illisible")
+    model = await _model()
+    loop = asyncio.get_running_loop()
+
+    def run() -> list[tuple[float, float, str]]:
+        segs, _info = model.transcribe(samples, language=settings.voice.language, beam_size=1, vad_filter=True,
+                                       vad_parameters={"min_silence_duration_ms": 700},
+                                       condition_on_previous_text=False)
+        out: list[tuple[float, float, str]] = []
+        last = 0.0
+        for seg in segs:
+            out.append((seg.start, seg.end, seg.text))
+            if seg.end - last > 15:   # avancement visible dans le Studio sans réécrire note.json sans cesse
+                last = seg.end
+                done = round(min(0.99, seg.end / duration), 3)
+                loop.call_soon_threadsafe(lambda p=done: _update(note_id, progress=p))
+        return out
+
+    segments = await asyncio.to_thread(run)
+    if not any(t.strip() for _s, _e, t in segments):
+        raise ValueError("Aucune parole reconnue dans l'enregistrement")
+    md = segments_to_markdown(meta["title"], segments)
+    (_dir(note_id) / "transcription.md").write_text(md, encoding="utf-8")
+    return segments
+
+
+def _segments_from_markdown(md: str) -> list[tuple[float, float, str]]:
+    """Transcription déjà faite (« rédiger de nouveau ») : les paragraphes horodatés redeviennent des segments."""
+    out: list[tuple[float, float, str]] = []
+    for m in re.finditer(r"^\*\*\[(?:(\d+):)?(\d{2}):(\d{2})\]\*\* (.+)$", md, re.M):
+        h, mi, se, text = m.groups()
+        t = int(h or 0) * 3600 + int(mi) * 60 + int(se)
+        out.append((float(t), float(t), text))
+    return out
+
+
+# ---------------------------------------------------------------- rédaction des notes
+NOTES_PROMPT = """Tu es un excellent preneur de notes. Voici la transcription automatique (avec des fautes possibles)
+d'un enregistrement intitulé « {title} »{subject}. Rédige des notes de cours propres, en français, en Markdown :
+
+- un titre « # … », puis un court résumé (3 phrases au plus) ;
+- un plan avec des titres « ## » qui suivent le déroulé ;
+- les notions importantes en **gras**, les définitions et formules mises en évidence, les exemples gardés ;
+- les consignes (devoirs, dates, « important pour l'examen ») dans une section « ## À retenir et à faire » ;
+- à la fin, « ## Questions pour réviser » : 3 à 6 questions dont la réponse est dans le cours.
+
+Corrige les erreurs évidentes de transcription (mots mal entendus) d'après le sens, sans rien inventer. Ignore les
+bavardages, hésitations et bruits. {photos}Réponds uniquement avec les notes en Markdown, sans phrase d'introduction.
+
+Transcription :
+{transcript}"""
+
+PHOTOS_PROMPT = ("Des photos ont été prises pendant l'enregistrement ; place chacune, telle quelle, à l'endroit des "
+                 "notes qui parle de ce qu'on disait à ce moment : {lines}. ")
+
+
+def _photo_lines(meta: dict[str, Any], segments: list[tuple[float, float, str]]) -> list[str]:
+    lines = []
+    for i, p in enumerate(meta.get("photos", []), 1):
+        at = p.get("at")
+        near = ""
+        if at is not None and segments:
+            close = min(segments, key=lambda s: abs(s[0] - at))
+            near = f" (on disait : « {close[2].strip()[:120]} »)"
+        when = f"à {_clock(at)}" if at is not None else "moment inconnu"
+        lines.append(f"`![Photo {i}](images/{p['file']})` prise {when}{near}")
+    return lines
+
+
+def build_prompt(meta: dict[str, Any], segments: list[tuple[float, float, str]]) -> str:
+    transcript = "\n".join(f"[{_clock(s)}] {t.strip()}" for s, _e, t in segments if t.strip())
+    photos = _photo_lines(meta, segments)
+    return NOTES_PROMPT.format(
+        title=meta["title"], subject=f" (matière : {meta['subject']})" if meta.get("subject") else "",
+        photos=PHOTOS_PROMPT.format(lines=" ; ".join(photos)) if photos else "", transcript=transcript)
+
+
+async def _write_with_claude(prompt: str) -> str:
+    """Claude Code en simple rédacteur : aucun outil, aucun connecteur, rien n'est gardé comme session."""
+    from backend.oskit import tool_path
+    from backend.setup import cloud_env
+    from mcp_servers.claude_delegate import _claude_binary
+
+    from .config import expand
+
+    argv = [_claude_binary(), "-p", "--output-format", "json", "--tools", "", "--strict-mcp-config",
+            "--no-session-persistence", "--system-prompt",
+            "Tu rédiges des notes de cours en Markdown à partir d'une transcription. Tu réponds avec les notes, rien d'autre."]
+    if settings.claude.model:
+        argv += ["--model", settings.claude.model]
+    env = {k: v for k, v in os.environ.items() if k not in {"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"}}
+    env["PATH"] = tool_path(env.get("PATH"))
+    env.update(cloud_env())
+    if settings.claude.config_dir.strip():
+        env["CLAUDE_CONFIG_DIR"] = str(expand(settings.claude.config_dir))
+    proc = await asyncio.create_subprocess_exec(*argv, cwd=str(settings.data_path), env=env,
+                                                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                                                stderr=asyncio.subprocess.PIPE, limit=32 * 1024 * 1024)
+    out, err = await asyncio.wait_for(proc.communicate(prompt.encode("utf-8")), timeout=1200)
+    try:
+        data = json.loads(out.decode("utf-8", errors="replace").strip().splitlines()[-1])
+    except (ValueError, IndexError) as exc:
+        raise RuntimeError(f"Claude n'a pas répondu ({err.decode(errors='replace')[-200:]})") from exc
+    text = str(data.get("result") or "").strip()
+    if data.get("is_error") or not text:
+        raise RuntimeError(f"Claude : {text[:200] or 'réponse vide'}")
+    return text
+
+
+async def _write_locally(prompt: str) -> str:
+    """IA locale (PC à GPU s'il est libre, sinon la machine maison) : rien ne quitte la maison."""
+    from . import llm
+    from .router import Mode, Router
+
+    router = Router(settings, _no_broadcast)
+    route = await router.route(Mode.AUTO)
+    if not route.engines:
+        raise RuntimeError("Aucune IA locale ne répond (PC en veille, IA de la machine maison coupée)")
+    text = ""
+    last: Exception | None = None
+    for engine in route.engines:
+        try:
+            text = ""
+            async for chunk in llm.stream_chat(engine, [{"role": "user", "content": prompt}], None,
+                                               first_token_timeout_s=300, idle_timeout_s=120):
+                text += chunk.content or ""
+            if text.strip():
+                return text.strip()
+        except Exception as exc:  # noqa: BLE001 - moteur suivant
+            last = exc
+    raise RuntimeError(f"IA locale : {last or 'réponse vide'}")
+
+
+async def _no_broadcast(_ev: dict[str, Any]) -> None:
+    return None
+
+
+def _strip_fences(md: str) -> str:
+    """Réponse emballée dans un bloc ```markdown … ``` : on garde le contenu."""
+    m = re.fullmatch(r"\s*```(?:markdown|md)?\s*\n(.*)\n```\s*", md, re.S)
+    return m.group(1) if m else md
+
+
+def _ensure_photos(md: str, meta: dict[str, Any]) -> str:
+    """Photos que l'IA n'a pas placées : ajoutées à la fin, aucune n'est perdue."""
+    missing = [p for p in meta.get("photos", []) if f"images/{p['file']}" not in md]
+    if not missing:
+        return md
+    extra = "\n\n## Photos\n\n" + "\n\n".join(
+        f"![Photo prise à {_clock(p['at']) if p.get('at') is not None else '?'}](images/{p['file']})"
+        for p in missing)
+    return md.rstrip() + extra + "\n"
+
+
+async def write_notes(note_id: str, segments: list[tuple[float, float, str]]) -> str:
+    meta = _update(note_id, step="writing", progress=0.0)
+    prompt = build_prompt(meta, segments)
+    writer = settings.notes.writer
+    attempts = ["claude", "local"] if writer == "auto" else [writer]
+    errors: list[str] = []
+    for who in attempts:
+        try:
+            md = await (_write_with_claude(prompt) if who == "claude" else _write_locally(prompt))
+            md = _ensure_photos(_strip_fences(md).strip() + "\n", meta)
+            (_dir(note_id) / "note.md").write_text(md, encoding="utf-8")
+            _update(note_id, writer=who)
+            return md
+        except Exception as exc:  # noqa: BLE001 - rédacteur suivant
+            log.warning("Notes %s : rédaction par %s impossible : %s", note_id, who, exc)
+            errors.append(f"{who} : {exc}")
+    raise RuntimeError("Rédaction impossible (" + " ; ".join(errors)[:400] + ")")
+
+
+# ---------------------------------------------------------------- file de traitement
+_queue: asyncio.Queue[str] | None = None
+_on_change: Any = None
+
+
+def queue() -> asyncio.Queue[str]:
+    global _queue
+    if _queue is None:
+        _queue = asyncio.Queue()
+    return _queue
+
+
+async def process(note_id: str) -> None:
+    meta = read(note_id)
+    redo = meta.get("redo") or "transcribing"
+    try:
+        if redo == "writing":
+            segments = _segments_from_markdown((_dir(note_id) / "transcription.md").read_text(encoding="utf-8"))
+        else:
+            segments = await transcribe(note_id)
+        await _notify()
+        await write_notes(note_id, segments)
+        _update(note_id, step="done", progress=1.0, redo=None)
+    except NoteNotFound:
+        return   # supprimée pendant le traitement
+    except Exception as exc:  # noqa: BLE001 - l'erreur est montrée sur la fiche, la file continue
+        log.exception("Note %s", note_id)
+        try:
+            _update(note_id, step="error", error=str(exc)[:500], redo=None)
+        except NoteNotFound:
+            return
+    await _notify()
+    try:
+        from .memory import get_store
+
+        await get_store().reindex()   # notes cherchables par Nova tout de suite
+    except Exception:  # noqa: BLE001
+        log.exception("Réindexation après la note %s", note_id)
+
+
+async def _notify() -> None:
+    if _on_change is not None:
+        try:
+            await _on_change()
+        except Exception:  # noqa: BLE001
+            log.exception("Diffusion d'une note")
+
+
+def resume_pending() -> int:
+    """Au démarrage : les notes restées en file ou en cours (Nova redémarré) repartent."""
+    n = 0
+    for m in listing():
+        if m["step"] in ("queued", "transcribing", "writing"):
+            queue().put_nowait(m["id"])
+            n += 1
+    return n
+
+
+async def worker_forever(on_change: Any = None) -> None:
+    """Une note à la fois : Whisper et la rédaction sont lourds, et l'ordre d'arrivée est celui attendu."""
+    global _on_change
+    _on_change = on_change
+    resumed = resume_pending()
+    if resumed:
+        log.info("Notes : %s traitement(s) repris", resumed)
+    while True:
+        note_id = await queue().get()
+        try:
+            await process(note_id)
+        finally:
+            queue().task_done()

@@ -4,8 +4,9 @@ Sauvegarde : chaque nuit (3 h 30) ou à la demande, une copie cohérente des bas
 journal des tickets, par l'API de sauvegarde de SQLite, même pendant l'écriture), des appareils appairés, des
 abonnements aux notifications et de la configuration locale, dans <données>/backups/AAAA-MM-JJ. Les 7
 dernières sont gardées. Les clés cloud (cloud.env) et le jeton d'alimentation du PC (power_token) y sont aussi,
-en chmod 600 comme la clé VAPID. La mémoire (dossier de notes) n'y est pas : c'est un dossier que tu synchronises
-déjà. Une sauvegarde ratée est notée (erreur et heure, montrées dans Réglages > Entretien) et retentée une heure
+en chmod 600 comme la clé VAPID, ainsi que le lien vers Notion (notion.json). La mémoire n'y est pas (c'est un
+dossier que tu synchronises déjà), sauf les notes prises dans le Studio (« Prises de notes » : texte, transcription, photos),
+qui n'existent nulle part ailleurs ; un fichier inchangé d'un jour à l'autre n'y prend pas de place en plus. Une sauvegarde ratée est notée (erreur et heure, montrées dans Réglages > Entretien) et retentée une heure
 plus tard, pas toutes les 5 minutes.
 
 État de santé : services, dernières erreurs des journaux, quota GitHub, place sur le disque, sauvegardes.
@@ -35,7 +36,7 @@ log = logging.getLogger("nova.maintenance")
 KEEP = 7
 BACKUP_AT = (3, 30)
 _DATABASES = ("nova.sqlite3", "tasks.db")
-_FILES = ("devices.json", "push_subscriptions.json", "vapid_private.pem", "board-cache.json", "cloud.env")
+_FILES = ("devices.json", "push_subscriptions.json", "vapid_private.pem", "board-cache.json", "cloud.env", "notion.json")
 RETRY_S = 3600            # sauvegarde de nuit ratée : nouvel essai une heure plus tard
 ERROR_KEY = "backup_error"   # kv : dernière erreur de sauvegarde {"error", "at"}, None après une réussite
 _DEBRIS = re.compile(r"\.(\d{4}-\d{2}-\d{2})\.(tmp|old)")
@@ -87,6 +88,41 @@ def _extra_files() -> list[tuple[Path, str]]:
     return [(expand(settings.desktop.power_token_file), "power_token")]
 
 
+def _copy_notes(root: Path, day: str, tmp: Path) -> int:
+    """Notes prises dans le Studio (texte, transcription, photos ; pas l'audio) : seule partie de la mémoire
+    sauvegardée, parce qu'elle n'existe nulle part ailleurs. Un fichier inchangé depuis la copie précédente y
+    est lié (lien physique) au lieu d'être recopié : sept jours de copies ne prennent pas sept fois la place."""
+    from .notes import root as notes_root
+
+    src_root = notes_root()
+    if not src_root.is_dir():
+        return 0
+    earlier = sorted((p for p in root.iterdir() if p.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.name)
+                      and p.name != day), reverse=True)
+    before = earlier[0] / "Prises de notes" if earlier else None
+    count = 0
+    for src in src_root.rglob("*"):
+        if not src.is_file() or src.suffix in (".tmp", ".part"):
+            continue
+        rel = src.relative_to(src_root)
+        dst = tmp / "Prises de notes" / rel
+        dst.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        st = src.stat()
+        old = before / rel if before else None
+        try:
+            if old is not None and old.is_file() and old.stat().st_size == st.st_size \
+                    and int(old.stat().st_mtime) == int(st.st_mtime):
+                os.link(old, dst)
+            else:
+                shutil.copy2(src, dst)
+                os.chmod(dst, 0o600)
+        except OSError:
+            shutil.copy2(src, dst)   # système sans liens physiques : copie simple
+            os.chmod(dst, 0o600)
+        count += 1
+    return count
+
+
 def _backup_now() -> dict[str, Any]:
     day = datetime.now().strftime("%Y-%m-%d")
     root = backups_dir()
@@ -126,7 +162,11 @@ def _fill_and_publish(root: Path, day: str, tmp: Path) -> dict[str, Any]:
             shutil.copy2(src, tmp / name)
             saved.append(name)
     for f in tmp.iterdir():
-        os.chmod(f, 0o600)
+        if f.is_file():
+            os.chmod(f, 0o600)
+    notes = _copy_notes(root, day, tmp)
+    if notes:
+        saved.append(f"Notes ({notes} fichiers)")
     final = root / day
     # L'ancienne copie du jour est mise de côté avant d'être supprimée : le dossier du jour ne manque jamais.
     previous = root / f".{day}.old"
@@ -139,7 +179,7 @@ def _fill_and_publish(root: Path, day: str, tmp: Path) -> dict[str, Any]:
                  reverse=True)[KEEP:]
     for p in old:
         shutil.rmtree(p, ignore_errors=True)
-    size = sum(f.stat().st_size for f in final.iterdir())
+    size = sum(f.stat().st_size for f in final.rglob("*") if f.is_file())
     log.info("sauvegarde %s : %s fichiers, %.1f Mo", day, len(saved), size / 1e6)
     return {"day": day, "files": saved, "size_mb": round(size / 1e6, 2), "path": str(final)}
 

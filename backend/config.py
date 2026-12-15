@@ -164,6 +164,20 @@ class VoiceCfg(BaseModel):
     tts_speed: float = 1.1
 
 
+class NotesCfg(BaseModel):
+    """Prise de notes (cours, réunions) : enregistrement long, transcription, notes rédigées par l'IA."""
+    # Modèle Whisper des longs enregistrements : plus précis que celui de la dictée, sur le GPU s'il y en a un
+    # (Apple Silicon : ~6 s par minute et quart d'audio, soit ~7 min pour un cours d'1 h 30).
+    stt_model: str = "large-v3-turbo"
+    # Filtre FFmpeg avant la transcription (souffle, ronflement, bruit de salle), en plus de la détection de voix.
+    denoise: bool = True
+    # Rédaction des notes : « auto » (Claude, sinon l'IA locale), « claude » ou « local » (jamais le cloud).
+    writer: str = "auto"
+    # Page Notion sous laquelle « Envoyer vers Notion » crée les notes (lien ou identifiant) ; le jeton
+    # d'intégration (NOTION_TOKEN) se donne dans le Studio et reste dans ~/.nova/cloud.env.
+    notion_parent: str = ""
+
+
 class AgentCfg(BaseModel):
     max_steps: int = 12
     history_messages: int = 30
@@ -227,6 +241,7 @@ class Settings(BaseModel):
     codex: CodexCfg = Field(default_factory=CodexCfg)
     antigravity: AntigravityCfg = Field(default_factory=AntigravityCfg)
     voice: VoiceCfg = Field(default_factory=VoiceCfg)
+    notes: NotesCfg = Field(default_factory=NotesCfg)
     agent: AgentCfg = Field(default_factory=AgentCfg)
     security: SecurityCfg = Field(default_factory=SecurityCfg)
     work: WorkCfg = Field(default_factory=WorkCfg)

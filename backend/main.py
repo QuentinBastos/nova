@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from mcp_servers import macos_tools
 
-from . import ai_sessions, alerts, apps_memory, desktop_notify, devices, fcm, hardware, llm, maintenance, native, oskit, push, services, session_info, setup, sharing, updater, work
+from . import ai_sessions, alerts, apps_memory, desktop_notify, devices, fcm, hardware, llm, maintenance, native, notes, notion, oskit, push, services, session_info, setup, sharing, updater, work
 from .agent import Agent, ConfirmBroker
 from .config import settings
 from .desktop import DesktopPower
@@ -149,6 +149,8 @@ async def lifespan(_: FastAPI):
     tasks = [
         asyncio.create_task(router.poll_forever(), name="poll"),
         asyncio.create_task(memory.reindex_forever(300), name="reindex"),
+        # Notes (cours, réunions) : transcription puis rédaction, une à la fois ; reprises après un redémarrage.
+        asyncio.create_task(notes.worker_forever(lambda: _broadcast_all({"type": "notes"})), name="notes"),
         asyncio.create_task(reminders_forever(), name="reminders"),
         asyncio.create_task(alerts.morning_forever(), name="morning"),
         asyncio.create_task(ai_resume_forever(), name="ai-resume"),
@@ -187,7 +189,7 @@ app = FastAPI(title="Nova", lifespan=lifespan)
 _GUARDED_POST = (
     "/api/services/", "/api/desktop/", "/api/memory/reindex", "/api/voice/preload", "/v1/prime",
     "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices", "/api/notify/", "/api/backup", "/api/update",
-    "/api/ai-sessions/", "/api/voice/stt", "/api/native/", "/api/share/",
+    "/api/ai-sessions/", "/api/voice/stt", "/api/native/", "/api/share/", "/api/notes", "/api/notion",
 )
 
 
@@ -1845,6 +1847,173 @@ async def memory_note(body: MemoryNote) -> dict[str, Any]:
     # des 5 minutes : la réindexation ne relit que les fichiers changés.
     alerts.schedule(memory.reindex())
     return {"ok": True, "path": str(path.relative_to(settings.memory_path))}
+
+
+# ---------------------------------------------------------------- prise de notes (cours, réunions)
+class NoteCreate(BaseModel):
+    title: str = Field(default="", max_length=200)
+    subject: str = Field(default="", max_length=100)
+
+
+class NotePatch(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    subject: str | None = Field(default=None, max_length=100)
+    markdown: str | None = None
+
+
+class NoteRetry(BaseModel):
+    step: Literal["transcribing", "writing"] = "transcribing"
+
+
+class NotionBody(BaseModel):
+    token: str | None = Field(default=None, max_length=300)
+    parent: str | None = Field(default=None, max_length=500)
+
+
+def _note_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, notes.NoteNotFound):
+        return HTTPException(404, str(exc))
+    return HTTPException(400, str(exc))
+
+
+async def _notes_changed() -> None:
+    await _broadcast_all({"type": "notes"})
+
+
+@app.get("/api/notes")
+async def notes_list() -> dict[str, Any]:
+    return {"notes": await asyncio.to_thread(notes.listing), "notion": notion.status(),
+            "stt": voice.availability()["stt"]}
+
+
+@app.post("/api/notes")
+async def notes_create(body: NoteCreate) -> dict[str, Any]:
+    meta = await asyncio.to_thread(notes.create, body.title, body.subject)
+    await _notes_changed()
+    return meta
+
+
+@app.get("/api/notes/{note_id}")
+async def notes_detail(note_id: str) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(notes.detail, note_id)
+    except notes.NoteNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.patch("/api/notes/{note_id}")
+async def notes_patch(note_id: str, body: NotePatch) -> dict[str, Any]:
+    try:
+        if body.title is not None or body.subject is not None:
+            await asyncio.to_thread(notes.rename, note_id, body.title, body.subject)
+        if body.markdown is not None:
+            await asyncio.to_thread(notes.save_markdown, note_id, body.markdown)
+            alerts.schedule(memory.reindex())
+        meta = await asyncio.to_thread(notes.read, note_id)
+    except (notes.NoteNotFound, ValueError) as exc:
+        raise _note_error(exc) from exc
+    await _notes_changed()
+    return meta
+
+
+@app.post("/api/notes/{note_id}/audio")
+async def notes_audio(note_id: str, request: Request, seq: int = 0) -> dict[str, Any]:
+    """Morceau d'audio du micro (corps brut, toutes les ~30 s), numéroté à partir de 0."""
+    data = await request.body()
+    try:
+        meta = await asyncio.to_thread(notes.add_chunk, note_id, seq, data)
+    except (notes.NoteNotFound, ValueError) as exc:
+        raise _note_error(exc) from exc
+    return {"chunks": meta["chunks"]}
+
+
+@app.post("/api/notes/{note_id}/import")
+async def notes_import(note_id: str, file: UploadFile = File(...)) -> dict[str, Any]:
+    """Enregistrement déjà fait (dictaphone, visio) : transcrit et mis en notes comme un enregistrement du Studio."""
+    data = await file.read(notes.MAX_IMPORT + 1)
+    try:
+        meta = await asyncio.to_thread(notes.import_audio, note_id, data, file.filename or "")
+    except (notes.NoteNotFound, ValueError) as exc:
+        raise _note_error(exc) from exc
+    await _notes_changed()
+    return meta
+
+
+@app.post("/api/notes/{note_id}/photo")
+async def notes_photo(note_id: str, file: UploadFile = File(...), at: float | None = None) -> dict[str, Any]:
+    data = await file.read(notes.MAX_PHOTO + 1)
+    try:
+        meta = await asyncio.to_thread(notes.add_photo, note_id, data, at)
+    except (notes.NoteNotFound, ValueError) as exc:
+        raise _note_error(exc) from exc
+    await _notes_changed()
+    return {"photos": meta["photos"]}
+
+
+@app.post("/api/notes/{note_id}/finish")
+async def notes_finish(note_id: str) -> dict[str, Any]:
+    try:
+        meta = await asyncio.to_thread(notes.finish, note_id)
+    except (notes.NoteNotFound, ValueError) as exc:
+        raise _note_error(exc) from exc
+    await _notes_changed()
+    return meta
+
+
+@app.post("/api/notes/{note_id}/retry")
+async def notes_retry(note_id: str, body: NoteRetry) -> dict[str, Any]:
+    try:
+        meta = await asyncio.to_thread(notes.retry, note_id, body.step)
+    except (notes.NoteNotFound, ValueError) as exc:
+        raise _note_error(exc) from exc
+    await _notes_changed()
+    return meta
+
+
+@app.get("/api/notes/{note_id}/files/{name}")
+async def notes_file(note_id: str, name: str) -> FileResponse:
+    try:
+        return FileResponse(notes.file_path(note_id, name), headers={"Cache-Control": "private, max-age=86400"})
+    except notes.NoteNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.delete("/api/notes/{note_id}")
+async def notes_delete(note_id: str) -> dict[str, bool]:
+    try:
+        await asyncio.to_thread(notes.delete, note_id)
+    except (notes.NoteNotFound, ValueError) as exc:
+        raise _note_error(exc) from exc
+    alerts.schedule(memory.reindex())
+    await _notes_changed()
+    return {"ok": True}
+
+
+@app.post("/api/notes/{note_id}/notion")
+async def notes_to_notion(note_id: str) -> dict[str, str]:
+    try:
+        data = await asyncio.to_thread(notes.detail, note_id)
+    except notes.NoteNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+    if not data["markdown"].strip():
+        raise HTTPException(400, "Notes pas encore rédigées")
+    try:
+        url = await notion.export(data["title"], data["markdown"], notes.root() / note_id)
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    await asyncio.to_thread(notes._update, note_id, notion_url=url)
+    return {"url": url}
+
+
+@app.post("/api/notion")
+async def notion_settings(body: NotionBody, request: Request) -> dict[str, Any]:
+    """Jeton et page Notion : réservés à un appareil appairé (le jeton ouvre ton espace Notion)."""
+    if not _paired(request):
+        raise HTTPException(403, "Jeton d'appareil requis : seul un appareil appairé relie Notion")
+    try:
+        return await asyncio.to_thread(notion.save, body.token, body.parent)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/api/memory/stats")
