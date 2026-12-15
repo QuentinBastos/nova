@@ -1,0 +1,11 @@
+{
+  "name": "nova-e2e",
+  "private": true,
+  "description": "Tests de bout en bout du Studio : un vrai navigateur sur un Nova jetable (données vides, ports à part).",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0"
+  }
+}

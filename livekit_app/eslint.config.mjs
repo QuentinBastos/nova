@@ -10,6 +10,8 @@ const compat = new FlatCompat({
 });
 
 const eslintConfig = [
+  // Build des tests de bout en bout (e2e/), généré.
+  { ignores: ['.next-e2e/**'] },
   ...compat.extends(
     'next/core-web-vitals',
     'next/typescript',

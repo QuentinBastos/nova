@@ -67,12 +67,43 @@ jobs:
       - run: npm run lint
       - run: npx --yes pnpm@9.15.9 build
 
+  e2e:
+    name: Studio (tests de bout en bout)
+    runs-on: ubuntu-latest
+    # Un vrai navigateur sur un Nova jetable (e2e/serve-backend.sh : données vides, aucune IA, aucun connecteur) :
+    # Todo, Aujourd'hui, notes, chat, questions de Claude Code, sauvegarde et restauration, téléphone (412 × 915).
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv sync --frozen
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npx --yes pnpm@9.15.9 install --frozen-lockfile
+        working-directory: livekit_app
+      - run: npm ci
+        working-directory: e2e
+      - run: npx playwright install --with-deps chromium
+        working-directory: e2e
+      - run: npx playwright test
+        working-directory: e2e
+        env:
+          CI: '1'
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: rapport-e2e
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+          retention-days: 7
+
   scripts:
     name: Scripts (shellcheck)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: shellcheck scripts/install.sh scripts/install_mac.sh scripts/update.sh scripts/build_native.sh scripts/mac_signing_identity.sh scripts/nova_power.sh scripts/remote_access.sh docker/entrypoint.sh
+      - run: shellcheck scripts/install.sh scripts/install_mac.sh scripts/update.sh scripts/build_native.sh scripts/mac_signing_identity.sh scripts/nova_power.sh scripts/remote_access.sh docker/entrypoint.sh e2e/serve-backend.sh
 
   native:
     name: Appli native (Rust)

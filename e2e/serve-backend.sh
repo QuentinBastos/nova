@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Backend jetable des tests de bout en bout : données vides dans un dossier temporaire, aucun connecteur, aucun
+# dépôt de tickets, port à part (E2E_API_PORT, 8520 par défaut). Jamais les données ni le port du vrai Nova.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(dirname "$here")"
+port="${E2E_API_PORT:-8520}"
+ui_port="${E2E_UI_PORT:-8530}"
+dir="${E2E_DIR:-$here/.data}"
+
+rm -rf "$dir"
+mkdir -p "$dir/data" "$dir/memoire"
+
+cat > "$dir/defaults.yaml" <<EOF
+data_dir: $dir/data
+memory_dir: $dir/memoire
+work:
+  github_repo: ''
+server:
+  port: $port
+  ui_url: http://127.0.0.1:$ui_port/
+desktop:
+  power_token_file: $dir/power_token
+EOF
+
+# Assistant de premier lancement déjà passé (sinon le Studio l'affiche au lieu des vues).
+cat > "$dir/local.yaml" <<EOF
+user:
+  name: 'Léa'
+mac:
+  # Aucune IA locale joignable : le test ne dépend jamais d'un modèle (ni de celui de la machine qui le lance).
+  base_url: http://127.0.0.1:9
+router:
+  default_mode: mac_only
+  auto_task_routing: false
+# Aucune IA de code non plus : jamais le Claude Code, Codex ou Antigravity (ni le compte) de la machine qui lance
+# les tests. Chemins absents : chaque moteur se dit indisponible.
+claude:
+  binary: $dir/absent/claude
+  config_dir: $dir/claude
+codex:
+  enabled: false
+  binary: $dir/absent/codex
+antigravity:
+  enabled: false
+  binary: $dir/absent/agy
+gemini:
+  enabled: false
+desktop:
+  tailscale_ip: ''
+work:
+  github_repo: ''
+EOF
+
+echo 'servers: {}' > "$dir/mcp.yaml"
+
+# Chemin réduit au strict nécessaire : une IA de code installée sur la machine (claude, codex, agy) n'est jamais
+# trouvée, même par son nom seul.
+uv_bin="$(command -v uv)"
+export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+export NOVA_CONFIG_DEFAULTS="$dir/defaults.yaml" NOVA_CONFIG_LOCAL="$dir/local.yaml" NOVA_MCP_CONFIG="$dir/mcp.yaml"
+cd "$root"
+exec "$uv_bin" run --frozen uvicorn backend.main:app --host 127.0.0.1 --port "$port"

@@ -132,8 +132,9 @@ export function PageEditor({
 
   // En quittant la page (autre page, autre onglet du Studio, fermeture) : ce qui reste part tout de suite.
   useEffect(() => {
-    const onHide = () => {
-      if (document.visibilityState === 'hidden') void flush();
+    // pagehide : rechargement ou départ de la page, où Chrome ne passe pas toujours la page en « hidden ».
+    const onHide = (e: Event) => {
+      if (e.type === 'pagehide' || document.visibilityState === 'hidden') void flush();
     };
     document.addEventListener('visibilitychange', onHide);
     window.addEventListener('pagehide', onHide);

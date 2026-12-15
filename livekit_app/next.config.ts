@@ -1,6 +1,8 @@
 import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
+  // Build à part pour les tests de bout en bout (e2e/) : jamais à la place de celui que sert le vrai Studio.
+  distDir: process.env.NOVA_DIST_DIR || '.next',
   // Le middleware (middleware.ts) passe par une copie du corps des requêtes, limitée à 10 Mo par défaut : un
   // fichier joint à un ticket (200 Mo au plus) ou partagé depuis le téléphone (50 Mo, backend/sharing.py) était
   // tronqué en route.
@@ -46,7 +48,9 @@ const nextConfig: NextConfig = {
     return [
       {
         source: '/backend/:path*',
-        destination: 'http://127.0.0.1:8420/:path*',
+        // NOVA_BACKEND_URL (lu au build) : tests de bout en bout (e2e/), qui lancent un backend jetable sur un
+        // autre port pour ne jamais toucher le vrai.
+        destination: `${process.env.NOVA_BACKEND_URL ?? 'http://127.0.0.1:8420'}/:path*`,
       },
     ];
   },

@@ -40,3 +40,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Tests de bout en bout : build, données et rapports jetables
+/.next-e2e/

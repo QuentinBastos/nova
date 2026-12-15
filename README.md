@@ -724,7 +724,13 @@ cd livekit_app && npx pnpm@9.15.9 install
 NOVA_UI_HOST=127.0.0.1 npx pnpm@9.15.9 dev -H 127.0.0.1 -p 8430   # jamais sans -H : next dev écoute sinon sur tout le réseau
 npx tsc --noEmit -p . && npm run lint                      # dans livekit_app
 uv run pytest -q                                           # tests du backend (dossiers temporaires)
+cd e2e && npm ci && npx playwright install chromium && npx playwright test   # Studio de bout en bout
 ```
+
+Les tests de bout en bout (`e2e/`) lancent un Nova jetable sur les ports 8520 et 8530 (données vides dans
+`e2e/.data`, aucune IA ni aucun connecteur, interface construite à part dans `livekit_app/.next-e2e`) et y font de
+vrais parcours dans un navigateur, au bureau et au format d'un téléphone. Ils ne touchent jamais au Nova installé.
+La CI les lance à chaque push.
 
 Style de l'interface : matériaux « liquid glass » dans `livekit_app/styles/globals.css`, primitives partagées
 dans `components/studio/ui.tsx`, textes en français.

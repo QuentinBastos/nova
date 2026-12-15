@@ -1290,6 +1290,11 @@ function PageSheet({
   // (un rechargement le perdait). Envoi direct, sans relire la page : le champ garde la saisie et le focus.
   const titleDraft = useRef<string | null>(null);
   const titleTimer = useRef<number | undefined>(undefined);
+  // Entrée dans le titre : le texte de la page prend le focus. L'enregistrement du titre relit la page et la
+  // redessine, ce qui le lui reprenait (les lettres tapées ensuite partaient en raccourcis) : on le redonne après.
+  const bodyAfterTitle = useRef(false);
+  const focusPageText = () =>
+    document.querySelector<HTMLElement>('#note-body textarea, #note-body .ProseMirror')?.focus();
   const flushTitle = useRef<() => void>(() => {});
   flushTitle.current = () => {
     window.clearTimeout(titleTimer.current);
@@ -1365,9 +1370,15 @@ function PageSheet({
     const job = saveChain.current.then(async () => {
       if (!force && text === savedMd.current) return;
       try {
+        const body = JSON.stringify({ markdown: text, base_rev: force ? null : baseRev.current });
         const meta = await call<{ rev?: number }>(`/notes/${id}`, {
           method: 'PATCH',
-          body: JSON.stringify({ markdown: text, base_rev: force ? null : baseRev.current }),
+          body,
+          // Page quittée ou rechargée pendant l'enregistrement : sans keepalive, le navigateur annule la requête
+          // et la dernière frappe est perdue. (keepalive : 64 Ko au plus ; au-delà, l'envoi normal.)
+          ...((leavingPage || document.visibilityState === 'hidden') && body.length < 60_000
+            ? { keepalive: true }
+            : {}),
         });
         baseRev.current = meta.rev ?? (baseRev.current ?? 0) + 1;
         savedMd.current = text;
@@ -1627,10 +1638,9 @@ function PageSheet({
           onKeyDown={(e) => {
             if (e.key === 'Enter' || (e.key === 'ArrowDown' && written)) {
               e.preventDefault();
+              bodyAfterTitle.current = true;
               e.currentTarget.blur();
-              document
-                .querySelector<HTMLElement>('#note-body textarea, #note-body .ProseMirror')
-                ?.focus();
+              focusPageText();
             }
           }}
           onChange={(e) => {
@@ -1642,7 +1652,13 @@ function PageSheet({
             window.clearTimeout(titleTimer.current);
             titleDraft.current = null;
             const v = e.target.value.trim() || 'Sans titre';
-            if (v !== note.title) void run('title', () => patch({ title: v }));
+            const refocus = bodyAfterTitle.current;
+            bodyAfterTitle.current = false;
+            if (v !== note.title)
+              void run('title', () => patch({ title: v })).then(() => {
+                if (refocus && document.activeElement === document.body)
+                  requestAnimationFrame(focusPageText);
+              });
           }}
           className="text-label text-title2 lg:text-title1 placeholder:text-label-4 min-w-0 flex-1 bg-transparent py-1 font-bold tracking-tight outline-none"
         />
@@ -2306,6 +2322,14 @@ function NewRecordingDialog({
 // ---------------------------------------------------------------- vue
 // Note à ouvrir en arrivant (lien d'une notification « Notes prêtes »), lue une fois par la vue.
 let pendingOpen: string | null = null;
+// Page en train d'être quittée ou rechargée (posé avant que les éditeurs n'envoient leur dernier texte) : les
+// enregistrements partent alors en keepalive, que le navigateur n'annule pas.
+let leavingPage = false;
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => (leavingPage = true), { capture: true });
+  window.addEventListener('pageshow', () => (leavingPage = false));
+}
+
 export function requestNoteOpen(id: string) {
   pendingOpen = id;
   window.dispatchEvent(new Event('nova:open-note'));

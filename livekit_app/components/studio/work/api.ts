@@ -231,12 +231,17 @@ function savePending(list: PendingTodo[]) {
   }
 }
 
-export function queueTodo(todo: Omit<PendingTodo, 'client_id'>): PendingTodo {
+/** Identifiant d'un ajout, envoyé dès le premier essai : si la réponse se perd (page rechargée, réseau coupé)
+ *  alors que Nova a bien créé la tâche, le renvoi depuis la file hors connexion ne fait pas de doublon. */
+export function newClientId(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(8));
-  const item = {
-    ...todo,
-    client_id: Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(''),
-  };
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function queueTodo(
+  todo: Omit<PendingTodo, 'client_id'> & { client_id?: string }
+): PendingTodo {
+  const item = { ...todo, client_id: todo.client_id || newClientId() };
   savePending([...pendingTodos(), item]);
   return item;
 }

@@ -26,6 +26,7 @@ import {
   call,
   compareTodoWhen,
   localStamp,
+  newClientId,
   pendingDeletes,
   pendingTodos,
   queueTodo,
@@ -241,6 +242,7 @@ export function TodoRail({
     const title = (detected && !when && stripWhen(raw, detected.match)) || raw;
     const pickedWhen = when;
     const pickedPage = page;
+    const clientId = newClientId();
     setDraft('');
     setWhen('');
     // La page liée vaut pour cette tâche seulement : la suivante n'en hérite pas sans qu'on le voie.
@@ -256,6 +258,7 @@ export function TodoRail({
           remind_ts: remindTs,
           note: pickedPage?.id ?? '',
           recur,
+          client_id: clientId,
         }),
       });
       setTodos((prev) => [...(prev ?? []), item]);
@@ -267,6 +270,7 @@ export function TodoRail({
       if (e instanceof NovaOfflineError) {
         // Nova injoignable : la tâche attend sur l'appareil et part toute seule quand il répond.
         queueTodo({
+          client_id: clientId,
           title,
           project: project || 'perso',
           remind_at: remindAt,
