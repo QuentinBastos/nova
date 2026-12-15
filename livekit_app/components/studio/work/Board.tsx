@@ -163,7 +163,7 @@ function Card({
     t.title,
     `ticket ${t.number}`,
     ...t.labels.slice(0, 2).map((l) => LABEL_NAME[l] ?? l),
-    t.parent && `partie de ${refLabel(t.parent).replace('#', '')}`,
+    t.parent && `partie de ${refLabel(t.parent).replace('#', ' ')}`,
     t.children_total > 0 && `${t.children_done} parties faites sur ${t.children_total}`,
     t.blocked_by.length > 0 &&
       `attend ${t.blocked_by.map((b) => refLabel(b).replace('#', ' ')).join(', ')}`,

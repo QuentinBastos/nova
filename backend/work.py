@@ -60,10 +60,12 @@ def _migrate_once(kind: str, path: Path, fn: Any) -> None:
     """Rattache une fois au dépôt actuel les données d'avant (sans dépôt). Rien tant qu'aucun dépôt n'est réglé :
     elles seront rattachées au premier configuré."""
     key = (f"{kind}:{path}", REPO.strip().lower())
-    if not REPO.strip() or key in _migrated:
+    # Un dépôt valide seulement (« propriétaire/dépôt ») : rattacher les données à un nom mal écrit les rendrait
+    # invisibles une fois le réglage corrigé. Marqué fait après coup : un échec (base occupée) est réessayé.
+    if "/" not in REPO.strip() or key in _migrated:
         return
-    _migrated.add(key)
     fn()
+    _migrated.add(key)
 
 # ---------------------------------------------------------------- todo
 
@@ -101,12 +103,23 @@ def _db() -> sqlite3.Connection:
     ):
         if name not in cols:
             con.execute(f"ALTER TABLE todo ADD COLUMN {name} {ddl}")
+    # Heure du rappel changée sans son instant (ancien processus nova-work encore lancé, modification à la main) :
+    # l'instant est effacé, puis recalculé ci-dessous, au lieu de garder l'ancien (le rappel partirait à l'ancienne
+    # heure, ou aussitôt).
+    con.execute("CREATE TRIGGER IF NOT EXISTS todo_remind_stale AFTER UPDATE OF remind_at ON todo"
+                " WHEN NEW.remind_at IS NOT OLD.remind_at AND NEW.remind_ts IS OLD.remind_ts"
+                " BEGIN UPDATE todo SET remind_ts = NULL WHERE id = NEW.id; END")
+    # Index partiel : la recherche des rappels sans instant, faite à chaque connexion, ne relit pas toute la table.
+    con.execute("CREATE INDEX IF NOT EXISTS todo_remind_missing ON todo (id)"
+                " WHERE remind_at != '' AND remind_ts IS NULL")
     # Rappels sans instant (base d'avant remind_ts, ligne écrite à la main) : calculé depuis l'heure locale.
+    # Illisible : marqué (instant -1, déjà donné) pour n'être ni relu à chaque connexion ni envoyé.
     missing = con.execute("SELECT id, remind_at FROM todo WHERE remind_at != '' AND remind_ts IS NULL").fetchall()
     for r in missing:
         try:
             _, ts = _remind_pair(r["remind_at"])
         except ValueError:
+            con.execute("UPDATE todo SET remind_ts = -1, reminded = 1 WHERE id = ? AND remind_ts IS NULL", (r["id"],))
             continue
         con.execute("UPDATE todo SET remind_ts = ? WHERE id = ? AND remind_ts IS NULL", (ts, r["id"]))
     if missing:

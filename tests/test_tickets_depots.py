@@ -381,3 +381,20 @@ console.log(JSON.stringify({
         "c1": True, "c2": True, "c3": False, "c4": False, "c5": False,
         "k1": "nova.cache.board:moi/nova", "k2": None,
     }
+
+
+# ---------------------------------------------------------------- relecture
+def test_depot_mal_ecrit_ne_migre_rien(monkeypatch):
+    """« nova » (sans propriétaire) : rien n'est rattaché, les données attendent le vrai dépôt."""
+    monkeypatch.setattr(work, "REPO", "nova")
+    monkeypatch.setattr(work, "_migrated", set())
+    with work._db() as con:
+        con.execute("DELETE FROM todo")
+        con.execute("INSERT INTO todo (title, ticket, created_at, updated_at) VALUES ('t', 5, 0, 0)")
+        con.commit()
+    with work._db() as con:
+        assert con.execute("SELECT ticket_repo FROM todo").fetchone()[0] is None
+    monkeypatch.setattr(work, "REPO", "moi/nova")
+    with work._db() as con:
+        assert con.execute("SELECT ticket_repo FROM todo").fetchone()[0] == "moi/nova"
+        con.execute("DELETE FROM todo")

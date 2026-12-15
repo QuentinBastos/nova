@@ -620,10 +620,16 @@ function DateField({
 }
 
 // Reports en un geste, comme dans Rappels d'iOS : dans 1 h, puis les mêmes choix que le menu d'un ticket.
-function quickTimes(): { label: string; value: string }[] {
+// « Dans 1 h » porte aussi l'instant exact (une heure réelle) : au changement d'heure, l'heure affichée seule
+// désignerait parfois l'heure déjà passée et le rappel partirait aussitôt.
+function quickTimes(): { label: string; value: string; ts?: number }[] {
   const now = macNow();
   return [
-    { label: 'Dans 1 h', value: localStamp(new Date(now.getTime() + 3600_000)) },
+    {
+      label: 'Dans 1 h',
+      value: localStamp(new Date(now.getTime() + 3600_000)),
+      ts: Math.floor(Date.now() / 1000) + 3600,
+    },
     ...reminderPresets(now).map((p) => ({ label: p.label, value: p.at })),
   ];
 }
@@ -665,7 +671,7 @@ function TodoEditor({ todo, onSave }: { todo: Todo; onSave: (b: Partial<Todo>) =
               key={q.label}
               type="button"
               onClick={() => {
-                onSave({ remind_at: q.value });
+                onSave(q.ts ? { remind_at: q.value, remind_ts: q.ts } : { remind_at: q.value });
                 toast.success(`Rappel : ${shortDate(q.value)}`);
               }}
               className="bg-fill-3 text-label hover:bg-fill-2 text-footnote lg:text-caption h-8 rounded-full px-3 font-medium lg:h-7"

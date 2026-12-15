@@ -164,7 +164,7 @@ def test_migration_calcule_l_instant_des_anciens_rappels(paris, todo_vide):
                     ("Illisible", "pas une date", now, now))
     rows = {t["title"]: t for t in work.todo_list()}
     assert rows["Ancien"]["remind_ts"] == _utc(2026, 12, 20, 8, 0)
-    assert rows["Illisible"]["remind_ts"] is None
+    assert rows["Illisible"]["remind_ts"] == -1      # marqué illisible : ni relu à chaque connexion, ni envoyé
 
 
 def test_migration_d_une_base_sans_la_colonne(paris, tmp_path, monkeypatch):
@@ -215,3 +215,25 @@ console.log(JSON.stringify({{
     assert work.todo_bucket(t, datetime.fromtimestamp(SECOND_0215 + 300, UTC)) == out["second"]
     sans = {"due": "", "remind_at": "2026-10-25T02:15", "done": False}
     assert work.todo_bucket(sans, datetime(2026, 10, 25, 2, 45)) == "aujourdhui"  # instant relu : pas en retard
+
+
+def test_heure_changee_sans_instant_recalculee(todo_vide):
+    """Un ancien processus (nova-work d'avant la mise à jour) change remind_at sans remind_ts : l'instant suit."""
+    t = work.todo_add("x", remind_at="2001-01-01 09:00")
+    with work._db() as con:
+        con.execute("UPDATE todo SET remind_at = '2099-01-01T09:00', reminded = 0 WHERE id = ?", (t["id"],))
+        con.commit()
+    assert work.todo_pending_reminders() == []          # pas l'ancien instant de 2001
+    with work._db() as con:
+        ts = con.execute("SELECT remind_ts FROM todo WHERE id = ?", (t["id"],)).fetchone()[0]
+    assert ts > time.time()
+
+
+def test_rappel_illisible_marque_une_fois(todo_vide):
+    with work._db() as con:
+        con.execute("INSERT INTO todo (title, remind_at, created_at, updated_at) VALUES ('x', 'n''importe', 0, 0)")
+        con.commit()
+    with work._db() as con:
+        row = con.execute("SELECT remind_ts, reminded FROM todo").fetchone()
+    assert tuple(row) == (-1, 1)
+    assert work.todo_pending_reminders() == []

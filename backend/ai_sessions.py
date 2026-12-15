@@ -638,7 +638,16 @@ def _copy_state(source: Path, target: Path) -> str:
             return "same"
         if a.startswith(b):
             return "source"
-        return "nova" if b.startswith(a) else "diverged"
+        state = "nova" if b.startswith(a) else "diverged"
+        # Conclusion gardée dans un témoin (sinon les deux fichiers, souvent lourds, étaient relus en entier à
+        # chaque liste) : la copie a avancé, et pour « diverged » l'original aussi ([0, 0] ne vaut aucun fichier).
+        try:
+            _copy_mark(target).write_text(json.dumps({
+                "source": str(source), "source_stamp": [0, 0] if state == "diverged" else _stamp(source),
+                "copy_stamp": [0, 0]}), encoding="utf-8")
+        except OSError:
+            pass
+        return state
     if src_moved and nova_moved:
         return "diverged"
     return "source" if src_moved else "nova" if nova_moved else "same"
@@ -710,6 +719,10 @@ def adopt_claude(session_id: str, profile: str) -> tuple[str, str] | None:
     if not any(k == "nova" for k, _l, _r in claude_profiles()):
         return (session_id, session["project"]) if key == "nova" else None
     sync_claude_copy(session_id)
+    # Copie ratée (disque plein, droits, original disparu en route) : pas de « session reprise » qui échouerait
+    # ensuite au --resume, l'appelant le dit tout de suite.
+    if key != "nova" and (found_copy := _claude_original(session_id)) and not found_copy[1].exists():
+        return None
     return session_id, session["project"]
 
 

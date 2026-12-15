@@ -71,7 +71,14 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
       });
       if (!r.ok) {
         const body = (await r.json().catch(() => null)) as { detail?: unknown } | null;
-        throw new Error(typeof body?.detail === 'string' ? body.detail : `Erreur ${r.status}`);
+        // 502 à 504 : le Studio répond mais Nova redémarre (mise à jour, relance) : rien de faux dans le code.
+        throw new Error(
+          typeof body?.detail === 'string'
+            ? body.detail
+            : r.status >= 502 && r.status <= 504
+              ? 'Nova redémarre : réessaie dans quelques secondes (le code reste valable)'
+              : `Erreur ${r.status}`
+        );
       }
       onPaired();
     } catch (err) {

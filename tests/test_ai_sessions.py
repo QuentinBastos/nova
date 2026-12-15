@@ -594,3 +594,32 @@ def test_dossier_cite_dans_le_projet():
     assert _pick_project(str(root / "tests"), str(root), "/defaut") == str(root)
     assert _pick_project(str(root.parent), str(root), "/defaut") == str(root.parent)
     assert _pick_project(None, None, "/defaut") == "/defaut"
+
+
+def test_ancienne_copie_conclusion_gardee(profiles, monkeypatch):
+    """Copie d'avant le témoin, poursuivie par Nova : relue une fois, pas à chaque liste."""
+    src = _claude_session(profiles.mac, profiles.project)
+    target = profiles.nova / "projects" / src.parent.name / src.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(src.read_bytes() + b'{"type": "user", "message": {"content": "suite dans Nova"}}\n')
+    reads = []
+    real = Path.read_bytes
+
+    def counted(self):
+        reads.append(self)
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", counted)
+    assert ai_sessions._copy_state(src, target) == "nova"
+    n = len(reads)
+    assert ai_sessions._copy_state(src, target) == "nova" and len(reads) == n
+
+
+def test_reprise_refusee_si_la_copie_echoue(profiles, monkeypatch):
+    _claude_session(profiles.mac, profiles.project)
+
+    def fail(*_a, **_k):
+        raise OSError("disque plein")
+
+    monkeypatch.setattr(ai_sessions, "_copy_from", fail)
+    assert ai_sessions.adopt_claude(SID, "mac") is None

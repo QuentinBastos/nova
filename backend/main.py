@@ -1775,7 +1775,7 @@ async def _ai_session_open(body: AiSessionRef) -> dict[str, Any]:
         if fresh:
             info = {**info, **{k: fresh[k] for k in ("title", "first", "last", "last_role", "limit")}}
         diverged = await asyncio.to_thread(ai_sessions.copy_diverged, body.id)
-    cid =memory.create_conversation(info["title"] or "Session reprise")
+    cid = memory.create_conversation(info["title"] or "Session reprise")
     limit = info.get("limit")
     if limit:
         limit = {**limit, "task": "", "project": info["project"], "at": time.time()}
