@@ -294,7 +294,14 @@ export function shortDate(iso: string): string {
   );
 }
 
-export { todoWhen, ticketBlocked, ticketRunning, refLabel, type TodoBucket } from './rules';
+export {
+  todoWhen,
+  compareTodoWhen,
+  ticketBlocked,
+  ticketRunning,
+  refLabel,
+  type TodoBucket,
+} from './rules';
 
 /** Où tombe une tâche maintenant (heure du Mac) : règle commune de ./rules, reprise par le backend. */
 export function todoBucket(t: Todo): TodoBucket {

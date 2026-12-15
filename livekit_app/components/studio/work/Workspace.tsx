@@ -26,6 +26,7 @@ import {
   type TicketStatus,
   type WorkData,
   call,
+  compareTodoWhen,
   fold,
   requestTodoFocus,
   shortDate,
@@ -650,7 +651,7 @@ export function WorkStrip({
     .sort(
       (a, z) =>
         Number(todoBucket(a) !== 'retard') - Number(todoBucket(z) !== 'retard') ||
-        (a.remind_at || a.due).localeCompare(z.remind_at || z.due)
+        compareTodoWhen(a, z)
     );
   if (!board && !todos) return null;
 

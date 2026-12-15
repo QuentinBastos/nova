@@ -13,6 +13,7 @@ import {
   UNDO_MS,
   type WorkData,
   call,
+  compareTodoWhen,
   localStamp,
   pendingDeletes,
   pendingTodos,
@@ -143,9 +144,7 @@ export function TodoRail({
   );
   const groups = BUCKETS.map((b) => ({
     ...b,
-    items: shown
-      .filter((t) => todoBucket(t) === b.id)
-      .sort((a, z) => (a.remind_at || a.due || '9').localeCompare(z.remind_at || z.due || '9')),
+    items: shown.filter((t) => todoBucket(t) === b.id).sort(compareTodoWhen),
   })).filter((g) => g.items.length);
 
   // Écritures en cours : la liste n'est relue qu'après la dernière (cocher vite deux tâches ne fait pas

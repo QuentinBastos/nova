@@ -14,6 +14,7 @@ import {
   UNDO_MS,
   type WorkData,
   call,
+  compareTodoWhen,
   refLabel,
   requestTodoFocus,
   shortDate,
@@ -144,7 +145,7 @@ function TodoRows({
     .sort(
       (a, z) =>
         (a.bucket === 'retard' ? 0 : 1) - (z.bucket === 'retard' ? 0 : 1) ||
-        todoWhen(a.t).localeCompare(todoWhen(z.t))
+        compareTodoWhen(a.t, z.t)
     );
 
   const check = async (t: Todo, bucket: TodoBucket) => {

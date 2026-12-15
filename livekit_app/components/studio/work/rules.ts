@@ -12,6 +12,24 @@ export function todoWhen(t: { due: string; remind_at: string }): string {
 }
 
 /**
+ * Ordre d'affichage des tâches : par heure murale (sans date à la fin). Dans une même heure murale, deux rappels
+ * dont on connaît l'instant sont rangés par instant : à l'heure répétée d'automne, 02:45 du premier passage passe
+ * avant 02:15 du second.
+ */
+export function compareTodoWhen(
+  a: { due: string; remind_at: string; remind_ts?: number | null },
+  z: { due: string; remind_at: string; remind_ts?: number | null }
+): number {
+  const wa = todoWhen(a) || '9';
+  const wz = todoWhen(z) || '9';
+  const ta = a.remind_at && a.remind_ts && a.remind_ts > 0 ? a.remind_ts : null;
+  const tz = z.remind_at && z.remind_ts && z.remind_ts > 0 ? z.remind_ts : null;
+  if (ta !== null && tz !== null && wa.slice(0, 13) === wz.slice(0, 13) && ta !== tz)
+    return ta - tz;
+  return wa.localeCompare(wz);
+}
+
+/**
  * Où tombe une tâche, à `now` (AAAA-MM-JJTHH:MM, heure du Mac). En retard : échéance passée, ou, sans
  * échéance, rappel passé. Un rappel du jour (passé ou non) range la tâche dans « aujourd'hui », même si son
  * échéance est plus loin ; un rappel d'un jour passé ne compte plus quand il y a une échéance à venir.

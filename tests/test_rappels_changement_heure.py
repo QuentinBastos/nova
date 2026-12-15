@@ -237,3 +237,32 @@ def test_rappel_illisible_marque_une_fois(todo_vide):
         row = con.execute("SELECT remind_ts, reminded FROM todo").fetchone()
     assert tuple(row) == (-1, 1)
     assert work.todo_pending_reminders() == []
+
+
+@pytest.mark.skipif(not NODE, reason="Node requis")
+def test_ordre_des_taches_a_l_heure_repetee(tmp_path):
+    """Studio : à l'heure répétée d'automne, 02:45 du premier passage passe avant 02:15 du second ; ailleurs,
+    l'ordre reste celui de l'heure murale, sans date à la fin."""
+    first = int(datetime(2026, 10, 25, 0, 45, tzinfo=UTC).timestamp())    # 02:45 heure d'été
+    second = int(datetime(2026, 10, 25, 1, 15, tzinfo=UTC).timestamp())   # 02:15 heure d'hiver
+    shutil.copy(WORK_UI / "rules.ts", tmp_path / "rules.ts")
+    (tmp_path / "essai.mts").write_text(f"""
+import {{ compareTodoWhen }} from './rules.ts';
+const rows = [
+  {{ id: 'sans', due: '', remind_at: '' }},
+  {{ id: 'second', due: '', remind_at: '2026-10-25T02:15', remind_ts: {second} }},
+  {{ id: 'apres', due: '2026-10-25', remind_at: '2026-10-25T09:00', remind_ts: -1 }},
+  {{ id: 'premier', due: '', remind_at: '2026-10-25T02:45', remind_ts: {first} }},
+  {{ id: 'veille', due: '2026-10-24', remind_at: '' }},
+  {{ id: 'mural', due: '', remind_at: '2026-10-25T02:30' }},
+];
+console.log(JSON.stringify(rows.sort(compareTodoWhen).map((r) => r.id)));
+""", encoding="utf-8")
+    p = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if p.returncode and "strip-types" in p.stderr:
+        pytest.skip("Node trop ancien pour --experimental-strip-types")
+    assert p.returncode == 0, p.stderr
+    order = json.loads(p.stdout.strip().splitlines()[-1])
+    assert order.index("premier") < order.index("second")
+    assert order[0] == "veille" and order[-2:] == ["apres", "sans"]
