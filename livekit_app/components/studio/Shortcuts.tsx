@@ -83,10 +83,22 @@ function Keys({ keys }: { keys: string[] }) {
 
 export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
   const closeRef = useRef<HTMLButtonElement | null>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     closeRef.current?.focus();
-    return () => previous?.focus?.();
+    // Échap ferme l'aide même si le focus en est sorti (clic sur le texte de la fiche).
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      e.preventDefault();
+      close.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      previous?.focus?.();
+    };
   }, []);
   const cmd = isMac() ? '⌘' : 'Ctrl';
   const rows: [string, string[]][] = [
@@ -111,6 +123,7 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
       aria-labelledby="shortcuts-title"
       onKeyDown={(e) => {
         if (e.key === 'Escape' || e.key === '?') {
+          e.preventDefault();
           e.stopPropagation();
           onClose();
         }
