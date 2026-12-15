@@ -521,6 +521,11 @@ class Agent:
         # Récit en direct de chaque IA de code qui tourne (conversation -> envoi d'un agent_event), et questions
         # qu'elle attend (id de l'appel AskUserQuestion -> conversation, réponse).
         self._agent_emit: dict[str, Any] = {}
+        # Questions d'une IA de code en attente (qid -> événement) et rappel de main.py qui les diffuse à tous les
+        # écrans (flux /api/events) et au téléphone : un tour que personne ne suit (réponse depuis une notification,
+        # session de ticket après un rechargement) les montre quand même.
+        self._question_events: dict[str, dict[str, Any]] = {}
+        self.question_hook: Any = None
         self._questions: dict[str, tuple[str, asyncio.Future[dict[str, str]]]] = {}
 
     def tools(self) -> list[dict[str, Any]]:
@@ -1073,11 +1078,18 @@ class Agent:
         Studio envoie la réponse comme message suivant de la même session."""
         emit = self._agent_emit.get(cid)
         questions = agent_events.parse_questions(args)
-        if emit is None or not questions:
+        if not questions or (emit is None and self.question_hook is None):
             return None
+        if emit is None and not self.memory.has_conversation(cid):
+            return None   # conversation inconnue : personne ne pourra jamais y répondre
         future: asyncio.Future[dict[str, str]] = asyncio.get_running_loop().create_future()
         self._questions[qid] = (cid, future)
-        await emit({"kind": "question", "id": qid, "questions": questions, "state": "waiting"})
+        if emit is not None:
+            await emit({"kind": "question", "id": qid, "questions": questions, "state": "waiting"})
+        event = {"type": "agent_question", "conversation_id": cid, "id": qid, "questions": questions,
+                 "title": self._conversation_title(cid)}
+        self._question_events[qid] = event
+        await self._question_signal(event)
         await self._set_activity(cid, {"label": "Claude Code attend ta réponse", "stage": "tool"})
         try:
             answers = await asyncio.wait_for(future, self.s.security.confirm_timeout_s)
@@ -1085,10 +1097,30 @@ class Agent:
             answers = None
         finally:
             self._questions.pop(qid, None)
-        if self._agent_emit.get(cid) is emit:
+            self._question_events.pop(qid, None)
+            await self._question_signal({"type": "agent_question_resolved", "conversation_id": cid, "id": qid})
+        if emit is not None and self._agent_emit.get(cid) is emit:
             await emit({"kind": "question", "id": qid, "state": "answered" if answers else "expired",
                         **({"answers": answers} if answers else {})})
         return answers or None
+
+    def pending_questions(self) -> list[dict[str, Any]]:
+        """Questions encore en attente : renvoyées à un écran qui (re)se connecte au flux /api/events."""
+        return list(self._question_events.values())
+
+    def _conversation_title(self, cid: str) -> str:
+        try:
+            return str(self.memory.conversation_titles([cid]).get(cid) or "")
+        except Exception:  # noqa: BLE001 - le titre n'est qu'un repère
+            return ""
+
+    async def _question_signal(self, event: dict[str, Any]) -> None:
+        if self.question_hook is None:
+            return
+        try:
+            await self.question_hook(event)
+        except Exception:  # noqa: BLE001 - la diffusion ne doit jamais faire échouer la question
+            log.exception("question d'une IA de code non diffusée")
 
     def answer_agent_question(self, cid: str, qid: str, answers: dict[str, str]) -> bool:
         """Réponse du Studio à une question en attente. Faux si elle n'attend plus (délai, session finie)."""

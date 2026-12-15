@@ -212,3 +212,58 @@ console.log(JSON.stringify([
         ["2026-12-22T09:00", "", "Rdv"], None,
         ["2026-12-14T09:00", "", ""],
     ]
+
+
+# ---------------------------------------------------------------- sixième tour : restes du cinquième
+def test_question_d_une_ia_de_code_montree_sans_chat_qui_suit(monkeypatch):
+    """Tour que personne ne suit (réponse depuis une notification, session après un rechargement) : la question
+    part quand même à tous les écrans, reste listée pour ceux qui se reconnectent, et la réponse revient."""
+    from backend import main
+
+    seen: list[dict] = []
+
+    async def hook(ev):
+        seen.append(ev)
+
+    monkeypatch.setattr(main.agent, "question_hook", hook)
+    monkeypatch.setattr(main.agent.memory, "has_conversation", lambda cid: cid == "conv-q")
+    main.agent._agent_emit.pop("conv-q", None)
+    args = {"questions": [{"question": "Quelle base ?", "options": [{"label": "SQLite"}, {"label": "Postgres"}]}]}
+
+    async def go():
+        task = asyncio.create_task(main.agent.ask_agent_question("conv-q", "q1", args))
+        await asyncio.sleep(0.05)
+        pending = main.agent.pending_questions()
+        assert [q["id"] for q in pending] == ["q1"] and pending[0]["conversation_id"] == "conv-q"
+        assert main.agent.answer_agent_question("conv-q", "q1", {"Quelle base ?": "SQLite"})
+        return await task
+
+    try:
+        assert asyncio.run(go()) == {"Quelle base ?": "SQLite"}
+    finally:
+        main.agent.activity.pop("conv-q", None)   # activité d'un tour fictif : sinon « travail en cours » ensuite
+    assert [e["type"] for e in seen] == ["agent_question", "agent_question_resolved"]
+    assert main.agent.pending_questions() == []
+
+
+def test_traitement_d_une_note_restauree_n_ecrit_plus(tmp_path, monkeypatch):
+    from backend import notes
+
+    monkeypatch.setattr(notes, "root", lambda: tmp_path)
+    nid = "20261215-1015-essai-abc123"
+    d = tmp_path / nid
+    d.mkdir()
+    (d / "note.json").write_text(json.dumps({"id": nid, "title": "Restaurée", "step": "done"}), encoding="utf-8")
+    token = notes._job.set(notes._generation)   # traitement commencé avant la restauration
+    try:
+        notes.replaced()
+        with pytest.raises(notes.NoteNotFound):
+            notes._update(nid, step="error")
+        with pytest.raises(notes.NoteNotFound):
+            notes._write_md(nid, "écrasée")
+        notes._progress(nid, 0.5)   # avancement : ignoré sans erreur
+    finally:
+        notes._job.reset(token)
+    assert json.loads((d / "note.json").read_text(encoding="utf-8"))["step"] == "done"
+    assert not (d / "note.md").exists()
+    assert notes._update(nid, title="Restaurée")["step"] == "done"   # hors traitement : écritures normales

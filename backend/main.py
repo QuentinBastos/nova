@@ -114,6 +114,28 @@ async def _broadcast_all(event: dict[str, Any]) -> None:
             pass
 
 
+QUESTION_PUSH_AFTER_S = 30.0
+
+
+async def _question_hook(event: dict[str, Any]) -> None:
+    """Question d'une IA de code : montrée sur tous les écrans ouverts (carte du Studio) ; toujours sans réponse
+    après QUESTION_PUSH_AFTER_S, elle part aussi sur le téléphone (personne ne regarde peut-être le chat)."""
+    await _broadcast_all(event)
+    if event.get("type") != "agent_question":
+        return
+
+    async def later() -> None:
+        await asyncio.sleep(QUESTION_PUSH_AFTER_S)
+        if any(q["id"] == event["id"] for q in agent.pending_questions()):
+            first = (event.get("questions") or [{}])[0].get("question") or "Réponds dans le chat"
+            await alerts.notify_now("Claude Code te pose une question", str(first)[:140],
+                                    f"/?c={event['conversation_id']}", f"conv-{event['conversation_id']}")
+
+    alerts.schedule(later())
+
+
+agent.question_hook = _question_hook
+
 # Rebranche hub + SSE pour les confirmations et le statut
 router.broadcast = _broadcast_all
 broker.broadcast = _broadcast_all
@@ -1143,6 +1165,9 @@ async def sse_events(request: Request) -> StreamingResponse:
                 return
             yield f"data: {json.dumps(initial, ensure_ascii=False)}\n\n".encode("utf-8")
             for req in broker.pending_requests():
+                yield f"data: {json.dumps(req, ensure_ascii=False)}\n\n".encode("utf-8")
+            # Questions d'une IA de code en attente : un écran rechargé (ou le téléphone revenu) peut y répondre.
+            for req in agent.pending_questions():
                 yield f"data: {json.dumps(req, ensure_ascii=False)}\n\n".encode("utf-8")
             while True:
                 if await request.is_disconnected() or not live():

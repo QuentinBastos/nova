@@ -182,7 +182,7 @@ function TaskCard({ task, steps, live }: { task: TaskEvent; steps: ToolEvent[]; 
 
 const OTHER = '__autre__';
 
-function QuestionCard({
+export function QuestionCard({
   event,
   live,
   onAnswer,

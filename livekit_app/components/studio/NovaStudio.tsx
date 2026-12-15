@@ -40,7 +40,7 @@ import {
 import { toast } from 'sonner';
 import { Streamdown } from 'streamdown';
 import { type Activity, ActivityBar } from './ActivityBar';
-import { AgentTimeline, AgentTodos, type AnswerQuestion } from './AgentTrace';
+import { AgentTimeline, AgentTodos, type AnswerQuestion, QuestionCard } from './AgentTrace';
 import { AiGuideSection } from './AiGuideSection';
 import { ConnectorsSection } from './ConnectorsSection';
 import { DesktopModelRows } from './DesktopModels';
@@ -55,7 +55,7 @@ import { SessionPanel } from './SessionPanel';
 import { SettingsSheet } from './SettingsSheet';
 import { ShortcutsDialog, useShortcuts } from './Shortcuts';
 import { UpdateBanner, UpdateDialog, refreshUpdate, useUpdateWatch } from './UpdateFlow';
-import { agentEventsOf, answerAsMessage, applyAgentEvent } from './agentEvents';
+import { type QuestionEvent, agentEventsOf, answerAsMessage, applyAgentEvent } from './agentEvents';
 import { NotesView, requestNoteOpen } from './notes/NotesView';
 import { noteIdFromHref, pageHref } from './notes/mdEdit';
 import { refreshProfile, useProfile } from './profile';
@@ -90,6 +90,14 @@ import { type TicketCard, ticketBlocked, ticketRunning, todoBucket, useWorkData 
 import { syncMacClock } from './work/clock';
 import { installNovaHeader } from './work/novaFetch';
 import { registerNovaWorker } from './work/push';
+
+/** Question d'une IA de code en attente (événement agent_question du backend). */
+type PendingQuestion = {
+  id: string;
+  conversation_id: string;
+  title?: string;
+  questions: QuestionEvent['questions'];
+};
 
 installNovaHeader();
 
@@ -338,6 +346,9 @@ export function NovaStudio() {
   // Demandes de validation en attente, par ordre d'arrivée : deux sessions (ticket et chat) peuvent
   // en ouvrir chacune une. La plus ancienne est affichée, les suivantes attendent leur tour.
   const [pendingConfirms, setPendingConfirms] = useState<ConfirmRequest[]>([]);
+  // Questions d'une IA de code en attente, d'où qu'elles viennent (flux /api/events) : une session que ce client ne
+  // suit pas (lancée depuis une notification, ou avant un rechargement) peut quand même recevoir sa réponse.
+  const [pendingQuestions, setPendingQuestions] = useState<PendingQuestion[]>([]);
   const pendingConfirm = pendingConfirms[0] ?? null;
   const addConfirm = (req: ConfirmRequest) =>
     setPendingConfirms((list) => (list.some((c) => c.id === req.id) ? list : [...list, req]));
@@ -798,6 +809,11 @@ export function NovaStudio() {
           });
         } else if (data.type === 'confirm_request') {
           addConfirm(data);
+        } else if (data.type === 'agent_question') {
+          const q = data as PendingQuestion;
+          setPendingQuestions((list) => [...list.filter((x) => x.id !== q.id), q]);
+        } else if (data.type === 'agent_question_resolved') {
+          setPendingQuestions((list) => list.filter((x) => x.id !== data.id));
         } else if (data.type === 'confirm_resolved') {
           setPendingConfirms((list) => list.filter((c) => c.id !== data.id));
         } else if (data.type === 'notes') {
@@ -1528,6 +1544,9 @@ export function NovaStudio() {
   const limitMsgId =
     limitCard && lastMsg?.agent?.some((e) => e.kind === 'usage_limit') ? lastMsg.id : null;
   const streamingHere = streaming && streamCid === activeCid;
+  // Question montrée à part : pas celle que la réponse en cours affiche déjà dans le chat.
+  const floatingQuestion =
+    pendingQuestions.find((q) => !(streamingHere && q.conversation_id === activeCid)) ?? null;
   const isLive = (msg: ChatMessage) => streamingHere && !msg.status && msg.id === lastMsg?.id;
   const desk = status?.nodes.desktop;
   // Même règle que la pastille de l'icône (backend : work.attention_count) : un ticket qui attend un autre ticket
@@ -2569,6 +2588,50 @@ export function NovaStudio() {
         )}
 
         {/* Demande de validation, visible sur toutes les vues (au-dessus de la barre d'onglets) */}
+        {!pendingConfirm && floatingQuestion && (
+          <div
+            className={cx(
+              'px-3 lg:px-8 lg:pb-2',
+              view === 'chat' ? 'pb-2' : 'pb-[calc(env(safe-area-inset-bottom)+5.5rem)]'
+            )}
+          >
+            <div
+              role="region"
+              aria-label="Question de Claude Code"
+              className="glass-thick animate-rise mx-auto max-h-[60vh] max-w-3xl overflow-y-auto rounded-[22px] p-4"
+            >
+              <p className="text-label-2 text-footnote mb-2 flex items-center gap-2">
+                <span className="min-w-0 flex-1 truncate">
+                  Claude Code attend ta réponse
+                  {floatingQuestion.title ? ` · ${floatingQuestion.title}` : ''}
+                </span>
+                {floatingQuestion.conversation_id !== activeCid && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setView('chat');
+                      void openConversation(floatingQuestion.conversation_id);
+                    }}
+                    className="text-sys-blue hit-44 relative font-semibold"
+                  >
+                    Ouvrir
+                  </button>
+                )}
+              </p>
+              <QuestionCard
+                key={floatingQuestion.id}
+                event={{
+                  kind: 'question',
+                  id: floatingQuestion.id,
+                  questions: floatingQuestion.questions,
+                  state: 'waiting',
+                }}
+                live
+                onAnswer={answerQuestion(floatingQuestion.conversation_id)}
+              />
+            </div>
+          </div>
+        )}
         {pendingConfirm && (
           <div
             className={cx(

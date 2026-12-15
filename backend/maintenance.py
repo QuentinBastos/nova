@@ -342,6 +342,7 @@ def _replace_notes(staged: Path) -> int:
             raise
         for _dst, aside in done:
             shutil.rmtree(aside, ignore_errors=True)
+        notes.replaced()   # un traitement en cours n'écrit plus par-dessus les notes restaurées
     return count
 
 

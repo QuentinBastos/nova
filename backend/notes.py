@@ -19,6 +19,7 @@ pendant un cours de deux heures ne perd que les dernières secondes, et un morce
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import math
@@ -102,6 +103,24 @@ def _audio_dir(note_id: str) -> Path:
 # autre la défait (fin de frappe perdue, photo écrasée, boucle entre deux pages déplacées en même temps).
 _mutex = threading.RLock()
 
+# Restauration des notes (Réglages > Entretien) : chaque remplacement du dossier change ce numéro. Un traitement
+# commencé avant (transcription, rédaction) le garde dans _job et n'écrit plus rien après : il écraserait la note
+# restaurée du même identifiant.
+_generation = 0
+_job: contextvars.ContextVar[int | None] = contextvars.ContextVar("note_job", default=None)
+
+
+def replaced() -> None:
+    """Appelé sous _mutex par la restauration, une fois les dossiers remplacés."""
+    global _generation
+    _generation += 1
+
+
+def _check_job() -> None:
+    job = _job.get()
+    if job is not None and job != _generation:
+        raise NoteNotFound("Note remplacée par une restauration pendant son traitement")
+
 
 def _atomic_write(path: Path, text: str) -> None:
     """Écrit puis remplace : un nom de fichier temporaire propre à chaque écriture (note.md et note.json ne
@@ -124,6 +143,7 @@ def read(note_id: str) -> dict[str, Any]:
 
 def _update(note_id: str, **changes: Any) -> dict[str, Any]:
     with _mutex:
+        _check_job()
         meta = read(note_id)
         meta.update(changes, updated=time.time())
         _write_json(_dir(note_id) / "note.json", meta)
@@ -548,7 +568,9 @@ def detail(note_id: str) -> dict[str, Any]:
 
 
 def _write_md(note_id: str, md: str) -> None:
-    _atomic_write(_dir(note_id) / "note.md", md)
+    with _mutex:
+        _check_job()
+        _atomic_write(_dir(note_id) / "note.md", md)
 
 
 @_locked
@@ -877,15 +899,25 @@ async def transcribe(note_id: str) -> list[tuple[float, float, str]]:
             if seg.end - last > 15:   # avancement visible dans le Studio sans réécrire note.json sans cesse
                 last = seg.end
                 done = round(min(0.99, seg.end / duration), 3)
-                loop.call_soon_threadsafe(lambda p=done: _update(note_id, progress=p))
+                loop.call_soon_threadsafe(lambda p=done: _progress(note_id, p))
         return out
 
     segments = await asyncio.to_thread(run)
     if not any(t.strip() for _s, _e, t in segments):
         raise ValueError("Aucune parole reconnue dans l'enregistrement")
     md = segments_to_markdown(meta["title"], segments)
-    (_dir(note_id) / "transcription.md").write_text(md, encoding="utf-8")
+    with _mutex:
+        _check_job()
+        (_dir(note_id) / "transcription.md").write_text(md, encoding="utf-8")
     return segments
+
+
+def _progress(note_id: str, value: float) -> None:
+    """Avancement de la transcription (rappelé depuis la boucle) : note supprimée ou restaurée entre-temps, rien."""
+    try:
+        _update(note_id, progress=value)
+    except NoteNotFound:
+        pass
 
 
 def _segments_from_markdown(md: str) -> list[tuple[float, float, str]]:
@@ -1062,6 +1094,15 @@ def _enqueue(note_id: str) -> None:
 
 
 async def process(note_id: str) -> None:
+    # Numéro des notes au début du traitement : restaurées entre-temps, il n'écrit plus rien (_check_job).
+    token = _job.set(_generation)
+    try:
+        await _process(note_id)
+    finally:
+        _job.reset(token)
+
+
+async def _process(note_id: str) -> None:
     _waiting.discard(note_id)
     try:
         meta = read(note_id)
