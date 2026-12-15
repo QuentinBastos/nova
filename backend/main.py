@@ -2152,7 +2152,7 @@ class NoteCreate(BaseModel):
     source: Literal["micro", "texte"] = "micro"
     parent: str | None = Field(default=None, max_length=80)
     markdown: str = Field(default="", max_length=notes.MAX_MARKDOWN)
-    icon: str = Field(default="", max_length=32)
+    icon: str = Field(default="", max_length=64)
 
 
 class NotePatch(BaseModel):
@@ -2164,7 +2164,7 @@ class NotePatch(BaseModel):
     favorite: bool | None = None
     # Actions trouvées par l'IA dans des notes de cours ou de réunion : déjà proposées (ajoutées ou ignorées).
     actions_seen: bool | None = None
-    icon: str | None = Field(default=None, max_length=32)
+    icon: str | None = Field(default=None, max_length=64)
     # Présent (même nul) : la page change de place (nul = à la racine).
     parent: str | None = Field(default=None, max_length=80)
 

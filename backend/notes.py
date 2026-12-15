@@ -51,7 +51,9 @@ STEPS = ("recording", "queued", "transcribing", "writing", "done", "error")
 SOURCES = ("micro", "import", "texte")
 MAX_MARKDOWN = 2_000_000
 TRASH_DAYS = 30
-ICON_MAX = 16
+ICON_MAX = 32                         # en points de code, coupé entre deux emojis, jamais au milieu d'un emoji
+MAX_PHOTOS = 99_999                   # noms « 001 » à « 999 » puis « 1000 », « 1001 »… (5 chiffres au plus)
+_PHOTO_NAME = re.compile(r"([0-9]{3,5})\.(jpg|png|webp|gif)")
 
 
 class NoteConflict(RuntimeError):
@@ -140,7 +142,46 @@ def _locked(fn: Any) -> Any:
 
 
 def _clean_title(title: str) -> str:
-    return " ".join((title or "").split())[:TITLE_MAX]
+    """Titre sur une ligne, sans caractère de contrôle (NUL, échappements, séparateurs invisibles)."""
+    text = "".join(c for c in (title or "") if c.isprintable() or c.isspace())
+    return " ".join(text.split())[:TITLE_MAX]
+
+
+# Ce qui se colle au caractère d'avant dans un même emoji (ou une même lettre accentuée) : marques combinantes,
+# liaison ZWJ, sélecteurs de variante, teintes de peau, étiquettes (drapeaux d'Écosse…), touche de clavier.
+def _extends(c: str) -> bool:
+    o = ord(c)
+    return (unicodedata.category(c) in ("Mn", "Me", "Mc") or o == 0x200D or 0xFE00 <= o <= 0xFE0F
+            or 0x1F3FB <= o <= 0x1F3FF or 0xE0020 <= o <= 0xE007F or 0xE0100 <= o <= 0xE01EF or o == 0x20E3)
+
+
+def _is_flag_letter(c: str) -> bool:
+    return 0x1F1E6 <= ord(c) <= 0x1F1FF
+
+
+def graphemes(text: str) -> list[str]:
+    """Découpe en caractères tels qu'on les voit (approximation prudente des grappes Unicode, sans dépendance) :
+    👩‍💻, 👍🏽, 🇫🇷, 1️⃣ ou é décomposé restent entiers."""
+    out: list[str] = []
+    for c in text:
+        if out and (_extends(c) or out[-1].endswith("\u200d")
+                    or (_is_flag_letter(c) and all(map(_is_flag_letter, out[-1])) and len(out[-1]) % 2)):
+            out[-1] += c
+        else:
+            out.append(c)
+    return out
+
+
+def _clean_icon(icon: str) -> str:
+    """Icône d'une page : sans caractère de contrôle ni espace, coupée entre deux emojis (ICON_MAX points de code
+    au plus) ; un emoji seul plus long que la limite est refusé en entier plutôt que coupé."""
+    text = "".join(c for c in (icon or "") if unicodedata.category(c) != "Cc" and not c.isspace())
+    out = ""
+    for g in graphemes(text):
+        if len(out) + len(g) > ICON_MAX:
+            break
+        out += g
+    return out
 
 
 def _header(title: str, body: str) -> str:
@@ -197,7 +238,7 @@ def create(title: str = "", subject: str = "", source: str = "micro", parent: st
     meta = {"id": note_id, "title": title, "subject": subject, "created": time.time(), "updated": time.time(),
             "step": "done" if written else "recording", "progress": 1.0 if written else 0.0, "error": "",
             "duration_s": None, "photos": [], "chunks": 0, "writer": "", "source": source, "parent": parent,
-            "favorite": False, "icon": _clean_title(icon)[:ICON_MAX]}
+            "favorite": False, "icon": _clean_icon(icon)}
     if written:
         (d / "note.md").write_text(_header(title, markdown), encoding="utf-8")
     _write_json(d / "note.json", meta)
@@ -272,7 +313,10 @@ def add_photo(note_id: str, data: bytes, at_s: float | None) -> dict[str, Any]:
     ext = next((e for magic, e in _PHOTO_TYPES.items() if data.startswith(magic)), None)
     if ext is None or (ext == ".webp" and data[8:12] != b"WEBP"):
         raise ValueError("Image non reconnue (JPEG, PNG, WebP ou GIF)")
-    n = len(meta["photos"]) + 1
+    # Numéro suivant le plus grand déjà pris : « 001 » à « 999 », puis « 1000 » et plus (les anciens noms restent).
+    n = max((photo_number(p["file"]) for p in meta["photos"]), default=0) + 1
+    if n > MAX_PHOTOS:
+        raise ValueError("Trop de photos dans cette note")
     name = f"{n:03d}{ext}"
     images = _dir(note_id) / "images"
     images.mkdir(exist_ok=True)
@@ -571,7 +615,7 @@ def set_props(note_id: str, *, favorite: bool | None = None, icon: str | None = 
     if favorite is not None:
         changes["favorite"] = bool(favorite)
     if icon is not None:
-        changes["icon"] = _clean_title(icon)[:ICON_MAX]
+        changes["icon"] = _clean_icon(icon)
     if actions_seen is not None:
         changes["actions_seen"] = bool(actions_seen)
     if move:
@@ -616,9 +660,16 @@ def _descendants(note_id: str) -> list[str]:
     return out
 
 
+def photo_number(name: str) -> int:
+    """Numéro d'une image (« 007.jpg » : 7, « 1000.png » : 1000), pour les ranger dans l'ordre (« 1000 » après
+    « 999 », ce que l'ordre alphabétique ne fait pas). 0 pour un nom inconnu."""
+    m = _PHOTO_NAME.fullmatch(name or "")
+    return int(m.group(1)) if m else 0
+
+
 def file_path(note_id: str, name: str) -> Path:
     """Image d'une note (servie au Studio) : jamais hors du dossier images."""
-    if not re.fullmatch(r"[0-9]{3}\.(jpg|png|webp|gif)", name or ""):
+    if not _PHOTO_NAME.fullmatch(name or ""):
         raise NoteNotFound("Fichier inconnu")
     p = _dir(note_id) / "images" / name
     if not p.is_file():
