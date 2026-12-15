@@ -166,8 +166,12 @@ servers:
 - Le modèle doit savoir appeler des outils : Gemma 4, Qwen 3 et Llama 3.1 ou plus récents le font.
 - `requires` (un fichier) ou `requires_cmd` (une commande) font ignorer le serveur sur une machine où il ne peut
   pas marcher ; `enabled: false` le coupe sans l'effacer.
-- Nova lit `mcp.yaml` au démarrage : relance Nova après une modification. Un serveur qui ne démarre pas est noté
-  dans le journal et n'empêche rien.
+- Après une modification de `mcp.yaml` : **Réglages > Connecteurs (MCP) > Relire mcp.yaml**, sans redémarrer
+  Nova. Un fichier mal écrit est refusé et les serveurs qui tournent continuent.
+- **Réglages > Connecteurs (MCP)** montre aussi l'état de chaque serveur pour l'IA locale (prêt et ses outils, en
+  panne et pourquoi, ignoré et pourquoi), un interrupteur pour le couper ou le rallumer (choix gardé, `mcp.yaml`
+  reste tel quel) et un bouton pour le relancer. Un serveur qui plante en plein travail est relancé tout seul au
+  prochain appel ; un nom de `expose` que le serveur n'a pas est signalé.
 
 Les autres clients d'IA locale savent aussi le faire (LM Studio, Open WebUI, Goose…), mais avec Nova, une seule
 liste sert le modèle local, Claude et Gemini.

@@ -61,22 +61,36 @@ def _subst(value: str) -> str:
     return str(expand(value)) if value.startswith("~") else os.path.expandvars(value)
 
 
-def load_servers() -> dict[str, ServerDef]:
+def load_servers(ignored: dict[str, tuple[list[str], str]] | None = None) -> dict[str, ServerDef]:
+    """Serveurs utilisables de mcp.yaml. `ignored` reçoit les autres : cibles et raison (montrées dans le Studio)."""
     if not CONFIG_FILE.is_file():
         return {}
     raw = yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8")) or {}
     out: dict[str, ServerDef] = {}
     for name, cfg in (raw.get("servers") or {}).items():
-        if not cfg or cfg.get("enabled") is False:
+        name = str(name)
+
+        def skip(reason: str, cfg: Any = cfg, name: str = name) -> None:
+            if ignored is not None:
+                targets = list(cfg.get("targets") or []) if isinstance(cfg, dict) else []
+                ignored[name] = (targets, reason)
+
+        if not isinstance(cfg, dict) or not cfg.get("command"):
+            skip("déclaration incomplète (command manquant)")
+            continue
+        if cfg.get("enabled") is False:
+            skip("coupé dans mcp.yaml (enabled: false)")
             continue
         if cfg.get("requires") and not expand(str(cfg["requires"])).exists():
             log.info("MCP %s ignoré : %s absent", name, cfg["requires"])
+            skip(f"{cfg['requires']} absent")
             continue
         if cfg.get("requires_cmd"):
             from .oskit import tool_path
 
             if not shutil.which(str(cfg["requires_cmd"]), path=tool_path()):
                 log.info("MCP %s ignoré : commande %s absente", name, cfg["requires_cmd"])
+                skip(f"commande {cfg['requires_cmd']} absente")
                 continue
         out[name] = ServerDef(
             name=name,
@@ -184,6 +198,8 @@ class _Worker:
         self._queue: asyncio.Queue[tuple[str, dict[str, Any], asyncio.Future[str]]] = asyncio.Queue()
         self._ready: asyncio.Future[None] | None = None
         self._task: asyncio.Task[None] | None = None
+        self.error = ""          # dernière cause d'arrêt, vide quand il tourne
+        self.restarts = 0
 
     async def _elicit(self, _context: Any, params: Any) -> Any:
         from mcp import types
@@ -202,6 +218,9 @@ class _Worker:
 
         assert self._ready is not None
         current: asyncio.Future[str] | None = None
+        # File et tâche de ce lancement : un serveur relancé pendant que l'ancien se ferme a les siennes.
+        queue, ready = self._queue, self._ready
+        me = asyncio.current_task()
         from .oskit import tool_path
 
         env = {**os.environ, "PATH": tool_path(), **self.sdef.env}
@@ -211,29 +230,41 @@ class _Worker:
                 async with ClientSession(read, write, elicitation_callback=self._elicit) as session:
                     await session.initialize()
                     self.tools = list((await session.list_tools()).tools)
-                    self._ready.set_result(None)
+                    self.error = ""
+                    ready.set_result(None)
                     while True:
-                        name, args, fut = await self._queue.get()
+                        name, args, fut = await queue.get()
                         current = fut
                         try:
                             res = await session.call_tool(name, args, read_timeout_seconds=settings.security.confirm_timeout_s + 60)
                             fut.set_result(_render(res))
                         except Exception as exc:  # noqa: BLE001 - rendu au modèle
                             if not fut.done():
-                                fut.set_result(json.dumps({"error": f"{type(exc).__name__} : {exc}"}, ensure_ascii=False))
+                                fut.set_result(json.dumps({"error": _reason(exc)}, ensure_ascii=False))
+                            if _dead(exc):
+                                # Processus mort : on sort, le prochain appel le relance (sinon chaque appel
+                                # suivant échouait jusqu'au redémarrage de Nova). Les appels qui arrivent
+                                # pendant la fermeture vont déjà au serveur suivant.
+                                if self._task is me:
+                                    self._task = None
+                                    self._queue = asyncio.Queue()
+                                raise
+                        current = None
         except Exception as exc:  # noqa: BLE001
-            log.warning("Serveur MCP %s arrêté : %s", self.sdef.name, exc)
-            if not self._ready.done():
-                self._ready.set_exception(exc)
+            self.error = _reason(exc)
+            log.warning("Serveur MCP %s arrêté : %s", self.sdef.name, self.error)
+            if not ready.done():
+                ready.set_exception(exc)
         finally:
-            self._task = None
+            if self._task is me:
+                self._task = None
             # Serveur mort en plein appel : l'appel en cours et ceux en file reçoivent une erreur au
             # lieu d'attendre pour toujours (le tour restait figé, la conversation en 409).
             gone = json.dumps({"error": f"Serveur {self.sdef.name} arrêté pendant l'appel"}, ensure_ascii=False)
             if current is not None and not current.done():
                 current.set_result(gone)
-            while not self._queue.empty():
-                *_, fut = self._queue.get_nowait()
+            while not queue.empty():
+                *_, fut = queue.get_nowait()
                 if not fut.done():
                     fut.set_result(gone)
 
@@ -244,9 +275,18 @@ class _Worker:
         self._task = asyncio.create_task(self._run(), name=f"mcp:{self.sdef.name}")
         await asyncio.wait_for(asyncio.shield(self._ready), timeout)
 
+    @property
+    def alive(self) -> bool:
+        return (self._task is not None and self._ready is not None and self._ready.done()
+                and not self._ready.cancelled() and self._ready.exception() is None)
+
     async def call(self, tool: str, args: dict[str, Any]) -> str:
         if self._task is None:
-            await self.start()
+            self.restarts += 1
+            try:
+                await self.start()
+            except Exception as exc:  # noqa: BLE001 - rendu au modèle
+                return json.dumps({"error": f"{self.sdef.name} ne redémarre pas : {_reason(exc)}"}, ensure_ascii=False)
         fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         await self._queue.put((tool, args, fut))
         # Filet : même si le serveur se tait sans mourir, l'appel finit par rendre une erreur.
@@ -257,8 +297,40 @@ class _Worker:
             return json.dumps({"error": f"{self.sdef.name} n'a pas répondu en {limit} s"}, ensure_ascii=False)
 
     async def stop(self) -> None:
-        if self._task:
-            self._task.cancel()
+        task = self._task
+        if task:
+            task.cancel()
+            try:
+                await asyncio.wait_for(asyncio.shield(task), 5)
+            except (asyncio.CancelledError, TimeoutError, Exception):  # noqa: BLE001 - arrêt au mieux
+                pass
+
+
+def _reason(exc: BaseException) -> str:
+    """Cause lisible d'un échec : le vrai message au fond des groupes d'exceptions d'anyio."""
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        exc = exc.exceptions[0]
+    if isinstance(exc, TimeoutError):
+        return "pas de réponse au démarrage"
+    if isinstance(exc, FileNotFoundError):
+        return f"programme introuvable : {exc.filename or exc}"
+    text = str(exc).strip()
+    return f"{type(exc).__name__} : {text}" if text else type(exc).__name__
+
+
+def _dead(exc: BaseException) -> bool:
+    """Le serveur ne répond plus du tout (processus mort, tube fermé) : il faut le relancer."""
+    import anyio
+
+    if isinstance(exc, (anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream, BrokenPipeError)):
+        return True
+    return "connection closed" in str(exc).lower()
+
+
+def _tool_name(prefix: str, tool: str) -> str:
+    """Nom montré au modèle : lettres, chiffres, _ et -, 64 caractères au plus (règle des API d'outils)."""
+    full = re.sub(r"[^A-Za-z0-9_-]", "_", f"{prefix}_{tool}")
+    return full if len(full) <= 64 else f"{full[:55]}_{abs(hash(full)) % 10**8:08d}"
 
 
 def _strip_descriptions(schema: Any, depth: int = 0) -> Any:
@@ -285,10 +357,25 @@ def _short(text: str, limit: int = 300) -> str:
     return (cut[: end + 1] if end > limit // 3 else cut.rstrip() + "…")
 
 
+DISABLED_KEY = "mcp_local_disabled"
+
+
+def _disabled() -> set[str]:
+    """Serveurs coupés pour le modèle local depuis le Studio (mcp.yaml reste tel quel, il vient du dépôt)."""
+    from .memory import get_store
+
+    return set(get_store().kv_get(DISABLED_KEY) or [])
+
+
 class McpHub:
     def __init__(self) -> None:
         self.specs: dict[str, McpToolSpec] = {}
         self._workers: dict[str, _Worker] = {}
+        self._defs: dict[str, ServerDef] = {}
+        self._ignored: dict[str, tuple[list[str], str]] = {}
+        self._starting: set[str] = set()
+        self._missing: dict[str, list[str]] = {}
+        self._lock = asyncio.Lock()
         self.ask_input: InputAsker = self._no_input
 
     @staticmethod
@@ -299,36 +386,135 @@ class McpHub:
         return await self.ask_input(server, message, schema)
 
     async def start(self) -> None:
-        """Démarre les serveurs `local` et enregistre leurs outils. Un serveur en panne n'empêche rien."""
-        for sdef in load_servers().values():
-            if "local" not in sdef.targets:
-                continue
-            worker = _Worker(sdef, self._ask)
-            self._workers[sdef.name] = worker
-            try:
-                await worker.start()
-            except Exception as exc:  # noqa: BLE001
-                log.warning("MCP %s indisponible : %s", sdef.name, exc)
-                continue
-            prefix = re.sub(r"\W", "_", sdef.name)
-            for t in worker.tools:
-                if sdef.expose is not None and t.name not in sdef.expose:
-                    continue
-                schema = dict(getattr(t, "input_schema", None) or getattr(t, "inputSchema", None) or {"type": "object", "properties": {}})
-                schema.pop("$schema", None)
-                schema = _strip_descriptions(schema)
-                full = f"{prefix}_{t.name}"
+        """Démarre les serveurs `local` en même temps (un serveur lent ou en panne ne retarde pas les autres)."""
+        async with self._lock:
+            ignored: dict[str, tuple[list[str], str]] = {}
+            self._defs = load_servers(ignored)
+            self._ignored = ignored
+            off = _disabled()
+            todo = [d for d in self._defs.values() if "local" in d.targets and d.name not in off]
+            await asyncio.gather(*(self._start_one(d) for d in todo))
 
-                async def _call(_w: _Worker = worker, _t: str = t.name, **kwargs: Any) -> str:
-                    return await _w.call(_t, kwargs)
+    async def _start_one(self, sdef: ServerDef) -> None:
+        worker = _Worker(sdef, self._ask)
+        self._workers[sdef.name] = worker
+        self._starting.add(sdef.name)
+        try:
+            await worker.start()
+        except Exception as exc:  # noqa: BLE001
+            worker.error = worker.error or _reason(exc)
+            log.warning("MCP %s indisponible : %s", sdef.name, worker.error)
+            return
+        finally:
+            self._starting.discard(sdef.name)
+        prefix = re.sub(r"\W", "_", sdef.name)
+        names = {t.name for t in worker.tools}
+        self._missing[sdef.name] = [n for n in (sdef.expose or []) if n not in names]
+        if self._missing[sdef.name]:
+            log.warning("MCP %s : outils de expose inconnus du serveur : %s", sdef.name,
+                        ", ".join(self._missing[sdef.name]))
+        for t in worker.tools:
+            if sdef.expose is not None and t.name not in sdef.expose:
+                continue
+            schema = dict(getattr(t, "input_schema", None) or getattr(t, "inputSchema", None) or {"type": "object", "properties": {}})
+            schema.pop("$schema", None)
+            schema = _strip_descriptions(schema)
+            full = _tool_name(prefix, t.name)
 
-                self.specs[full] = McpToolSpec(
-                    name=full, description=f"[{sdef.name}] {_short(t.description or t.name)}", func=_call,
-                    args_model=_PASSTHROUGH, confirm=False, group=f"mcp:{sdef.name}",
-                    risk=_risk_for(sdef, t.name), raw_schema=schema,
-                )
-            log.info("MCP %s : %d outil(s) pour le modèle local", sdef.name,
-                     sum(1 for s in self.specs.values() if s.group == f"mcp:{sdef.name}"))
+            async def _call(_w: _Worker = worker, _t: str = t.name, **kwargs: Any) -> str:
+                return await _w.call(_t, kwargs)
+
+            self.specs[full] = McpToolSpec(
+                name=full, description=f"[{sdef.name}] {_short(t.description or t.name)}", func=_call,
+                args_model=_PASSTHROUGH, confirm=False, group=f"mcp:{sdef.name}",
+                risk=_risk_for(sdef, t.name), raw_schema=schema,
+            )
+        log.info("MCP %s : %d outil(s) pour le modèle local", sdef.name, len(self._tools_of(sdef.name)))
+
+    def _tools_of(self, name: str) -> list[str]:
+        return [s.name for s in self.specs.values() if s.group == f"mcp:{name}"]
+
+    async def _stop_one(self, name: str) -> None:
+        for full in self._tools_of(name):
+            self.specs.pop(full, None)
+        self._missing.pop(name, None)
+        worker = self._workers.pop(name, None)
+        if worker:
+            await worker.stop()
+
+    async def restart(self, name: str) -> dict[str, Any]:
+        """Relance un serveur (mcp.yaml relu pour lui) : après une panne ou une modification de sa déclaration."""
+        async with self._lock:
+            ignored: dict[str, tuple[list[str], str]] = {}
+            defs = load_servers(ignored)
+            if name not in defs and name not in ignored:
+                raise KeyError(name)
+            await self._stop_one(name)
+            self._defs.pop(name, None)
+            self._ignored.pop(name, None)
+            if name in ignored:
+                self._ignored[name] = ignored[name]
+            else:
+                self._defs[name] = defs[name]
+                if "local" in defs[name].targets and name not in _disabled():
+                    await self._start_one(defs[name])
+        return self.status(name)
+
+    async def set_enabled(self, name: str, enabled: bool) -> dict[str, Any]:
+        """Allume ou coupe un serveur pour le modèle local, sans redémarrer Nova (choix gardé)."""
+        from .memory import get_store
+
+        if name not in self._defs and name not in self._ignored:
+            raise KeyError(name)
+        off = _disabled()
+        off.discard(name) if enabled else off.add(name)
+        get_store().kv_set(DISABLED_KEY, sorted(off))
+        if enabled:
+            return await self.restart(name)
+        async with self._lock:
+            await self._stop_one(name)
+        return self.status(name)
+
+    async def reload(self) -> list[dict[str, Any]]:
+        """mcp.yaml relu en entier : serveurs ajoutés, modifiés ou retirés pris en compte sans redémarrer Nova."""
+        load_servers({})   # mcp.yaml mal écrit : erreur ici, avant d'arrêter ce qui marche
+        async with self._lock:
+            for name in list(self._workers):
+                await self._stop_one(name)
+        await self.start()
+        return self.listing()
+
+    def status(self, name: str) -> dict[str, Any]:
+        off = _disabled()
+        if name in self._ignored:
+            targets, reason = self._ignored[name]
+            return {"name": name, "targets": targets, "local": "local" in targets, "state": "ignored",
+                    "detail": reason, "tools": [], "enabled": name not in off}
+        sdef = self._defs[name]
+        worker = self._workers.get(name)
+        local = "local" in sdef.targets
+        tools = self._tools_of(name)
+        if not local:
+            state, detail = "elsewhere", ""
+        elif name in off:
+            state, detail = "off", ""
+        elif name in self._starting:
+            state, detail = "starting", ""
+        elif worker and worker.alive:
+            state, detail = "ready", ""
+        elif worker and worker.error:
+            state, detail = "error", worker.error
+        elif worker and tools:
+            state, detail = "idle", "arrêté, relancé au prochain appel"
+        else:
+            state, detail = "error", "pas démarré"
+        missing = self._missing.get(name) or []
+        return {"name": name, "targets": sdef.targets, "local": local, "state": state, "detail": detail,
+                "tools": tools, "missing": missing, "enabled": name not in off,
+                "restarts": worker.restarts if worker else 0}
+
+    def listing(self) -> list[dict[str, Any]]:
+        return [self.status(n) for n in sorted({*self._defs, *self._ignored})]
 
     async def stop(self) -> None:
         for w in self._workers.values():

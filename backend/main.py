@@ -27,6 +27,7 @@ from .agent import Agent, ConfirmBroker
 from .config import settings
 from .desktop import DesktopPower
 from .events import hub
+from .mcp_hub import CONFIG_FILE as _MCP_FILE
 from .mcp_hub import mcp_hub, write_client_configs
 from .memory import get_store
 from .ollama_api import build_router as build_ollama_router
@@ -190,7 +191,7 @@ app = FastAPI(title="Nova", lifespan=lifespan)
 _GUARDED_POST = (
     "/api/services/", "/api/desktop/", "/api/memory/reindex", "/api/voice/preload", "/v1/prime",
     "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices", "/api/notify/", "/api/backup", "/api/update",
-    "/api/ai-sessions/", "/api/voice/stt", "/api/native/", "/api/share/", "/api/notes",
+    "/api/ai-sessions/", "/api/voice/stt", "/api/native/", "/api/share/", "/api/notes", "/api/mcp/",
 )
 
 
@@ -882,6 +883,51 @@ async def get_setup() -> dict[str, Any]:
     st["current"]["desktop"]["private_model"] = _private_choice()
     st["backup_file"] = setup.backup_path().name
     return {**st, "hardware": await hardware.detect()}
+
+
+# ---------------------------------------------------------------------- connecteurs (MCP) du modèle local
+class McpEnabledBody(BaseModel):
+    enabled: bool
+
+
+@app.get("/api/mcp")
+async def mcp_list() -> dict[str, Any]:
+    """Serveurs de mcp.yaml : pour qui, état pour le modèle local, outils montrés."""
+    return {"servers": mcp_hub.listing(), "file": str(_MCP_FILE)}
+
+
+def _mcp_guard(request: Request) -> None:
+    # Allumer un serveur lance un programme sur la machine : appareil appairé seulement.
+    if not _paired(request):
+        raise HTTPException(403, "Jeton d'appareil requis : seul un appareil appairé gère les connecteurs")
+
+
+@app.post("/api/mcp/reload")
+async def mcp_reload(request: Request) -> dict[str, Any]:
+    _mcp_guard(request)
+    try:
+        servers = await mcp_hub.reload()
+    except Exception as exc:  # noqa: BLE001 - mcp.yaml mal écrit : dit tel quel
+        raise HTTPException(400, f"mcp.yaml illisible : {exc}") from exc
+    return {"servers": servers}
+
+
+@app.post("/api/mcp/{name}/restart")
+async def mcp_restart(name: str, request: Request) -> dict[str, Any]:
+    _mcp_guard(request)
+    try:
+        return await mcp_hub.restart(name)
+    except KeyError as exc:
+        raise HTTPException(404, "Connecteur inconnu") from exc
+
+
+@app.post("/api/mcp/{name}/enabled")
+async def mcp_enabled(name: str, body: McpEnabledBody, request: Request) -> dict[str, Any]:
+    _mcp_guard(request)
+    try:
+        return await mcp_hub.set_enabled(name, body.enabled)
+    except KeyError as exc:
+        raise HTTPException(404, "Connecteur inconnu") from exc
 
 
 @app.get("/api/hardware")

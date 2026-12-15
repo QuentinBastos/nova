@@ -42,6 +42,7 @@ import { Streamdown } from 'streamdown';
 import { type Activity, ActivityBar } from './ActivityBar';
 import { AgentTimeline, AgentTodos, type AnswerQuestion } from './AgentTrace';
 import { AiGuideSection } from './AiGuideSection';
+import { ConnectorsSection } from './ConnectorsSection';
 import { DesktopModelRows } from './DesktopModels';
 import { DevicesSection } from './DevicesSection';
 import { DictateButton, setReplying, setUnsentMessage } from './DictateButton';
@@ -2764,6 +2765,7 @@ export function NovaStudio() {
         <DevicesSection open={settingsOpen} />
         <NotifySection open={settingsOpen} />
         <MaintenanceSection open={settingsOpen} />
+        <ConnectorsSection open={settingsOpen} />
         <NativeAppSection open={settingsOpen} />
         <AiGuideSection open={settingsOpen} />
       </SettingsSheet>
