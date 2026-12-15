@@ -330,3 +330,37 @@ def test_copie_des_sauvegardes_ailleurs_sans_les_secrets(tmp_path, monkeypatch):
         assert "introuvable" in store.kv_get(maintenance.MIRROR_STATE_KEY)["error"]
     finally:
         store.close() if hasattr(store, "close") else None
+
+
+# ---------------------------------------------------------------- recherche globale (⌘K)
+def test_recherche_globale_taches_conversations_et_source_en_panne(monkeypatch):
+    from backend import main, recherche
+
+    t = work.todo_add(title="Réviser l'Été indien", notes="paroles")
+    try:
+        async def panne():
+            raise RuntimeError("GitHub injoignable")
+
+        monkeypatch.setattr(recherche.work.settings.work, "github_repo", "moi/depot")
+        monkeypatch.setattr(recherche.work, "ticket_board", panne)
+        out = asyncio.run(recherche.search("ete INDIEN", main.memory))
+        assert [x["id"] for x in out["todos"]] == [t["id"]]
+        assert out["tickets"] == []   # source en panne : vide, sans faire tomber les autres
+        assert asyncio.run(recherche.search("e", main.memory))["todos"] == []   # trop court
+    finally:
+        work.todo_delete(t["id"])
+
+
+def test_revue_de_la_semaine_compte_les_fois_des_taches_repetees():
+    simple = work.todo_add(title="Simple de la semaine")
+    serie = work.todo_add(title="Série de la semaine", remind_at="2099-01-05T09:00", recur="jour")
+    try:
+        before = work.week_review()
+        work.todo_update(simple["id"], done=True)
+        work.todo_update(serie["id"], done=True)   # repart au lendemain : compte quand même comme faite
+        after = work.week_review()
+        assert after["done"] == before["done"] + 2
+        assert "Série de la semaine" in after["done_titles"] and after["added"] >= 2
+    finally:
+        work.todo_delete(simple["id"])
+        work.todo_delete(serie["id"])

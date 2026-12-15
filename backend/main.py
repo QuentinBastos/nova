@@ -41,6 +41,7 @@ from . import (
     notes,
     oskit,
     push,
+    recherche,
     services,
     session_info,
     setup,
@@ -2325,6 +2326,39 @@ async def notes_create(body: NoteCreate) -> dict[str, Any]:
         alerts.schedule(memory.reindex())
     await _notes_changed()
     return meta
+
+
+STALLED_DAYS = 7
+
+
+@app.get("/api/review/week")
+async def week_review() -> dict[str, Any]:
+    """Revue de la semaine : la Todo, et les tickets fermés ces sept jours ou « en cours » sans mouvement depuis."""
+    out = await asyncio.to_thread(work.week_review)
+    out["tickets_done"], out["stalled"] = 0, []
+    if settings.work.enabled:
+        try:
+            board = await work.ticket_board()
+        except Exception:  # noqa: BLE001 - GitHub injoignable : la revue de la Todo reste
+            board = []
+        cutoff = datetime.now(UTC) - timedelta(days=STALLED_DAYS)
+
+        def when(t: dict[str, Any]) -> datetime | None:
+            try:
+                return datetime.fromisoformat(str(t.get("updated_at") or "").replace("Z", "+00:00"))
+            except ValueError:
+                return None
+
+        out["tickets_done"] = sum(1 for t in board if t.get("status") == "fait" and (when(t) or cutoff) > cutoff)
+        out["stalled"] = [{"number": t["number"], "title": t["title"]} for t in board
+                          if t.get("status") == "en cours" and (w := when(t)) is not None and w < cutoff][:5]
+    return out
+
+
+@app.get("/api/search")
+async def global_search(q: str = "") -> dict[str, Any]:
+    """Recherche globale du Studio (⌘K) : tâches, pages, conversations et tickets."""
+    return await recherche.search(q, memory)
 
 
 @app.get("/api/notes/search")

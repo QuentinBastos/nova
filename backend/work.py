@@ -594,6 +594,28 @@ def _recur_done(todo_id: int, done: bool) -> dict[str, Any] | None:
         return _row(con.execute("SELECT * FROM todo WHERE id = ?", (todo_id,)).fetchone())
 
 
+def week_review(now: float | None = None) -> dict[str, Any]:
+    """Revue de la semaine (Aujourd'hui) : tâches faites ces sept derniers jours (une fois d'une tâche répétée
+    compte : elle repart au lieu d'être faite), ajoutées, en retard, et ce qui vient dans les sept prochains."""
+    now = now or time.time()
+    since = now - 7 * 86400
+    with _db() as con:
+        done = con.execute(
+            "SELECT id, title, COALESCE(done_at, recur_done_at) AS at FROM todo"
+            " WHERE (done_at >= ?) OR (done_at IS NULL AND recur_done_at >= ?) ORDER BY at DESC",
+            (since, since)).fetchall()
+        added = con.execute("SELECT count(*) FROM todo WHERE created_at >= ?", (since,)).fetchone()[0]
+    rows = todo_list()
+    buckets = [todo_bucket(t) for t in rows]
+    return {
+        "done": len(done),
+        "done_titles": [r["title"] for r in done[:6]],
+        "added": added,
+        "late": buckets.count("retard"),
+        "coming": buckets.count("aujourdhui") + buckets.count("bientot"),
+    }
+
+
 def todo_stale_notice(todo_id: int) -> bool:
     """« Fait » ou « Reporter » d'une notification d'une tâche répétée déjà cochée depuis (dans le Studio, sur un
     autre appareil) : la notification parle d'une fois passée, la suivante n'a pas encore sonné. Agir sauterait

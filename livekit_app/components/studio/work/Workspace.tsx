@@ -17,6 +17,7 @@ import {
 import { toast } from 'sonner';
 import { useProfile } from '../profile';
 import { GlassMenu, IconButton, MenuItem, Segmented, cx } from '../ui';
+import { AgendaView } from './AgendaView';
 import { Board, Progress } from './Board';
 import { TodoRail } from './TodoRail';
 import {
@@ -389,10 +390,26 @@ function TicketsViewInner({
   );
 }
 
+const TODO_MODE_KEY = 'nova.todo.mode';
+
 function TodoViewInner({ data, onOpen }: { data: WorkData; onOpen: (n: number) => void }) {
   const todos = data.todos ?? [];
   const late = todos.filter((t) => todoBucket(t) === 'retard').length;
   const today = todos.filter((t) => todoBucket(t) === 'aujourdhui').length;
+  // Liste (à cocher, modifier) ou agenda (les quatorze prochains jours) ; le choix reste sur cet appareil.
+  const [mode, setModeState] = useState<'liste' | 'agenda'>('liste');
+  useEffect(() => {
+    // Lu après le premier rendu (celui du serveur n'a pas le stockage de l'appareil).
+    if (localStorage.getItem(TODO_MODE_KEY) === 'agenda') setModeState('agenda');
+  }, []);
+  const setMode = (m: 'liste' | 'agenda') => {
+    setModeState(m);
+    try {
+      localStorage.setItem(TODO_MODE_KEY, m);
+    } catch {
+      /* stockage indisponible : le choix ne dure que le temps de la page */
+    }
+  };
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-4 lg:px-7 lg:pt-6">
       {/* Colonne qui grandit avec son contenu : c'est le conteneur au-dessus qui défile, et la marge
@@ -409,8 +426,39 @@ function TodoViewInner({ data, onOpen }: { data: WorkData; onOpen: (n: number) =
           actions={<PushToggle />}
         />
         <StaleBanner data={data} source="todos" />
+        <div
+          role="radiogroup"
+          aria-label="Affichage de la Todo"
+          className="bg-fill-3 mb-3 flex w-fit gap-0.5 rounded-full p-0.5"
+        >
+          {(['liste', 'agenda'] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              role="radio"
+              aria-checked={mode === m}
+              onClick={() => setMode(m)}
+              className={cx(
+                'text-footnote h-8 rounded-full px-3.5 font-semibold transition-colors',
+                mode === m ? 'bg-fill text-label shadow-sm' : 'text-label-2'
+              )}
+            >
+              {m === 'liste' ? 'Liste' : 'Agenda'}
+            </button>
+          ))}
+        </div>
         <div className="pb-28 lg:pb-8">
-          <TodoRail data={data} onOpenTicket={onOpen} />
+          {mode === 'liste' ? (
+            <TodoRail data={data} onOpenTicket={onOpen} />
+          ) : (
+            <AgendaView
+              todos={todos}
+              onOpen={(id) => {
+                requestTodoFocus(id);
+                setMode('liste');
+              }}
+            />
+          )}
         </div>
       </div>
     </div>

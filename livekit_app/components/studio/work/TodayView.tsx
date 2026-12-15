@@ -455,6 +455,8 @@ function TodayViewInner({
               <ChevronRight className="text-label-4 h-4 w-4 shrink-0" />
             </button>
           )}
+
+          <WeekReview refresh={data.todos} onOpen={onOpen} />
         </div>
       </div>
     </div>
@@ -463,3 +465,75 @@ function TodayViewInner({
 
 /** Mémoïsée : ne se redessine pas à chaque morceau de réponse du chat. */
 export const TodayView = memo(TodayViewInner);
+
+type Week = {
+  done: number;
+  done_titles: string[];
+  added: number;
+  late: number;
+  coming: number;
+  tickets_done: number;
+  stalled: { number: number; title: string }[];
+};
+
+/** Revue de la semaine : ce qui est fait, ajouté, en retard, à venir, et les tickets qui n'avancent plus. Relue
+ *  quand la Todo change (une tâche cochée compte tout de suite). */
+function WeekReview({ refresh, onOpen }: { refresh: unknown; onOpen: (n: number) => void }) {
+  const [week, setWeek] = useState<Week | null>(null);
+  useEffect(() => {
+    let gone = false;
+    void call<Week>('/review/week')
+      .then((w) => !gone && setWeek(w))
+      .catch(() => undefined); // Nova injoignable : la bannière de la vue le dit déjà
+    return () => {
+      gone = true;
+    };
+  }, [refresh]);
+  if (!week) return null;
+  const plural = (n: number, one: string, many: string) => `${n} ${n > 1 ? many : one}`;
+  const parts = [
+    plural(week.done, 'tâche faite', 'tâches faites'),
+    plural(week.added, 'ajoutée', 'ajoutées'),
+    ...(week.tickets_done ? [plural(week.tickets_done, 'ticket fermé', 'tickets fermés')] : []),
+  ];
+  return (
+    <section aria-label="Ta semaine">
+      <SectionHeader>
+        <span className="text-label-2 text-footnote lg:text-caption font-semibold">Ta semaine</span>
+      </SectionHeader>
+      <div className="cell rounded-card space-y-2 px-4 py-3">
+        <p className="text-label text-subhead">Ces 7 derniers jours : {parts.join(' · ')}.</p>
+        {week.done_titles.length > 0 && (
+          <p className="text-label-2 text-footnote">
+            Fait : {week.done_titles.join(', ')}
+            {week.done > week.done_titles.length ? '…' : ''}
+          </p>
+        )}
+        <p className="text-label-2 text-footnote">
+          À venir dans les 7 jours : {plural(week.coming, 'tâche', 'tâches')}
+          {week.late > 0 && (
+            <span className="text-sys-red"> · {plural(week.late, 'en retard', 'en retard')}</span>
+          )}
+        </p>
+        {week.stalled.length > 0 && (
+          <div className="text-footnote">
+            <p className="text-sys-orange">En cours sans mouvement depuis une semaine :</p>
+            <ul className="mt-1 space-y-0.5">
+              {week.stalled.map((t) => (
+                <li key={t.number}>
+                  <button
+                    type="button"
+                    onClick={() => onOpen(t.number)}
+                    className="text-sys-blue text-left hover:underline"
+                  >
+                    #{t.number} {t.title}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

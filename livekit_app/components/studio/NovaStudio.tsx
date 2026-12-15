@@ -25,6 +25,7 @@ import {
   NotebookPen,
   PanelRight,
   Route,
+  Search,
   Server,
   Settings,
   Shield,
@@ -51,6 +52,7 @@ import { MaintenanceSection } from './MaintenanceSection';
 import { MemoryPanel } from './MemoryPanel';
 import { NativeAppSection, NativePushRegister, ShellUpdateDialog } from './NativeAppSection';
 import { NotifySection } from './NotifySection';
+import { type SearchHit, SearchPalette } from './SearchPalette';
 import { SessionPanel } from './SessionPanel';
 import { SettingsSheet } from './SettingsSheet';
 import { ShortcutsDialog, useShortcuts } from './Shortcuts';
@@ -86,7 +88,14 @@ import { TicketSheet } from './work/TicketSheet';
 import { TodayView } from './work/TodayView';
 import { TicketsView, TodoView, WorkStrip, requestNewTicket } from './work/Workspace';
 import { resumePrompt } from './work/agent';
-import { type TicketCard, ticketBlocked, ticketRunning, todoBucket, useWorkData } from './work/api';
+import {
+  type TicketCard,
+  requestTodoFocus,
+  ticketBlocked,
+  ticketRunning,
+  todoBucket,
+  useWorkData,
+} from './work/api';
 import { syncMacClock } from './work/clock';
 import { installNovaHeader } from './work/novaFetch';
 import { registerNovaWorker } from './work/push';
@@ -243,6 +252,18 @@ export function NovaStudio() {
   const ticketsOn = profile.tickets_enabled || !profile.known;
   const ticketsOnRef = useRef(ticketsOn);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Recherche globale (⌘K / Ctrl+K, loupe de la barre latérale).
+  const [searchOpen, setSearchOpen] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((o) => !o);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const closeSettings = useCallback(() => setSettingsOpen(false), []);
   // Nouveautés trouvées par la vérification horaire du backend (sans git fetch ici) : pastille sur Réglages,
   // relue toutes les 10 min et à la fermeture des Réglages (après une mise à jour, elle disparaît).
@@ -1849,6 +1870,14 @@ export function NovaStudio() {
             <p className="text-label text-[16px] leading-tight font-semibold">Nova</p>
             <p className="text-label-2 text-caption">Studio</p>
           </div>
+          <IconButton
+            icon={Search}
+            label="Rechercher (⌘K)"
+            onClick={() => {
+              if (sidebarOpen) closeDrawer();
+              setSearchOpen(true);
+            }}
+          />
           <IconButton icon={SquarePen} label="Nouvelle conversation" onClick={newChat} />
           <button
             type="button"
@@ -3002,6 +3031,23 @@ export function NovaStudio() {
         />
       )}
 
+      {searchOpen && (
+        <SearchPalette
+          onClose={() => setSearchOpen(false)}
+          onPick={(hit: SearchHit) => {
+            if (hit.kind === 'todo') {
+              requestTodoFocus(hit.id);
+              setView('todo');
+            } else if (hit.kind === 'note') {
+              setView('notes');
+              requestNoteOpen(hit.id);
+            } else if (hit.kind === 'conversation') {
+              setView('chat');
+              void openConversation(hit.id);
+            } else setOpenTicket(hit.number);
+          }}
+        />
+      )}
       <SettingsSheet open={settingsOpen} onClose={closeSettings}>
         <DevicesSection open={settingsOpen} />
         <NotifySection open={settingsOpen} />
