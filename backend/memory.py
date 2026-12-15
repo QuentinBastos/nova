@@ -11,6 +11,7 @@ import threading
 import time
 import unicodedata
 import uuid
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -106,13 +107,7 @@ class MemoryStore:
         # Recherche des conversations sans casse ni accents (« video » trouve « Vidéos »).
         self._db.create_function("nova_fold", 1, lambda t: normalize(t) if isinstance(t, str) else t,
                                  deterministic=True)
-        self._db.executescript(SCHEMA)
-        # Récit d'une IA de code gardé avec sa réponse (backend/agent_events.py), ajouté aux bases existantes.
-        if "agent" not in {r["name"] for r in self._db.execute("PRAGMA table_info(messages)")}:
-            self._db.execute("ALTER TABLE messages ADD COLUMN agent TEXT")
-        # Texte normalisé (sans casse ni accents) de chaque chunk, pour la recherche par mots-clés.
-        if "norm" not in {r["name"] for r in self._db.execute("PRAGMA table_info(chunks)")}:
-            self._db.execute("ALTER TABLE chunks ADD COLUMN norm TEXT")
+        self._ensure_schema()
         self._lock = threading.Lock()
         self._index_lock = asyncio.Lock()
         self._matrix: np.ndarray | None = None
@@ -121,6 +116,34 @@ class MemoryStore:
         self._embed_retry_at = 0.0   # time.monotonic() avant lequel le serveur d'embeddings n'est pas rappelé
         self._embed_down = False
         self.last_index: dict[str, Any] = {}
+
+    def _ensure_schema(self) -> None:
+        """Tables et colonnes ajoutées au fil des versions : à l'ouverture, et après une restauration (une
+        sauvegarde peut dater d'avant une colonne)."""
+        self._db.executescript(SCHEMA)
+        # Récit d'une IA de code gardé avec sa réponse (backend/agent_events.py), ajouté aux bases existantes.
+        if "agent" not in {r["name"] for r in self._db.execute("PRAGMA table_info(messages)")}:
+            self._db.execute("ALTER TABLE messages ADD COLUMN agent TEXT")
+        # Texte normalisé (sans casse ni accents) de chaque chunk, pour la recherche par mots-clés.
+        if "norm" not in {r["name"] for r in self._db.execute("PRAGMA table_info(chunks)")}:
+            self._db.execute("ALTER TABLE chunks ADD COLUMN norm TEXT")
+
+    def restore_from(self, src: Path, progress: Any = None) -> None:
+        """Remplace le contenu de la base ouverte par celui de `src` (Réglages > Entretien > Restaurer), par
+        l'API de sauvegarde de SQLite : la base reste ouverte et en WAL, les autres processus (serveur MCP
+        nova-memory) la relisent normalement. La version de l'index repart au-dessus de l'ancienne et de la
+        restaurée, et la matrice des vecteurs est relâchée : aucun processus ne garde l'index d'avant."""
+        before = self._index_version()
+        with self._lock, closing(sqlite3.connect(src)) as source:
+            source.backup(self._db, progress=progress)
+            self._ensure_schema()
+        after = self._index_version()
+        try:
+            version = max(int(before or 0), int(after or 0)) + 1
+        except (TypeError, ValueError):
+            version = int(time.time())
+        self.kv_set(VERSION_KEY, version)
+        self._matrix, self._meta, self._loaded_version = None, [], None
 
     def _q(self, sql: str, params: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
         with self._lock:

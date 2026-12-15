@@ -759,6 +759,13 @@ def invalidate_board() -> None:
         _board_raw = (0.0, _board_raw[1])
 
 
+def after_restore() -> None:
+    """tasks.db vient d'être restaurée (Réglages > Entretien) : les rattachements au dépôt déjà faits dans ce
+    processus sont oubliés (la base restaurée peut dater d'avant), et le tableau est relu."""
+    _migrated.clear()
+    invalidate_board()
+
+
 # ---------------------------------------------------------------- qui touche un ticket
 # Chaque écriture réussie est notée avec son auteur, pour que le Studio dise « Claude Code (terminal) a coché
 # l'étape 2 il y a 4 min » au lieu de proposer « Confier à Claude » sur un ticket où quelqu'un travaille déjà.

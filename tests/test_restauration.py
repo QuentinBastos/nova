@@ -1,0 +1,232 @@
+"""Restauration d'une sauvegarde (Réglages > Entretien) : copie de l'état actuel d'abord, chaque partie remise
+(todo, conversations par la connexion ouverte du backend, notes avec leur corbeille), appareils et clés jamais
+touchés, demandes invalides refusées. Tout se passe dans des dossiers temporaires."""
+
+import sqlite3
+from contextlib import closing
+from datetime import datetime
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend import maintenance, notes, work
+from backend.config import settings
+from backend.memory import MemoryStore
+
+
+@pytest.fixture
+def donnees(tmp_path, monkeypatch):
+    data = tmp_path / "donnees"
+    data.mkdir()
+    mem = tmp_path / "memoire"
+    mem.mkdir()
+    monkeypatch.setattr(type(settings), "data_path", property(lambda self: data))
+    monkeypatch.setattr(settings, "memory_dir", str(mem))
+    monkeypatch.setattr(maintenance, "LOCAL_CONFIG_PATH", tmp_path / "absent.yaml")
+    return data
+
+
+def _todos() -> list[str]:
+    with closing(work._db()) as con:
+        return [r["title"] for r in con.execute("SELECT title FROM todo ORDER BY id")]
+
+
+def _add_todo(title: str) -> None:
+    with closing(work._db()) as con, con:
+        con.execute("INSERT INTO todo (title, created_at, updated_at) VALUES (?, 0, 0)", (title,))
+
+
+def _note(name: str, text: str) -> None:
+    d = notes.root() / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "note.md").write_text(text, encoding="utf-8")
+
+
+def _old_backup(store: MemoryStore, day: str = "2020-01-01") -> None:
+    """Sauvegarde du jour, renommée en `day` : un vrai contenu, d'un autre jour que celui de la copie de sécurité."""
+    made = maintenance.backup_now(store)
+    (maintenance.backups_dir() / made["day"]).rename(maintenance.backups_dir() / day)
+
+
+def test_restauration_complete_et_copie_de_securite(donnees):
+    store = MemoryStore(donnees / "nova.sqlite3", settings.memory_path, "http://127.0.0.1:1", "x")
+    try:
+        # État de la sauvegarde
+        _add_todo("ancienne tâche")
+        cid = store.create_conversation("Ancienne conversation")
+        _note("ancienne", "vieux texte")
+        (notes.trash_root() / "jetee").mkdir(parents=True)
+        (notes.trash_root() / "jetee" / "note.md").write_text("à la corbeille", encoding="utf-8")
+        (donnees / "devices.json").write_text('{"ancien": 1}', encoding="utf-8")
+        (donnees / "vapid_private.pem").write_text("ancienne clé", encoding="utf-8")
+        (donnees / "cloud.env").write_text("K=ancienne", encoding="utf-8")
+        _old_backup(store)
+
+        # État actuel, différent
+        _add_todo("nouvelle tâche")
+        store.create_conversation("Nouvelle conversation")
+        _note("nouvelle", "texte récent")
+        import shutil
+        shutil.rmtree(notes.trash_root())
+        (donnees / "devices.json").write_text('{"actuel": 1}', encoding="utf-8")
+        (donnees / "vapid_private.pem").write_text("clé actuelle", encoding="utf-8")
+        (donnees / "cloud.env").write_text("K=actuelle", encoding="utf-8")
+        store.kv_set("backup_day", "aujourd'hui")
+        store._matrix = "index d'avant"   # la matrice doit être relâchée
+        version = store._index_version()
+
+        out = maintenance.restore("2020-01-01", ["todo", "conversations", "notes"], store)
+
+        today = datetime.now().strftime("%Y-%m-%d")
+        assert out["safety_day"] == today and out["restored"] == ["todo", "conversations", "notes"]
+        # Copie de sécurité : l'état d'avant la restauration
+        safety = maintenance.backups_dir() / today
+        with closing(sqlite3.connect(safety / "tasks.db")) as con:
+            assert {r[0] for r in con.execute("SELECT title FROM todo")} == {"ancienne tâche", "nouvelle tâche"}
+        assert (safety / "Prises de notes" / "nouvelle" / "note.md").is_file()
+
+        # Todo et conversations restaurées, la base reste ouverte et utilisable
+        assert _todos() == ["ancienne tâche"]
+        titles = [c["title"] for c in store._q("SELECT title FROM conversations")]
+        assert titles == ["Ancienne conversation"]
+        assert store._q("SELECT id FROM conversations")[0]["id"] == cid
+        store.create_conversation("Après restauration")
+        assert store._matrix is None and store._index_version() > (version or 0)
+        assert store.kv_get("backup_day") == "aujourd'hui"
+        assert store._q("PRAGMA journal_mode")[0][0] == "wal"
+
+        # Notes et corbeille remises, rien de mis de côté qui traîne
+        assert (notes.root() / "ancienne" / "note.md").read_text(encoding="utf-8") == "vieux texte"
+        assert not (notes.root() / "nouvelle").exists()
+        assert (notes.trash_root() / "jetee" / "note.md").read_text(encoding="utf-8") == "à la corbeille"
+        assert not [p for p in notes.root().parent.iterdir() if "avant-restauration" in p.name]
+        assert not [p for p in notes.trash_root().parent.iterdir() if "avant-restauration" in p.name]
+
+        # Appareils, clés et réglages jamais touchés
+        assert (donnees / "devices.json").read_text(encoding="utf-8") == '{"actuel": 1}'
+        assert (donnees / "vapid_private.pem").read_text(encoding="utf-8") == "clé actuelle"
+        assert (donnees / "cloud.env").read_text(encoding="utf-8") == "K=actuelle"
+        assert not (maintenance.backups_dir() / ".restauration.tmp").exists()
+    finally:
+        store.close()
+
+
+def test_une_seule_partie(donnees):
+    store = MemoryStore(donnees / "nova.sqlite3", settings.memory_path, "http://127.0.0.1:1", "x")
+    try:
+        _add_todo("ancienne")
+        store.create_conversation("Ancienne")
+        _note("ancienne", "vieux")
+        _old_backup(store)
+        _add_todo("nouvelle")
+        store.create_conversation("Nouvelle")
+        _note("nouvelle", "récent")
+
+        maintenance.restore("2020-01-01", ["todo"], store)
+        assert _todos() == ["ancienne"]
+        assert len(store._q("SELECT id FROM conversations")) == 2
+        assert (notes.root() / "nouvelle").is_dir()
+
+        maintenance.restore("2020-01-01", ["notes"], store)
+        assert (notes.root() / "ancienne").is_dir() and not (notes.root() / "nouvelle").exists()
+        assert len(store._q("SELECT id FROM conversations")) == 2
+    finally:
+        store.close()
+
+
+def test_restaurer_la_sauvegarde_du_jour_meme(donnees):
+    """La copie de sécurité remplace la sauvegarde du jour : celle qu'on restaure est lue avant."""
+    _add_todo("du matin")
+    day = maintenance.backup_now()["day"]
+    _add_todo("de l'après-midi")
+    out = maintenance.restore(day, ["todo"])
+    assert _todos() == ["du matin"]
+    with closing(sqlite3.connect(maintenance.backups_dir() / out["safety_day"] / "tasks.db")) as con:
+        assert len(list(con.execute("SELECT id FROM todo"))) == 2
+
+
+def test_echec_des_notes_remet_tout_en_place(donnees, monkeypatch):
+    _note("ancienne", "vieux")
+    _old_backup(None)
+    _note("nouvelle", "récent")
+
+    def boom(*a, **k):
+        raise OSError("disque plein")
+
+    monkeypatch.setattr(maintenance.shutil, "copytree", boom)
+    # Copie à part ratée avant la copie de sécurité : rien n'est touché.
+    with pytest.raises(OSError):
+        maintenance.restore("2020-01-01", ["notes"])
+    assert (notes.root() / "nouvelle").is_dir()
+    monkeypatch.undo()
+
+
+def test_echec_pendant_la_mise_en_place_des_notes(donnees, monkeypatch):
+    _note("ancienne", "vieux")
+    _old_backup(None)
+    _note("nouvelle", "récent")
+    real = maintenance.shutil.copytree
+    calls = []
+
+    def flaky(src, dst, *a, **k):
+        calls.append(dst)
+        if str(dst) == str(notes.root()):
+            raise OSError("disque plein")
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(maintenance.shutil, "copytree", flaky)
+    with pytest.raises(RuntimeError, match="sauvegarde du"):
+        maintenance.restore("2020-01-01", ["notes"])
+    assert (notes.root() / "nouvelle" / "note.md").read_text(encoding="utf-8") == "récent"
+    assert not [p for p in notes.root().parent.iterdir() if "avant-restauration" in p.name]
+
+
+@pytest.mark.parametrize("day", ["2020-1-1", "../2020-01-01", "2020-01-01/..", "", "2020-01-01x"])
+def test_jour_invalide(donnees, day):
+    with pytest.raises(maintenance.RestoreError) as e:
+        maintenance.restore(day, ["todo"])
+    assert e.value.status == 400
+
+
+def test_jour_absent_partie_inconnue_ou_vide(donnees):
+    with pytest.raises(maintenance.RestoreError) as e:
+        maintenance.restore("2020-01-01", ["todo"])
+    assert e.value.status == 404 and "Aucune sauvegarde" in str(e.value)
+    (maintenance.backups_dir() / "2020-01-01").mkdir(parents=True)
+    for parts in ([], ["devices"], ["todo", "config"], "todo", [1]):
+        with pytest.raises(maintenance.RestoreError) as e:
+            maintenance.restore("2020-01-01", parts)
+        assert e.value.status == 400
+    # Partie absente de cette sauvegarde
+    with pytest.raises(maintenance.RestoreError) as e:
+        maintenance.restore("2020-01-01", ["conversations"])
+    assert e.value.status == 404
+    with pytest.raises(maintenance.RestoreError) as e:
+        maintenance.restore("2020-01-01", ["notes"])
+    assert e.value.status == 404
+    # Rien n'a été sauvegardé pour une demande refusée
+    assert [p.name for p in maintenance.backups_dir().iterdir()] == ["2020-01-01"]
+
+
+def test_route_reservee_aux_appareils_appaires():
+    from backend.main import app
+
+    c = TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420")
+    r = c.post("/api/backups/2020-01-01/restore", json={"parts": ["todo"]}, headers={"X-Nova": "1"})
+    assert r.status_code == 403
+
+
+def test_route_erreurs_en_francais(donnees):
+    from backend import devices
+    from backend.main import app
+
+    token, _ = devices.register("Studio de test", "browser")
+    h = {"X-Nova": "1", "Authorization": f"Bearer {token}"}
+    c = TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420")
+    r = c.post("/api/backups/2020-13-45x/restore", json={"parts": ["todo"]}, headers=h)
+    assert r.status_code == 400 and "invalide" in r.json()["detail"]
+    r = c.post("/api/backups/2020-01-01/restore", json={"parts": ["todo"]}, headers=h)
+    assert r.status_code == 404 and "Aucune sauvegarde" in r.json()["detail"]
+    (maintenance.backups_dir() / "2020-01-01").mkdir(parents=True)
+    r = c.post("/api/backups/2020-01-01/restore", json={"parts": ["devices"]}, headers=h)
+    assert r.status_code == 400 and "inconnue" in r.json()["detail"]

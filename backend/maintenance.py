@@ -246,6 +246,157 @@ def backups() -> list[dict[str, Any]]:
     return out
 
 
+# ---------------------------------------------------------------- restauration
+# Parties qu'on peut restaurer depuis Réglages > Entretien. Les appareils appairés, abonnements aux notifications,
+# clé VAPID, clés cloud, configuration et jeton d'alimentation ne le sont volontairement pas : remettre un ancien
+# devices.json rendrait l'accès à un appareil retiré depuis (sécurité), et une vieille configuration ou de vieilles
+# clés casseraient sans bruit ce qui marche aujourd'hui (confusion). Ceux-là se remettent à la main, s'il le faut.
+_RESTORE_LOCK = threading.Lock()   # deux restaurations à la fois partageraient le dossier de copie à part
+PARTS = {"todo": "tâches et journal des tickets", "conversations": "conversations",
+         "notes": "notes (avec leur corbeille)"}
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+_NOTES_DIRS = ("Prises de notes", "Corbeille des notes")
+
+
+class RestoreError(ValueError):
+    """Demande de restauration refusée ; `status` : code HTTP (400 demande invalide, 404 sauvegarde absente)."""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+def _waiting(name: str) -> Any:
+    """Suivi de l'API de sauvegarde : SQLite réessaie sans fin tant qu'une base est verrouillée."""
+    deadline = time.monotonic() + DB_WAIT_S
+
+    def progress(status: int, _remaining: int, _total: int) -> None:
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() > deadline:
+            raise TimeoutError(f"{name} verrouillée depuis plus de {DB_WAIT_S} s")
+
+    return progress
+
+
+def _restore_db(src: Path, dst: Path) -> None:
+    """Copie la base sauvegardée DANS la base vivante par l'API de sauvegarde de SQLite (jamais un fichier recopié
+    par-dessus une base ouverte en WAL : le journal -wal resterait et serait rejoué dessus)."""
+    with closing(sqlite3.connect(src)) as source, closing(sqlite3.connect(dst)) as target:
+        source.backup(target, progress=_waiting(dst.name))
+
+
+def _replace_notes(staged: Path) -> int:
+    """Remplace les notes et leur corbeille par celles de la sauvegarde : l'actuel est mis de côté, la copie mise
+    en place, puis l'ancien supprimé ; au moindre échec, tout est remis comme avant."""
+    from . import notes
+
+    pairs = [(staged / "Prises de notes", notes.root()), (staged / "Corbeille des notes", notes.trash_root())]
+    done: list[tuple[Path, Path]] = []   # (dossier vivant, dossier mis de côté)
+    count = 0
+    with notes._mutex:
+        try:
+            for src, dst in pairs:
+                aside = dst.with_name(f".{dst.name}.avant-restauration")
+                shutil.rmtree(aside, ignore_errors=True)
+                if dst.exists():
+                    dst.rename(aside)
+                done.append((dst, aside))
+                if src.is_dir():
+                    shutil.copytree(src, dst)
+                    count += sum(1 for f in dst.rglob("*") if f.is_file())
+                else:
+                    dst.mkdir(parents=True, mode=0o700)
+                os.chmod(dst, 0o700)
+        except Exception:
+            for dst, aside in reversed(done):
+                shutil.rmtree(dst, ignore_errors=True)
+                if aside.exists():
+                    aside.rename(dst)
+            raise
+        for _dst, aside in done:
+            shutil.rmtree(aside, ignore_errors=True)
+    return count
+
+
+def restore(day: str, parts: list[str], memory: Any = None) -> dict[str, Any]:
+    """Restaure les parties choisies de la sauvegarde `day`. L'état actuel est d'abord sauvegardé (backup_now) :
+    la restauration se défait en restaurant cette copie-là. Avec `memory` (le MemoryStore du backend), la base des
+    conversations est restaurée par sa propre connexion, et son index relu."""
+    if not isinstance(day, str) or not _DAY.fullmatch(day):
+        raise RestoreError("Jour de sauvegarde invalide (attendu : AAAA-MM-JJ)")
+    if not isinstance(parts, (list, tuple)) or not all(isinstance(p, str) for p in parts):
+        raise RestoreError("Parties à restaurer invalides (attendu : une liste de noms)")
+    wanted = list(dict.fromkeys(parts))
+    if not wanted:
+        raise RestoreError("Choisis au moins une partie à restaurer")
+    unknown = [p for p in wanted if p not in PARTS]
+    if unknown:
+        raise RestoreError(f"Partie inconnue : {', '.join(map(str, unknown))} (possibles : {', '.join(PARTS)})")
+    root = backups_dir()
+    source = root / day
+    if not source.is_dir():
+        raise RestoreError(f"Aucune sauvegarde du {day}", 404)
+    needed = {"todo": "tasks.db", "conversations": "nova.sqlite3"}
+    for part in wanted:
+        if part in needed and not (source / needed[part]).is_file():
+            raise RestoreError(f"La sauvegarde du {day} n'a pas de {PARTS[part]}", 404)
+    if "notes" in wanted and not any((source / d).is_dir() for d in _NOTES_DIRS):
+        raise RestoreError(f"La sauvegarde du {day} n'a pas de notes", 404)
+
+    with _RESTORE_LOCK:
+        # La copie de sécurité remplace la sauvegarde du jour : si c'est celle qu'on restaure, elle serait écrasée
+        # avant d'être lue. Les parties voulues sont donc d'abord copiées à part.
+        staged = root / ".restauration.tmp"
+        shutil.rmtree(staged, ignore_errors=True)
+        staged.mkdir(mode=0o700)
+        try:
+            for part in wanted:
+                if part in needed:
+                    shutil.copy2(source / needed[part], staged / needed[part])
+            if "notes" in wanted:
+                for d in _NOTES_DIRS:
+                    if (source / d).is_dir():
+                        shutil.copytree(source / d, staged / d)
+            safety = backup_now(memory)
+            restored: list[str] = []
+            try:
+                notes_count = _restore_parts(wanted, staged, memory, restored)
+            except Exception as exc:
+                done = f" (déjà restauré : {', '.join(PARTS[p] for p in restored)})" if restored else ""
+                raise RuntimeError(f"{exc}{done}. L'état d'avant est dans la sauvegarde du {safety['day']}.") \
+                    from exc
+        finally:
+            shutil.rmtree(staged, ignore_errors=True)
+    log.info("restauration du %s : %s (état d'avant dans %s)", day, ", ".join(restored), safety["day"])
+    return {"day": day, "restored": restored, "labels": [PARTS[p] for p in restored],
+            "safety_day": safety["day"], "safety_path": safety["path"], "notes_files": notes_count}
+
+
+def _restore_parts(wanted: list[str], staged: Path, memory: Any, restored: list[str]) -> int | None:
+    """Met en place les parties copiées dans `staged`, dans l'ordre ; `restored` dit lesquelles sont faites."""
+    notes_count = None
+    if "todo" in wanted:
+        _restore_db(staged / "tasks.db", settings.data_path / "tasks.db")
+        from . import work
+        work.after_restore()
+        restored.append("todo")
+    if "conversations" in wanted:
+        db = settings.data_path / "nova.sqlite3"
+        if memory is not None and Path(getattr(memory, "db_path", "")) == db:
+            # Par la connexion du backend, qui relâche aussi son index. Dates de sauvegarde gardées : celles de
+            # la base restaurée sont fausses aujourd'hui.
+            kept = {k: memory.kv_get(k) for k in ("backup_day", ERROR_KEY)}
+            memory.restore_from(staged / "nova.sqlite3", progress=_waiting(db.name))
+            for k, v in kept.items():
+                memory.kv_set(k, v)
+        else:
+            _restore_db(staged / "nova.sqlite3", db)
+        restored.append("conversations")
+    if "notes" in wanted:
+        notes_count = _replace_notes(staged)
+        restored.append("notes")
+    return notes_count
+
+
 async def nightly_once(memory: Any, state: dict[str, Any]) -> None:
     """Un tour de la boucle de nuit. `state` : {"retry_at", "failures"}, gardé d'un tour à l'autre. Après un
     échec, pas de nouvel essai avant RETRY_S, et une seule trace complète dans le journal par série d'échecs."""
