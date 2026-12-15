@@ -150,7 +150,8 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(router.poll_forever(), name="poll"),
         asyncio.create_task(memory.reindex_forever(300), name="reindex"),
         # Notes (cours, réunions) : transcription puis rédaction, une à la fois ; reprises après un redémarrage.
-        asyncio.create_task(notes.worker_forever(lambda: _broadcast_all({"type": "notes"})), name="notes"),
+        asyncio.create_task(notes.worker_forever(lambda: _broadcast_all({"type": "notes"}), alerts.note_ready),
+                            name="notes"),
         asyncio.create_task(reminders_forever(), name="reminders"),
         asyncio.create_task(alerts.morning_forever(), name="morning"),
         asyncio.create_task(ai_resume_forever(), name="ai-resume"),

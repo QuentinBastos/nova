@@ -166,7 +166,7 @@ def _fill_and_publish(root: Path, day: str, tmp: Path) -> dict[str, Any]:
             os.chmod(f, 0o600)
     notes = _copy_notes(root, day, tmp)
     if notes:
-        saved.append(f"Notes ({notes} fichiers)")
+        saved.append(f"Prises de notes ({notes} fichiers)")
     final = root / day
     # L'ancienne copie du jour est mise de côté avant d'être supprimée : le dossier du jour ne manque jamais.
     previous = root / f".{day}.old"

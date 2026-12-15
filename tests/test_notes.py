@@ -266,3 +266,117 @@ def test_sauvegarde_des_notes_avec_liens(note, tmp_path, monkeypatch):
     a = (first / "Prises de notes" / nid / "images" / "001.jpg").stat()
     b = (second / "Prises de notes" / nid / "images" / "001.jpg").stat()
     assert a.st_ino == b.st_ino or os.name == "nt"   # même fichier : pas de place en plus
+
+
+def test_envoi_vers_notion_avec_photo(note, monkeypatch):
+    """Page créée sous la page choisie, photo envoyée par l'API de fichiers, blocs par lots de 90."""
+    import httpx
+
+    nid = note["id"]
+    notes.add_photo(nid, JPEG, 3)
+    md = "# Titre\n\nIntro\n\n![Photo 1](images/001.jpg)\n\n![Hors du dossier](../../etc/passwd)\n" + \
+         "".join(f"- point {i}\n" for i in range(150))
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        assert request.headers["Authorization"] == "Bearer ntn_" + "b" * 40
+        if request.url.path == "/v1/file_uploads":
+            return httpx.Response(200, json={"id": "up1"})
+        if request.url.path == "/v1/file_uploads/up1/send":
+            assert b"filename=\"001.jpg\"" in request.content
+            return httpx.Response(200, json={"id": "up1", "status": "uploaded"})
+        if request.url.path == "/v1/pages":
+            body = __import__("json").loads(request.content)
+            assert body["parent"] == {"page_id": "0123456789abcdef0123456789abcdef"}
+            assert body["properties"]["title"]["title"][0]["text"]["content"] == "Cours"
+            kinds = [c["type"] for c in body["children"]]
+            assert kinds[:2] == ["paragraph", "image"] and len(kinds) == 90   # le # Titre n'est pas répété
+            assert body["children"][1]["image"]["file_upload"] == {"id": "up1"}
+            return httpx.Response(200, json={"id": "page1", "url": "https://www.notion.so/page1"})
+        if request.url.path == "/v1/blocks/page1/children":
+            return httpx.Response(200, json={})
+        return httpx.Response(404, json={"message": "inconnu"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(notion.httpx, "AsyncClient",
+                        lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr(notion, "config", lambda: {"token": "ntn_" + "b" * 40,
+                                                   "parent": "0123456789abcdef0123456789abcdef"})
+    url = asyncio.run(notion.export("Cours", md, notes.root() / nid))
+    assert url == "https://www.notion.so/page1"
+    assert ("PATCH", "/v1/blocks/page1/children") in calls     # 152 blocs : un second lot
+    assert sum(1 for c in calls if c[1] == "/v1/file_uploads") == 1   # le chemin hors du dossier est ignoré
+
+
+def test_notion_jeton_refuse_message_clair(monkeypatch, tmp_path):
+    import httpx
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(notion.httpx, "AsyncClient", lambda **kw: real(
+        transport=httpx.MockTransport(lambda r: httpx.Response(401, json={"message": "API token is invalid."})),
+        **kw))
+    monkeypatch.setattr(notion, "config", lambda: {"token": "ntn_" + "c" * 40,
+                                                   "parent": "0123456789abcdef0123456789abcdef"})
+    with pytest.raises(RuntimeError, match="Jeton Notion refusé"):
+        asyncio.run(notion.export("x", "texte", tmp_path))
+
+
+def test_alerte_quand_la_note_est_prete(note, monkeypatch):
+    nid = note["id"]
+    monkeypatch.setattr(notes, "transcribe", _segments_ok(nid))
+
+    async def claude(prompt):
+        return "# Ok"
+
+    got: list = []
+
+    async def ready(*args):
+        got.append(args)
+
+    monkeypatch.setattr(notes, "_write_with_claude", claude)
+    monkeypatch.setattr(notes, "_on_ready", ready)
+    asyncio.run(notes.process(nid))
+    assert got == [(nid, note["title"], True, "")]
+
+
+NODE = __import__("shutil").which("node")
+
+
+@pytest.mark.skipif(not NODE, reason="Node requis")
+def test_actions_de_la_note_pour_la_todo(tmp_path):
+    import json
+    import subprocess
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[1] / "livekit_app/components/studio/notes/actions.ts"
+    (tmp_path / "actions.ts").write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+    md = ("# Réunion\n\n## Décisions\n- On abandonne le partage vidéo\n\n## Actions\n"
+          "- **Léa** prépare la page et envoie le brouillon **vendredi**.\n- À faire : appeler Marie demain\n"
+          "- Responsables :\n\n## À retenir et à faire\n1. ⚠️ Relire le **chapitre 4**\n"
+          "- Léa prépare la page et envoie le brouillon vendredi.\n\n## Questions pour réviser\n1. Pourquoi ?\n")
+    (tmp_path / "essai.mts").write_text(
+        "import { noteActions } from './actions.ts';\nconsole.log(JSON.stringify(noteActions(" + json.dumps(md) + ")));",
+        encoding="utf-8")
+    p = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if p.returncode and "strip-types" in p.stderr:
+        pytest.skip("Node trop ancien")
+    assert p.returncode == 0, p.stderr
+    # Une section « Actions » existe : elle seule (pas les rappels de « À retenir »).
+    assert json.loads(p.stdout) == ["Léa prépare la page et envoie le brouillon vendredi.",
+                                    "appeler Marie demain"]
+    (tmp_path / "essai2.mts").write_text(
+        "import { noteActions } from './actions.ts';\nconsole.log(JSON.stringify(noteActions("
+        + json.dumps("# Cours\n\n## À retenir et à faire\n1. ⚠️ Relire le **chapitre 4**\n- Exercices 12 et 13\n")
+        + ")));", encoding="utf-8")
+    p = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai2.mts")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert json.loads(p.stdout) == ["Relire le chapitre 4", "Exercices 12 et 13"]   # cours : « À retenir »
+
+
+def test_apercu_sans_markdown(note):
+    (notes.root() / note["id"] / "note.md").write_text(
+        "# Titre\n\nLa **Révolution** commence en `1789`, voir [le cours](https://x.fr).\n", encoding="utf-8")
+    row = next(n for n in notes.listing() if n["id"] == note["id"])
+    assert row["excerpt"] == "La Révolution commence en 1789, voir le cours."

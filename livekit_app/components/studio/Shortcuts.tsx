@@ -7,7 +7,7 @@ import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 
 export type ShortcutHandlers = {
-  view: (index: number) => void; // 0 Aujourd'hui, 1 Chat, 2 Tickets, 3 Todo
+  view: (index: number) => void; // 0 Aujourd'hui, 1 Chat, 2 Tickets, 3 Todo, 4 Notes
   focusComposer: () => void;
   newChat: () => void;
   search: () => void;
@@ -34,7 +34,7 @@ export function useShortcuts(h: ShortcutHandlers) {
       const mod = isMac() ? e.metaKey : e.ctrlKey;
       if (mod && !e.altKey) {
         if (modal) return;
-        if (!e.shiftKey && /^[1-4]$/.test(e.key)) {
+        if (!e.shiftKey && /^[1-5]$/.test(e.key)) {
           e.preventDefault();
           ref.current.view(Number(e.key) - 1);
         } else if (!e.shiftKey && e.key.toLowerCase() === 'k') {
@@ -106,6 +106,7 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
     ['Chat', [cmd, '2']],
     ['Tickets', [cmd, '3']],
     ['Todo', [cmd, '4']],
+    ['Notes', [cmd, '5']],
     ['Écrire à Nova', [cmd, 'K']],
     ['Nouvelle conversation', [cmd, '⇧', 'O']],
     ['Rechercher un ticket', ['/']],

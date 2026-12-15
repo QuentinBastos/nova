@@ -22,6 +22,7 @@ import {
   Menu,
   MessageSquare,
   Monitor,
+  NotebookPen,
   PanelRight,
   Route,
   Server,
@@ -54,6 +55,7 @@ import { SettingsSheet } from './SettingsSheet';
 import { ShortcutsDialog, useShortcuts } from './Shortcuts';
 import { UpdateBanner, UpdateDialog, refreshUpdate, useUpdateWatch } from './UpdateFlow';
 import { agentEventsOf, answerAsMessage, applyAgentEvent } from './agentEvents';
+import { NotesView, requestNoteOpen } from './notes/NotesView';
 import { refreshProfile, useProfile } from './profile';
 import { chatRehypePlugins } from './safeMarkdown';
 import { installStreamdownFr } from './streamdownFr';
@@ -88,7 +90,7 @@ import { registerNovaWorker } from './work/push';
 
 installNovaHeader();
 
-type View = 'today' | 'chat' | 'tickets' | 'todo' | 'sessions';
+type View = 'today' | 'chat' | 'tickets' | 'todo' | 'notes' | 'sessions';
 // Ligne de progression envoyée par chaque IA de code (outil « claude », « gemini ») : masquée quand la réponse a
 // un récit détaillé (agentEvents.ts), qui dit la même chose en mieux.
 const AGENT_PROGRESS = new Set(['claude', 'gemini']);
@@ -98,7 +100,7 @@ const AGENT_MODE_OF: Record<string, Mode | undefined> = {
   'Gemini CLI': 'gemini',
 };
 
-const VIEWS: View[] = ['today', 'chat', 'tickets', 'todo', 'sessions'];
+const VIEWS: View[] = ['today', 'chat', 'tickets', 'todo', 'notes', 'sessions'];
 const isView = (v: unknown): v is View => VIEWS.includes(v as View);
 
 const MODE_OPTIONS: { id: Mode; label: string; hint: string; icon: typeof Cpu }[] = [
@@ -396,6 +398,9 @@ export function NovaStudio() {
   // Rappels de la fiche ouverte : relus depuis la todo locale, sans requête GitHub.
   const [sheetTodoRefresh, setSheetTodoRefresh] = useState(0);
   const work = useWorkData(workRefresh);
+  // Prises de notes : avancement de la transcription et de la rédaction (événement « notes » du backend).
+  const [notesRefresh, setNotesRefresh] = useState(0);
+  const [notesRecording, setNotesRecording] = useState<string | null>(null);
   // Rechargement du travail à la reconnexion du flux (le bandeau « Hors connexion » part aussitôt).
   const workReload = useRef(work.reload);
   workReload.current = work.reload;
@@ -501,6 +506,12 @@ export function NovaStudio() {
             );
           }
         }
+      }
+      // Notification « Notes prêtes » : la note s'ouvre dans la vue Notes.
+      const note = params.get('note');
+      if (note && /^[0-9a-z-]{10,80}$/.test(note)) {
+        requestNoteOpen(note);
+        setView('notes');
       }
       if (params.get('new') === 'chat') {
         setView('chat');
@@ -668,6 +679,8 @@ export function NovaStudio() {
           addConfirm(data);
         } else if (data.type === 'confirm_resolved') {
           setPendingConfirms((list) => list.filter((c) => c.id !== data.id));
+        } else if (data.type === 'notes') {
+          setNotesRefresh((n) => n + 1);
         } else if (data.type === 'work') {
           setWorkRefresh((n) => n + 1);
           // La fiche ouverte refait une lecture GitHub : seulement si un ticket a changé (pas pour un rappel
@@ -1613,6 +1626,7 @@ export function NovaStudio() {
         />
       ),
     },
+    { id: 'notes', label: 'Notes', icon: NotebookPen },
   ];
   const NAV = NAV_ALL.filter((n) => n.id !== 'tickets' || ticketsOn);
 
@@ -2038,6 +2052,29 @@ export function NovaStudio() {
           />
         )}
         {view === 'todo' && <TodoView data={work} onOpen={setOpenTicket} />}
+        {/* Pendant un enregistrement, la vue reste montée (cachée) : changer d'onglet ne coupe pas le micro. */}
+        {(view === 'notes' || notesRecording !== null) && (
+          <div
+            className={cx(
+              'flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-4 pb-28 lg:px-7 lg:pt-6 lg:pb-6',
+              view !== 'notes' && 'hidden'
+            )}
+          >
+            <div className="mx-auto flex w-full max-w-3xl flex-col">
+              <NotesView refresh={notesRefresh} onRecording={setNotesRecording} />
+            </div>
+          </div>
+        )}
+        {notesRecording !== null && view !== 'notes' && (
+          <button
+            type="button"
+            onClick={() => setView('notes')}
+            className="bg-sys-red fixed top-[max(env(safe-area-inset-top),10px)] left-1/2 z-40 flex h-9 -translate-x-1/2 items-center gap-2 rounded-full px-4 text-[13px] font-semibold whitespace-nowrap text-white shadow-lg"
+          >
+            <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-white" aria-hidden />
+            Enregistrement · Revenir
+          </button>
+        )}
         {view === 'sessions' && (
           <AiSessionsView
             initial={

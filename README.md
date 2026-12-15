@@ -353,6 +353,28 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
 - **Partager vers Nova** (Android) : depuis n'importe quelle appli, « Partager » un lien ou un texte vers Nova
   pour en faire une tâche, une note dans la mémoire ou une demande. Réinstalle l'appli après une mise à jour
   pour qu'Android la propose.
+- **Prise de notes** (onglet Notes, ⌘5) : enregistre un cours ou une réunion au micro du téléphone ou du Mac
+  (ou importe un enregistrement : dictaphone, visio), prends le tableau en photo au passage ; Nova transcrit et
+  rend des notes propres.
+  - *Enregistrement* : l'audio part par morceaux de 30 s pendant l'enregistrement. Un réseau qui coupe ne fait
+    rien perdre (le morceau est renvoyé), un morceau renvoyé deux fois ne compte qu'une fois. Changer d'onglet
+    n'arrête pas le micro (pastille « Enregistrement · Revenir ») ; un enregistrement interrompu (page fermée,
+    téléphone éteint) se transcrit quand même avec ce qui a été reçu.
+  - *Transcription* : sur la machine maison, avec Whisper `large-v3-turbo` (`notes.stt_model`), sur le GPU
+    s'il y en a un (Mac Apple Silicon : ~7 min pour un cours d'1 h 30). Le bruit est filtré (FFmpeg :
+    souffle, ronflement de salle, volume égalisé ; `notes.denoise`) et les silences écartés.
+  - *Notes* : rédigées par Claude (texte seul, aucun outil) ou par l'IA locale (`notes.writer: local` : rien ne
+    part dans le cloud ; `auto` : Claude, puis l'IA locale s'il ne répond pas). Résumé, plan, définitions et
+    formules mises en évidence, « À retenir et à faire », puis questions de révision pour un cours, ou
+    décisions et actions (qui, quoi, quand) pour une réunion ; les photos sont placées à l'endroit du cours
+    où elles ont été prises. Les erreurs de transcription évidentes sont corrigées d'après le sens.
+  - *Ensuite* : alerte « Notes prêtes » sur le téléphone ; notes modifiables, à rédiger de nouveau, à copier ou
+    télécharger en Markdown ; « Ajouter à la Todo » reprend les actions (une date dans la phrase devient un
+    rappel) ; « Envoyer vers Notion » en crée une copie (photos comprises) sous la page de ton choix (jeton
+    d'intégration donné dans Notes > réglages, gardé dans `~/.nova/notion.json`, jamais donné à une IA).
+  - *Rangement* : `~/NovaMemory/Prises de notes/<note>/` (notes, transcription horodatée, photos), cherchable
+    par Nova dans le chat (« qu'a dit le prof sur la Rubisco ? ») et sauvegardé chaque nuit ; l'audio reste à
+    part dans `~/.nova/notes-audio/` (supprimé avec la note).
 - **Dictée** : le bouton micro du chat transcrit ta voix sur la machine maison (Whisper, rien ne part ailleurs).
   « Parler à Nova » (raccourci de l'icône, tuile d'Android, lien `/?new=chat&voice=1`) ouvre une nouvelle
   conversation, dictée lancée ; le texte attend dans le champ, à relire avant envoi.
@@ -637,8 +659,10 @@ Réglages > Entretien :
   mise à jour.
 - **État de santé** : services, erreurs récentes des journaux, quota GitHub, place sur le disque.
 - **Sauvegarde de nuit** à 3 h 30 (ou à la demande) : conversations, todo, appareils, abonnements aux
-  notifications, configuration locale, clés cloud (`cloud.env`) et jeton du PC (`power_token`, en 600 comme les
-  autres fichiers), dans `~/.nova/backups/` (7 jours gardés). Une sauvegarde ratée est affichée dans Entretien
+  notifications, configuration locale, clés cloud (`cloud.env`), lien Notion (`notion.json`) et jeton du PC
+  (`power_token`, en 600 comme les autres fichiers), ainsi que les prises de notes (`Prises de notes/` : notes,
+  transcriptions, photos ; un fichier inchangé d'un jour à l'autre y est lié, sans prendre de place en plus ;
+  pour les restaurer, recopie ce dossier dans `~/NovaMemory/`), dans `~/.nova/backups/` (7 jours gardés). Une sauvegarde ratée est affichée dans Entretien
   (erreur et heure) et retentée une heure plus tard ; ses fichiers temporaires sont retirés. Pour restaurer : arrête Nova,
   supprime dans `~/.nova/` les fichiers `nova.sqlite3-wal`, `nova.sqlite3-shm` et `tasks.db-journal`
   s'ils existent (sinon SQLite rejoue sur la copie les écritures d'après la sauvegarde, ou la déclare

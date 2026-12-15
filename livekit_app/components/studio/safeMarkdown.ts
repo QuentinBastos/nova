@@ -51,6 +51,8 @@ const LOADERS = new Set([
 
 function imageAllowed(src: string, hosts: string[]): boolean {
   if (src.startsWith('data:image/') || src.startsWith('blob:')) return true;
+  // Chemin de Nova lui-même (« /backend/api/notes/ ») : même origine, rien ne part ailleurs.
+  if (hosts.some((h) => h.startsWith('/') && src.startsWith(h)) && !src.includes('..')) return true;
   try {
     const url = new URL(src);
     return url.protocol === 'https:' && hosts.includes(url.hostname);
@@ -133,3 +135,16 @@ function plugins(hosts: string[]): RehypePlugins {
 export const chatRehypePlugins = plugins([]);
 /** Tickets : les captures hébergées par GitHub restent affichées. */
 export const ticketRehypePlugins = plugins(GITHUB_IMAGE_HOSTS);
+/** Prises de notes : leurs photos, servies par Nova lui-même (aucune image distante). Le chemin relatif a
+ *  besoin de l'origine de la page pour passer le filtre de Streamdown (harden), qui bloque sinon l'image. */
+export function notesRehypePlugins(origin: string): RehypePlugins {
+  const { raw, katex, harden, ...rest } = defaultRehypePlugins;
+  const [hardenFn, hardenOptions] = harden as unknown as [unknown, Record<string, unknown>];
+  return [
+    raw,
+    [noRemoteImages, { hosts: ['/backend/api/notes/'] }],
+    katex,
+    [hardenFn, { ...hardenOptions, defaultOrigin: origin }],
+    ...Object.values(rest),
+  ] as RehypePlugins;
+}

@@ -60,6 +60,16 @@ async def _notify(title: str, body: str, url: str, tag: str, reply: str | None =
             log.exception("alerte %s", tag)
 
 
+async def note_ready(note_id: str, title: str, ok: bool, error: str = "") -> None:
+    """Prise de notes finie (ou interrompue) : on l'a lancée soi-même et souvent fermé la page entre-temps (un
+    cours d'1 h 30 se traite en ~10 min), l'alerte part quel que soit le réglage des alertes des agents."""
+    url = f"/?view=notes&note={note_id}"
+    if ok:
+        await _notify("Notes prêtes", title, url, f"note-{note_id}")
+    else:
+        await _notify("Prise de notes interrompue", f"{title} : {error[:120]}", url, f"note-{note_id}")
+
+
 async def notify_now(title: str, body: str, url: str, tag: str) -> None:
     """Alerte demandée par l'utilisateur lui-même (relance d'une session) : envoyée quel que soit le réglage."""
     await _notify(title, body, url, tag)

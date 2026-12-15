@@ -33,7 +33,8 @@ from .config import settings
 log = logging.getLogger("nova.notes")
 
 FOLDER = "Prises de notes"
-MAX_CHUNK = 25 * 1024 * 1024          # un morceau de 30 s pèse ~100 Ko ; un fichier importé, bien plus
+MAX_CHUNK = 300 * 1024 * 1024         # un morceau de 30 s pèse ~100 Ko ; un navigateur qui ne découpe pas
+                                      # envoie tout à la fin (~30 Mo pour 2 h) : la limite le laisse passer
 MAX_IMPORT = 2 * 1024 * 1024 * 1024   # 2 Go : un cours de 3 h en wav pèse ~350 Mo
 MAX_PHOTO = 20 * 1024 * 1024
 MAX_CHUNKS = 2000                     # ~16 h à 30 s le morceau
@@ -232,7 +233,9 @@ def listing() -> list[dict[str, Any]]:
         excerpt = ""
         try:
             body = (d / "note.md").read_text(encoding="utf-8")
-            excerpt = " ".join(line for line in body.splitlines()[1:8] if line and not line.startswith(("#", "!", ">")))
+            excerpt = " ".join(line for line in body.splitlines()[1:8] if line and not line.startswith(("#", "!", ">", "|")))
+            # Aperçu en texte simple : ni **gras**, ni `code`, ni [lien](adresse).
+            excerpt = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", re.sub(r"\*\*|__|`", "", excerpt))
         except OSError:
             pass
         out.append({**{k: meta.get(k) for k in ("id", "title", "subject", "created", "updated", "step",
@@ -426,7 +429,9 @@ d'un enregistrement intitulé « {title} »{subject}. Rédige des notes de cours
 - un plan avec des titres « ## » qui suivent le déroulé ;
 - les notions importantes en **gras**, les définitions et formules mises en évidence, les exemples gardés ;
 - les consignes (devoirs, dates, « important pour l'examen ») dans une section « ## À retenir et à faire » ;
-- à la fin, « ## Questions pour réviser » : 3 à 6 questions dont la réponse est dans le cours.
+- si c'est un cours : à la fin, « ## Questions pour réviser » (3 à 6 questions dont la réponse est dans le cours) ;
+- si c'est une réunion ou un échange de travail : à la place, « ## Décisions » puis « ## Actions » (qui fait quoi,
+  pour quand), sans questions de révision.
 
 Corrige les erreurs évidentes de transcription (mots mal entendus) d'après le sens, sans rien inventer. Ignore les
 bavardages, hésitations et bruits. {photos}Réponds uniquement avec les notes en Markdown, sans phrase d'introduction.
@@ -558,6 +563,7 @@ async def write_notes(note_id: str, segments: list[tuple[float, float, str]]) ->
 # ---------------------------------------------------------------- file de traitement
 _queue: asyncio.Queue[str] | None = None
 _on_change: Any = None
+_on_ready: Any = None
 
 
 def queue() -> asyncio.Queue[str]:
@@ -577,16 +583,21 @@ async def process(note_id: str) -> None:
             segments = await transcribe(note_id)
         await _notify()
         await write_notes(note_id, segments)
-        _update(note_id, step="done", progress=1.0, redo=None)
+        meta = _update(note_id, step="done", progress=1.0, redo=None)
     except NoteNotFound:
         return   # supprimée pendant le traitement
     except Exception as exc:  # noqa: BLE001 - l'erreur est montrée sur la fiche, la file continue
         log.exception("Note %s", note_id)
         try:
-            _update(note_id, step="error", error=str(exc)[:500], redo=None)
+            meta = _update(note_id, step="error", error=str(exc)[:500], redo=None)
         except NoteNotFound:
             return
     await _notify()
+    if _on_ready is not None:
+        try:
+            await _on_ready(note_id, meta["title"], meta["step"] == "done", meta.get("error") or "")
+        except Exception:  # noqa: BLE001 - l'alerte ratée n'empêche rien
+            log.exception("Alerte de la note %s", note_id)
     try:
         from .memory import get_store
 
@@ -613,10 +624,12 @@ def resume_pending() -> int:
     return n
 
 
-async def worker_forever(on_change: Any = None) -> None:
-    """Une note à la fois : Whisper et la rédaction sont lourds, et l'ordre d'arrivée est celui attendu."""
-    global _on_change
+async def worker_forever(on_change: Any = None, on_ready: Any = None) -> None:
+    """Une note à la fois : Whisper et la rédaction sont lourds, et l'ordre d'arrivée est celui attendu.
+    `on_ready(id, titre, réussie, erreur)` : alerte sur le téléphone à la fin."""
+    global _on_change, _on_ready
     _on_change = on_change
+    _on_ready = on_ready
     resumed = resume_pending()
     if resumed:
         log.info("Notes : %s traitement(s) repris", resumed)
