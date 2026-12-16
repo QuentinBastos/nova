@@ -1,0 +1,470 @@
+import {
+  type APIRequestContext,
+  type Page,
+  expect,
+  test,
+} from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { toast, unique } from "./aide";
+
+// Notes vocales (cours, réunions) sur le Nova jetable : enregistrement au micro (micro simulé par Chromium),
+// import d'un fichier, file de traitement, erreurs et reprise.
+//
+// Jamais de vraie transcription ici : le Nova jetable n'a aucun modèle Whisper (son dossier personnel est vide, et la
+// CI n'installe pas l'extra « voice »), et en charger un voudrait dire télécharger ~1,6 Go. Chaque enregistrement
+// envoyé au backend dure donc moins d'une seconde : il échoue AVANT le chargement du modèle (« Enregistrement vide
+// ou illisible »), ce qui suffit pour suivre tout le parcours (file, étape, erreur, Réessayer, Supprimer).
+
+const FIX = join(__dirname, "..", "fixtures");
+const COURT = readFileSync(join(FIX, "court-0.3s.wav")); // 0,3 s de son pur (généré par ffmpeg)
+const API = "/backend/api";
+
+type Note = {
+  id: string;
+  step: string;
+  error: string;
+  title: string;
+  transcript?: string;
+};
+
+async function createNote(
+  req: APIRequestContext,
+  title: string,
+): Promise<Note> {
+  const r = await req.post(`${API}/notes`, {
+    data: { title, subject: "Tests" },
+  });
+  expect(r.ok()).toBeTruthy();
+  return r.json();
+}
+
+async function note(req: APIRequestContext, id: string): Promise<Note> {
+  return (await req.get(`${API}/notes/${id}`)).json();
+}
+
+/** Attend la fin du traitement (« done » ou « error ») et rend la note. */
+async function settled(req: APIRequestContext, id: string): Promise<Note> {
+  await expect
+    .poll(async () => (await note(req, id)).step, { timeout: 30_000 })
+    .toMatch(/^(done|error)$/);
+  return note(req, id);
+}
+
+/** La transcription est-elle installée sur ce Nova (extra « voice » : faster-whisper et PyAV) ? */
+async function sttInstalled(req: APIRequestContext): Promise<boolean> {
+  return (await (await req.get(`${API}/notes`)).json()).stt === true;
+}
+
+/** Message attendu pour un enregistrement de moins d'une seconde. Sans l'extra « voice » (CI), le décodage
+ *  lui-même manque : seule l'existence d'une erreur est vérifiée. */
+function expectTooShort(n: Note, stt: boolean) {
+  expect(n.step).toBe("error");
+  if (stt) expect(n.error).toBe("Enregistrement vide ou illisible");
+  else expect(n.error).not.toBe("");
+}
+
+// Micro simulé par Chromium (pour tout le fichier : les options de lancement ne se changent pas par groupe).
+test.use({
+  permissions: ["microphone"],
+  launchOptions: {
+    args: [
+      "--use-fake-ui-for-media-stream",
+      "--use-fake-device-for-media-stream",
+      `--use-file-for-fake-audio-capture=${join(FIX, "micro-parole.wav")}`,
+    ],
+  },
+});
+
+const errorBox = (page: Page) =>
+  page.getByRole("alert").filter({ hasText: "Réessayer" });
+
+// ---------------------------------------------------------------- import et file, par l'API
+test("import trop court : erreur lisible, jamais bloquée, Réessayer relance", async ({
+  page,
+}) => {
+  const req = page.request;
+  const stt = await sttInstalled(req);
+  const n = await createNote(req, unique("Import court"));
+  const r = await req.post(`${API}/notes/${n.id}/import`, {
+    headers: { "X-Nova": "1" },
+    multipart: {
+      file: { name: "court.wav", mimeType: "audio/wav", buffer: COURT },
+    },
+  });
+  expect(r.ok()).toBeTruthy();
+  expect((await r.json()).step).toBe("queued");
+  expectTooShort(await settled(req, n.id), stt);
+
+  // Pendant ou après le traitement, l'enregistrement est clos : ni morceau ni second import.
+  const late = await req.post(`${API}/notes/${n.id}/audio?seq=1`, {
+    headers: { "X-Nova": "1" },
+    data: COURT,
+  });
+  expect(late.status()).toBe(400);
+  expect((await late.json()).detail).toBe("Enregistrement déjà terminé");
+
+  // Réessayer : la note repart dans la file puis retombe en erreur (même cause), sans rester coincée.
+  const retry = await req.post(`${API}/notes/${n.id}/retry`, {
+    data: { step: "transcribing" },
+  });
+  expect(retry.ok()).toBeTruthy();
+  expectTooShort(await settled(req, n.id), stt);
+});
+
+test("fin sans audio refusée, morceau vide refusé, fichier vide refusé", async ({
+  page,
+}) => {
+  const req = page.request;
+  const n = await createNote(req, unique("Sans audio"));
+  const fin = await req.post(`${API}/notes/${n.id}/finish`, {
+    headers: { "X-Nova": "1" },
+  });
+  expect(fin.status()).toBe(400);
+  expect((await fin.json()).detail).toBe(
+    "Aucun audio reçu : rien à transcrire",
+  );
+  const empty = await req.post(`${API}/notes/${n.id}/import`, {
+    headers: { "X-Nova": "1" },
+    multipart: {
+      file: {
+        name: "vide.wav",
+        mimeType: "audio/wav",
+        buffer: Buffer.alloc(0),
+      },
+    },
+  });
+  expect(empty.status()).toBe(400);
+  expect((await empty.json()).detail).toBe("Fichier vide");
+  expect((await note(req, n.id)).step).toBe("recording");
+  await req.delete(`${API}/notes/${n.id}`);
+});
+
+test("supprimée en erreur puis restaurée depuis la corbeille : reste en erreur, relançable", async ({
+  page,
+}) => {
+  const req = page.request;
+  const stt = await sttInstalled(req);
+  const n = await createNote(req, unique("Corbeille vocale"));
+  await req.post(`${API}/notes/${n.id}/audio?seq=0`, {
+    headers: { "X-Nova": "1" },
+    data: COURT,
+  });
+  await req.post(`${API}/notes/${n.id}/finish`, { headers: { "X-Nova": "1" } });
+  expectTooShort(await settled(req, n.id), stt);
+  expect(
+    (await (await req.delete(`${API}/notes/${n.id}`)).json()).trashed,
+  ).toBe(1);
+  expect((await req.get(`${API}/notes/${n.id}`)).status()).toBe(404);
+  const back = await req.post(`${API}/notes/trash/${n.id}/restore`, {
+    headers: { "X-Nova": "1" },
+  });
+  expect(back.ok()).toBeTruthy();
+  expect((await note(req, n.id)).step).toBe("error");
+  // L'audio est resté (hors de la corbeille) : la relance le retrouve.
+  await req.post(`${API}/notes/${n.id}/retry`, {
+    data: { step: "transcribing" },
+  });
+  expectTooShort(await settled(req, n.id), stt);
+});
+
+// ---------------------------------------------------------------- au navigateur
+test("enregistrement interrompu : « Transcrire ce qui a été reçu », erreur, Réessayer, Supprimer", async ({
+  page,
+}) => {
+  const req = page.request;
+  const stt = await sttInstalled(req);
+  const title = unique("Cours interrompu");
+  const n = await createNote(req, title);
+  // Un morceau reçu, puis plus rien (page fermée pendant l'enregistrement).
+  await req.post(`${API}/notes/${n.id}/audio?seq=0`, {
+    headers: { "X-Nova": "1" },
+    data: COURT,
+  });
+  // Dernier morceau reçu il y a plus de deux minutes (sinon la note est « en cours sur un autre appareil ») :
+  // la date de la note est vieillie dans la réponse lue par le Studio.
+  await page.route(`**/backend/api/notes/${n.id}`, async (route) => {
+    const resp = await route.fetch();
+    const body = await resp.json();
+    await route.fulfill({ response: resp, json: { ...body, updated: (body.updated ?? body.created) - 600 } });
+  });
+  await page.goto(`/?note=${n.id}`);
+  await expect(
+    page.getByText(
+      "Enregistrement interrompu (page fermée ou téléphone éteint).",
+    ),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Transcrire ce qui a été reçu" })
+    .click();
+  const box = errorBox(page);
+  await expect(box).toBeVisible();
+  if (stt) await expect(box).toContainText("Enregistrement vide ou illisible");
+  await box.getByRole("button", { name: "Réessayer" }).click();
+  await expect(box).toBeVisible();
+  expectTooShort(await settled(req, n.id), stt);
+  // Sans transcription ni notes, le bouton Supprimer est dans l'encadré d'erreur.
+  await box.getByRole("button", { name: "Supprimer" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText(`Supprimer « ${title} » ?`);
+  await dialog.getByRole("button", { name: "Supprimer", exact: true }).click();
+  await expect(toast(page, "Page mise à la corbeille")).toBeVisible();
+  expect((await req.get(`${API}/notes/${n.id}`)).status()).toBe(404);
+});
+
+test.describe("micro simulé", () => {
+  test("enregistrer au micro, terminer : morceaux envoyés, file, état affiché", async ({
+    page,
+  }) => {
+    // La CI n'installe pas la transcription : le Studio cacherait l'enregistrement (« Transcription non
+    // installée »). On lui dit qu'elle l'est, pour suivre le parcours jusqu'au backend.
+    const stt = await sttInstalled(page.request);
+    await page.route(`**${API}/notes`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const res = await route.fetch();
+      await route.fulfill({
+        response: res,
+        json: { ...(await res.json()), stt: true },
+      });
+    });
+    // Morceaux du navigateur : vrai son du micro simulé (WebM/Opus ou MP4), remplacé par 0,3 s avant d'arriver
+    // au backend pour ne jamais charger Whisper (voir en tête du fichier).
+    const sent: Buffer[] = [];
+    await page.route(`**${API}/notes/*/audio?seq=*`, async (route) => {
+      const body = route.request().postDataBuffer();
+      if (body) sent.push(body);
+      await route.continue({
+        postData:
+          sent.length === 1 ? COURT : Buffer.from(COURT.subarray(44, 100)),
+      });
+    });
+
+    await page.goto("/?view=notes");
+    const title = unique("Cours au micro");
+    await page
+      .getByRole("button", { name: "Nouvelle", exact: true })
+      .first()
+      .click();
+    await page
+      .getByRole("menuitem", { name: /Enregistrer un cours ou une réunion/ })
+      .click();
+    const dialog = page.getByRole("dialog");
+    await dialog
+      .getByPlaceholder("Ex. Cours de biologie : la photosynthèse")
+      .fill(title);
+    await dialog.getByRole("button", { name: "Enregistrer au micro" }).click();
+
+    await expect(page.getByText(title)).toBeVisible();
+    await expect(page.getByRole("status")).toContainText(
+      "Enregistrement en cours",
+    );
+    // Micro ouvert et MediaRecorder lancé (l'horloge avance) : avant, Pause n'a encore rien à mettre en pause.
+    await expect(page.getByText(/^00:0[1-9]$/)).toBeVisible();
+    // Pause puis reprise : l'horloge s'arrête et repart.
+    await page.getByRole("button", { name: "Pause" }).click();
+    await expect(page.getByRole("status")).toContainText("En pause");
+    await page.getByRole("button", { name: "Reprendre" }).click();
+    await expect(page.getByRole("status")).toContainText(
+      "Enregistrement en cours",
+    );
+    await page.waitForTimeout(1500);
+    await page.getByRole("button", { name: "Terminer et transcrire" }).click();
+
+    // La note s'ouvre : en file ou déjà en erreur (0,3 s), jamais coincée en « Enregistrement ».
+    await expect(
+      page.getByRole("textbox", { name: "Titre de la page" }),
+    ).toHaveValue(title);
+    const box = errorBox(page);
+    await expect(box).toBeVisible();
+    if (stt)
+      await expect(box).toContainText("Enregistrement vide ou illisible");
+
+    // Le navigateur a bien enregistré et envoyé du son : premier morceau non vide, conteneur WebM ou MP4.
+    expect(sent.length).toBeGreaterThan(0);
+    const head = sent[0].subarray(0, 12);
+    const webm = head
+      .subarray(0, 4)
+      .equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+    const mp4 = head.subarray(4, 8).toString("latin1") === "ftyp";
+    expect(webm || mp4).toBeTruthy();
+    expect(sent[0].length).toBeGreaterThan(200);
+  });
+});
+
+test.describe("micro refusé", () => {
+  // Refus du micro par l'utilisateur, simulé : getUserMedia rejette comme le navigateur (NotAllowedError).
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      navigator.mediaDevices.getUserMedia = () =>
+        Promise.reject(
+          new DOMException("Permission denied", "NotAllowedError"),
+        );
+    });
+  });
+
+  // BOGUE : l'enregistreur n'a pas de bouton pour abandonner. Micro refusé, « Terminer et transcrire » répond
+  // « Aucun audio reçu » et l'écran reste là (même en changeant de vue : il reste monté), jusqu'à un rechargement,
+  // et une note vide reste en « Enregistrement » dans la liste. Quand ce sera corrigé, ce test passera : enlever
+  // test.fail().
+  test("micro refusé : on peut revenir aux notes sans recharger", async ({
+    page,
+  }) => {
+    await page.route(`**${API}/notes`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const res = await route.fetch();
+      await route.fulfill({
+        response: res,
+        json: { ...(await res.json()), stt: true },
+      });
+    });
+    await page.goto("/?view=notes");
+    await page
+      .getByRole("button", { name: "Nouvelle", exact: true })
+      .first()
+      .click();
+    await page
+      .getByRole("menuitem", { name: /Enregistrer un cours ou une réunion/ })
+      .click();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "Enregistrer au micro" })
+      .click();
+    await expect(
+      page.getByText(
+        "Micro refusé : autorise-le pour ce site dans le navigateur",
+      ),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Terminer et transcrire" }).click();
+    await expect(toast(page, "Aucun audio reçu")).toBeVisible();
+    // Attendu : un moyen de quitter l'enregistreur (Annuler / Fermer) qui ramène à la liste des notes.
+    await expect(
+      page.getByRole("button", { name: /Annuler|Fermer|Abandonner/ }),
+    ).toBeVisible({
+      timeout: 3000,
+    });
+  });
+});
+
+test.describe("deux appareils", () => {
+  // BOGUE : pendant qu'un appareil enregistre, tous les autres montrent la note comme « Enregistrement interrompu
+  // (page fermée ou téléphone éteint) » avec « Transcrire ce qui a été reçu » et « Supprimer ». Un clic là-dessus
+  // ferme l'enregistrement en cours : les morceaux suivants du téléphone sont refusés (400) et renvoyés sans fin,
+  // la fin du cours est perdue. Enlever test.fail() une fois corrigé.
+  test("une note en cours d’enregistrement ailleurs n’est pas dite « interrompue »", async ({
+    page,
+    context,
+  }) => {
+    await context.route(`**${API}/notes`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const res = await route.fetch();
+      await route.fulfill({
+        response: res,
+        json: { ...(await res.json()), stt: true },
+      });
+    });
+    await page.goto("/?view=notes");
+    const title = unique("Cours sur le téléphone");
+    await page
+      .getByRole("button", { name: "Nouvelle", exact: true })
+      .first()
+      .click();
+    await page
+      .getByRole("menuitem", { name: /Enregistrer un cours ou une réunion/ })
+      .click();
+    const dialog = page.getByRole("dialog");
+    await dialog
+      .getByPlaceholder("Ex. Cours de biologie : la photosynthèse")
+      .fill(title);
+    await dialog.getByRole("button", { name: "Enregistrer au micro" }).click();
+    await expect(page.getByText(/^00:0[1-9]$/)).toBeVisible();
+    const list = await (await page.request.get(`${API}/notes`)).json();
+    const id = list.notes.find((n: Note) => n.title === title).id;
+
+    const other = await context.newPage(); // l'ordinateur, pendant que le téléphone enregistre
+    await other.goto(`/?note=${id}`);
+    await expect(
+      other.getByRole("textbox", { name: "Titre de la page" }),
+    ).toHaveValue(title);
+    await expect(
+      other.getByText("Enregistrement interrompu", { exact: false }),
+    ).toHaveCount(0, {
+      timeout: 3000,
+    });
+  });
+});
+
+test.describe("horloge avant le micro", () => {
+  // BOGUE : tant que le micro n'est pas ouvert (demande d'autorisation affichée, ou micro refusé), startedAt vaut 0
+  // et l'horloge affiche le temps écoulé depuis 1970 (« 499271:48:05 »). Enlever test.fail() une fois corrigé.
+  test("l’horloge reste à 00:00 tant que le micro n’est pas ouvert", async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      // Demande d'autorisation du micro qui reste affichée (l'utilisateur n'a pas encore répondu).
+      navigator.mediaDevices.getUserMedia = () => new Promise(() => {});
+    });
+    await page.route(`**${API}/notes`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const res = await route.fetch();
+      await route.fulfill({
+        response: res,
+        json: { ...(await res.json()), stt: true },
+      });
+    });
+    await page.goto("/?view=notes");
+    await page
+      .getByRole("button", { name: "Nouvelle", exact: true })
+      .first()
+      .click();
+    await page
+      .getByRole("menuitem", { name: /Enregistrer un cours ou une réunion/ })
+      .click();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "Enregistrer au micro" })
+      .click();
+    await expect(
+      page.getByRole("button", { name: "Terminer et transcrire" }),
+    ).toBeVisible();
+    await page.waitForTimeout(1200); // l'horloge se relit toutes les 500 ms
+    await expect(page.getByText(/^\d+:\d{2}:\d{2}$/)).toHaveCount(0, {
+      timeout: 1000,
+    });
+  });
+});
+
+test.describe("import raté", () => {
+  // BOGUE : le Studio crée la note AVANT d'envoyer le fichier ; un import refusé (fichier vide, trop gros, réseau
+  // coupé) laisse une note vide « Enregistrement interrompu » dans la liste. Enlever test.fail() une fois corrigé.
+  test("un import refusé ne laisse pas de note vide", async ({ page }) => {
+    await page.route(`**${API}/notes`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const res = await route.fetch();
+      await route.fulfill({
+        response: res,
+        json: { ...(await res.json()), stt: true },
+      });
+    });
+    await page.goto("/?view=notes");
+    const title = unique("Import vide");
+    await page
+      .getByRole("button", { name: "Nouvelle", exact: true })
+      .first()
+      .click();
+    await page
+      .getByRole("menuitem", { name: /Enregistrer un cours ou une réunion/ })
+      .click();
+    const dialog = page.getByRole("dialog");
+    await dialog
+      .getByPlaceholder("Ex. Cours de biologie : la photosynthèse")
+      .fill(title);
+    await dialog.locator("input[type=file]").setInputFiles({
+      name: "vide.wav",
+      mimeType: "audio/wav",
+      buffer: Buffer.alloc(0),
+    });
+    await expect(toast(page, "Impossible : Fichier vide")).toBeVisible();
+    const list = await (await page.request.get(`${API}/notes`)).json();
+    expect(list.notes.filter((n: Note) => n.title === title)).toHaveLength(0);
+  });
+});

@@ -392,6 +392,8 @@ def retry(note_id: str, step: str = "transcribing") -> dict[str, Any]:
         raise ValueError("Page écrite à la main : rien à transcrire")
     if meta["step"] in ("queued", "transcribing", "writing"):
         raise ValueError("Note déjà en cours de traitement")
+    if meta["step"] == "recording":
+        raise ValueError("Enregistrement encore en cours : termine-le d'abord")
     if step == "writing" and not (_dir(note_id) / "transcription.md").is_file():
         step = "transcribing"
     meta = _update(note_id, step="queued", progress=0.0, error="", redo=step)
@@ -820,11 +822,20 @@ def prepare_audio(src: Path) -> Any:
         if settings.notes.denoise:
             cmd += ["-af", _DENOISE]
         cmd += ["-ac", "1", "-ar", "16000", "-f", "s16le", "-"]
-        proc = subprocess.run(cmd, capture_output=True, timeout=3600)
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=3600)
+        except subprocess.TimeoutExpired:
+            raise ValueError("Décodage de l'enregistrement trop long (plus d'une heure) : fichier trop gros ou "
+                             "illisible") from None
         if proc.returncode == 0 and proc.stdout:
             return np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32) / 32768.0
         log.warning("FFmpeg n'a pas lu %s (%s) : décodage sans filtre", src.name, proc.stderr[-200:])
-    return decode_audio(src.read_bytes())
+    try:
+        return decode_audio(src.read_bytes())
+    except Exception as exc:  # noqa: BLE001 - erreur du décodeur (anglais, technique) : montrée en clair
+        log.warning("Décodage de %s impossible : %s", src.name, exc)
+        raise ValueError("Fichier audio illisible ou sans piste son (abîmé, coupé au début, ou pas un "
+                         "enregistrement)") from exc
 
 
 _whisper: Any = None
@@ -846,13 +857,25 @@ async def _model() -> Any:
             try:
                 _whisper = await asyncio.to_thread(WhisperModel, settings.notes.stt_model, device=device,
                                                    compute_type=compute)
-            except Exception:
+            except Exception as exc:
                 if device == "cpu":
-                    raise
+                    raise _model_error(exc) from exc
                 log.exception("Whisper des notes sur %s impossible : processeur", device)
-                _whisper = await asyncio.to_thread(WhisperModel, settings.notes.stt_model, device="cpu",
-                                                   compute_type=settings.voice.stt_compute_type)
+                try:
+                    _whisper = await asyncio.to_thread(WhisperModel, settings.notes.stt_model, device="cpu",
+                                                       compute_type=settings.voice.stt_compute_type)
+                except Exception as exc:
+                    raise _model_error(exc) from exc
         return _whisper
+
+
+def _model_error(exc: Exception) -> ValueError:
+    """Modèle de transcription absent et pas téléchargeable (hors ligne, Hugging Face indisponible) : en français,
+    au lieu du message de huggingface_hub."""
+    log.warning("Modèle de transcription %s impossible à charger : %s", settings.notes.stt_model, exc)
+    return ValueError(f"Modèle de transcription ({settings.notes.stt_model}) absent de cette machine et "
+                      "téléchargement impossible : vérifie la connexion à Internet, puis « Réessayer » "
+                      "(le premier téléchargement fait environ 1,6 Go)")
 
 
 def segments_to_markdown(title: str, segments: list[tuple[float, float, str]]) -> str:
@@ -1155,7 +1178,11 @@ def resume_pending() -> int:
     for m in listing():
         if m["step"] in ("queued", "transcribing", "writing"):
             if m["step"] != "queued":
-                _update(m["id"], step="queued")   # interrompue en route : elle reprend depuis la file
+                # Interrompue en route : elle reprend depuis la file. Coupée pendant la rédaction, la transcription
+                # (parfois deux heures de cours) est déjà là : seule la rédaction est refaite.
+                redo = "writing" if m["step"] == "writing" and (_dir(m["id"]) / "transcription.md").is_file() \
+                    else m.get("redo")
+                _update(m["id"], step="queued", redo=redo)
             _enqueue(m["id"])
             n += 1
     return n

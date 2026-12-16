@@ -49,7 +49,7 @@ import {
   cx,
 } from '../ui';
 import { PageHeader } from '../work/Workspace';
-import { fold, shortDate, todoWhenLabel } from '../work/api';
+import { HttpError, fold, shortDate, todoWhenLabel } from '../work/api';
 import { macNow } from '../work/clock';
 import { LinkChip, gotoConversation, gotoTodo } from '../work/links';
 import { RECUR_LABELS, type Recur, parseWhen, stripWhen, whenInstant } from '../work/when';
@@ -201,14 +201,23 @@ function pickMime(): string {
   return '';
 }
 
+/** Un morceau d'audio est arrivé il y a moins de deux minutes (ils partent toutes les 30 s) : l'enregistrement
+ *  continue sur un autre appareil. Plus vieux : interrompu (page fermée, téléphone éteint). */
+function recordingElsewhere(note: { updated?: number; created: number }): boolean {
+  return macNow().getTime() / 1000 - (note.updated ?? note.created) < 120;
+}
+
 function Recorder({
   noteId,
   title,
   onDone,
+  onCancel,
 }: {
   noteId: string;
   title: string;
   onDone: () => void;
+  /** Micro refusé ou absent : la note vide part à la corbeille et l'écran d'enregistrement se ferme. */
+  onCancel: () => void;
 }) {
   const [elapsed, setElapsed] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -228,6 +237,8 @@ function Recorder({
   const photoInput = useRef<HTMLInputElement | null>(null);
 
   const recordedSeconds = useCallback(() => {
+    // Pas encore commencé (autorisation du micro en attente, ou refusée) : 0, pas des centaines de milliers d'heures.
+    if (!startedAt.current) return 0;
     const now = pausedAt.current ?? Date.now();
     return (now - startedAt.current - pausedFor.current) / 1000;
   }, []);
@@ -243,7 +254,17 @@ function Recorder({
           await call(`/notes/${noteId}/audio?seq=${next.seq}`, { method: 'POST', body: next.blob });
           queue.current.shift();
           setPending(queue.current.length);
-        } catch {
+        } catch (e) {
+          // Refusé par Nova (enregistrement terminé ailleurs, note supprimée) : renvoyer ne servira jamais ; on
+          // le dit au lieu de réessayer sans fin. Réseau coupé ou Nova injoignable : nouvel essai.
+          if (e instanceof HttpError && e.status >= 400 && e.status < 500) {
+            queue.current = [];
+            setPending(0);
+            setError(`Enregistrement arrêté par Nova : ${e.message}`);
+            if (rec.current && rec.current.state !== 'inactive') rec.current.stop();
+            stream.current?.getTracks().forEach((t) => t.stop());
+            break;
+          }
           await new Promise((r) => setTimeout(r, 4000));
         }
       }
@@ -481,6 +502,20 @@ function Recorder({
           }}
         />
       </div>
+      {error && (
+        <button
+          type="button"
+          onClick={async () => {
+            // Rien d'enregistré (micro refusé, absent) : la note vide ne reste pas « en enregistrement ».
+            if (!seq.current)
+              await call(`/notes/${noteId}`, { method: 'DELETE' }).catch(() => null);
+            onCancel();
+          }}
+          className="text-sys-blue text-subhead font-semibold"
+        >
+          {seq.current ? 'Fermer' : 'Annuler'}
+        </button>
+      )}
       <p className="text-label-3 text-caption max-w-xs">
         Garde cette page ouverte. Chaque morceau de 30 s part aussitôt : si le réseau coupe, il est
         renvoyé.
@@ -1899,7 +1934,16 @@ function PageSheet({
           </div>
         </div>
       )}
-      {note.step === 'recording' && !recordingHere && (
+      {note.step === 'recording' && !recordingHere && recordingElsewhere(note) && (
+        <p
+          role="status"
+          className="bg-sys-blue/10 text-sys-blue text-subhead mt-4 rounded-[14px] px-4 py-3"
+        >
+          Enregistrement en cours sur un autre appareil : la transcription partira quand il sera
+          terminé là-bas.
+        </p>
+      )}
+      {note.step === 'recording' && !recordingHere && !recordingElsewhere(note) && (
         <div role="alert" className="bg-sys-orange/10 mt-4 rounded-[14px] px-4 py-3">
           <p className="text-sys-orange text-subhead">
             Enregistrement interrompu (page fermée ou téléphone éteint). Ce qui a été reçu peut
@@ -2500,7 +2544,13 @@ function NotesViewInner({
       setImporting(true);
       const body = new FormData();
       body.append('file', file);
-      await call(`/notes/${meta.id}/import`, { method: 'POST', body });
+      try {
+        await call(`/notes/${meta.id}/import`, { method: 'POST', body });
+      } catch (e) {
+        // Import refusé (fichier vide, trop gros, réseau) : la note créée pour lui ne reste pas vide.
+        await call(`/notes/${meta.id}`, { method: 'DELETE' }).catch(() => null);
+        throw e;
+      }
       toast.success('Enregistrement importé : transcription lancée');
       setOpenId(meta.id);
     } catch (e) {
@@ -2543,6 +2593,10 @@ function NotesViewInner({
         title={recording.title}
         onDone={() => {
           setOpenId(recording.id);
+          setRecording(null);
+          void load();
+        }}
+        onCancel={() => {
           setRecording(null);
           void load();
         }}
