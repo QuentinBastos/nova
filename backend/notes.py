@@ -832,6 +832,10 @@ def prepare_audio(src: Path) -> Any:
         log.warning("FFmpeg n'a pas lu %s (%s) : décodage sans filtre", src.name, proc.stderr[-200:])
     try:
         return decode_audio(src.read_bytes())
+    except ImportError as exc:
+        # Décodeur absent (Nova installée sans la voix) : ce n'est pas le fichier qui est en cause.
+        raise ValueError("Transcription non installée sur cette machine : relance l'installateur avec --voice") \
+            from exc
     except Exception as exc:  # noqa: BLE001 - erreur du décodeur (anglais, technique) : montrée en clair
         log.warning("Décodage de %s impossible : %s", src.name, exc)
         raise ValueError("Fichier audio illisible ou sans piste son (abîmé, coupé au début, ou pas un "
