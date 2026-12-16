@@ -3136,7 +3136,22 @@ async def push_poll(request: Request, after: int = 0, install: str = "") -> dict
     """Relève de l'appli Android sans Firebase : ses notifications plus récentes que `after` (le dernier « id »
     reçu par l'appli ; les précédentes quittent la file)."""
     device = _app_device(request, install)
-    return push.queued(device, after) if device else {"messages": [], "last": after}
+    if not device:
+        return {"messages": [], "last": after}
+    out = push.queued(device, after)
+    out["messages"] = await asyncio.to_thread(_still_current, out["messages"])
+    return out
+
+
+def _still_current(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rappels relevés en retard (appli sans Firebase, toutes les 15 min) : ceux d'une tâche faite, supprimée ou
+    déjà cochée ailleurs depuis ne sont plus montrés (ils arrivaient en retard, avec « Fait » à contretemps)."""
+    ids = {int(m["todo_id"]) for m in messages if isinstance(m.get("todo_id"), int)}
+    if not ids:
+        return messages
+    open_ids = {t["id"] for t in work.todo_list() if t["id"] in ids and not t.get("done")}
+    return [m for m in messages if not isinstance(m.get("todo_id"), int)
+            or (m["todo_id"] in open_ids and not work.todo_stale_notice(m["todo_id"]))]
 
 
 @app.post("/api/push/unsubscribe")

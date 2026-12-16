@@ -364,3 +364,22 @@ def test_revue_de_la_semaine_compte_les_fois_des_taches_repetees():
     finally:
         work.todo_delete(simple["id"])
         work.todo_delete(serie["id"])
+
+
+def test_releve_android_sans_rappels_perimes():
+    """Appli sans Firebase (relève toutes les 15 min) : les rappels d'une tâche faite, supprimée ou déjà cochée
+    ailleurs depuis ne sont plus montrés en retard."""
+    from backend import main
+
+    ouverte = work.todo_add(title="Toujours à faire")
+    faite = work.todo_add(title="Faite entre-temps")
+    serie = work.todo_add(title="Série cochée ailleurs", remind_at="2099-01-05T09:00", recur="jour")
+    try:
+        work.todo_update(faite["id"], done=True)
+        work.todo_update(serie["id"], done=True)   # passe à la fois suivante : l'ancien rappel est périmé
+        msgs = [{"title": "Rappel", "todo_id": t["id"]} for t in (ouverte, faite, serie)] + [{"title": "Autre"}]
+        kept = main._still_current(msgs)
+        assert [m.get("todo_id") for m in kept] == [ouverte["id"], None]
+    finally:
+        for t in (ouverte, faite, serie):
+            work.todo_delete(t["id"])

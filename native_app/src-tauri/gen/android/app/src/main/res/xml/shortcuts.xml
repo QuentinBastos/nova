@@ -3,6 +3,7 @@
      passe le lien à l'appli ouverte comme une notification touchée (MainActivity.onNewIntent, src/push.rs).
      « Parler à Nova » : même lien que la tuile des réglages rapides (NovaTile.kt). -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Le lanceur du Pixel n'en montre que 4 : Todo avant Tickets (désactivés sur bien des installations). -->
     <shortcut
         android:shortcutId="today"
         android:enabled="true"
@@ -40,18 +41,6 @@
         </intent>
     </shortcut>
     <shortcut
-        android:shortcutId="tickets"
-        android:enabled="true"
-        android:icon="@drawable/ic_shortcut_tickets"
-        android:shortcutShortLabel="@string/shortcut_tickets">
-        <intent
-            android:action="android.intent.action.VIEW"
-            android:targetPackage="com.nova.studio"
-            android:targetClass="com.nova.studio.ShortcutActivity">
-            <extra android:name="nova_url" android:value="/?view=tickets" />
-        </intent>
-    </shortcut>
-    <shortcut
         android:shortcutId="todo"
         android:enabled="true"
         android:icon="@drawable/ic_shortcut_todo"
@@ -61,6 +50,18 @@
             android:targetPackage="com.nova.studio"
             android:targetClass="com.nova.studio.ShortcutActivity">
             <extra android:name="nova_url" android:value="/?view=todo" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="tickets"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_tickets"
+        android:shortcutShortLabel="@string/shortcut_tickets">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.nova.studio"
+            android:targetClass="com.nova.studio.ShortcutActivity">
+            <extra android:name="nova_url" android:value="/?view=tickets" />
         </intent>
     </shortcut>
 </shortcuts>

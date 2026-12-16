@@ -37,6 +37,13 @@ class MainActivity : TauriActivity() {
     forget(intent)
   }
 
+  // Le cookie d'appairage est écrit sur le disque plus tard par la vue web : l'appli tuée juste après l'appairage
+  // le perdait (nouveau code demandé, rappels refusés en 401). Écrit à chaque passage en arrière-plan.
+  override fun onPause() {
+    super.onPause()
+    android.webkit.CookieManager.getInstance().flush()
+  }
+
   // Notification touchée ou partage, appli déjà ouverte : la page est ouverte au retour au premier plan
   // (src/push.rs).
   override fun onNewIntent(intent: Intent) {

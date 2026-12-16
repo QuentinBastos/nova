@@ -7,7 +7,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.text.format.DateFormat
 import android.text.format.DateUtils
 import android.view.View
 import android.widget.RemoteViews
@@ -141,7 +140,7 @@ class NovaTodayWidget : AppWidgetProvider() {
     private fun copyLabel(context: Context, at: Long): String {
       val date = Date(at * 1000)
       return if (DateUtils.isToday(date.time)) {
-        context.getString(R.string.widget_today_copy_time, DateFormat.getTimeFormat(context).format(date))
+        context.getString(R.string.widget_today_copy_time, SimpleDateFormat("HH:mm", Locale.FRENCH).format(date))
       } else {
         context.getString(R.string.widget_today_copy_day, SimpleDateFormat("d MMM", Locale.FRENCH).format(date))
       }

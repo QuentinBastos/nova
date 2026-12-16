@@ -89,7 +89,8 @@ class NovaPollWorker(context: Context, params: WorkerParameters) : Worker(contex
     val (code, body) = answer ?: return Result.success()
     if (code != 200) return Result.success()
     val (messages, last) = NovaPoll.read(body, after) ?: return Result.success()
-    messages.forEach { NovaPush.show(context, it) }
+    // Plusieurs messages d'un coup (téléphone resté sans réseau) : une seule sonnerie, pour le premier.
+    messages.forEachIndexed { i, m -> NovaPush.show(context, if (i == 0) m else m.put("quiet", true)) }
     NovaPush.setLastPolled(context, last)
     return Result.success()
   }
