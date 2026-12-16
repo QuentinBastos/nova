@@ -255,12 +255,13 @@ def test_update_sh_remplace_pendant_sa_propre_execution(inst):
 
 def test_depot_verrouille_pendant_le_retour_arriere_ne_ment_pas(inst):
     """Le build casse et, au même moment, un autre git (éditeur, terminal) tient .git/index.lock : le retour
-    arrière (git reset --hard) échoue. update.sh rebâtit quand même et annonce « Nova est restée en <ancienne> »
-    alors que le dépôt est sur la nouvelle version, celle qui ne se construisait pas."""
+    arrière (git reset --hard) échoue. update.sh ne doit ni annoncer « Nova est restée en <ancienne> » alors que le
+    dépôt est sur la nouvelle version, ni la reconstruire : il le dit (« failed »)."""
     v1 = inst.head()
     inst.push("v2", {"backend/main.py": "V = 2\n"})
     (inst.calls / "fail_once_lock").touch()
     inst.update()
+    assert not (inst.calls / "fail_once_lock").exists(), "le build verrouillé n'a pas eu lieu : test sans objet"
     st = inst.status()
     (inst.repo / ".git" / "index.lock").unlink(missing_ok=True)
     if st["state"] == "rolled_back":

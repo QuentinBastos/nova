@@ -167,8 +167,15 @@ export function TodoRail({
     // Nouvelle heure murale sans instant : l'ancien instant ne vaut plus (le backend recalcule le sien).
     const local =
       'remind_at' in body && !('remind_ts' in body) ? { ...body, remind_ts: null } : body;
-    const before = todos?.find((t) => t.id === id);
-    setTodos((prev) => prev?.map((t) => (t.id === id ? { ...t, ...local } : t)) ?? prev);
+    // Valeurs d'avant, prises dans la liste la plus récente et seulement pour les champs modifiés : un retour en
+    // arrière ne remet jamais une ligne entière d'un ancien rendu par-dessus des données plus neuves.
+    const keys = Object.keys(local) as (keyof Todo)[];
+    let before: Partial<Todo> | null = null;
+    setTodos((prev) => {
+      const cur = prev?.find((t) => t.id === id);
+      if (cur) before = Object.fromEntries(keys.map((k) => [k, cur[k]])) as Partial<Todo>;
+      return prev?.map((t) => (t.id === id ? { ...t, ...local } : t)) ?? prev;
+    });
     let saved = true;
     inflight.current += 1;
     try {
@@ -176,8 +183,21 @@ export function TodoRail({
     } catch (e) {
       saved = false;
       toast.error(`Tâche non enregistrée : ${(e as Error).message}`);
-      // Rien d'enregistré : la ligne redevient ce qu'elle était (une case restait cochée hors connexion).
-      if (before) setTodos((prev) => prev?.map((t) => (t.id === id ? before : t)) ?? prev);
+      // Rien d'enregistré : les champs modifiés reviennent à leur valeur d'avant (une case restait cochée hors
+      // connexion), sauf s'ils ont changé de nouveau entre-temps.
+      const back = before as Partial<Todo> | null;
+      if (back)
+        setTodos(
+          (prev) =>
+            prev?.map((t) =>
+              t.id === id &&
+              keys.every(
+                (k) => (t as Record<string, unknown>)[k] === (local as Record<string, unknown>)[k]
+              )
+                ? { ...t, ...back }
+                : t
+            ) ?? prev
+        );
     } finally {
       inflight.current -= 1;
     }

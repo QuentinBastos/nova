@@ -122,10 +122,11 @@ def _fetch_error(detail: str, code: int) -> str:
         return "Dépôt injoignable : délai dépassé (réseau lent ou coupé)"
     if "could not resolve host" in low or "network" in low or "connection" in low or "unable to access" in low:
         return "Dépôt injoignable : réseau coupé ou GitHub inaccessible"
-    if "not found" in low or "does not appear to be a git repository" in low or "repository" in low:
-        return "Dépôt injoignable : dépôt introuvable (adresse de origin à vérifier)"
-    if "authentication" in low or "permission denied" in low or "could not read username" in low:
+    if ("authentication" in low or "permission denied" in low or "could not read username" in low
+            or "host key verification" in low or "publickey" in low):
         return "Dépôt injoignable : accès refusé (gh auth login ou clé SSH)"
+    if "not found" in low or "does not appear to be a git repository" in low:
+        return "Dépôt injoignable : dépôt introuvable (adresse de origin à vérifier)"
     return "Dépôt injoignable (réseau, adresse ou accès) ; le détail est dans le journal de Nova"
 
 

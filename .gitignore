@@ -23,6 +23,7 @@ private/
 
 # Tests de bout en bout (e2e/) : données et rapports jetables
 e2e/.data/
+e2e/.data-pwa/
 e2e/test-results/
 e2e/playwright-report/
 e2e/.auth/

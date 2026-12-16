@@ -1,4 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
+import path from 'node:path';
 
 // Studio en appli du téléphone (PWA) et hors connexion : service worker, file des tâches ajoutées pendant une
 // coupure, bandeaux, boutons des notifications. Nova jetable à part (serve-backend.sh), sur ses propres ports et
@@ -11,6 +12,11 @@ import { defineConfig, devices } from '@playwright/test';
 // écraser .auth/state.json d'une autre série qui tournerait en même temps.
 const API = Number(process.env.E2E_API_PORT ?? 8720);
 const UI = Number(process.env.E2E_UI_PORT ?? 8730);
+// Cette série coupe et relance son backend : jamais sur les ports du Nova installé (8420, 8430).
+if ([8420, 8430].includes(API) || [8420, 8430].includes(UI))
+  throw new Error('Ports 8420 et 8430 réservés au Nova installé : choisis-en d’autres pour les tests');
+// Dossier à part par défaut : lancée en même temps que la série principale, elle n'efface pas ses données.
+process.env.E2E_DIR ??= path.resolve(__dirname, '.data-pwa');
 const env = {
   ...process.env,
   E2E_API_PORT: String(API),

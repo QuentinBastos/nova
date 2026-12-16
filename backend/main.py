@@ -3139,7 +3139,9 @@ async def push_poll(request: Request, after: int = 0, install: str = "") -> dict
     if not device:
         return {"messages": [], "last": after}
     out = push.queued(device, after)
-    out["messages"] = await asyncio.to_thread(_still_current, out["messages"])
+    kept = await asyncio.to_thread(_still_current, out["messages"])
+    # « queued_at » ne sert qu'au tri ci-dessus : l'appli reçoit le message tel qu'il a été envoyé.
+    out["messages"] = [{k: v for k, v in m.items() if k != "queued_at"} for m in kept]
     return out
 
 
@@ -3150,8 +3152,11 @@ def _still_current(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not ids:
         return messages
     open_ids = {t["id"] for t in work.todo_list() if t["id"] in ids and not t.get("done")}
+    # Cochée depuis la mise en file seulement : le rappel tout juste mis en file d'une nouvelle fois reste montré
+    # (son « déjà cochée » n'est effacé qu'une fois le rappel marqué donné, juste après l'envoi).
     return [m for m in messages if not isinstance(m.get("todo_id"), int)
-            or (m["todo_id"] in open_ids and not work.todo_stale_notice(m["todo_id"]))]
+            or (m["todo_id"] in open_ids
+                and not work.todo_checked_since(m["todo_id"], float(m.get("queued_at") or 0)))]
 
 
 @app.post("/api/push/unsubscribe")

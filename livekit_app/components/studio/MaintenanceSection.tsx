@@ -291,7 +291,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
         )}
         {upd && !running && !waiting && (
           <div className="text-footnote space-y-1.5">
-            {!upd.supported ? (
+            {upd.supported === false ? (
               <p className="text-label-2">{upd.reason}</p>
             ) : upd.error ? (
               <p className="text-sys-red">{upd.error}</p>
@@ -411,8 +411,8 @@ export function MaintenanceSection({ open }: { open: boolean }) {
             <li className="px-4 py-3">
               {health.logs_found === false ? (
                 <p className="text-label-2 text-footnote">
-                  Journaux introuvables dans ~/.nova/logs : Nova lancée à la main (sortie du
-                  terminal) ou dans Docker (docker compose logs nova)
+                  Journaux introuvables (dossier logs des données de Nova) : Nova lancée à la main
+                  (sortie du terminal) ou dans Docker (docker compose logs nova)
                 </p>
               ) : health.errors.length === 0 ? (
                 <p className="text-sys-green text-footnote flex items-center gap-1.5">

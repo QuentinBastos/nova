@@ -28,7 +28,7 @@
 # Relançable sans risque : il met à jour ce qui existe (et garde la voix si elle est déjà installée).
 # « A && ok || warn » : ok() ne peut pas échouer, la forme courte est voulue.
 # shellcheck disable=SC2015
-set -euo pipefail
+set -Eeuo pipefail   # -E : le message d'échec (trap ERR) vaut aussi dans les fonctions
 
 REPO_URL="${NOVA_REPO:-https://github.com/QuentinBastos/nova.git}"
 TARGET_DIR="${NOVA_DIR:-$HOME/nova}"

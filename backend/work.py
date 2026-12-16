@@ -616,6 +616,14 @@ def week_review(now: float | None = None) -> dict[str, Any]:
     }
 
 
+def todo_checked_since(todo_id: int, since: float) -> bool:
+    """Tâche répétée cochée (passée à la fois suivante) après `since` : un rappel mis en file avant parle d'une
+    fois déjà faite."""
+    with _db() as con:
+        row = con.execute("SELECT recur_done_at FROM todo WHERE id = ?", (todo_id,)).fetchone()
+    return bool(row and row["recur_done_at"] and row["recur_done_at"] > since)
+
+
 def todo_stale_notice(todo_id: int) -> bool:
     """« Fait » ou « Reporter » d'une notification d'une tâche répétée déjà cochée depuis (dans le Studio, sur un
     autre appareil) : la notification parle d'une fois passée, la suivante n'a pas encore sonné. Agir sauterait

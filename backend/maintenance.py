@@ -15,6 +15,7 @@ plus tard, pas toutes les 5 minutes.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -127,11 +128,24 @@ def mirror_backup(folder: str, path: str) -> dict[str, Any]:
         final.rename(old)
     tmp.rename(final)
     shutil.rmtree(old, ignore_errors=True)
+    _adopt_old_copies(dest_root)
     days = sorted((p for p in dest_root.iterdir() if p.is_dir() and not p.is_symlink() and _DAY.fullmatch(p.name)
                    and (p / _MIRROR_MARK).is_file()), reverse=True)
     for p in days[KEEP:]:
         shutil.rmtree(p, ignore_errors=True)
     return {"day": folder, "path": str(final)}
+
+
+def _adopt_old_copies(dest_root: Path) -> None:
+    """Copies faites avant la marque (première version de la copie ailleurs) : reconnues à leurs bases de Nova,
+    marquées (pour être supprimées au-delà de KEEP) et vidées de ce qui ne doit plus en sortir (jeton du PC)."""
+    for p in dest_root.iterdir():
+        if (p.is_dir() and not p.is_symlink() and _DAY.fullmatch(p.name) and not (p / _MIRROR_MARK).exists()
+                and any((p / db).is_file() for db in _DATABASES)):
+            for name in _MIRROR_SKIP:
+                with contextlib.suppress(OSError):
+                    (p / name).unlink()
+            (p / _MIRROR_MARK).write_text("Copie d'une sauvegarde de Nova\n", encoding="utf-8")
 
 
 def mirror_after_backup(result: dict[str, Any], memory: Any) -> None:

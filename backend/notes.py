@@ -873,9 +873,13 @@ def _model_error(exc: Exception) -> ValueError:
     """Modèle de transcription absent et pas téléchargeable (hors ligne, Hugging Face indisponible) : en français,
     au lieu du message de huggingface_hub."""
     log.warning("Modèle de transcription %s impossible à charger : %s", settings.notes.stt_model, exc)
-    return ValueError(f"Modèle de transcription ({settings.notes.stt_model}) absent de cette machine et "
-                      "téléchargement impossible : vérifie la connexion à Internet, puis « Réessayer » "
-                      "(le premier téléchargement fait environ 1,6 Go)")
+    text = f"{type(exc).__name__} {exc}".lower()
+    if any(w in text for w in ("hub", "internet", "connect", "localentrynotfound", "huggingface", "offline")):
+        return ValueError(f"Modèle de transcription ({settings.notes.stt_model}) absent de cette machine et "
+                          "téléchargement impossible : vérifie la connexion à Internet, puis « Réessayer » "
+                          "(le premier téléchargement fait plus d'un Go)")
+    return ValueError(f"Modèle de transcription ({settings.notes.stt_model}) impossible à charger "
+                      f"({type(exc).__name__}) ; le détail est dans le journal de Nova")
 
 
 def segments_to_markdown(title: str, segments: list[tuple[float, float, str]]) -> str:

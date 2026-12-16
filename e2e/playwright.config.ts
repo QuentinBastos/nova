@@ -36,7 +36,8 @@ export default defineConfig({
     {
       name: 'bureau',
       use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 800 } },
-      testIgnore: /mobile\.spec\.ts/,
+      // Le hors-connexion a sa propre config (playwright.pwa.config.ts), avec son Nova qu'il coupe et relance.
+      testIgnore: /(mobile|pwa-hors-connexion)\.spec\.ts/,
     },
     {
       name: 'telephone',

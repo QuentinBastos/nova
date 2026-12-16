@@ -2403,7 +2403,13 @@ export function NovaStudio() {
                         return (
                           <button
                             key={q.title}
-                            onClick={() => void sendMessage(q.prompt)}
+                            onClick={() => {
+                              // Raccourci à compléter (« …le sujet : ») : il attend dans le champ, pas envoyé vide.
+                              if (q.prompt.trimEnd().endsWith(':')) {
+                                setInput(q.prompt);
+                                requestAnimationFrame(() => textareaRef.current?.focus());
+                              } else void sendMessage(q.prompt);
+                            }}
                             className="hover:bg-cell-hover flex w-full items-center gap-3 px-4 py-3 text-left transition-colors"
                           >
                             <span className="bg-sys-blue/15 text-sys-blue flex h-8 w-8 shrink-0 items-center justify-center rounded-full">

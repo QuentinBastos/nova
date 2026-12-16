@@ -119,7 +119,9 @@ def load_servers(ignored: dict[str, tuple[list[str], str]] | None = None) -> dic
 # ====================================================================== configs Claude / Gemini
 def _permission_bridge() -> dict[str, Any]:
     return {"command": sys.executable, "args": ["-m", "mcp_servers.permission_bridge"],
-            "env": {"PYTHONPATH": str(ROOT), "NOVA_API": f"http://127.0.0.1:{settings.server.port}"}}
+            # Jeton là où le backend l'écrit (data_dir réglable) : sans lui, toute demande de Claude Code est refusée.
+            "env": {"PYTHONPATH": str(ROOT), "NOVA_API": f"http://127.0.0.1:{settings.server.port}",
+                    "NOVA_APP_TOKEN_FILE": str(settings.data_path / "app_token")}}
 
 
 def write_client_configs() -> None:

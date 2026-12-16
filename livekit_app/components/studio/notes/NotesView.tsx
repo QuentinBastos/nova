@@ -49,7 +49,7 @@ import {
   cx,
 } from '../ui';
 import { PageHeader } from '../work/Workspace';
-import { HttpError, fold, shortDate, todoWhenLabel } from '../work/api';
+import { fold, shortDate, todoWhenLabel } from '../work/api';
 import { macNow } from '../work/clock';
 import { LinkChip, gotoConversation, gotoTodo } from '../work/links';
 import { RECUR_LABELS, type Recur, parseWhen, stripWhen, whenInstant } from '../work/when';
@@ -145,6 +145,12 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return r.json();
 }
 
+/** Refus de Nova (4xx : enregistrement déjà terminé, note supprimée, fichier refusé), pas une coupure du réseau. */
+const refusedByNova = (e: unknown) => {
+  const status = (e as { status?: number } | null)?.status ?? 0;
+  return status >= 400 && status < 500;
+};
+
 const clock = (s: number) => {
   const t = Math.max(0, Math.floor(s));
   const h = Math.floor(t / 3600);
@@ -204,7 +210,8 @@ function pickMime(): string {
 /** Un morceau d'audio est arrivé il y a moins de deux minutes (ils partent toutes les 30 s) : l'enregistrement
  *  continue sur un autre appareil. Plus vieux : interrompu (page fermée, téléphone éteint). */
 function recordingElsewhere(note: { updated?: number; created: number }): boolean {
-  return macNow().getTime() / 1000 - (note.updated ?? note.created) < 120;
+  // Vrais instants des deux côtés (macNow décale l'heure pour l'affichage, pas l'instant).
+  return Date.now() / 1000 - (note.updated ?? note.created) < 120;
 }
 
 function Recorder({
@@ -231,6 +238,7 @@ function Recorder({
   const queue = useRef<Upload[]>([]);
   const seq = useRef(0);
   const sending = useRef(false);
+  const stopped = useRef(false);
   const startedAt = useRef(0);
   const pausedFor = useRef(0);
   const pausedAt = useRef<number | null>(null);
@@ -257,10 +265,12 @@ function Recorder({
         } catch (e) {
           // Refusé par Nova (enregistrement terminé ailleurs, note supprimée) : renvoyer ne servira jamais ; on
           // le dit au lieu de réessayer sans fin. Réseau coupé ou Nova injoignable : nouvel essai.
-          if (e instanceof HttpError && e.status >= 400 && e.status < 500) {
+          if (refusedByNova(e)) {
             queue.current = [];
             setPending(0);
-            setError(`Enregistrement arrêté par Nova : ${e.message}`);
+            stopped.current = true;
+            pausedAt.current = pausedAt.current ?? Date.now(); // l'horloge s'arrête avec l'enregistrement
+            setError(`Enregistrement arrêté par Nova : ${(e as Error).message}`);
             if (rec.current && rec.current.state !== 'inactive') rec.current.stop();
             stream.current?.getTracks().forEach((t) => t.stop());
             break;
@@ -309,6 +319,7 @@ function Recorder({
         );
         r.ondataavailable = (e) => {
           if (!e.data.size) return;
+          if (stopped.current) return; // arrêté (refusé par Nova) : le dernier morceau ne part pas
           queue.current.push({ seq: seq.current++, blob: e.data });
           setPending(queue.current.length);
           void pump();
@@ -470,7 +481,7 @@ function Recorder({
         <button
           type="button"
           onClick={() => void stop()}
-          disabled={stopping}
+          disabled={stopping || Boolean(error)}
           className="bg-sys-red flex h-[72px] w-[72px] items-center justify-center rounded-full text-white shadow-lg disabled:opacity-60"
           aria-label="Terminer et transcrire"
         >
@@ -1303,6 +1314,14 @@ function PageSheet({
     const t = setInterval(() => void load(), 2500);
     return () => clearInterval(t);
   }, [working, load]);
+  // Enregistrement sur un autre appareil : relu toutes les 30 s, pour passer à « interrompu » s'il s'arrête là-bas
+  // (aucun événement n'est envoyé à chaque morceau reçu).
+  const watchingElsewhere = note?.step === 'recording' && !recordingHere;
+  useEffect(() => {
+    if (!watchingElsewhere) return;
+    const t = setInterval(() => void load(), 30_000);
+    return () => clearInterval(t);
+  }, [watchingElsewhere, load]);
 
   const run = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);
@@ -2547,8 +2566,10 @@ function NotesViewInner({
       try {
         await call(`/notes/${meta.id}/import`, { method: 'POST', body });
       } catch (e) {
-        // Import refusé (fichier vide, trop gros, réseau) : la note créée pour lui ne reste pas vide.
-        await call(`/notes/${meta.id}`, { method: 'DELETE' }).catch(() => null);
+        // Import refusé par Nova (fichier vide, trop gros) : la note créée pour lui ne reste pas vide. Réponse
+        // perdue (réseau) : l'import a peut-être réussi, la note est gardée.
+        if (refusedByNova(e))
+          await call(`/notes/${meta.id}`, { method: 'DELETE' }).catch(() => null);
         throw e;
       }
       toast.success('Enregistrement importé : transcription lancée');

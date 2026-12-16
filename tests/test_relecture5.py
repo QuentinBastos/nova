@@ -377,9 +377,13 @@ def test_releve_android_sans_rappels_perimes():
     try:
         work.todo_update(faite["id"], done=True)
         work.todo_update(serie["id"], done=True)   # passe à la fois suivante : l'ancien rappel est périmé
-        msgs = [{"title": "Rappel", "todo_id": t["id"]} for t in (ouverte, faite, serie)] + [{"title": "Autre"}]
-        kept = main._still_current(msgs)
+        avant = 1.0   # mis en file avant que la série soit cochée
+        msgs = [{"title": "Rappel", "todo_id": t["id"], "queued_at": avant} for t in (ouverte, faite, serie)]
+        kept = main._still_current([*msgs, {"title": "Autre"}])
         assert [m.get("todo_id") for m in kept] == [ouverte["id"], None]
+        # Rappel de la nouvelle fois mis en file après la coche (avant qu'elle soit marquée donnée) : gardé.
+        apres = [{"title": "Rappel", "todo_id": serie["id"], "queued_at": 9e12}]
+        assert main._still_current(apres) == apres
     finally:
         for t in (ouverte, faite, serie):
             work.todo_delete(t["id"])

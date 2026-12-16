@@ -421,8 +421,9 @@ export function useWorkData(refreshKey: number) {
   // Copie de la liste gardée sur l'appareil à chaque changement (ajout, case cochée), pas seulement à la relecture
   // complète : un rechargement pendant une coupure montre ce qu'on vient de faire.
   useEffect(() => {
-    if (todos) writeCache(CACHE_TODOS, todos);
-  }, [todos]);
+    // Heure de la dernière lecture réussie, pas celle du changement : le bandeau « données de HH:MM » reste juste.
+    if (todos && todosAt) writeCache(CACHE_TODOS, todos, todosAt);
+  }, [todos, todosAt]);
 
   const loadTodos = useCallback(async () => {
     const mine = ++todoSeq.current;

@@ -264,3 +264,18 @@ def test_copie_privee_fichiers_en_600(isolated):
 def test_nul_dans_le_chemin_refuse_proprement(isolated):
     with pytest.raises(ValueError):
         maintenance.check_mirror(str(Path("/tmp")) + "\x00x")
+
+
+def test_anciennes_copies_adoptees_et_videes_du_jeton(isolated, tmp_path):
+    """Copies faites avant la marque : marquées (supprimées au-delà de 7) et vidées de config.local.yaml."""
+    disque = tmp_path / "disque-ancien"
+    vieille = disque / maintenance.MIRROR_FOLDER / "2020-01-01"
+    vieille.mkdir(parents=True)
+    (vieille / "tasks.db").write_bytes(b"x")
+    (vieille / "config.local.yaml").write_text("desktop:\n  power_token: secret\n", encoding="utf-8")
+    etranger = disque / maintenance.MIRROR_FOLDER / "2020-01-02"   # pas une copie de Nova : jamais touché
+    etranger.mkdir()
+    (etranger / "photo.jpg").write_bytes(b"y")
+    maintenance._adopt_old_copies(disque / maintenance.MIRROR_FOLDER)
+    assert (vieille / ".copie-nova").is_file() and not (vieille / "config.local.yaml").exists()
+    assert not (etranger / ".copie-nova").exists() and (etranger / "photo.jpg").exists()

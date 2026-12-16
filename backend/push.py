@@ -158,7 +158,8 @@ def queued(device_id: str, after: int = 0) -> dict[str, Any]:
             else:
                 data.pop(device_id, None)
             _outbox_save(data)
-    return {"messages": [m["message"] for m in waiting],
+    # « queued_at » : heure de mise en file, pour écarter un rappel devenu périmé depuis (main._still_current).
+    return {"messages": [{**m["message"], "queued_at": m.get("at", 0)} for m in waiting],
             "last": max((m.get("id", 0) for m in waiting), default=after)}
 
 

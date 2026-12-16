@@ -70,7 +70,10 @@ else
   BRANCH="$(git rev-parse --abbrev-ref HEAD)"
   # Réseau qui pend : abandon au lieu de bloquer Nova (qui refuse les nouveaux tours pendant une mise à jour).
   FETCH=(git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 fetch -q)
-  export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o ConnectTimeout=20 -o BatchMode=yes}"
+  # Sans écraser un réglage de l'utilisateur (core.sshCommand : clé, agent), que la variable remplacerait.
+  if [[ -z "$(git config core.sshCommand || true)" ]]; then
+    export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o ConnectTimeout=20 -o BatchMode=yes}"
+  fi
   "${FETCH[@]}" "$HTTPS" "$BRANCH" || "${FETCH[@]}" origin "$BRANCH" || {
     status failed "Dépôt injoignable : mise à jour annulée (voir logs/update.log)"; exit 1; }
   if ! git merge --ff-only FETCH_HEAD; then
@@ -203,6 +206,9 @@ for _ in 1 2 3 4 5; do
   sleep 2
 done
 if [[ $back == 0 ]]; then
+  # « Revenir à la version précédente » doit pouvoir le faire ensuite (sinon « Pas de version précédente », et une
+  # nouvelle mise à jour dirait « Déjà à jour » sur une version qui ne se construit pas).
+  printf '{"from": "%s", "to": "%s", "at": %s}\n' "$OLD" "$(git rev-parse --short HEAD)" "$(date +%s)" > "$PREVIOUS"
   status failed "$WHAT, et le retour à $OLD n'a pas pu se faire (git occupé ?) : Nova tourne encore sur l'ancienne version, relance la mise à jour ou « Revenir à la version précédente » (voir logs/update.log)$KEPT"
   exit 1
 fi

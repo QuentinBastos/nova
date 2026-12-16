@@ -186,7 +186,10 @@ test("enregistrement interrompu : « Transcrire ce qui a été reçu », erreur,
   await page.route(`**/backend/api/notes/${n.id}`, async (route) => {
     const resp = await route.fetch();
     const body = await resp.json();
-    await route.fulfill({ response: resp, json: { ...body, updated: (body.updated ?? body.created) - 600 } });
+    await route.fulfill({
+      response: resp,
+      json: { ...body, updated: (body.updated ?? body.created) - 600 },
+    });
   });
   await page.goto(`/?note=${n.id}`);
   await expect(
@@ -302,10 +305,9 @@ test.describe("micro refusé", () => {
     });
   });
 
-  // BOGUE : l'enregistreur n'a pas de bouton pour abandonner. Micro refusé, « Terminer et transcrire » répond
-  // « Aucun audio reçu » et l'écran reste là (même en changeant de vue : il reste monté), jusqu'à un rechargement,
-  // et une note vide reste en « Enregistrement » dans la liste. Quand ce sera corrigé, ce test passera : enlever
-  // test.fail().
+  // Bug corrigé, verrouillé ici : micro refusé, l'enregistreur n'avait aucun moyen d'être quitté sans recharger,
+  // et une note vide restait « en enregistrement ». « Annuler » ramène aux notes et met la note vide à la corbeille.
+
   test("micro refusé : on peut revenir aux notes sans recharger", async ({
     page,
   }) => {
@@ -334,22 +336,28 @@ test.describe("micro refusé", () => {
         "Micro refusé : autorise-le pour ce site dans le navigateur",
       ),
     ).toBeVisible();
-    await page.getByRole("button", { name: "Terminer et transcrire" }).click();
-    await expect(toast(page, "Aucun audio reçu")).toBeVisible();
-    // Attendu : un moyen de quitter l'enregistreur (Annuler / Fermer) qui ramène à la liste des notes.
     await expect(
-      page.getByRole("button", { name: /Annuler|Fermer|Abandonner/ }),
-    ).toBeVisible({
-      timeout: 3000,
-    });
+      page.getByRole("button", { name: "Terminer et transcrire" }),
+    ).toBeDisabled();
+    await page.getByRole("button", { name: "Annuler", exact: true }).click();
+    await expect(page.getByText("Micro refusé", { exact: false })).toHaveCount(
+      0,
+    );
+    await expect(
+      page.getByRole("button", { name: "Nouvelle page" }).first(),
+    ).toBeVisible();
+    const list = await (await page.request.get(`${API}/notes`)).json();
+    expect(list.notes.filter((n: Note) => n.step === "recording")).toHaveLength(
+      0,
+    );
   });
 });
 
 test.describe("deux appareils", () => {
-  // BOGUE : pendant qu'un appareil enregistre, tous les autres montrent la note comme « Enregistrement interrompu
+  // Bug corrigé, verrouillé ici : pendant qu'un appareil enregistre, tous les autres montrent la note comme « Enregistrement interrompu
   // (page fermée ou téléphone éteint) » avec « Transcrire ce qui a été reçu » et « Supprimer ». Un clic là-dessus
   // ferme l'enregistrement en cours : les morceaux suivants du téléphone sont refusés (400) et renvoyés sans fin,
-  // la fin du cours est perdue. Enlever test.fail() une fois corrigé.
+  // la fin du cours est perdue.
   test("une note en cours d’enregistrement ailleurs n’est pas dite « interrompue »", async ({
     page,
     context,
@@ -386,16 +394,19 @@ test.describe("deux appareils", () => {
       other.getByRole("textbox", { name: "Titre de la page" }),
     ).toHaveValue(title);
     await expect(
+      other.getByText("Enregistrement en cours sur un autre appareil", {
+        exact: false,
+      }),
+    ).toBeVisible();
+    await expect(
       other.getByText("Enregistrement interrompu", { exact: false }),
-    ).toHaveCount(0, {
-      timeout: 3000,
-    });
+    ).toHaveCount(0);
   });
 });
 
 test.describe("horloge avant le micro", () => {
-  // BOGUE : tant que le micro n'est pas ouvert (demande d'autorisation affichée, ou micro refusé), startedAt vaut 0
-  // et l'horloge affiche le temps écoulé depuis 1970 (« 499271:48:05 »). Enlever test.fail() une fois corrigé.
+  // Bug corrigé, verrouillé ici : tant que le micro n'est pas ouvert (demande d'autorisation affichée, ou micro refusé), startedAt vaut 0
+  // et l'horloge affiche le temps écoulé depuis 1970 (« 499271:48:05 »).
   test("l’horloge reste à 00:00 tant que le micro n’est pas ouvert", async ({
     page,
   }) => {
@@ -434,8 +445,8 @@ test.describe("horloge avant le micro", () => {
 });
 
 test.describe("import raté", () => {
-  // BOGUE : le Studio crée la note AVANT d'envoyer le fichier ; un import refusé (fichier vide, trop gros, réseau
-  // coupé) laisse une note vide « Enregistrement interrompu » dans la liste. Enlever test.fail() une fois corrigé.
+  // Bug corrigé, verrouillé ici : le Studio crée la note AVANT d'envoyer le fichier ; un import refusé (fichier vide, trop gros, réseau
+  // coupé) laisse une note vide « Enregistrement interrompu » dans la liste.
   test("un import refusé ne laisse pas de note vide", async ({ page }) => {
     await page.route(`**${API}/notes`, async (route) => {
       if (route.request().method() !== "GET") return route.fallback();

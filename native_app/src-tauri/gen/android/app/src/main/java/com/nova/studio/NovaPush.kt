@@ -236,6 +236,8 @@ object NovaPush {
       .setContentIntent(pending)
       // Mise à jour d'une notification déjà là (réponse envoyée, rappel non mis à jour) : sans nouvelle alerte.
       .setOnlyAlertOnce(message.optBoolean("quiet", false))
+      // Nouvelle notification d'une même relève (après la première) : affichée sans son ni vibration.
+      .setSilent(message.optBoolean("silent", false))
       .setGroup(GROUP)
     // Rappel d'une todo : « Fait » et « Reporter 1 h », comme dans la PWA (NovaActionReceiver).
     if (message.has("todo_id")) {
