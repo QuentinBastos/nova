@@ -878,7 +878,9 @@ def _model_error(exc: Exception) -> ValueError:
     au lieu du message de huggingface_hub."""
     log.warning("Modèle de transcription %s impossible à charger : %s", settings.notes.stt_model, exc)
     text = f"{type(exc).__name__} {exc}".lower()
-    if any(w in text for w in ("hub", "internet", "connect", "localentrynotfound", "huggingface", "offline")):
+    # Le chemin du cache (…/huggingface/hub/…) peut apparaître dans une erreur locale : on ne juge que sur les mots
+    # du réseau et le type d'erreur de huggingface_hub.
+    if any(w in text for w in ("internet", "connect", "localentrynotfound", "offline", "network", "resolve host")):
         return ValueError(f"Modèle de transcription ({settings.notes.stt_model}) absent de cette machine et "
                           "téléchargement impossible : vérifie la connexion à Internet, puis « Réessayer » "
                           "(le premier téléchargement fait plus d'un Go)")

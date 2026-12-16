@@ -405,7 +405,7 @@ YAML
   chmod 600 "$keys" "$conf"
   # Nom de l'agent : celui déjà choisi dans voice_agent/.env (même vide) ; vide pour un .env d'avant sans nom
   # (son client LiveKit compte sur l'envoi automatique de l'agent) ; « nova » pour une nouvelle installation.
-  name="$(sed -n 's/^AGENT_NAME=//p' "$REPO/voice_agent/.env" 2>/dev/null | tail -1)"
+  name="$(sed -n 's/^AGENT_NAME=//p' "$REPO/voice_agent/.env" 2>/dev/null | tail -1 || true)"   # pas de .env : vide
   [[ -s "$REPO/voice_agent/.env" ]] || name=nova
   set_env "$REPO/voice_agent/.env" LIVEKIT_URL ws://127.0.0.1:7880
   set_env "$REPO/voice_agent/.env" LIVEKIT_API_KEY "$key"

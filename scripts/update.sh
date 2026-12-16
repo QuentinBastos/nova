@@ -208,7 +208,9 @@ done
 if [[ $back == 0 ]]; then
   # « Revenir à la version précédente » doit pouvoir le faire ensuite (sinon « Pas de version précédente », et une
   # nouvelle mise à jour dirait « Déjà à jour » sur une version qui ne se construit pas).
-  printf '{"from": "%s", "to": "%s", "at": %s}\n' "$OLD" "$(git rev-parse --short HEAD)" "$(date +%s)" > "$PREVIOUS"
+  # (Mise à jour seulement : après un retour arrière raté, la version d'avant reste celle d'avant.)
+  [[ "$MODE" == update ]] && \
+    printf '{"from": "%s", "to": "%s", "at": %s}\n' "$OLD" "$(git rev-parse --short HEAD)" "$(date +%s)" > "$PREVIOUS"
   status failed "$WHAT, et le retour à $OLD n'a pas pu se faire (git occupé ?) : Nova tourne encore sur l'ancienne version, relance la mise à jour ou « Revenir à la version précédente » (voir logs/update.log)$KEPT"
   exit 1
 fi

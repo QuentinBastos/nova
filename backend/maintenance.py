@@ -145,7 +145,8 @@ def _adopt_old_copies(dest_root: Path) -> None:
             for name in _MIRROR_SKIP:
                 with contextlib.suppress(OSError):
                     (p / name).unlink()
-            (p / _MIRROR_MARK).write_text("Copie d'une sauvegarde de Nova\n", encoding="utf-8")
+            with contextlib.suppress(OSError):   # copie en lecture seule : laissée telle quelle
+                (p / _MIRROR_MARK).write_text("Copie d'une sauvegarde de Nova\n", encoding="utf-8")
 
 
 def mirror_after_backup(result: dict[str, Any], memory: Any) -> None:
