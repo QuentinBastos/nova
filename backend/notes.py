@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import io
 import json
 import logging
 import math
@@ -33,8 +34,9 @@ import time
 import unicodedata
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
+from . import audio_chunks
 from .config import settings
 from .texte import printable
 
@@ -289,13 +291,13 @@ def add_chunk(note_id: str, seq: int, data: bytes) -> dict[str, Any]:
     return _update(note_id, chunks=count)
 
 
-def import_audio(note_id: str, data: bytes, filename: str) -> dict[str, Any]:
-    """Fichier audio ou vidéo déjà enregistré (dictaphone, Zoom) : remplace les morceaux, puis la file. Hors du
-    verrou des écritures pendant la copie (jusqu'à 2 Go) : les autres pages restent enregistrables."""
-    if not data:
-        raise ValueError("Fichier vide")
-    if len(data) > MAX_IMPORT:
-        raise ValueError("Fichier de plus de 2 Go")
+def import_audio(note_id: str, data: bytes | BinaryIO, filename: str) -> dict[str, Any]:
+    """Fichier audio ou vidéo déjà enregistré (dictaphone, Zoom) : remplace les morceaux, puis la file.
+
+    `data` : les octets, ou un fichier ouvert (l'envoi que le serveur web a déjà mis sur disque), recopié par
+    blocs : un enregistrement de 2 Go ne passe jamais en entier par la mémoire. Hors du verrou des écritures
+    pendant la copie : les autres pages restent enregistrables."""
+    src: BinaryIO = io.BytesIO(data) if isinstance(data, bytes | bytearray) else data
     # Deux envois en même temps (double clic, nouvel essai du client) : un seul passe, l'autre effacerait le
     # fichier que le premier est en train d'écrire.
     with _mutex:
@@ -303,22 +305,38 @@ def import_audio(note_id: str, data: bytes, filename: str) -> dict[str, Any]:
             raise ValueError("Enregistrement déjà terminé")
         _importing.add(note_id)
     try:
-        return _import_audio(note_id, data, filename)
+        return _import_audio(note_id, src, filename)
     finally:
         with _mutex:
             _importing.discard(note_id)
 
 
 _importing: set[str] = set()
+_COPY_BLOCK = 1024 * 1024
 
 
-def _import_audio(note_id: str, data: bytes, filename: str) -> dict[str, Any]:
+def _import_audio(note_id: str, src: BinaryIO, filename: str) -> dict[str, Any]:
     d = _audio_dir(note_id)
-    shutil.rmtree(d, ignore_errors=True)
-    d.mkdir(parents=True, exist_ok=True)
     ext = Path(filename or "").suffix.lower()
     ext = ext if re.fullmatch(r"\.[a-z0-9]{1,5}", ext) else ".audio"
-    (d / f"import{ext}").write_bytes(data)
+    audio_root().mkdir(parents=True, exist_ok=True)
+    # Copié à côté d'abord : un fichier vide ou trop gros est refusé sans avoir effacé les morceaux déjà reçus.
+    tmp = audio_root() / f".{note_id}.import.tmp"
+    size = 0
+    try:
+        with tmp.open("wb") as out:
+            while block := src.read(_COPY_BLOCK):
+                size += len(block)
+                if size > MAX_IMPORT:
+                    raise ValueError("Fichier de plus de 2 Go")
+                out.write(block)
+        if not size:
+            raise ValueError("Fichier vide")
+        shutil.rmtree(d, ignore_errors=True)
+        d.mkdir(parents=True, exist_ok=True)
+        os.replace(tmp, d / f"import{ext}")
+    finally:
+        tmp.unlink(missing_ok=True)
     _update(note_id, source="import", chunks=1)
     return finish(note_id)
 
@@ -347,24 +365,50 @@ def add_photo(note_id: str, data: bytes, at_s: float | None) -> dict[str, Any]:
     return _update(note_id, photos=photos)
 
 
-def _assemble(note_id: str) -> Path:
-    """Les morceaux bout à bout (MediaRecorder découpe un seul flux : leur concaténation se lit d'un trait), ou le
-    fichier importé. Un trou dans la numérotation (morceau jamais arrivé) est signalé, la suite reste utilisée."""
+def _assemble(note_id: str) -> list[tuple[Path, int, int]]:
+    """Fichiers à décoder l'un après l'autre : (fichier, morceaux qu'il contient, morceaux perdus juste avant).
+
+    Le fichier importé, ou les morceaux bout à bout (MediaRecorder découpe un seul flux : leur concaténation se
+    lit d'un trait). Un morceau jamais arrivé au milieu arrêterait le décodage au trou : chaque suite de morceaux
+    consécutifs après un trou devient son propre fichier, avec l'en-tête du morceau 0 (audio_chunks)."""
     d = _audio_dir(note_id)
     imported = sorted(d.glob("import.*"))
     if imported:
-        return imported[0]
+        return [(imported[0], 1, 0)]
     parts = sorted(d.glob("chunk-*.part"))
     if not parts:
         raise ValueError("Aucun audio reçu")
-    seqs = [int(p.stem.split("-")[1]) for p in parts]
-    missing = sorted(set(range(seqs[-1] + 1)) - set(seqs))
-    if missing:
-        log.warning("Note %s : morceaux manquants %s", note_id, missing[:10])
-    out = d / "audio.webm"
-    with out.open("wb") as fh:
-        for p in parts:
-            fh.write(p.read_bytes())
+    runs: list[tuple[int, list[Path]]] = []   # (morceaux perdus avant, morceaux de la suite)
+    expected = 0
+    for p in parts:
+        seq = int(p.stem.split("-")[1])
+        if seq != expected or not runs:
+            runs.append((seq - expected, []))
+        runs[-1][1].append(p)
+        expected = seq + 1
+    for old in d.glob("audio*"):   # assemblage d'un essai précédent (relance) : refait d'après les morceaux
+        old.unlink(missing_ok=True)
+    first = parts[0].read_bytes() if parts[0].name == "chunk-00000.part" else b""
+    if not first:   # début jamais arrivé : pas d'en-tête à remettre, tout bout à bout (le décodeur dira s'il lit)
+        runs = [(runs[0][0], parts)]
+    ext = audio_chunks.extension(first[:64])
+    out: list[tuple[Path, int, int]] = []
+    for i, (lost, run) in enumerate(runs):
+        dest = d / (f"audio{ext}" if i == 0 else f"audio-{i}{ext}")
+        data = b"".join(p.read_bytes() for p in run)
+        if i and first:
+            fixed = audio_chunks.resume(first, data)
+            if fixed is None:
+                log.warning("Note %s : suite après le trou illisible seule, mise bout à bout", note_id)
+                with (d / out[-1][0].name).open("ab") as fh:
+                    fh.write(data)
+                out[-1] = (out[-1][0], out[-1][1] + len(run), out[-1][2])
+                continue
+            data = fixed
+        dest.write_bytes(data)
+        out.append((dest, len(run), lost))
+    if len(runs) > 1 or runs[0][0]:
+        log.warning("Note %s : %d morceau(x) jamais arrivé(s)", note_id, sum(lost for lost, _r in runs))
     return out
 
 
@@ -831,7 +875,7 @@ def prepare_audio(src: Path) -> Any:
             return np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32) / 32768.0
         log.warning("FFmpeg n'a pas lu %s (%s) : décodage sans filtre", src.name, proc.stderr[-200:])
     try:
-        return decode_audio(src.read_bytes())
+        return decode_audio(src)
     except ImportError as exc:
         # Décodeur absent (Nova installée sans la voix) : ce n'est pas le fichier qui est en cause.
         raise ValueError("Transcription non installée sur cette machine : relance l'installateur avec --voice") \
@@ -910,13 +954,82 @@ def segments_to_markdown(title: str, segments: list[tuple[float, float, str]]) -
     return "\n".join(lines)
 
 
+CHUNK_S = 30.0      # un morceau du Studio dure ~30 s (requestData) : durée d'un morceau perdu, à défaut de mieux
+_GAP_PAD_S = 1.0    # silence posé à la place d'un trou : Whisper ne colle pas les mots d'avant et d'après
+
+
+def _duration_words(seconds: float) -> str:
+    return f"{round(seconds)} s" if seconds < 90 else f"{round(seconds / 60)} min"
+
+
+def load_audio(note_id: str) -> tuple[Any, list[tuple[float, float]]]:
+    """Signal de la note (voir prepare_audio) et ses trous : [(position dans le signal en s, durée perdue en s)].
+
+    Chaque partie (_assemble) est décodée seule ; un trou y devient une seconde de silence (pas 30 : la mémoire et
+    Whisper n'ont pas à traiter du vide), et sa durée estimée d'après celle des morceaux reçus sert à remettre les
+    heures de la transcription à leur place."""
+    import numpy as np
+
+    pieces: list[Any] = []
+    gaps: list[tuple[float, float]] = []
+    per_chunk: float | None = None
+    pos = 0
+    for i, (path, count, lost) in enumerate(_assemble(note_id)):
+        try:
+            samples = prepare_audio(path)
+        except ValueError:
+            if i == 0:
+                raise
+            log.warning("Note %s : partie %s illisible après un trou, laissée de côté", note_id, path.name)
+            lost, samples = lost + count, None
+        if lost:
+            pad = np.zeros(int(_GAP_PAD_S * 16000), dtype=np.float32)
+            gaps.append((pos / 16000, lost * (per_chunk or CHUNK_S)))
+            pieces.append(pad)
+            pos += len(pad)
+        if samples is None or not len(samples):
+            continue
+        if per_chunk is None and count:
+            per_chunk = min(120.0, max(1.0, len(samples) / 16000 / count))
+        pieces.append(samples)
+        pos += len(samples)
+    if not pieces:
+        return np.zeros(0, dtype=np.float32), gaps
+    return np.concatenate(pieces), gaps
+
+
+def _with_gaps(segments: list[tuple[float, float, str]],
+               gaps: list[tuple[float, float]]) -> list[tuple[float, float, str]]:
+    """Heures du signal (trous réduits à une seconde) remises en heures de l'enregistrement, et une ligne qui dit
+    le passage perdu à sa place (la note rédigée le signale au lieu de recoller deux phrases sans rapport)."""
+    if not gaps:
+        return segments
+    out: list[tuple[float, float, str]] = []
+    marks = sorted(gaps)
+
+    def shift(t: float) -> float:
+        return t + sum(lost - _GAP_PAD_S for at, lost in marks if t > at)
+
+    def mark(at: float, lost: float) -> tuple[float, float, str]:
+        start = shift(at)
+        return start, start + lost, f"(Passage d'environ {_duration_words(lost)} jamais reçu par Nova.)"
+
+    pending = list(marks)
+    for s, e, text in segments:
+        while pending and pending[0][0] <= s:
+            out.append(mark(*pending.pop(0)))
+        out.append((shift(s), shift(e), text))
+    out += [mark(at, lost) for at, lost in pending]
+    return out
+
+
 async def transcribe(note_id: str) -> list[tuple[float, float, str]]:
     meta = read(note_id)
-    src = await asyncio.to_thread(_assemble, note_id)
-    samples = await asyncio.to_thread(prepare_audio, src)
+    samples, gaps = await asyncio.to_thread(load_audio, note_id)
     duration = len(samples) / 16000
-    _update(note_id, step="transcribing", progress=0.0, duration_s=round(duration, 1))
-    if duration < 1:
+    real = duration + sum(lost - _GAP_PAD_S for _at, lost in gaps)
+    _update(note_id, step="transcribing", progress=0.0, duration_s=round(real, 1))
+    if duration - _GAP_PAD_S * len(gaps) < 1:
         raise ValueError("Enregistrement vide ou illisible")
     model = await _model()
     loop = asyncio.get_running_loop()
@@ -938,6 +1051,7 @@ async def transcribe(note_id: str) -> list[tuple[float, float, str]]:
     segments = await asyncio.to_thread(run)
     if not any(t.strip() for _s, _e, t in segments):
         raise ValueError("Aucune parole reconnue dans l'enregistrement")
+    segments = _with_gaps(segments, gaps)
     md = segments_to_markdown(meta["title"], segments)
     with _mutex:
         _check_job()

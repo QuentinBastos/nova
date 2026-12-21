@@ -1216,6 +1216,7 @@ async def ticket_board(closed_days: int = 14) -> list[dict[str, Any]]:
         last = {}
     for row in rows:
         row["last_activity"] = last.get(row["number"])
+        row["pr"] = _pr_badge(row["number"])
     return rows
 
 
@@ -1254,6 +1255,7 @@ async def ticket_get(number: int) -> dict[str, Any]:
         for c in issue["comments"]["nodes"]
     ]
     out["prs"] = _linked_prs(issue)
+    _prs_seen[int(number)] = (time.time(), REPO.strip(), out["prs"])
     try:
         out["activity"] = ticket_activity(number)
     except sqlite3.Error:
@@ -1262,6 +1264,22 @@ async def ticket_get(number: int) -> dict[str, Any]:
 
 
 _PR = "number title state isDraft url commits(last:1){nodes{commit{statusCheckRollup{state}}}}"
+
+# PR vues à la dernière ouverture de chaque fiche : posées sur sa carte du tableau sans les demander à GitHub pour
+# tous les tickets (+23 % du coût GraphQL de chaque lecture du tableau, relu toutes les 30 s par chaque écran).
+# Gardées PR_SEEN_TTL secondes : plus vieilles, l'état de la CI ou de la fusion ne veut plus rien dire.
+PR_SEEN_TTL = 6 * 3600
+_prs_seen: dict[int, tuple[float, str, list[dict[str, Any]]]] = {}
+
+
+def _pr_badge(number: int) -> dict[str, Any] | None:
+    """PR la plus utile du ticket (ouverte d'abord, sinon la plus récente) vue à la dernière ouverture de sa fiche."""
+    seen = _prs_seen.get(number)
+    if not seen or time.time() - seen[0] > PR_SEEN_TTL or not same_repo(seen[1]) or not seen[2]:
+        return None
+    pr = seen[2][0]
+    return {"number": pr["number"], "state": pr["state"], "draft": pr["draft"], "checks": pr["checks"],
+            "url": pr["url"], "count": len(seen[2]), "seen_at": seen[0]}
 
 
 def _linked_prs(issue: dict[str, Any]) -> list[dict[str, Any]]:

@@ -75,14 +75,15 @@ def test_morceaux_dans_l_ordre_et_sans_doublon(note):
     notes.add_chunk(nid, 0, b"XXX")            # renvoi après une réponse perdue : le premier reste
     meta = notes.add_chunk(nid, 1, b"BBB")
     assert meta["chunks"] == 3
-    assert notes._assemble(nid).read_bytes() == b"AAABBBCCC"
+    assert [p.read_bytes() for p, _n, _l in notes._assemble(nid)] == [b"AAABBBCCC"]
 
 
 def test_morceau_manquant_ne_bloque_pas(note):
     nid = note["id"]
     notes.add_chunk(nid, 0, b"AAA")
     notes.add_chunk(nid, 2, b"CCC")
-    assert notes._assemble(nid).read_bytes() == b"AAACCC"
+    # Format inconnu : rien à recoller proprement, la suite est mise bout à bout (comme avant).
+    assert [(p.read_bytes(), n) for p, n, _l in notes._assemble(nid)] == [(b"AAACCC", 2)]
 
 
 @pytest.mark.parametrize("seq,data", [(-1, b"x"), (notes.MAX_CHUNKS, b"x"), (0, b"")])

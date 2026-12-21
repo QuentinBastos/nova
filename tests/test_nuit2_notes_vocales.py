@@ -252,26 +252,215 @@ def test_fichier_corrompu_message_lisible(monkeypatch):
         notes.purge(nid)
 
 
-@pytest.mark.xfail(strict=True, reason="BOGUE : un morceau manquant au milieu coupe tout ce qui suit (le décodage "
-                                       "WebM s'arrête au trou), contrairement à ce que dit _assemble")
-def test_morceau_manquant_au_milieu_la_suite_reste(monkeypatch):
-    pytest.importorskip("av")
-    monkeypatch.setattr(notes.shutil, "which", lambda _name: None)   # même décodeur partout (PyAV)
-    data = (FIXTURES / "parole.webm").read_bytes()   # 9,2 s de son pur (généré par ffmpeg)
-    third = len(data) // 3
-    meta = notes.create("Trou", "")
-    nid = meta["id"]
-    try:
-        notes.add_chunk(nid, 0, data[:third])
-        notes.add_chunk(nid, 2, data[2 * third:])    # le morceau 1 n'est jamais arrivé
-        whole = len(notes.prepare_audio(notes._assemble(nid))) / 16000
-        assert whole > 5.0, f"seulement {whole:.1f} s gardées sur ~9 s"
-    finally:
+def _webm_blocks(data):
+    """Débuts des blocs d'audio du fichier : là où Chrome coupe ses morceaux (requestData)."""
+    from backend import audio_chunks
+
+    out, pos = [], data.find(audio_chunks._CLUSTER)
+    while pos < len(data):
+        if data.startswith(audio_chunks._CLUSTER, pos):
+            size = audio_chunks._vint(data, pos + 4)
+            pos += 4 + size[1]
+            tc = audio_chunks._vint(data, pos + 1)      # horodatage du Cluster (0xE7)
+            pos += 1 + tc[1] + tc[0]
+            continue
+        end = audio_chunks._block_end(data, pos)
+        if end is None:
+            break
+        out.append(pos)
+        pos = end
+    return out
+
+
+def _chunks_cut(data, how):
+    if how == "blocs":   # comme Chrome : chaque morceau commence sur un bloc
+        blocks = _webm_blocks(data)
+        cuts = [blocks[len(blocks) // 3], blocks[2 * len(blocks) // 3]]
+    else:                # n'importe où, même au milieu d'un bloc (pire cas)
+        cuts = [len(data) // 3, 2 * len(data) // 3]
+    return [data[:cuts[0]], data[cuts[0]:cuts[1]], data[cuts[1]:]]
+
+
+@pytest.fixture
+def trouee():
+    made = []
+
+    def make(chunks, lost=(1,)):
+        nid = notes.create("Trou", "")["id"]
+        made.append(nid)
+        for i, c in enumerate(chunks):
+            if i not in lost:
+                notes.add_chunk(nid, i, c)
+        return nid
+
+    yield make
+    for nid in made:
         notes._update(nid, step="done")
         notes.delete(nid)
         notes.purge(nid)
 
 
+@pytest.mark.parametrize("decoder", ["pyav", "ffmpeg"])
+@pytest.mark.parametrize("how", ["blocs", "octets"])
+def test_morceau_manquant_au_milieu_la_suite_reste(trouee, monkeypatch, decoder, how):
+    pytest.importorskip("av")
+    if decoder == "pyav":
+        monkeypatch.setattr(notes.shutil, "which", lambda _name: None)
+    elif not notes.shutil.which("ffmpeg"):
+        pytest.skip("FFmpeg absent")
+    data = (FIXTURES / "parole.webm").read_bytes()   # 9,2 s de son pur (généré par ffmpeg)
+    nid = trouee(_chunks_cut(data, how))             # le morceau 1 n'est jamais arrivé
+    samples, gaps = notes.load_audio(nid)
+    kept = len(samples) / 16000 - notes._GAP_PAD_S
+    # Le premier tiers (~3 s) se lisait déjà ; la suite (~3 s de plus) était perdue au trou.
+    assert kept > 5.0, f"seulement {kept:.1f} s gardées sur ~6 s reçues"
+    assert len(gaps) == 1 and 1.5 < gaps[0][1] < 5.0, gaps   # trou estimé d'après la durée du morceau 0
+
+
+def test_morceau_manquant_suite_recollee_sans_decodeur(trouee):
+    """Sans PyAV (CI) : la suite est un WebM complet (en-tête du morceau 0, Segment de taille inconnue, Cluster)."""
+    from backend import audio_chunks
+
+    data = (FIXTURES / "parole.webm").read_bytes()
+    nid = trouee(_chunks_cut(data, "octets"))
+    (first, n1, lost1), (second, n2, lost2) = notes._assemble(nid)
+    assert (n1, lost1, n2, lost2) == (1, 0, 1, 1)
+    assert first.read_bytes() == _chunks_cut(data, "octets")[0]
+    fixed = second.read_bytes()
+    head = audio_chunks.header(data)
+    assert fixed.startswith(head) and fixed[len(head):].startswith(audio_chunks._CLUSTER)
+    seg = head.find(audio_chunks._SEGMENT)
+    assert audio_chunks._vint(head, seg + 4)[2], "taille du Segment pas rendue inconnue"
+    rest = fixed[len(head) + len(audio_chunks._NEW_CLUSTER):]
+    assert rest and data.endswith(rest) and audio_chunks._block_end(rest, 0) is not None
+
+
+def test_relance_apres_trou_refait_les_parties(trouee):
+    """Un morceau arrivé en retard (avant la relance) bouche le trou : plus de fichier de suite en trop."""
+    data = (FIXTURES / "parole.webm").read_bytes()
+    chunks = _chunks_cut(data, "octets")
+    nid = trouee(chunks)
+    assert len(notes._assemble(nid)) == 2
+    notes.add_chunk(nid, 1, chunks[1])
+    parts = notes._assemble(nid)
+    assert [(p.name, n, lost) for p, n, lost in parts] == [("audio.webm", 3, 0)]
+    assert parts[0][0].read_bytes() == data
+    assert sorted(p.name for p in parts[0][0].parent.glob("audio*")) == ["audio.webm"]
+
+
+def test_debut_perdu_tout_bout_a_bout(trouee):
+    data = (FIXTURES / "parole.webm").read_bytes()
+    chunks = _chunks_cut(data, "octets")
+    nid = trouee(chunks, lost=(0,))
+    assert [(p.read_bytes(), n, lost) for p, n, lost in notes._assemble(nid)] == [(chunks[1] + chunks[2], 2, 1)]
+
+
+def _ffmpeg_audio(tmp_path, ext, *args):
+    ffmpeg = notes.shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("FFmpeg absent")
+    out = tmp_path / f"son{ext}"
+    notes.subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+                          "sine=frequency=550:duration=9:sample_rate=48000", "-ac", "1", *args, str(out)], check=True)
+    return out.read_bytes()
+
+
+def test_safari_mp4_fragmente_trou_au_milieu(trouee, tmp_path):
+    pytest.importorskip("av")
+    from backend import audio_chunks
+
+    data = _ffmpeg_audio(tmp_path, ".m4a", "-c:a", "aac", "-b:a", "32k", "-movflags",
+                         "frag_keyframe+empty_moov+default_base_moof", "-frag_duration", "500000")
+    moofs = [p for p, t, _s in audio_chunks._boxes(data) if t == b"moof"]
+    assert len(moofs) > 6
+    a, b = moofs[len(moofs) // 3], moofs[2 * len(moofs) // 3]
+    nid = trouee([data[:a], data[a:b], data[b:]])
+    parts = notes._assemble(nid)
+    assert [p.suffix for p, _n, _l in parts] == [".m4a", ".m4a"]
+    samples, gaps = notes.load_audio(nid)
+    assert len(samples) / 16000 - notes._GAP_PAD_S > 5.0 and len(gaps) == 1
+
+
+def test_ogg_trou_au_milieu(trouee, tmp_path):
+    pytest.importorskip("av")
+    data = _ffmpeg_audio(tmp_path, ".ogg", "-c:a", "libopus", "-b:a", "24k", "-page_duration", "500000")
+    n = len(data)
+    nid = trouee([data[:n // 3], data[n // 3:2 * n // 3], data[2 * n // 3:]])
+    samples, gaps = notes.load_audio(nid)
+    assert len(samples) / 16000 - notes._GAP_PAD_S > 5.0 and len(gaps) == 1
+
+
+def test_heures_remises_apres_un_trou():
+    segs = [(0.0, 4.0, "avant"), (6.5, 9.0, "après")]
+    # Trou de 30 s à 5 s du signal, réduit à une seconde de silence (5 s à 6 s).
+    out = notes._with_gaps(segs, [(5.0, 30.0)])
+    assert out[0] == (0.0, 4.0, "avant")
+    assert out[1][0] == 5.0 and out[1][1] == 35.0 and "30 s" in out[1][2]
+    assert out[2] == (6.5 + 29.0, 9.0 + 29.0, "après")
+    assert notes._with_gaps(segs, []) == segs
+    # Trou en toute fin (rien de reçu après) : signalé quand même.
+    assert "2 min" in notes._with_gaps(segs, [(9.5, 120.0)])[-1][2]
+
+
 def test_relance_refusee_pendant_l_enregistrement(rec):
     with pytest.raises(ValueError):
         notes.retry(rec, "transcribing")
+
+
+class _Lecture:
+    """Fichier envoyé, lu par blocs : retient la plus grosse lecture demandée."""
+
+    def __init__(self, data):
+        self.data, self.pos, self.biggest = data, 0, 0
+
+    def read(self, n=-1):
+        if n is None or n < 0:
+            raise AssertionError("fichier lu en entier d'un coup")
+        self.biggest = max(self.biggest, n)
+        out = self.data[self.pos:self.pos + n]
+        self.pos += len(out)
+        return out
+
+
+def test_import_recopie_par_blocs(trouee):
+    data = bytes(range(256)) * (14 * 1024)   # 3,5 Mo
+    nid = trouee([])
+    src = _Lecture(data)
+    notes.import_audio(nid, src, "cours.m4a")
+    assert src.biggest <= 1024 * 1024
+    assert (notes.audio_root() / nid / "import.m4a").read_bytes() == data
+    assert notes.read(nid)["step"] == "queued" and notes.queue().get_nowait() == nid
+
+
+@pytest.mark.parametrize("data,message", [(b"x" * 3000, "2 Go"), (b"", "vide")])
+def test_import_refuse_garde_les_morceaux(trouee, monkeypatch, data, message):
+    monkeypatch.setattr(notes, "MAX_IMPORT", 2048)
+    monkeypatch.setattr(notes, "_COPY_BLOCK", 1000)
+    nid = trouee([b"debut"], lost=())
+    with pytest.raises(ValueError, match=message):
+        notes.import_audio(nid, _Lecture(data), "cours.wav")
+    assert [p.name for p in (notes.audio_root() / nid).iterdir()] == ["chunk-00000.part"]
+    assert not list(notes.audio_root().glob(".*.tmp"))
+    assert notes.read(nid)["step"] == "recording"
+    assert nid not in notes._importing
+
+
+def test_import_par_la_route():
+    from fastapi.testclient import TestClient
+
+    from backend import devices
+    from backend.main import app
+
+    client = TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420")
+    token, _ = devices.register("Studio de test", "browser")
+    headers = {"X-Nova": "1", "Authorization": f"Bearer {token}"}
+    nid = client.post("/api/notes", json={"title": "Dictaphone", "subject": ""}, headers=headers).json()["id"]
+    data = b"RIFF" + bytes(3 * 1024 * 1024)
+    try:
+        r = client.post(f"/api/notes/{nid}/import", files={"file": ("rdv.wav", data, "audio/wav")}, headers=headers)
+        assert r.status_code == 200 and r.json()["step"] == "queued", r.text
+        assert (notes.audio_root() / nid / "import.wav").read_bytes() == data
+    finally:
+        notes._update(nid, step="done")
+        notes.delete(nid)
+        notes.purge(nid)

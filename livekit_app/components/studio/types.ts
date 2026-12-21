@@ -40,6 +40,9 @@ export interface StatusPayload {
       latency_ms: number | null;
       model: string;
       model_installed: boolean;
+      /** Modèle de la mémoire (recherche dans les notes et fichiers), téléchargé avec celui du chat. */
+      embed_model?: string;
+      embed_installed?: boolean;
     };
     desktop: {
       label: string;

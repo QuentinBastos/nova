@@ -37,6 +37,7 @@ from . import (
     hardware,
     llm,
     maintenance,
+    model_pull,
     native,
     notes,
     oskit,
@@ -243,6 +244,7 @@ _GUARDED_POST = (
     "/api/services/", "/api/desktop/", "/api/memory/reindex", "/api/voice/preload", "/v1/prime",
     "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices", "/api/notify/", "/api/backup", "/api/update",
     "/api/ai-sessions/", "/api/voice/stt", "/api/native/", "/api/share/", "/api/notes", "/api/mcp/",
+    "/api/models/",
 )
 
 
@@ -1765,6 +1767,27 @@ async def toggle_service(group: str, action: str) -> dict[str, Any]:
     return res
 
 
+@app.get("/api/models/pull")
+async def model_pull_state() -> dict[str, Any]:
+    """Avancement du téléchargement des modèles de l'IA locale (le Studio le relit pendant qu'il tourne)."""
+    return model_pull.state()
+
+
+@app.post("/api/models/pull")
+async def model_pull_start() -> dict[str, Any]:
+    """Télécharge ceux des modèles de l'IA locale (chat, mémoire) qui manquent à son Ollama : le bouton
+    « Télécharger » du Studio, au lieu d'un « ollama pull » à taper. Seulement les modèles de la configuration."""
+    mac = await router.check("mac", force=True)
+    if not mac.online:
+        raise HTTPException(409, "IA locale (Ollama) coupée ou injoignable : allume-la dans Machines, puis réessaie")
+    wanted = [settings.mac.model, settings.mac.embed_model]
+    missing = [m for m in dict.fromkeys(wanted) if m and not any(llm.same_model(m, have) for have in mac.models)]
+    try:
+        return model_pull.start(settings.mac.base_url, missing, on_end=_broadcast_status)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @app.post("/api/settings/auto-sleep")
 async def set_auto_sleep(body: AutoSleepBody) -> dict[str, Any]:
     router.auto_sleep = body.enabled
@@ -2437,9 +2460,9 @@ async def notes_audio(note_id: str, request: Request, seq: int = 0) -> dict[str,
 @app.post("/api/notes/{note_id}/import")
 async def notes_import(note_id: str, file: UploadFile = File(...)) -> dict[str, Any]:
     """Enregistrement déjà fait (dictaphone, visio) : transcrit et mis en notes comme un enregistrement du Studio."""
-    data = await file.read(notes.MAX_IMPORT + 1)
+    # Recopié par blocs depuis le fichier temporaire du serveur web (jusqu'à 2 Go), jamais lu en entier en mémoire.
     try:
-        meta = await asyncio.to_thread(notes.import_audio, note_id, data, file.filename or "")
+        meta = await asyncio.to_thread(notes.import_audio, note_id, file.file, file.filename or "")
     except (notes.NoteNotFound, ValueError) as exc:
         raise _note_error(exc) from exc
     await _notes_changed()

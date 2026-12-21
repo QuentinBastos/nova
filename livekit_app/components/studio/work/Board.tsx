@@ -18,6 +18,7 @@ import {
 import { toast } from 'sonner';
 import { profileNow, ticketPrompt } from '../profile';
 import { ContextMenu, MenuGrid, MenuItem, MenuLabel, MenuSeparator, cx } from '../ui';
+import { PrPill, prSpoken } from './PullRequests';
 import { RECENT_EXTERNAL_S, agentActionLabel, agentState, ago } from './agent';
 import {
   LABEL_NAME,
@@ -171,6 +172,7 @@ function Card({
     t.todos > 0 && plural(t.todos, 'rappel', 'rappels'),
     t.steps_total > 0 &&
       `${t.steps_done} étape${t.steps_done > 1 ? 's' : ''} faite${t.steps_done > 1 ? 's' : ''} sur ${t.steps_total}`,
+    t.pr && prSpoken(t.pr),
     working && 'Claude travaille dessus',
     !working &&
       t.last_activity &&
@@ -294,6 +296,7 @@ function Card({
             {t.children_done}/{t.children_total} parties
           </span>
         )}
+        {t.pr && <PrPill pr={t.pr} />}
         {t.blocked_by.length > 0 && (
           <span
             className="text-sys-red flex items-center gap-1"

@@ -186,13 +186,14 @@ def suffix_for(content_type: str | None, filename: str | None) -> str:
         (content_type or "").split(";")[0], ".webm")
 
 
-def decode_audio(data: bytes, rate: int = 16000) -> Any:
-    """Tout format lu par FFmpeg (webm/opus, m4a, wav…) vers un tableau float32 mono à `rate` Hz."""
+def decode_audio(data: bytes | Path, rate: int = 16000) -> Any:
+    """Tout format lu par FFmpeg (webm/opus, m4a, wav…) vers un tableau float32 mono à `rate` Hz. Un chemin est lu
+    au fil du décodage (enregistrement importé de 2 Go : pas copié en mémoire d'abord)."""
     import av
     import numpy as np
 
     chunks = []
-    with av.open(io.BytesIO(data), mode="r") as container:
+    with av.open(io.BytesIO(data) if isinstance(data, bytes) else str(data), mode="r") as container:
         resampler = av.AudioResampler(format="s16", layout="mono", rate=rate)
         for frame in container.decode(audio=0):
             for out in resampler.resample(frame):

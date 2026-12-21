@@ -10,7 +10,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { cx } from '../ui';
-import type { PullRequest } from './api';
+import type { PrBadge, PullRequest } from './api';
 
 const STATE: Record<PullRequest['state'], { label: string; tone: string; icon: typeof GitMerge }> =
   {
@@ -41,6 +41,45 @@ function Checks({ state }: { state: PullRequest['checks'] }) {
       CI en cours
     </span>
   );
+}
+
+/** Pastille de la carte du tableau : « PR #12 » avec l'état de la PR, et celui de la CI tant qu'elle est ouverte. */
+export function PrPill({ pr }: { pr: PrBadge }) {
+  const s = STATE[pr.state];
+  const Icon = s.icon;
+  const ci =
+    pr.state !== 'OPEN' || !pr.checks
+      ? null
+      : pr.checks === 'SUCCESS'
+        ? { tone: 'bg-sys-green', label: 'CI verte' }
+        : pr.checks === 'FAILURE' || pr.checks === 'ERROR'
+          ? { tone: 'bg-sys-red', label: 'CI en échec' }
+          : { tone: 'bg-sys-orange', label: 'CI en cours' };
+  return (
+    <span
+      className={cx('flex items-center gap-1', s.tone)}
+      title={`${prSpoken(pr)} (vu à l’ouverture de la fiche)`}
+    >
+      <Icon className="h-3 w-3" aria-hidden />
+      <span className="tabular-nums">PR #{pr.number}</span>
+      {ci && <span aria-hidden className={cx('h-1.5 w-1.5 rounded-full', ci.tone)} />}
+    </span>
+  );
+}
+
+/** « PR 12 ouverte, CI verte » : pour le nom de la carte lu par les lecteurs d'écran, et la bulle d'aide. */
+export function prSpoken(pr: PrBadge): string {
+  const state = pr.draft && pr.state === 'OPEN' ? 'brouillon' : STATE[pr.state].label.toLowerCase();
+  const ci =
+    pr.state !== 'OPEN' || !pr.checks
+      ? ''
+      : pr.checks === 'SUCCESS'
+        ? ', CI verte'
+        : pr.checks === 'FAILURE' || pr.checks === 'ERROR'
+          ? ', CI en échec'
+          : ', CI en cours';
+  const more = pr.count > 1 ? ` (et ${pr.count - 1} autre${pr.count > 2 ? 's' : ''})` : '';
+  return `PR ${pr.number} ${state}${ci}${more}`;
 }
 
 export function PullRequestList({ prs }: { prs: PullRequest[] }) {

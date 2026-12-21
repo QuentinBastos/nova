@@ -70,6 +70,13 @@ export type TicketCard = {
   last_activity?: TicketActivity | null;
   /** Dernière session « Confier à Claude » lancée dans l'appli pour ce ticket. */
   session?: TicketSession | null;
+  /** PR vue à la dernière ouverture de la fiche (moins de 6 h) : jamais lue pour tout le tableau (quota). */
+  pr?: PrBadge | null;
+};
+export type PrBadge = Pick<PullRequest, 'number' | 'state' | 'draft' | 'checks' | 'url'> & {
+  /** Nombre de PR liées au ticket (la pastille montre la plus utile). */
+  count: number;
+  seen_at: number;
 };
 export type TicketActivity = {
   actor: string;

@@ -426,3 +426,49 @@ console.log(JSON.stringify({{ split: splitTicketBody(body), edited: withDescript
     assert out["sansPlan"] == "Neuf"
     # Mêmes étapes, dans le même état, lues par le backend avant et après.
     assert work.parse_steps(out["edited"]) == work.parse_steps(body)
+
+
+# ---------------------------------------------------------------- PR vue à l'ouverture de la fiche, sur la carte
+def _pr(n, state="OPEN", checks="FAILURE", draft=False):
+    return {"number": n, "title": f"PR{n}", "state": state, "isDraft": draft,
+            "url": f"https://github.com/moi/nova/pull/{n}",
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": checks} if checks else None}}]}}
+
+
+def test_pr_de_la_fiche_posee_sur_la_carte(depot, monkeypatch):
+    monkeypatch.setattr(work, "_prs_seen", {})
+    issue = {**_node(7), "subIssues": {"nodes": []}, "blocking": {"nodes": []}, "comments": {"nodes": []},
+             "closedByPullRequestsReferences": {"nodes": [_pr(40, "MERGED", "SUCCESS")]},
+             "timelineItems": {"nodes": [{"source": _pr(41)}]}}
+    board_queries = []
+
+    async def graphql(q, **v):
+        if "issue(number" in q:
+            return {"repository": {"issue": issue}}
+        board_queries.append(q)
+        return {"repository": {"open": {"nodes": [_node(7), _node(8)]}, "closed": {"nodes": []}}}
+
+    monkeypatch.setattr(work, "_graphql", graphql)
+    # La lecture du tableau change ces valeurs du module : remises en place à la fin du test.
+    for name in ("_board_raw", "_board_repo", "_board_ok_at", "board_stale", "_board_gen"):
+        monkeypatch.setattr(work, name, getattr(work, name))
+    monkeypatch.setattr(work, "_board_raw", None)
+    rows = {r["number"]: r for r in asyncio.run(work.ticket_board())}
+    assert rows[7]["pr"] is None and rows[8]["pr"] is None   # fiche jamais ouverte : rien de deviné
+    asyncio.run(work.ticket_get(7))
+    rows = {r["number"]: r for r in asyncio.run(work.ticket_board())}
+    # La PR ouverte d'abord (CI en échec), avec le nombre de PR liées ; le ticket 8 reste sans.
+    assert {k: rows[7]["pr"][k] for k in ("number", "state", "checks", "count")} == \
+        {"number": 41, "state": "OPEN", "checks": "FAILURE", "count": 2}
+    assert rows[8]["pr"] is None
+    # Le tableau ne demande jamais les PR à GitHub (coût GraphQL de chaque lecture).
+    assert board_queries and not any("PullRequest" in q or "statusCheckRollup" in q for q in board_queries)
+    # Vue il y a plus de 6 h : l'état de la CI ou de la fusion ne veut plus rien dire.
+    at, repo, prs = work._prs_seen[7]
+    work._prs_seen[7] = (at - work.PR_SEEN_TTL - 1, repo, prs)
+    assert work._pr_badge(7) is None
+    # Autre dépôt : ses tickets #7 n'ont pas cette PR.
+    work._prs_seen[7] = (at, repo, prs)
+    monkeypatch.setattr(work, "REPO", "autre/depot")
+    assert work._pr_badge(7) is None
+    work._board_file().unlink(missing_ok=True)

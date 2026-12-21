@@ -382,6 +382,10 @@ class Router:
                     "latency_ms": mac.latency_ms,
                     "model": self.s.mac.model,
                     "model_installed": not mac.online or any(llm.same_model(self.s.mac.model, m) for m in mac.models),
+                    # Modèle de la mémoire (recherche dans les notes et les fichiers) : téléchargé avec l'autre.
+                    "embed_model": self.s.mac.embed_model,
+                    "embed_installed": not mac.online or not self.s.mac.embed_model
+                    or any(llm.same_model(self.s.mac.embed_model, m) for m in mac.models),
                 },
                 "desktop": {
                     "label": self.s.desktop.label,

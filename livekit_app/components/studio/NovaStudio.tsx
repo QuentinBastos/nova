@@ -48,6 +48,7 @@ import { DesktopModelRows } from './DesktopModels';
 import { DevicesSection } from './DevicesSection';
 import { DictateButton, setReplying, setUnsentMessage } from './DictateButton';
 import { DockerWarning } from './DockerWarning';
+import { LocalModelCard } from './LocalModelCard';
 import { MaintenanceSection } from './MaintenanceSection';
 import { MemoryPanel } from './MemoryPanel';
 import { NativeAppSection, NativePushRegister, ShellUpdateDialog } from './NativeAppSection';
@@ -1443,6 +1444,12 @@ export function NovaStudio() {
   };
 
   const macOnline = Boolean(status?.nodes.mac.online);
+  // Ollama répond mais sans le modèle du chat (ou de la mémoire) : dit avant le premier message, avec un bouton
+  // pour le télécharger. Seulement dans les modes qui passent par l'IA locale.
+  const macModelMissing =
+    macOnline &&
+    (status?.nodes.mac.model_installed === false || status?.nodes.mac.embed_installed === false);
+  const localModelMissing = macModelMissing && (mode === 'mac_only' || mode === 'auto');
   // Ollama peut tourner hors launchd (lancé à la main) : il répond, donc l'interrupteur est allumé.
   const ollamaOn = Boolean(status?.services?.ollama?.running) || macOnline;
   const voiceAll = Boolean(
@@ -2092,13 +2099,15 @@ export function NovaStudio() {
                     <p className="text-label-2 mt-0.5 text-[12px] leading-snug [overflow-wrap:anywhere]">
                       {!status
                         ? 'État inconnu : Nova ne répond pas'
-                        : macOnline
-                          ? `${status?.nodes.mac.model || 'gemma'} · ${status?.nodes.mac.latency_ms ?? '?'} ms`
-                          : ollamaOn
-                            ? 'Démarrage…'
-                            : ollamaManaged
-                              ? 'Coupée, 0 Go de RAM'
-                              : status?.services?.ollama?.detail || 'Ollama géré hors de Nova'}
+                        : macOnline && status?.nodes.mac.model_installed === false
+                          ? `${status?.nodes.mac.model || 'Modèle'} pas encore téléchargé`
+                          : macOnline
+                            ? `${status?.nodes.mac.model || 'gemma'} · ${status?.nodes.mac.latency_ms ?? '?'} ms`
+                            : ollamaOn
+                              ? 'Démarrage…'
+                              : ollamaManaged
+                                ? 'Coupée, 0 Go de RAM'
+                                : status?.services?.ollama?.detail || 'Ollama géré hors de Nova'}
                     </p>
                   </div>
                   {ollamaManaged && (
@@ -2388,6 +2397,15 @@ export function NovaStudio() {
                         entre tous tes appareils.
                       </p>
                     </div>
+
+                    {localModelMissing && status && (
+                      <LocalModelCard
+                        model={status.nodes.mac.model}
+                        embedModel={status.nodes.mac.embed_model}
+                        chatMissing={!status.nodes.mac.model_installed}
+                        embedMissing={status.nodes.mac.embed_installed === false}
+                      />
+                    )}
 
                     <WorkStrip
                       data={work}
