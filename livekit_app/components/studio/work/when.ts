@@ -550,3 +550,15 @@ export function stripWhen(text: string, match: string): string {
   if (!rest || rest === out) return out;
   return rest.charAt(0).toLocaleUpperCase('fr-FR') + rest.slice(1);
 }
+
+/** « 10:32 », « hier à 18:04 », « 12 déc. à 18:04 » : sans réseau, les données peuvent dater de plusieurs jours. */
+export function whenRead(t: number, now = Date.now()): string {
+  const at = new Date(t);
+  const time = at.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  // Arrondi : un jour de changement d'heure dure 23 ou 25 h.
+  const days = Math.round((day(new Date(now)) - day(at)) / 86_400_000);
+  if (days <= 0) return time;
+  if (days === 1) return `hier à ${time}`;
+  return `${at.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} à ${time}`;
+}

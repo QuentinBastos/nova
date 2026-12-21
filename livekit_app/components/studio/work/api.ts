@@ -202,6 +202,10 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   return r;
 }
 
+function timeLimit(ms: number): AbortSignal | undefined {
+  return typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(ms) : undefined;
+}
+
 export async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return (await request(path, init)).json();
 }
@@ -444,7 +448,9 @@ export function useWorkData(refreshKey: number) {
         }
         for (const r of refused) toast.error(`Tâche refusée par Nova : ${r}`);
       }
-      const rows = await call<Todo[]>('/todos');
+      // Machine en veille : la connexion peut rester des minutes sans réponse, et la liste gardée passerait pour
+      // fraîche tout ce temps.
+      const rows = await call<Todo[]>('/todos', { signal: timeLimit(15_000) });
       if (mine !== todoSeq.current) return;
       setTodos(rows.filter((t) => !pendingDeletes.has(t.id)));
       setTodosError(null);

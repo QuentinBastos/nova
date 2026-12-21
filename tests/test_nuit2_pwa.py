@@ -59,5 +59,3 @@ def test_boutons_du_service_worker_et_du_backend_d_accord():
     handled = set(re.findall(r"event\.action === '(todo-[a-z]+)'", SW))
     assert offered == handled == {"todo-done", "todo-snooze"}
     assert SW.count("from_notification: true") == 2
-    # Seules les ouvertures de page passent par la page « Nova injoignable » ; l'API garde ses propres erreurs.
-    assert "event.request.mode !== 'navigate'" in SW

@@ -166,12 +166,17 @@ function finished(s: UpdateStatus) {
     toast.error(s.message ?? 'Mise à jour en échec');
     return;
   }
+  reloadWhenFree(s.message ?? 'Nova est à jour');
+}
+
+/** Recharge la page, ou attend un clic si un texte est en cours (champ rempli, dictée). */
+export function reloadWhenFree(message: string) {
   if (dictationSettled() && !editing()) {
-    toast.success(s.message ?? 'Nova est à jour', { description: 'Rechargement…' });
+    toast.success(message, { description: 'Rechargement…' });
     window.setTimeout(() => window.location.reload(), 2500);
     return;
   }
-  toast.success(s.message ?? 'Nova est à jour', {
+  toast.success(message, {
     description: 'Recharge la page quand tu auras fini d’écrire.',
     duration: Infinity,
     action: { label: 'Recharger', onClick: () => window.location.reload() },

@@ -2471,14 +2471,18 @@ function NotesViewInner({
   const [q, setQ] = useState('');
   const [hits, setHits] = useState<Hit[] | null>(null);
   const mdRef = useRef<HTMLInputElement | null>(null);
+  // Dernière lecture de la liste en échec (Nova injoignable).
+  const [unread, setUnread] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const r = await call<{ notes: NoteMeta[]; stt: boolean }>('/notes');
       setList(r.notes);
       setStt(r.stt);
+      setUnread(false);
     } catch (e) {
-      setList((cur) => cur ?? []);
+      // Pas une liste vide : « Ta première page » laisserait croire que les notes ont disparu.
+      setUnread(true);
       toast.error(`Notes illisibles : ${(e as Error).message}`);
     }
   }, []);
@@ -2819,7 +2823,12 @@ function NotesViewInner({
         subtitle="Tes pages en Markdown, et tes cours ou réunions mis en notes par l’IA"
         actions={newMenu(false)}
       />
-      {list === null ? (
+      {list === null && unread ? (
+        <p className="text-label-2 text-subhead">
+          Tes notes sont sur la machine maison, qui ne répond pas. Elles s’afficheront dès qu’elle
+          sera joignable.
+        </p>
+      ) : list === null ? (
         <p className="text-label-2 flex items-center gap-2" role="status">
           <Loader2 className="h-4 w-4 animate-spin" /> Lecture des notes…
         </p>

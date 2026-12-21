@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { TAILSCALE_ANDROID, canOpenTailscale } from '../offline';
 import { useProfile } from '../profile';
 import { GlassMenu, IconButton, MenuItem, Segmented, cx } from '../ui';
 import { AgendaView } from './AgendaView';
@@ -36,6 +37,7 @@ import {
   todoWhenLabel,
 } from './api';
 import { usePushNotifications } from './push';
+import { whenRead } from './when';
 
 // Les deux vues du travail (tickets et todo), chacune son entrée dans le menu de gauche :
 // Tickets (kanban des GitHub Issues) et Todo (tâches et rappels du Mac). La fiche d'un ticket
@@ -65,30 +67,39 @@ export function requestNewTicket() {
 export function StaleBanner({
   data,
   source,
+  detail,
 }: {
   data: WorkData;
   /** Ce que la vue montre : les tickets (GitHub), la todo (le Mac) ou les deux. */
   source: 'board' | 'todos' | 'both';
+  /** Vue sans données gardées sur l'appareil (chat, notes) : ce texte, au lieu de la date des données. */
+  detail?: string;
 }) {
   const [busy, setBusy] = useState(false);
-  const hhmm = (t: number | null) =>
-    t ? new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : null;
-  const todosDown = source !== 'board' && Boolean(data.todosError && data.todos);
+  const todosDown = source !== 'board' && Boolean(data.todosError && (data.todos || detail));
   const boardDown = source !== 'todos' && Boolean(data.error && data.board);
   if (!todosDown && !boardDown) return null;
   // La todo ne répond pas, ou le tableau échoue faute de réponse de Nova : c'est le Mac (ou le réseau)
   // qui manque. Sinon, seul GitHub refuse (quota, panne) et Nova répond : on ne parle pas de connexion.
   const offline = todosDown || (boardDown && data.boardOffline);
   const title = offline ? 'Hors connexion' : 'GitHub indisponible';
-  const at = todosDown ? hhmm(data.todosAt) : hhmm(data.boardAt);
+  const at = todosDown ? data.todosAt : data.boardAt;
   const what = todosDown ? 'données' : 'tickets';
   return (
     <div role="status" className="cell rounded-card mb-3 flex items-center gap-3 px-4 py-2.5">
       <WifiOff className="text-sys-orange h-4 w-4 shrink-0" aria-hidden />
       <p className="text-footnote text-label-2 min-w-0 flex-1">
         <span className="text-label font-medium">{title}</span>
-        {at ? ` · ${what} de ${at}` : ''}
+        {detail ? ` · ${detail}` : at ? ` · ${what} de ${whenRead(at)}` : ''}
       </p>
+      {offline && canOpenTailscale() && (
+        <a
+          href={TAILSCALE_ANDROID}
+          className="text-sys-blue text-footnote hit-44 relative shrink-0 font-semibold"
+        >
+          Tailscale
+        </a>
+      )}
       <button
         type="button"
         disabled={busy}

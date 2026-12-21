@@ -427,6 +427,74 @@ test("réseau coupé : tâche en attente, page « Nova ne répond pas », retour
   await ctx.close();
 });
 
+// Ailleurs que sur la machine maison, l'appli elle-même est gardée. Ces tests passent par 127.0.0.1 (la machine
+// maison, où la page d'aide reste) : le service worker est mis dans le cas du téléphone.
+test("téléphone sans réseau : l’appli s’ouvre avec les dernières données, puis se remet à jour", async ({
+  browser,
+}) => {
+  const { ctx, page } = await phone(browser);
+  const known = unique("Déjà connue");
+  const added = unique("Ajoutée hors ligne");
+  await addTodo(page, known);
+  await expect(
+    page.getByRole("checkbox", { name: known, exact: true }),
+  ).toBeVisible();
+  await expect.poll(() => ctx.serviceWorkers().length).toBeGreaterThan(0);
+  await ctx.serviceWorkers().at(-1)!.evaluate(() => {
+    (self as unknown as { onHomeMachine: () => boolean }).onHomeMachine = () =>
+      false;
+  });
+  await page.reload();
+  await expect
+    .poll(
+      () => page.evaluate(async () => Boolean(await caches.match("/"))),
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+
+  await ctx.setOffline(true);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const resp = await page.reload();
+  expect(resp?.status()).toBe(200);
+  expect(resp?.fromServiceWorker()).toBe(true);
+  await expect(
+    page.getByRole("checkbox", { name: known, exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Hors connexion" }),
+  ).toContainText(/données de \d\d:\d\d/);
+  await addTodo(page, added);
+  await expect(
+    pendingSection(page).getByText(added, { exact: true }),
+  ).toBeVisible();
+  // Jamais une réponse du backend dans ce qui est gardé.
+  const urls = await page.evaluate(async () => {
+    const out: string[] = [];
+    for (const name of await caches.keys())
+      for (const r of await (await caches.open(name)).keys())
+        out.push(new URL(r.url).pathname);
+    return out;
+  });
+  expect(urls.filter((u) => u.startsWith("/backend"))).toEqual([]);
+
+  // Les notes ne sont pas gardées : on le dit, sans « Ta première page ».
+  await page.goto(`${ORIGIN}/?view=notes`);
+  await expect(
+    page.getByText("Tes notes sont sur la machine maison, qui ne répond pas."),
+  ).toBeVisible();
+  await expect(page.getByText("Ta première page")).toHaveCount(0);
+  expect(errors).toEqual([]);
+
+  await ctx.setOffline(false);
+  await page.goto(`${ORIGIN}/?view=todo`);
+  await expect(
+    page.getByRole("checkbox", { name: added, exact: true }),
+  ).toBeVisible();
+  expect(await countTitled(page, added)).toBe(1);
+  await ctx.close();
+});
+
 // ------------------------------------------------------------------ notifications (service worker)
 /** Le service worker de la page, avec ses `waitUntil` recueillis (un événement fabriqué n'y a pas droit). */
 async function worker(ctx: BrowserContext): Promise<Worker> {

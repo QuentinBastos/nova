@@ -61,6 +61,7 @@ import { UpdateBanner, UpdateDialog, refreshUpdate, useUpdateWatch } from './Upd
 import { type QuestionEvent, agentEventsOf, answerAsMessage, applyAgentEvent } from './agentEvents';
 import { NotesView, requestNoteOpen } from './notes/NotesView';
 import { noteIdFromHref, pageHref } from './notes/mdEdit';
+import { checkBuild } from './offline';
 import { refreshProfile, useProfile } from './profile';
 import { chatRehypePlugins } from './safeMarkdown';
 import { installStreamdownFr } from './streamdownFr';
@@ -87,7 +88,7 @@ import {
 import { type AiLimit, type AiProvider, AiSessionsView, LimitCard } from './work/AiSessions';
 import { TicketSheet } from './work/TicketSheet';
 import { TodayView } from './work/TodayView';
-import { TicketsView, TodoView, WorkStrip, requestNewTicket } from './work/Workspace';
+import { StaleBanner, TicketsView, TodoView, WorkStrip, requestNewTicket } from './work/Workspace';
 import { resumePrompt } from './work/agent';
 import {
   type TicketCard,
@@ -812,6 +813,7 @@ export function NovaStudio() {
     let es: EventSource;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let closed = false;
+    let buildChecked = false;
     const onMessage = (ev: MessageEvent) => {
       try {
         const data = JSON.parse(ev.data);
@@ -916,6 +918,12 @@ export function NovaStudio() {
         // Studio ouvert pendant une coupure (liste vide) ou conversations lancées ailleurs entre-temps.
         void loadConversations();
         void workReload.current();
+        setNotesRefresh((n) => n + 1);
+        // Page peut-être ouverte sans réseau, depuis l'appli gardée : l'interface a pu changer depuis.
+        if (!buildChecked) {
+          buildChecked = true;
+          void checkBuild();
+        }
       };
       es.onmessage = onMessage;
       es.onerror = () => {
@@ -2305,6 +2313,9 @@ export function NovaStudio() {
             )}
           >
             <div className="mx-auto flex w-full max-w-3xl flex-col lg:max-w-6xl">
+              {view === 'notes' && (
+                <StaleBanner data={work} source="todos" detail="notes indisponibles" />
+              )}
               <NotesView refresh={notesRefresh} onRecording={setNotesRecording} />
             </div>
           </div>
@@ -2356,6 +2367,11 @@ export function NovaStudio() {
               )}
               <IconButton icon={SquarePen} label="Nouvelle conversation" onClick={newChat} />
             </div>
+            {view === 'chat' && (
+              <div className="mx-auto w-full max-w-3xl px-4 pt-1 empty:hidden lg:pt-4">
+                <StaleBanner data={work} source="todos" detail="Nova ne peut pas répondre" />
+              </div>
+            )}
             {/* Panneau Session (ordinateur) */}
             {/* Enveloppe positionnée : la classe « relative » du bouton l'emporterait sur « absolute ». */}
             {activeCid && (

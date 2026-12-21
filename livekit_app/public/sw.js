@@ -1,8 +1,13 @@
-// Service worker de Nova Studio : notifications (rappels de la todo, alertes) et page « Nova injoignable ».
-// Pas de cache : le Studio parle à un backend local, une page périmée servirait des données fausses. Quand la
-// machine maison ne répond pas (Tailscale coupé sur le téléphone, machine éteinte), une page de Nova remplace
-// l'erreur du navigateur.
-self.addEventListener('install', () => self.skipWaiting());
+// Service worker de Nova Studio : notifications (rappels de la todo, alertes), appli gardée pour s'ouvrir sans
+// réseau, et page « Nova injoignable ».
+// Seuls la page d'accueil et ses fichiers (scripts, styles, polices) sont gardés, et seulement pour les moments où
+// Nova ne répond pas : en ligne, la page vient toujours de la machine maison. Jamais une réponse de /backend/* :
+// les dernières listes connues sont gardées par le Studio lui-même, qui affiche leur date.
+self.addEventListener('install', (event) => {
+  self.skipWaiting();
+  // Dès la première visite : la page déjà ouverte a été chargée sans passer par ici.
+  if (keepsApp()) event.waitUntil(fetch('/', { cache: 'no-store' }).then(saveApp, () => {}));
+});
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
 
 const ICON = '/icons/nova-192.png';
@@ -12,9 +17,124 @@ const BADGE = '/icons/nova-badge.png';
 // Même origine que l'appli : Next relaie /backend/* vers le backend local (next.config.ts).
 const TODO_API = '/backend/api/todos/';
 
+// ------------------------------------------------------------------ appli gardée sur l'appareil
+// Un cache par version de l'interface (nom tiré des fichiers que la page réclame). La page y est rangée en dernier,
+// quand tous ses fichiers y sont : une version à moitié téléchargée n'est jamais servie, l'ancienne reste.
+const APP_CACHE = 'nova-app-';
+const ASSETS = '/_next/static/';
+const MARK = '/icons/nova-mark.svg';
+// Au-delà, l'appli gardée s'ouvre (machine en veille : la connexion peut rester des minutes sans réponse).
+const NAV_TIMEOUT_MS = 4000;
+
+// Pas sur la machine maison : là, une page qui ne répond pas veut dire que l'interface est arrêtée, et la page
+// d'aide dit quoi relancer. L'appli gardée le cacherait.
+function keepsApp() {
+  return Boolean(self.caches) && !onHomeMachine();
+}
+
+async function appCaches() {
+  return (await self.caches.keys()).filter((name) => name.startsWith(APP_CACHE));
+}
+
+/** La page gardée (version complète seulement), ou undefined. */
+async function savedApp() {
+  try {
+    for (const name of await appCaches()) {
+      const page = await (await self.caches.open(name)).match('/', { ignoreVary: true });
+      if (page) return page;
+    }
+  } catch {
+    /* stockage indisponible : comme si rien n'était gardé */
+  }
+  return undefined;
+}
+
+function shortHash(text) {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+// Une sauvegarde à la fois : deux onglets ouverts ensemble ne s'effacent pas leurs fichiers.
+let saving = Promise.resolve();
+function saveApp(response) {
+  saving = saving.then(() => saveAppNow(response)).catch(() => {});
+  return saving;
+}
+
+async function saveAppNow(response) {
+  if (response.status !== 200 || response.redirected) return;
+  const html = await response.clone().text();
+  const files = [
+    ...new Set([...html.matchAll(/(?:src|href)="(\/_next\/static\/[^"]+)"/g)].map((m) => m[1])),
+  ].sort();
+  if (!files.length) return; // pas la page de Nova (portail d'un Wi-Fi public…)
+  const name = `${APP_CACHE}${shortHash(files.join('|'))}`;
+  const cache = await self.caches.open(name);
+  try {
+    await Promise.all(
+      [...files, MARK].map(async (file) => {
+        if (await cache.match(file, { ignoreVary: true })) return;
+        // Fichier commun aux deux versions (son nom porte son empreinte) : pas retéléchargé.
+        const known =
+          file === MARK ? undefined : await self.caches.match(file, { ignoreVary: true });
+        const got = known || (await fetch(file));
+        if (!got.ok) throw new Error(`${file} : ${got.status}`);
+        await cache.put(file, got);
+      })
+    );
+    await cache.put('/', response);
+  } catch (err) {
+    if (!(await cache.match('/', { ignoreVary: true }))) await self.caches.delete(name);
+    throw err;
+  }
+  for (const other of await appCaches()) if (other !== name) await self.caches.delete(other);
+}
+
+/** Fichier de l'interface : gardé d'abord (son nom change avec son contenu), sinon demandé puis gardé. Couvre
+ *  aussi ceux chargés à la demande, que la page d'accueil ne cite pas. */
+async function appFile(event) {
+  const hit = await self.caches.match(event.request, { ignoreVary: true }).catch(() => undefined);
+  if (hit) return hit;
+  const response = await fetch(event.request);
+  // « immutable » : pas les fichiers du serveur de développement, qui changent sous le même nom.
+  if (response.ok && /immutable/.test(response.headers.get('Cache-Control') || '')) {
+    const copy = response.clone();
+    event.waitUntil(
+      saving
+        .then(async () => {
+          const [name] = await appCaches();
+          if (name) await (await self.caches.open(name)).put(event.request, copy);
+        })
+        .catch(() => {})
+    );
+  }
+  return response;
+}
+
+/** Ouverture de l'appli : Nova d'abord ; sans réponse, l'appli gardée ; sans elle, la page « Nova injoignable ». */
+async function openApp(event) {
+  const saved = await savedApp();
+  const live = fetch(event.request).then(
+    (response) => {
+      if (response.status === 200) event.waitUntil(saveApp(response.clone()));
+      return response;
+    },
+    () => null
+  );
+  event.waitUntil(live);
+  const response = await (saved
+    ? Promise.race([live, new Promise((done) => setTimeout(done, NAV_TIMEOUT_MS, null))])
+    : live);
+  // tailscale serve répond 502 quand l'interface de Nova est arrêtée sur la machine maison.
+  if (response && response.status !== 502 && response.status !== 504) return response;
+  return saved || offlinePage(response ? 'down' : 'unreachable');
+}
+
 // ------------------------------------------------------------------ page « Nova injoignable »
-// Seulement pour l'ouverture d'une page (navigation) : les appels à l'API gardent leurs erreurs, que le Studio
-// affiche déjà. Rien n'est mis en cache : la page est écrite ici, planète comprise.
+// Quand l'appli n'est pas gardée sur l'appareil (première ouverture, autre page que l'accueil, machine maison), et
+// seulement pour l'ouverture d'une page (navigation) : les appels à l'API gardent leurs erreurs, que le Studio
+// affiche déjà. La page est écrite ici, planète comprise.
 const PLANET =
   '<svg viewBox="0 0 1024 1024" width="88" height="88" aria-hidden="true"><circle cx="512" cy="512" r="500" fill="#16205C"/>' +
   '<g transform="translate(512 512) scale(1.05)"><g transform="rotate(-20)"><path d="M-330 0 A330 96 0 0 1 330 0" fill="none" stroke="#FF8A3D" stroke-width="46" stroke-linecap="round"/></g>' +
@@ -136,7 +256,27 @@ ${PLANET}<h1>${title}</h1><p>${lead}</p><p class="help">${help}</p>
 }
 
 self.addEventListener('fetch', (event) => {
-  if (event.request.mode !== 'navigate') return;
+  const { request } = event;
+  if (keepsApp()) {
+    const url = new URL(request.url);
+    if (url.origin === self.location.origin && request.method === 'GET') {
+      if (request.mode === 'navigate' && url.pathname === '/') {
+        event.respondWith(openApp(event));
+        return;
+      }
+      if (url.pathname.startsWith(ASSETS)) {
+        event.respondWith(appFile(event));
+        return;
+      }
+      if (url.pathname === MARK) {
+        event.respondWith(
+          fetch(request).catch(async () => (await self.caches.match(MARK)) || Response.error())
+        );
+        return;
+      }
+    }
+  }
+  if (request.mode !== 'navigate') return;
   const home = onHomeMachine();
   event.respondWith(
     fetch(event.request).then(
