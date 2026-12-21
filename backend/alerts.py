@@ -18,7 +18,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from . import oskit, push, work
+from . import morning_extras, oskit, push, work
 from .config import settings
 
 log = logging.getLogger("nova.alerts")
@@ -139,10 +139,12 @@ async def ticket_status(number: int, status: str, actor: str, previous: str | No
 
 
 async def morning_summary() -> dict[str, str]:
-    """Texte du résumé du matin (rappels, tickets, nuit des agents)."""
+    """Texte du résumé du matin (météo, agenda du jour, rappels, tickets, nuit des agents)."""
     # Même règle que la vue Aujourd'hui et la pastille (work.todo_bucket) : en retard ou du jour.
     due = work.todos_urgent()
     parts: list[str] = []
+    weather, agenda = await asyncio.gather(morning_extras.weather_line(_memory), morning_extras.agenda_line())
+    parts += [x for x in (weather, agenda) if x]
     if due:
         late = sum(1 for t in due if work.todo_bucket(t) == "retard")
         today = len(due) - late

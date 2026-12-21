@@ -17,6 +17,9 @@ user:
   name: ""                        # prénom utilisé par l'assistante (vide = elle ne nomme personne)
   assistant_name: Nova
 
+weather:                          # météo du résumé du matin (Open-Meteo, sans compte ni clé) ; vide = pas de météo
+  city: ""                        # ex. Lyon ; ou latitude / longitude à la place
+
 mac:                              # la machine maison (Mac, PC Windows ou Linux) : son Ollama local
   label: Machine maison
   base_url: http://127.0.0.1:11434

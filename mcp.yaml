@@ -34,7 +34,8 @@ servers:
     requires: ~/.nova/vendor/thunderbird-mcp/mcp-bridge.cjs
     targets: [local, claude]
     expose: [listAccounts, listFolders, searchMessages, getRecentMessages, getMessage, updateMessage,   # écrire un mail : via Claude
-             listCalendars, listEvents, createEvent]   # agenda : ceux affichés dans Thunderbird (Google Agenda compris)
+             listCalendars, listEvents, createEvent,   # agenda : ceux affichés dans Thunderbird (Google Agenda compris)
+             searchContacts, getContact]   # carnet d'adresses, en lecture (« écris à Paul » retrouve son adresse)
     risk: {createEvent: write_local, updateEvent: write_local}   # Thunderbird montre l'événement à valider avant de l'ajouter
     # Claude a aussi sendMail / replyToMessage : external_critical (déduit du nom) ; Thunderbird ouvre la fenêtre
     # de rédaction pour relecture avant tout envoi (réglage par défaut de l'extension).

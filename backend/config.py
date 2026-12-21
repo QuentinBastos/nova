@@ -32,6 +32,13 @@ class ServerCfg(BaseModel):
     ui_host: str = "127.0.0.1"   # adresse d'écoute de l'interface (si son service ne pose pas NOVA_UI_HOST)
 
 
+class WeatherCfg(BaseModel):
+    """Météo du résumé du matin (Open-Meteo, sans compte ni clé) : une ville, ou ses coordonnées. Vide : pas de météo."""
+    city: str = ""
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+
+
 class UserCfg(BaseModel):
     name: str = ""                 # prénom utilisé par l'assistante ; vide = elle ne nomme personne
     assistant_name: str = "Nova"
@@ -230,6 +237,7 @@ class WorkCfg(BaseModel):
 class Settings(BaseModel):
     server: ServerCfg = Field(default_factory=ServerCfg)
     user: UserCfg = Field(default_factory=UserCfg)
+    weather: WeatherCfg = Field(default_factory=WeatherCfg)
     memory_dir: str = "~/NovaMemory"
     # Dossiers montés en LECTURE SEULE dans la mémoire (nom -> chemin) : indexés et lisibles par
     # Nova sous « nom/… », jamais écrits. Ex. la mémoire de Claude Code sur un projet.

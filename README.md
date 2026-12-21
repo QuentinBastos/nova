@@ -406,7 +406,8 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   conversation, dictée lancée ; le texte attend dans le champ, à relire avant envoi.
 - **Notifications** (Réglages > Notifications) : alertes quand une session « Confier à Claude » finit, échoue
   ou attend ta réponse, quand une tâche longue se termine, quand un agent bloque un ticket, quand une nouvelle
-  version de Nova est prête à installer (une fois par version) ; résumé du matin à l'heure choisie (« N à faire
+  version de Nova est prête à installer (une fois par version) ; résumé du matin à l'heure choisie (météo de
+  `weather.city` par Open-Meteo, sans compte ni clé ; rendez-vous du jour des agendas de Thunderbird ; « N à faire
   aujourd'hui ou en retard », tickets, ce que les agents ont fait la nuit). Un ticket déjà bloqué qu'un agent
   repasse à « bloqué » ne réalerte pas ; une session de ticket relancée après une limite ne notifie sa fin qu'une
   fois. L'alerte de nouvelle version part quel que soit le réglage des
