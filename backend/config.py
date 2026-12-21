@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field
@@ -37,6 +37,11 @@ class UserCfg(BaseModel):
     assistant_name: str = "Nova"
 
 
+# Réflexion du modèle avant sa réponse : non, oui (niveau par défaut du modèle), ou un niveau d'Ollama pour ceux qui en
+# ont (Qwen4…). « low » suffit souvent : autant d'outils et de code justes, en un tiers de temps de moins.
+Think = bool | Literal["low", "medium", "high", "max"] | None
+
+
 class MacNodeCfg(BaseModel):
     """La machine maison (celle qui fait tourner Nova), quel que soit son système."""
     label: str = "Machine maison"
@@ -44,7 +49,7 @@ class MacNodeCfg(BaseModel):
     model: str = "gemma4:12b"
     num_ctx: int = 16384
     embed_model: str = "bge-m3"
-    think: bool | None = False
+    think: Think = False
     keep_alive: str = "10m"
 
 
@@ -67,7 +72,7 @@ class DesktopNodeCfg(BaseModel):
     # Mode « Privé » : modèle sans filtre (refus retirés) servi SANS AUCUN OUTIL ni délégation. Vide = mode masqué.
     private_model: str = ""
     num_ctx: int = 32768
-    think: bool | None = False
+    think: Think = False
     keep_alive: str = "30m"
     power_token: str = ""
     power_token_file: str = "~/.nova/power_token"

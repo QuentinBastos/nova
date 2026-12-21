@@ -2,11 +2,14 @@
 « réfléchir » sans fin : passé le délai du premier jeton, c'est une EngineError (bascule ou message)."""
 
 import asyncio
+import json
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from backend import llm
+from backend.config import MacNodeCfg
 
 
 def test_entetes_jamais_recues(monkeypatch):
@@ -36,3 +39,27 @@ def test_flux_normal_inchange(monkeypatch):
                                                           first_token_timeout_s=0.5)]
 
     assert "".join(asyncio.run(run())) == "Salut"
+
+
+@pytest.mark.parametrize("value", [False, True, "low", "high", None])
+def test_niveau_de_reflexion_transmis_a_ollama(monkeypatch, value):
+    sent = []
+
+    async def ok(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, content=b'{"message":{"content":"Salut"},"done":true}\n')
+
+    async def run() -> None:
+        monkeypatch.setattr(llm, "_client", httpx.AsyncClient(transport=httpx.MockTransport(ok)))
+        engine = llm.Engine("desktop", "PC", "http://ollama", "qwen4", 2048, think=value)
+        async for _ in llm.stream_chat(engine, [{"role": "user", "content": "x"}]):
+            pass
+
+    asyncio.run(run())
+    assert sent[0].get("think", "absent") == ("absent" if value is None else value)
+
+
+def test_niveau_de_reflexion_dans_la_configuration():
+    assert MacNodeCfg(think="low").think == "low" and MacNodeCfg(think=True).think is True
+    with pytest.raises(ValidationError):
+        MacNodeCfg(think="un peu")

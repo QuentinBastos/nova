@@ -23,7 +23,7 @@ mac:                              # la machine maison (Mac, PC Windows ou Linux)
   model: gemma4:12b              # ~8 Go en mémoire ; l'assistant de premier lancement le choisit selon la RAM
   num_ctx: 16384
   embed_model: bge-m3
-  think: false                    # false = réponses directes, beaucoup plus rapides
+  think: false                    # false = réponses directes, plus rapides ; true ; ou low, medium, high (Qwen4…)
   keep_alive: 10m
 
 desktop:                          # PC à GPU facultatif, réveillé à la demande (windows_node/)

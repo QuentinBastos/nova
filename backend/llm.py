@@ -20,7 +20,7 @@ class Engine:
     base_url: str
     model: str
     num_ctx: int
-    think: bool | None = None
+    think: bool | str | None = None   # niveau (« low »…) ou oui / non, voir config.Think
     keep_alive: str = "10m"
 
 
