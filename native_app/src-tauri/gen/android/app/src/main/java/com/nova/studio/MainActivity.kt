@@ -37,6 +37,13 @@ class MainActivity : TauriActivity() {
     forget(intent)
   }
 
+  // Conversation vocale (bouton des écouteurs, tuile « Parler à Nova ») : la réponse est lue sans toucher l'écran.
+  // La vue web n'ouvre que les pages de Nova.
+  override fun onWebViewCreate(webView: android.webkit.WebView) {
+    super.onWebViewCreate(webView)
+    webView.settings.mediaPlaybackRequiresUserGesture = false
+  }
+
   // Le cookie d'appairage est écrit sur le disque plus tard par la vue web : l'appli tuée juste après l'appairage
   // le perdait (nouveau code demandé, rappels refusés en 401). Écrit à chaque passage en arrière-plan.
   override fun onPause() {

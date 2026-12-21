@@ -64,6 +64,7 @@ import { noteIdFromHref, pageHref } from './notes/mdEdit';
 import { checkBuild } from './offline';
 import { refreshProfile, useProfile } from './profile';
 import { chatRehypePlugins } from './safeMarkdown';
+import { speak, stopSpeaking } from './speak';
 import { installStreamdownFr } from './streamdownFr';
 import type {
   ChatMessage,
@@ -521,6 +522,16 @@ export function NovaStudio() {
   // openConversation est défini plus bas ; les liens des notifications passent par ce relais stable.
   const openConversationRef = useRef<((cid: string) => Promise<void>) | null>(null);
   const [dictateNow, setDictateNow] = useState(false);
+  // Conversation vocale (« Parler à Nova », bouton des écouteurs) : tu parles, le message part quand tu te tais,
+  // Nova répond à voix haute, puis écoute de nouveau ; un silence ou « Terminer » y met fin (talkTurn, plus bas).
+  const [talk, setTalk] = useState<null | 'listening' | 'thinking' | 'speaking'>(null);
+  const talkRef = useRef(false);
+  const [talkCancel, setTalkCancel] = useState(0);
+  const startTalk = useCallback(() => {
+    talkRef.current = true;
+    setTalk('listening');
+    setDictateNow(true);
+  }, []);
   const openFromUrl = useCallback(
     (href: string) => {
       const params = new URL(href, window.location.origin).searchParams;
@@ -573,12 +584,12 @@ export function NovaStudio() {
         // « Demander à Nova » depuis un partage : la demande attend dans le champ, à relire avant envoi.
         const prompt = params.get('prompt');
         if (prompt) setInput(prompt.slice(0, 4000));
-        // « Parler à Nova » (tuile et raccourci de l'appli Android, raccourci de la PWA) : la dictée démarre
-        // aussitôt ; le texte attend dans le champ, à relire avant envoi.
-        if (params.get('voice') === '1') setDictateNow(true);
+        // « Parler à Nova » (tuile, raccourci et bouton des écouteurs de l'appli Android, raccourci de la PWA) :
+        // conversation vocale, le micro écoute aussitôt.
+        if (params.get('voice') === '1') startTalk();
       }
     },
-    [setView]
+    [setView, startTalk]
   );
   useEffect(() => {
     if (window.location.search) {
@@ -1164,16 +1175,23 @@ export function NovaStudio() {
   // `ticket` : la conversation reste rattachée à ce ticket (sa fiche suit la session).
   const sendMessage = async (
     overrideText?: string,
-    opts?: { fresh?: boolean; mode?: Mode; ticket?: number; conversationId?: string }
-  ) => {
+    opts?: {
+      fresh?: boolean;
+      mode?: Mode;
+      ticket?: number;
+      conversationId?: string;
+      /** Conversation vocale : réponse courte faite pour être lue (rendue en fin de tour). */
+      spoken?: boolean;
+    }
+  ): Promise<string> => {
     const text = (overrideText ?? input).trim();
-    if (!text || streaming) return;
+    if (!text || streaming) return '';
     const cid = opts?.conversationId ?? (opts?.fresh ? null : activeCid);
     // Un tour tourne encore dans cette conversation (session détachée, lancée ailleurs) : le texte reste dans
     // le champ, rien n'est perdu.
     if (cid && activity[cid]) {
       toast('Une réponse est encore en cours dans cette conversation.');
-      return;
+      return '';
     }
     if (!overrideText) setInput('');
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
@@ -1202,7 +1220,11 @@ export function NovaStudio() {
     scrollToBottom();
     let gotDone = false;
     let received = false;
-    const finishAs = (status: 'error' | 'interrupted' | 'stopped', errorText?: string) =>
+    // Texte final de la réponse, rendu à l'appelant (conversation vocale) ; vide si le tour a mal fini.
+    let finalText = '';
+    let failed = false;
+    const finishAs = (status: 'error' | 'interrupted' | 'stopped', errorText?: string) => {
+      failed = true;
       setMessages((prev) =>
         prev.map((m) =>
           m.id === assistantId
@@ -1220,6 +1242,7 @@ export function NovaStudio() {
             : m
         )
       );
+    };
 
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -1233,6 +1256,7 @@ export function NovaStudio() {
           conversation_id: cid,
           mode: opts?.mode ?? mode,
           ticket: opts?.ticket ?? null,
+          spoken: Boolean(opts?.spoken),
         }),
         signal: ctrl.signal,
       });
@@ -1420,6 +1444,7 @@ export function NovaStudio() {
           }
         }
       }
+      finalText = shown;
       void loadConversations();
       queueFailedRef.current = false;
       // Flux fermé sans « done » : la réponse est restée en route (Mac en veille, réseau coupé). Elle sera relue
@@ -1449,6 +1474,32 @@ export function NovaStudio() {
       setStreamCid(null);
       abortRef.current = null;
     }
+    return gotDone && !failed ? finalText : '';
+  };
+
+  const endTalk = useCallback((why?: string) => {
+    if (!talkRef.current) return;
+    talkRef.current = false;
+    setTalk(null);
+    setTalkCancel((n) => n + 1);
+    stopSpeaking();
+    if (why) toast(why);
+  }, []);
+  const talkTurn = async (said: string) => {
+    setTalk('thinking');
+    const reply = await sendMessage(said, { spoken: true });
+    if (!talkRef.current) return;
+    if (reply) {
+      setTalk('speaking');
+      const ok = await speak(reply);
+      if (!talkRef.current) return;
+      if (!ok) {
+        endTalk('Lecture à voix haute indisponible : la réponse reste écrite');
+        return;
+      }
+    }
+    setTalk('listening');
+    setDictateNow(true);
   };
 
   const macOnline = Boolean(status?.nodes.mac.online);
@@ -2832,6 +2883,39 @@ export function NovaStudio() {
                 activity={activeCid ? activity[activeCid] : undefined}
                 waitingConfirm={Boolean(pendingConfirm)}
               />
+              {talk && (
+                <div
+                  role="status"
+                  className="glass-thin text-footnote text-label-2 mb-2 flex items-center gap-3 rounded-[14px] px-3 py-2"
+                >
+                  <span
+                    aria-hidden
+                    className={cx(
+                      'h-2 w-2 shrink-0 rounded-full motion-safe:animate-pulse',
+                      talk === 'listening'
+                        ? 'bg-sys-red'
+                        : talk === 'speaking'
+                          ? 'bg-sys-green'
+                          : 'bg-sys-blue'
+                    )}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="text-label font-medium">Conversation vocale</span> ·{' '}
+                    {talk === 'listening'
+                      ? 'je t’écoute, le message part quand tu te tais'
+                      : talk === 'thinking'
+                        ? 'Nova réfléchit'
+                        : 'Nova te répond'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => endTalk()}
+                    className="text-sys-blue hit-44 relative shrink-0 font-semibold"
+                  >
+                    Terminer
+                  </button>
+                </div>
+              )}
               <div className="glass rounded-[26px] p-2 transition-shadow focus-within:shadow-[0_0_0_2px_rgb(10_132_255/0.5),0_12px_40px_-12px_rgb(0_0_0/0.55)]">
                 <textarea
                   ref={textareaRef}
@@ -2983,7 +3067,14 @@ export function NovaStudio() {
                     disabled={streaming}
                     autoStart={dictateNow}
                     onAutoStart={() => setDictateNow(false)}
+                    handsFree={talk !== null}
+                    cancelKey={talkCancel}
+                    onNothing={() => endTalk('Conversation vocale terminée')}
                     onText={(t) => {
+                      if (talkRef.current) {
+                        void talkTurn(t);
+                        return;
+                      }
                       setInput((cur) => (cur.trim() ? `${cur.trimEnd()} ${t}` : t));
                       requestAnimationFrame(() => textareaRef.current?.focus());
                     }}

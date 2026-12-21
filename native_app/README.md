@@ -81,11 +81,16 @@ Firebase, sinon relevées toutes les 15 minutes environ (voir [Notifications sur
   l'appli (un chemin de Nova seulement, jamais un autre site ; voir « Limites »).
 - **Android, appui long sur l'icône** : Aujourd'hui, Parler à Nova, Nouvelle conversation, Tickets, Todo (les
   mêmes que la PWA, `livekit_app/app/manifest.ts`).
-- **Android, « Parler à Nova »** : une tuile des réglages rapides (à ajouter en modifiant les tuiles) et un
-  raccourci de l'icône ouvrent une nouvelle conversation, la dictée déjà lancée (`/?new=chat&voice=1`). Le Studio
-  n'a pas de conversation vocale : on parle, on arrête la dictée, le texte attend dans le champ, à relire avant
-  envoi (`NovaTile.kt`). Seuls la tuile, ce raccourci et l'appli elle-même lancent la dictée : un lien venu d'une
-  autre appli (Android, ou `nova-studio://` sur Mac) ouvre la conversation sans elle (`NovaPush.withoutVoice`).
+- **Android, « Parler à Nova »** : une tuile des réglages rapides (à ajouter en modifiant les tuiles), un
+  raccourci de l'icône, et **l'appui long sur le bouton des écouteurs** (commande vocale) ouvrent une conversation
+  vocale (`/?new=chat&voice=1`) : le micro écoute, le message part quand tu te tais (1,3 s de silence), Nova répond
+  en quelques phrases lues à voix haute (Kokoro sur la machine maison, sinon la voix du téléphone), puis écoute de
+  nouveau. Un silence de 7 s ou « Terminer » y met fin. Choisie comme appli d'assistance (Réglages d'Android > Applis
+  par défaut > Appli d'assistance numérique), Nova répond aussi au geste de l'assistant (`VoiceActivity.kt`). Selon
+  les écouteurs, l'appui long peut rester réservé à leur propre appli ou à Google : à régler dans l'appli des
+  écouteurs. Seuls la tuile, ce raccourci, ces deux gestes et l'appli elle-même lancent la conversation vocale : un
+  lien venu d'une autre appli (Android, ou `nova-studio://` sur Mac) ouvre la conversation sans elle
+  (`NovaPush.withoutVoice`).
 - **Android, widget « Aujourd'hui »** sur l'écran d'accueil : la dernière copie des tâches à faire (celle de
   « Nova injoignable »), 5 au plus selon la hauteur du widget, avec leur échéance (en retard, en rouge ;
   aujourd'hui ; date) et l'heure de la copie. Sans tâche : « Rien à faire. » ; sans copie encore : « Ouvre Nova pour voir

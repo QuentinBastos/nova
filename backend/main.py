@@ -797,6 +797,7 @@ class ChatBody(BaseModel):
     conversation_id: str | None = None
     mode: str | None = None
     ticket: int | None = Field(default=None, gt=0)  # « Confier à Claude » depuis ce ticket
+    spoken: bool = False   # conversation vocale (écouteurs) : réponse courte, sans Markdown, faite pour être lue
 
 
 class ConfirmBody(BaseModel):
@@ -1247,7 +1248,7 @@ async def chat_sse(body: ChatBody, request: Request) -> StreamingResponse:
 
     async def run() -> None:
         try:
-            await agent.handle(text, cid, mode, send, ticket=body.ticket)
+            await agent.handle(text, cid, mode, send, spoken=body.spoken, ticket=body.ticket)
         except asyncio.CancelledError:
             await queue.put({"type": "cancelled"})
         except Exception as exc:  # noqa: BLE001

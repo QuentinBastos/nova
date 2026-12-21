@@ -78,6 +78,26 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- Bouton des écouteurs (appui long : commande vocale) et geste de l'assistant : conversation vocale
+             (VoiceActivity.kt). -->
+        <activity
+            android:name=".VoiceActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:label="Parler à Nova"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VOICE_COMMAND" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <!-- Widget « Aujourd'hui » de l'écran d'accueil : dernière copie des tâches à faire (NovaWidget.kt). -->
         <receiver
             android:name=".NovaTodayWidget"

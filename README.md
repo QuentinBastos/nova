@@ -156,8 +156,8 @@ gardée même sans `--voice`.
 contrôle vérifiée (Linux : `~/.local/bin`, sans sudo ; Windows : `%LOCALAPPDATA%\Nova\bin` ; macOS : Homebrew).
 Ses services (`nova-livekit` et `nova-voice` en systemd utilisateur, tâches `\Nova\livekit` et `\Nova\voice`
 sous Windows, `com.nova.livekit` et `com.nova.voice` sur macOS) sont installés éteints. La dictée n'en a pas
-besoin, et le Studio n'a pas de conversation vocale : ils servent à un client LiveKit que tu relies toi-même
-(aucun n'est fourni). Le panneau Machines du Studio affiche une ligne Voix dès qu'elle est installée : son
+besoin, ni la conversation vocale du Studio (elle passe par Whisper et Kokoro du backend) : ils servent à un
+client LiveKit que tu relies toi-même (aucun n'est fourni). Le panneau Machines du Studio affiche une ligne Voix dès qu'elle est installée : son
 interrupteur les allume et les coupe. Sinon : menu « Voix LiveKit » de [Nova.app](#novaapp-macos-facultative) sur
 macOS ; à la main, `systemctl --user enable --now nova-livekit nova-voice` sous Linux et, sous Windows,
 `Enable-ScheduledTask -TaskPath \Nova\ -TaskName livekit` puis `Start-ScheduledTask` avec les mêmes options,
@@ -402,6 +402,9 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
     (« qu'a dit le prof sur la Rubisco ? ») et sauvegardés chaque nuit ; l'audio reste à part dans
     `~/.nova/notes-audio/`, la corbeille dans `~/.nova/notes-trash/` (hors de la mémoire).
 - **Dictée** : le bouton micro du chat transcrit ta voix sur la machine maison (Whisper, rien ne part ailleurs).
+- **Conversation vocale** (écouteurs) : « Parler à Nova » (tuile et raccourci de l'appli Android, appui long sur le
+  bouton des écouteurs) : le message part quand tu te tais, la réponse, courte, est lue à voix haute (Kokoro sur la
+  machine maison), puis Nova écoute de nouveau. Voir [l'appli native](native_app/README.md).
   « Parler à Nova » (raccourci de l'icône, tuile d'Android, lien `/?new=chat&voice=1`) ouvre une nouvelle
   conversation, dictée lancée ; le texte attend dans le champ, à relire avant envoi.
 - **Notifications** (Réglages > Notifications) : alertes quand une session « Confier à Claude » finit, échoue

@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, Mic, Square } from 'lucide-react';
 import { toast } from 'sonner';
+import { STEP_MS, SilenceWatch, rmsOf } from './silence';
 import { cx } from './ui';
 
 const MAX_S = 120;
@@ -55,12 +56,21 @@ export function DictateButton({
   disabled,
   autoStart,
   onAutoStart,
+  handsFree,
+  onNothing,
+  cancelKey,
 }: {
   onText: (text: string) => void;
   disabled?: boolean;
   /** « Parler à Nova » (/?new=chat&voice=1) : démarre l'enregistrement sans appui, une fois (onAutoStart). */
   autoStart?: boolean;
   onAutoStart?: () => void;
+  /** Conversation vocale : l'enregistrement s'arrête seul quand tu te tais, et rien n'est envoyé sans parole. */
+  handsFree?: boolean;
+  /** Mains libres : rien entendu (silence au départ, ou transcription vide). */
+  onNothing?: () => void;
+  /** Change : l'enregistrement en cours est jeté (« Terminer » la conversation vocale). */
+  cancelKey?: number;
 }) {
   const [state, setState] = useState<'idle' | 'recording' | 'transcribing'>('idle');
   const [seconds, setSeconds] = useState(0);
@@ -71,12 +81,26 @@ export function DictateButton({
   const starting = useRef(false);
   // Bouton retiré de la page : l'enregistrement en cours est jeté, sans transcription ni texte « non envoyé ».
   const unmounted = useRef(false);
+  // Mains libres : écoute du volume (fin de phrase), et enregistrement à jeter (silence, « Terminer »).
+  const listen = useRef<{ ctx: AudioContext; timer: number } | null>(null);
+  const discard = useRef(false);
+  const handsFreeRef = useRef(handsFree);
+  const onNothingRef = useRef(onNothing);
+  useEffect(() => {
+    handsFreeRef.current = handsFree;
+    onNothingRef.current = onNothing;
+  });
 
   useEffect(() => {
     unmounted.current = false;
     return () => {
       unmounted.current = true;
       if (timer.current) window.clearInterval(timer.current);
+      const l = listen.current;
+      if (l) {
+        window.clearInterval(l.timer);
+        void l.ctx.close().catch(() => undefined);
+      }
       const r = rec.current;
       if (r) {
         r.ondataavailable = null;
@@ -94,10 +118,44 @@ export function DictateButton({
     typeof MediaRecorder !== 'undefined' &&
     Boolean(navigator.mediaDevices?.getUserMedia);
 
+  const stopListening = () => {
+    const l = listen.current;
+    listen.current = null;
+    if (!l) return;
+    window.clearInterval(l.timer);
+    void l.ctx.close().catch(() => undefined);
+  };
+
   const stop = () => {
     if (timer.current) window.clearInterval(timer.current);
     timer.current = null;
+    stopListening();
     if (rec.current && rec.current.state !== 'inactive') rec.current.stop();
+  };
+
+  // Mains libres : fin de phrase et abandon décidés par SilenceWatch (silence.ts).
+  const watchSilence = (stream: MediaStream) => {
+    const Ctx =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 2048;
+    ctx.createMediaStreamSource(stream).connect(analyser);
+    const buf = new Float32Array(analyser.fftSize);
+    const watch = new SilenceWatch();
+    const timer = window.setInterval(() => {
+      analyser.getFloatTimeDomainData(buf);
+      const verdict = watch.feed(rmsOf(buf));
+      if (verdict === 'done') stop();
+      else if (verdict === 'nothing') {
+        discard.current = true;
+        stop();
+      }
+    }, STEP_MS);
+    listen.current = { ctx, timer };
+    void ctx.resume().catch(() => undefined);
   };
 
   const transcribe = async (blob: Blob) => {
@@ -118,7 +176,8 @@ export function DictateButton({
         // Pas encore envoyé, dès maintenant : la dictée se dit finie (effet ci-dessus) avant que NovaStudio
         // voie le champ rempli, et une relance qui attendait partirait entre les deux.
         setUnsentMessage(true);
-      } else toast('Rien entendu');
+      } else if (handsFreeRef.current) onNothingRef.current?.();
+      else toast('Rien entendu');
     } catch (e) {
       toast.error(`Dictée impossible : ${(e as Error).message}`);
     } finally {
@@ -143,17 +202,26 @@ export function DictateButton({
       r.ondataavailable = (e) => e.data.size > 0 && chunks.current.push(e.data);
       r.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
+        stopListening();
         const blob = new Blob(chunks.current, { type: r.mimeType });
-        if (blob.size > 0) void transcribe(blob);
+        if (discard.current) {
+          // Rien dit (mains libres) ou « Terminer » : pas de transcription.
+          const silent = handsFreeRef.current;
+          discard.current = false;
+          setState('idle');
+          if (silent) onNothingRef.current?.();
+        } else if (blob.size > 0) void transcribe(blob);
         else setState('idle');
       };
       rec.current = r;
+      discard.current = false;
       r.start(250);
+      if (handsFreeRef.current) watchSilence(stream);
       setSeconds(0);
       setState('recording');
       timer.current = window.setInterval(() => {
         setSeconds((s) => {
-          if (s + 1 >= MAX_S) stop();
+          if (s + 1 >= (handsFreeRef.current ? 45 : MAX_S)) stop();
           return s + 1;
         });
       }, 1000);
@@ -176,6 +244,17 @@ export function DictateButton({
     onAutoStart?.();
     if (supported && rec.current?.state !== 'recording') void startRef.current();
   }, [autoStart, onAutoStart, supported]);
+
+  // « Terminer » la conversation vocale : l'enregistrement en cours part à la poubelle, sans rien envoyer.
+  const firstCancel = useRef(cancelKey);
+  useEffect(() => {
+    if (cancelKey === firstCancel.current) return;
+    if (rec.current && rec.current.state !== 'inactive') {
+      handsFreeRef.current = false; // pas de « rien entendu » : c'est toi qui arrêtes
+      discard.current = true;
+      stop();
+    }
+  }, [cancelKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!supported) return null;
   const label =
