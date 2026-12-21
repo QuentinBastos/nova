@@ -55,6 +55,7 @@ from .config import settings
 from .desktop import DesktopPower
 from .events import hub
 from .mcp_hub import CONFIG_FILE as _MCP_FILE
+from .mcp_hub import local_file as local_mcp_file
 from .mcp_hub import mcp_hub, write_client_configs
 from .memory import get_store
 from .ollama_api import build_router as build_ollama_router
@@ -1086,7 +1087,8 @@ class McpEnabledBody(BaseModel):
 @app.get("/api/mcp")
 async def mcp_list() -> dict[str, Any]:
     """Serveurs de mcp.yaml : pour qui, état pour le modèle local, outils montrés."""
-    return {"servers": mcp_hub.listing(), "file": str(_MCP_FILE), "error": mcp_hub.config_error}
+    return {"servers": mcp_hub.listing(), "file": str(_MCP_FILE), "local_file": str(local_mcp_file()),
+            "error": mcp_hub.config_error}
 
 
 def _mcp_guard(request: Request) -> None:

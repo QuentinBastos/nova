@@ -3,8 +3,10 @@ démarrage en parallèle, état de chaque serveur, relance après une panne, all
 
 import asyncio
 import json
+import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 import pytest
 
@@ -298,3 +300,33 @@ def test_mcp_yaml_de_mauvaise_forme(config, tmp_path):
     assert "servers" in error and listing == []
     with pytest.raises(ValueError):
         hub_mod.load_servers()
+
+
+def test_serveurs_propres_a_la_machine(config, tmp_path):
+    """mcp.local.yaml (non versionné) ajoute ses serveurs, ou remplace celui du même nom ; absent, rien ne change."""
+    local = hub_mod.local_file()
+    assert local == tmp_path / "mcp.local.yaml" and not local.exists()
+    before = set(hub_mod.load_servers())
+    local.write_text(textwrap.dedent(f"""
+        servers:
+          perso:
+            command: {json.dumps(sys.executable)}
+            args: ["-c", "pass"]
+            targets: [local]
+          ailleurs:
+            command: autre
+            targets: [local]
+    """), encoding="utf-8")
+    ignored: dict = {}
+    defs = hub_mod.load_servers(ignored)
+    assert set(defs) == before | {"perso"}
+    assert defs["ailleurs"].command == "autre" and defs["ailleurs"].targets == ["local"]
+    local.write_text("servers: [perso]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"mcp\.local\.yaml"):
+        hub_mod.load_servers()
+
+
+def test_fichier_local_jamais_versionne():
+    root = Path(__file__).resolve().parent.parent
+    out = subprocess.run(["git", "check-ignore", "-q", "mcp.local.yaml"], cwd=root)
+    assert out.returncode == 0

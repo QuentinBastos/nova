@@ -62,15 +62,31 @@ def _subst(value: str) -> str:
     return str(expand(value)) if value.startswith("~") else os.path.expandvars(value)
 
 
+def local_file() -> Path:
+    """Serveurs propres à cette machine (mcp.local.yaml, à côté de mcp.yaml, jamais versionné) : ajoutés à ceux de
+    mcp.yaml, ou à leur place quand ils portent le même nom. Comme config.local.yaml : mcp.yaml reste tel que le dépôt
+    le donne, et une mise à jour de Nova n'est pas bloquée par une modification locale."""
+    return CONFIG_FILE.with_name(f"{CONFIG_FILE.stem}.local{CONFIG_FILE.suffix}")
+
+
+def _declared() -> dict[Any, Any]:
+    """Serveurs de mcp.yaml, puis ceux de mcp.local.yaml par-dessus (le serveur entier est remplacé)."""
+    merged: dict[Any, Any] = {}
+    for path in (CONFIG_FILE, local_file()):
+        if not path.is_file():
+            continue
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if not isinstance(raw, dict) or not isinstance(raw.get("servers") or {}, dict):
+            raise ValueError(f"{path.name} : « servers » doit lister les serveurs par leur nom (nom: {{command: …}})")
+        merged.update(raw.get("servers") or {})
+    return merged
+
+
 def load_servers(ignored: dict[str, tuple[list[str], str]] | None = None) -> dict[str, ServerDef]:
-    """Serveurs utilisables de mcp.yaml. `ignored` reçoit les autres : cibles et raison (montrées dans le Studio)."""
-    if not CONFIG_FILE.is_file():
-        return {}
-    raw = yaml.safe_load(CONFIG_FILE.read_text(encoding="utf-8")) or {}
-    if not isinstance(raw, dict) or not isinstance(raw.get("servers") or {}, dict):
-        raise ValueError("mcp.yaml : « servers » doit lister les serveurs par leur nom (nom: {command: …})")
+    """Serveurs utilisables de mcp.yaml (et mcp.local.yaml). `ignored` reçoit les autres : cibles et raison (montrées
+    dans le Studio)."""
     out: dict[str, ServerDef] = {}
-    for name, cfg in (raw.get("servers") or {}).items():
+    for name, cfg in _declared().items():
         if isinstance(name, bool):
             # YAML 1.1 lit « off », « on », « yes », « no » comme des booléens : le nom d'origine est perdu.
             raise ValueError(f"mcp.yaml : un serveur s'appelle {'on/yes' if name else 'off/no'}, mettez son nom "

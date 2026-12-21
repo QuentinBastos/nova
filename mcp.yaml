@@ -14,6 +14,8 @@
 # Versions npm fixées : npx ne télécharge pas d'office la dernière publication ; on monte de version à la main.
 #
 # Placeholders : {python} = l'interpréteur du backend, {repo} = ce dépôt. ~ est développé.
+# Serveurs propres à ta machine (compte, outil que toi seul utilises) : dans mcp.local.yaml, même forme, jamais
+# versionné. Ils s'ajoutent à ceux-ci, ou remplacent celui du même nom.
 # Gmail, Drive, Agenda : extension Workspace de Gemini (gemini extensions install …) et
 # connecteurs claude.ai du compte Claude perso. Rien à déclarer ici.
 
@@ -31,7 +33,9 @@ servers:
     args: ["~/.nova/vendor/thunderbird-mcp/mcp-bridge.cjs"]
     requires: ~/.nova/vendor/thunderbird-mcp/mcp-bridge.cjs
     targets: [local, claude]
-    expose: [listAccounts, listFolders, searchMessages, getRecentMessages, getMessage, updateMessage]   # écrire un mail : via Claude
+    expose: [listAccounts, listFolders, searchMessages, getRecentMessages, getMessage, updateMessage,   # écrire un mail : via Claude
+             listCalendars, listEvents, createEvent]   # agenda : ceux affichés dans Thunderbird (Google Agenda compris)
+    risk: {createEvent: write_local, updateEvent: write_local}   # Thunderbird montre l'événement à valider avant de l'ajouter
     # Claude a aussi sendMail / replyToMessage : external_critical (déduit du nom) ; Thunderbird ouvre la fenêtre
     # de rédaction pour relecture avant tout envoi (réglage par défaut de l'extension).
 

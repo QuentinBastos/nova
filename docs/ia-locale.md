@@ -145,8 +145,21 @@ fichier, puis relance Nova.
 Un serveur MCP n'est pas lié à un modèle : c'est un petit programme qui expose des outils, et c'est le client
 qui les passe au modèle. Pour l'IA locale, ce client est Nova lui-même ([`backend/mcp_hub.py`](../backend/mcp_hub.py)) :
 il lance les serveurs déclarés dans [`mcp.yaml`](../mcp.yaml) avec `targets: [local]` et montre leurs outils au
-modèle d'Ollama (ou du PC à GPU). Les appels ne sortent pas de la machine ; seul ce que fait le serveur lui-même
+modèle d'Ollama (ou du PC à GPU). Un serveur qui n'est qu'à toi (ton compte Sentry, un outil de ton travail) va dans
+`mcp.local.yaml`, à côté : même forme, jamais versionné, et une mise à jour de Nova n'y touche pas. Les appels ne sortent pas de la machine ; seul ce que fait le serveur lui-même
 peut aller sur internet.
+
+Un serveur en ligne (adresse https://…, connexion à ton compte) passe par la passerelle
+[`mcp-remote`](https://www.npmjs.com/package/mcp-remote), qui ouvre le navigateur pour te connecter la première fois :
+
+```yaml
+servers:
+  sentry:
+    command: npx
+    args: ["-y", "mcp-remote@0.19.0", "https://mcp.sentry.dev/mcp"]
+    targets: [local]
+    expose: [find_projects, search_issues, get_issue_details]
+```
 
 N'importe quel serveur MCP qui se lance en ligne de commande (stdio) convient, par exemple ceux de
 [l'annuaire officiel](https://github.com/modelcontextprotocol/servers). Un exemple, pour lire un dossier :
