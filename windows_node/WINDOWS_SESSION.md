@@ -15,7 +15,7 @@ ce qui coince sur CETTE machine. Ne modifie pas le backend Mac.
    Sinon : `winget install Tailscale.Tailscale`, puis connexion par l'utilisateur.
 2. Lance : `powershell -ExecutionPolicy Bypass -File .\windows_node\setup_windows.ps1`
    (options : `-SkipModels`, `-RotateToken`, `-Models gemma4:26b,bge-m3`).
-   Ollama doit être en version 0.40.21 ou plus (exigée par gemma4) : `ollama -v`, sinon `winget upgrade Ollama.Ollama`.
+   Ollama doit être en version 0.40.25 ou plus (exigée par gemma4 ; apporte les corrections de l'accélération MTP de Qwen4) : `ollama -v`, sinon `winget upgrade Ollama.Ollama`.
 3. Vérifie, et corrige le script si une étape échoue :
    - `Get-Service OllamaService, NovaPowerAgent` : les deux `Running`, démarrage automatique.
    - `C:\ProgramData\OllamaService\OllamaService.log` : la RX 7900 XT (gfx1100) est détectée en ROCm, pas de repli CPU.

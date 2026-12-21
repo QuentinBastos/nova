@@ -131,7 +131,7 @@ function Ensure-Winget($id, $exe, [switch]$NoMachineScope) {
 }
 # Ollama : jamais en portée machine. winget y résout un vieux manifeste 0.1.42 « portable » dont l'ollama.exe
 # est en réalité l'archive zip renommée (CreateProcess échoue). L'installeur normal va dans AppData\Local\Programs.
-$MinOllama = [version]'0.40.21'
+$MinOllama = [version]'0.40.25'
 $OllamaExe = Join-Path $UserProfile 'AppData\Local\Programs\Ollama\ollama.exe'
 function Test-PeExe($path) {
     if (-not (Test-Path $path)) { return $false }
@@ -157,7 +157,7 @@ Ensure-Winget 'astral-sh.uv' 'uv'
 
 if (-not (Test-PeExe $OllamaExe)) { throw "ollama.exe introuvable ou invalide ($OllamaExe)" }
 $ollamaVersion = (& $OllamaExe -v 2>&1 | Out-String) -replace '(?s).*?(\d+\.\d+\.\d+).*', '$1'
-if ([version]$ollamaVersion -lt $MinOllama) { throw "Ollama $ollamaVersion < $MinOllama (exigé par gemma4)" }
+if ([version]$ollamaVersion -lt $MinOllama) { throw "Ollama $ollamaVersion < $MinOllama (exigé par gemma4 et Qwen4)" }
 Ok "Ollama $ollamaVersion"
 $Nssm = (Get-Command nssm -ErrorAction SilentlyContinue).Source
 if (-not $Nssm) {
