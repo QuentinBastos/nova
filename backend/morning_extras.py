@@ -1,11 +1,14 @@
-"""Résumé du matin : rendez-vous du jour (agendas de Thunderbird, Google Agenda compris s'il y est ajouté) et météo
-(Open-Meteo : sans compte ni clé). Chacun est facultatif : une source absente ou en panne est simplement omise, le
-résumé part quand même."""
+"""Résumé du matin : rendez-vous du jour (agendas de Thunderbird, Google Agenda compris s'il y est ajouté), météo
+(Open-Meteo : sans compte ni clé) et grands titres (fils RSS ou Atom choisis dans news.feeds). Chacun est facultatif :
+une source absente ou en panne est simplement omise, le résumé part quand même."""
 
 from __future__ import annotations
 
+import asyncio
+import html
 import json
 import logging
+import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -130,3 +133,53 @@ async def agenda_line(now: datetime | None = None) -> str:
     items.sort()
     shown = ", ".join(text[:60] for _key, text in items[:4])
     return f"agenda : {shown}{', …' if len(items) > 4 else ''}"
+
+
+_ATOM = "{http://www.w3.org/2005/Atom}"
+_MAX_FEED = 2 * 1024 * 1024
+
+
+async def _feed_titles(url: str) -> list[str]:
+    """Titres d'un fil RSS ou Atom, dans son ordre (le plus récent en tête chez les journaux)."""
+    # En-tête HTTP : ASCII seulement (un accent faisait échouer chaque lecture).
+    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True,
+                                 headers={"User-Agent": "Nova (morning summary)"}) as client:
+        resp = await client.get(url)
+        resp.raise_for_status()
+    if len(resp.content) > _MAX_FEED:
+        raise ValueError("fil trop gros")
+    root = ET.fromstring(resp.content)
+    nodes = root.findall(".//item/title") or root.findall(f".//{_ATOM}entry/{_ATOM}title")
+    titles = []
+    for node in nodes:
+        title = " ".join(html.unescape("".join(node.itertext())).split())
+        if title:
+            titles.append(title)
+    return titles
+
+
+def _cut(title: str, n: int = 110) -> str:
+    return title if len(title) <= n else title[:n - 1].rsplit(" ", 1)[0] + "…"
+
+
+async def news_line() -> str:
+    """« à la une : titre ; titre ; titre » : les premiers titres de chaque fil, pris tour à tour, sans doublon ; vide
+    sans fil réglé ou si aucun ne répond."""
+    feeds = [f.strip() for f in settings.news.feeds if f.strip()]
+    if not feeds or settings.news.count < 1:
+        return ""
+    results = await asyncio.gather(*(_feed_titles(f) for f in feeds), return_exceptions=True)
+    lists = []
+    for url, res in zip(feeds, results, strict=True):
+        if isinstance(res, BaseException):
+            log.warning("Fil d'actualités %s illisible : %s", url, res)
+        else:
+            lists.append(res)
+    picked: list[str] = []
+    seen: set[str] = set()
+    for rank in range(max((len(x) for x in lists), default=0)):
+        for titles in lists:
+            if rank < len(titles) and titles[rank].lower() not in seen and len(picked) < settings.news.count:
+                seen.add(titles[rank].lower())
+                picked.append(_cut(titles[rank]))
+    return "à la une : " + " ; ".join(picked) if picked else ""

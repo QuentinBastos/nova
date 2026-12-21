@@ -139,11 +139,12 @@ async def ticket_status(number: int, status: str, actor: str, previous: str | No
 
 
 async def morning_summary() -> dict[str, str]:
-    """Texte du résumé du matin (météo, agenda du jour, rappels, tickets, nuit des agents)."""
+    """Texte du résumé du matin (météo, agenda du jour, rappels, tickets, nuit des agents, grands titres)."""
     # Même règle que la vue Aujourd'hui et la pastille (work.todo_bucket) : en retard ou du jour.
     due = work.todos_urgent()
     parts: list[str] = []
-    weather, agenda = await asyncio.gather(morning_extras.weather_line(_memory), morning_extras.agenda_line())
+    weather, agenda, news = await asyncio.gather(morning_extras.weather_line(_memory), morning_extras.agenda_line(),
+                                                 morning_extras.news_line())
     parts += [x for x in (weather, agenda) if x]
     if due:
         late = sum(1 for t in due if work.todo_bucket(t) == "retard")
@@ -168,6 +169,8 @@ async def morning_summary() -> dict[str, str]:
         night = _night_activity()
         if night:
             parts.append(night)
+    if news:   # en dernier : ce qui te concerne d'abord
+        parts.append(news)
     name = settings.user.name.strip()
     return {"title": f"Bonjour {name}" if name else "Bonjour", "body": " · ".join(parts)}
 

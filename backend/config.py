@@ -39,6 +39,13 @@ class WeatherCfg(BaseModel):
     longitude: float | None = Field(default=None, ge=-180, le=180)
 
 
+class NewsCfg(BaseModel):
+    """Grands titres du résumé du matin : adresses de fils RSS ou Atom (ex. https://www.franceinfo.fr/titres.rss).
+    Vide : pas de titres."""
+    feeds: list[str] = Field(default_factory=list)
+    count: int = Field(default=3, ge=0, le=10)
+
+
 class UserCfg(BaseModel):
     name: str = ""                 # prénom utilisé par l'assistante ; vide = elle ne nomme personne
     assistant_name: str = "Nova"
@@ -238,6 +245,7 @@ class Settings(BaseModel):
     server: ServerCfg = Field(default_factory=ServerCfg)
     user: UserCfg = Field(default_factory=UserCfg)
     weather: WeatherCfg = Field(default_factory=WeatherCfg)
+    news: NewsCfg = Field(default_factory=NewsCfg)
     memory_dir: str = "~/NovaMemory"
     # Dossiers montés en LECTURE SEULE dans la mémoire (nom -> chemin) : indexés et lisibles par
     # Nova sous « nom/… », jamais écrits. Ex. la mémoire de Claude Code sur un projet.

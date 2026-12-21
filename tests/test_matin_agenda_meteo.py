@@ -156,3 +156,69 @@ def test_resume_du_matin_dans_l_ordre(monkeypatch):
     monkeypatch.setattr(settings.work, "github_repo", "", raising=False)
     body = asyncio.run(alerts.morning_summary())["body"]
     assert body.startswith("Lyon : 3 à 9 °C · agenda : 09h30 Dentiste · ")
+
+
+RSS = """<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Journal</title>
+<item><title>Premier titre &amp; suite</title></item><item><title><![CDATA[Deuxième   titre]]></title></item>
+<item><title>Troisième titre</title></item></channel></rss>"""
+ATOM = """<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Blog</title>
+<entry><title>Atom un</title></entry><entry><title>Premier titre &amp; suite</title></entry></feed>"""
+
+
+@pytest.fixture
+def feeds(monkeypatch):
+    """Fils simulés : le vrai lecteur (_feed_titles) lit les pages, le réseau est remplacé."""
+    import httpx
+
+    real = httpx.AsyncClient
+
+    def setup(pages, count=3):
+        def handler(request):
+            page = pages[str(request.url)]
+            if isinstance(page, Exception):
+                raise httpx.ConnectError(str(page), request=request)
+            return httpx.Response(200, content=page.encode())
+
+        monkeypatch.setattr(morning_extras.httpx, "AsyncClient",
+                            lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+        monkeypatch.setattr(settings.news, "feeds", list(pages))
+        monkeypatch.setattr(settings.news, "count", count)
+    return setup
+
+
+def test_titres_pris_tour_a_tour_sans_doublon(feeds):
+    feeds({"https://a.example/rss": RSS, "https://b.example/atom": ATOM}, count=4)
+    assert asyncio.run(morning_extras.news_line()) == \
+        "à la une : Premier titre & suite ; Atom un ; Deuxième titre ; Troisième titre"
+
+
+def test_fil_en_panne_les_autres_restent(feeds):
+    feeds({"https://a.example/rss": OSError("coupé"), "https://b.example/atom": ATOM})
+    assert asyncio.run(morning_extras.news_line()) == "à la une : Atom un ; Premier titre & suite"
+    feeds({"https://a.example/rss": OSError("coupé")})
+    assert asyncio.run(morning_extras.news_line()) == ""
+
+
+def test_titre_trop_long_coupe(feeds):
+    long = "Mot " * 60
+    feeds({"https://a.example/rss": RSS.replace("Troisième titre", long)}, count=3)
+    last = asyncio.run(morning_extras.news_line()).split(" ; ")[-1]
+    assert last.endswith("…") and len(last) <= 110
+
+
+def test_sans_fil_pas_de_titres(monkeypatch):
+    monkeypatch.setattr(settings.news, "feeds", [])
+    assert asyncio.run(morning_extras.news_line()) == ""
+
+
+def test_titres_en_fin_de_resume(monkeypatch):
+    async def news():
+        return "à la une : Titre"
+
+    async def nothing(*_a):
+        return ""
+    monkeypatch.setattr(morning_extras, "weather_line", nothing)
+    monkeypatch.setattr(morning_extras, "agenda_line", nothing)
+    monkeypatch.setattr(morning_extras, "news_line", news)
+    monkeypatch.setattr(settings.work, "github_repo", "", raising=False)
+    assert asyncio.run(alerts.morning_summary())["body"].endswith(" · à la une : Titre")
