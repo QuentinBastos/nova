@@ -587,7 +587,7 @@ async def _require_device(request: Request, call_next: Any) -> Any:
     if settings.security.device_pairing:
         device = devices.verify(_token_of(request))
         if device is not None and not _kind_allows(device, request.url.path):
-            detail = ("Le jeton de l'agent vocal n'ouvre que l'API OpenAI (/v1/)" if device.get("kind") == "voice"
+            detail = ("Le jeton de l'agent vocal n'ouvre que l'API OpenAI (/v1/)" if devices.is_voice(device)
                       else "Une clé API n'ouvre que les API Ollama (/ollama/) et OpenAI (/v1/)")
             return JSONResponse({"detail": detail}, status_code=403)
     if _authorized(request):

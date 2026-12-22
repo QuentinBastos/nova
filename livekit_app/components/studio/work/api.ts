@@ -152,11 +152,6 @@ export const STATUS_META: Record<
     text: 'text-sys-green',
   },
 };
-export const LABEL_STYLE: Record<string, string> = {
-  bug: 'bg-sys-red/15 text-sys-red',
-  enhancement: 'bg-sys-purple/15 text-sys-purple',
-  plan: 'bg-sys-orange/15 text-sys-orange',
-};
 export const LABEL_NAME: Record<string, string> = { enhancement: 'fonction' };
 
 /** Le backend n'a pas répondu du tout (réseau coupé, Tailscale, machine en veille) : pas une erreur de GitHub. */

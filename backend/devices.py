@@ -248,6 +248,7 @@ def ensure_voice_token() -> str:
 
 
 def is_voice(device: dict[str, Any] | None) -> bool:
+    """Appareil de l'agent vocal : son jeton n'ouvre que /v1/, et lui seul tranche à la voix les validations."""
     return bool(device) and device.get("kind") == "voice"
 
 

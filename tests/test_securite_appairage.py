@@ -198,3 +198,13 @@ def test_renommer_sans_nom():
         assert r.status_code == 400
     finally:
         devices.revoke(dev["id"])
+
+
+def test_seul_le_jeton_de_l_agent_vocal_est_reconnu_comme_tel():
+    # Une seule définition de la règle (devices.is_voice), reprise par le middleware et l'API OpenAI.
+    from backend import devices as dev
+
+    assert dev.is_voice({"id": "x", "kind": "voice"})
+    assert not dev.is_voice({"id": "x", "kind": "api"})
+    assert not dev.is_voice({"id": "x"})
+    assert not dev.is_voice(None)

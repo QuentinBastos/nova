@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import updater
+from . import devices, updater
 from .ollama_api import VIRTUAL_MODELS, _mode_for, device_of, read_json, remember_shown, resolve_conversation
 from .spoken import MODE_NAMES, MODE_SWITCH, NO, approves, plain
 from .voice import suffix_for
@@ -110,7 +110,7 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
         """Appelé au début d'un appel vocal : charge Whisper et Kokoro, et met en cache le préfixe
         du prompt sur le moteur du mode courant. Le premier tour ne paie ni chargement ni relecture."""
         started = time.perf_counter()
-        if (device := device_of(request)) and device.get("kind") == "voice":
+        if devices.is_voice(device_of(request)):
             _saw_voice()
         body = await read_json(request) if int(request.headers.get("content-length") or 0) else {}
         results = await asyncio.gather(voice.preload(),
@@ -136,7 +136,7 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
         # ~/.nova/voice_token) la nomme, change le mode à la voix et répond « oui » ou « non » à une validation.
         device = device_of(request)
         caller = str(device["id"]) if device else ""
-        voice_agent = bool(device) and device.get("kind") == "voice"
+        voice_agent = devices.is_voice(device)
         named = (request.headers.get("x-nova-session") or "") if voice_agent else ""
         session = named or resolve_conversation(messages, agent.memory, caller)
         key = (caller, session)
