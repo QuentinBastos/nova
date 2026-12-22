@@ -1145,10 +1145,10 @@ async def _write_with_claude(prompt: str) -> str:
     try:
         data = json.loads(out.decode("utf-8", errors="replace").strip().splitlines()[-1])
     except (ValueError, IndexError) as exc:
-        raise RuntimeError(f"Claude n'a pas répondu ({err.decode(errors='replace')[-200:]})") from exc
+        raise RuntimeError(f"pas de réponse ({err.decode(errors='replace')[-200:]})") from exc
     text = str(data.get("result") or "").strip()
     if data.get("is_error") or not text:
-        raise RuntimeError(f"Claude : {text[:200] or 'réponse vide'}")
+        raise RuntimeError(text[:200] or "réponse vide")
     return text
 
 
@@ -1173,7 +1173,7 @@ async def _write_locally(prompt: str) -> str:
                 return text.strip()
         except Exception as exc:  # noqa: BLE001 - moteur suivant
             last = exc
-    raise RuntimeError(f"IA locale : {last or 'réponse vide'}")
+    raise RuntimeError(str(last or "réponse vide"))
 
 
 async def _no_broadcast(_ev: dict[str, Any]) -> None:
@@ -1216,6 +1216,7 @@ async def write_notes(note_id: str, segments: list[tuple[float, float, str]]) ->
             return md
         except Exception as exc:  # noqa: BLE001 - rédacteur suivant
             log.warning("Notes %s : rédaction par %s impossible : %s", note_id, who, exc)
+            # Le nom de l'IA vient d'ici seulement : ses erreurs ne le répètent pas (« IA locale : IA locale : … »).
             errors.append(f"{_WRITER_NAMES.get(who, who)} : {exc}")
     # La transcription est déjà enregistrée : on le dit d'abord, puis pourquoi aucune IA n'a rédigé la page.
     raise RuntimeError("Transcription gardée, mais aucune IA n'a pu rédiger la page (" + " ; ".join(errors)[:400] + ")")

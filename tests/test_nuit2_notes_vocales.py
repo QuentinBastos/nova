@@ -464,3 +464,36 @@ def test_import_par_la_route():
         notes._update(nid, step="done")
         notes.delete(nid)
         notes.purge(nid)
+
+
+def test_erreur_de_redaction_nomme_chaque_ia_une_seule_fois(rec, monkeypatch):
+    """Les deux IA échouent : chaque nom n'apparaît qu'une fois (« IA locale : IA locale : » au tour 4 de la passe 3,
+    avec le Nova jetable)."""
+    import mcp_servers.claude_delegate as cd
+    from backend import llm, router
+
+    def absent():
+        raise FileNotFoundError("CLI « claude » introuvable")
+
+    class OneEngine:
+        def __init__(self, *_a, **_k):
+            pass
+
+        async def route(self, _mode):
+            return type("Route", (), {"engines": ["mac"]})()
+
+    async def unreachable(*_a, **_k):
+        raise ConnectionError("Machine maison injoignable (ConnectError)")
+        yield  # générateur asynchrone, comme llm.stream_chat
+
+    monkeypatch.setattr(cd, "_claude_binary", absent)
+    monkeypatch.setattr(router, "Router", OneEngine)
+    monkeypatch.setattr(llm, "stream_chat", unreachable)
+    monkeypatch.setattr(settings.notes, "writer", "auto")
+    monkeypatch.setattr(notes, "prepare_audio", _samples(4))
+    monkeypatch.setattr(notes, "_model", _model(_FakeModel([(0.0, 3.0, "Bonjour, ceci est un cours de test.")])))
+    notes.finish(rec)
+    _run(rec)
+    error = notes.read(rec)["error"]
+    assert "(Claude Code : CLI « claude » introuvable ; IA locale : Machine maison injoignable (ConnectError))" in error
+    assert error.count("IA locale") == 1 and error.count("Claude") == 1
