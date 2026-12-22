@@ -52,7 +52,7 @@ def test_le_guide_de_contribution_reprend_les_commandes_de_la_ci():
     guide = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
     assert "CONTRIBUTING.md" in README
     for cmd in ("uv run pytest -q", "uvx ruff@0.17.7 check .", "npx tsc --noEmit -p . && npm run lint",
-                "npx playwright test"):
+                "npx prettier --check . ../e2e/tests", "npx playwright test"):
         assert cmd in guide and cmd in README, cmd
     for tpl in ("ISSUE_TEMPLATE/bug.md", "ISSUE_TEMPLATE/idee.md", "pull_request_template.md"):
         assert "Aucune donnée personnelle" in (ROOT / ".github" / tpl).read_text(encoding="utf-8"), tpl
@@ -141,3 +141,13 @@ def test_sans_la_voix_les_routes_disent_comment_l_installer(monkeypatch):
     for name in ("DictateButton.tsx", "notes/NotesView.tsx"):
         assert "installateur avec --voice" in (studio / name).read_text(encoding="utf-8"), name
     assert "uv sync --extra voice" not in (studio / "notes" / "NotesView.tsx").read_text(encoding="utf-8")
+
+
+def test_la_ci_controle_la_mise_en_forme_du_studio_et_des_tests():
+    """Le job Interface passe prettier sur le Studio et les tests de bout en bout (A-056 : 13 fichiers avaient
+    dérivé sans que personne le voie) ; tsconfig.json, réécrit par Next.js à chaque build, en est exclu."""
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    interface = ci.split("name: Interface (types, lint, build)", 1)[1].split("    name: ", 1)[0]
+    assert "npx prettier --check . ../e2e/tests" in interface
+    ignore = (ROOT / "livekit_app" / ".prettierignore").read_text(encoding="utf-8").splitlines()
+    assert "tsconfig.json" in ignore

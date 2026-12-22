@@ -22,6 +22,7 @@ d'erreur aussi.
    uv run pytest -q
    uvx ruff@0.17.7 check .
    cd livekit_app && npx tsc --noEmit -p . && npm run lint
+   cd livekit_app && npx prettier --check . ../e2e/tests
    cd e2e && npx playwright test
    ```
 

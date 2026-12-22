@@ -777,6 +777,7 @@ uv sync                                                    # Python 3.12
 cd livekit_app && npx pnpm@9.15.9 install
 NOVA_UI_HOST=127.0.0.1 npx pnpm@9.15.9 dev -H 127.0.0.1 -p 8430   # jamais sans -H : next dev écoute sinon sur tout le réseau
 npx tsc --noEmit -p . && npm run lint                      # dans livekit_app
+npx prettier --check . ../e2e/tests                        # mise en forme du Studio et des tests (dans livekit_app)
 uv run pytest -q                                           # tests du backend (dossiers temporaires)
 uvx ruff@0.17.7 check .                                    # style Python (comme la CI)
 cd e2e && npm ci && npx playwright install chromium && npx playwright test   # Studio de bout en bout

@@ -8,3 +8,5 @@ pnpm-lock.yaml
 
 
 .next-e2e*/
+# Réécrit par Next.js à chaque build, dans sa propre mise en forme.
+tsconfig.json

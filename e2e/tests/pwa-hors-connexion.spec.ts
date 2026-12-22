@@ -440,16 +440,18 @@ test("téléphone sans réseau : l’appli s’ouvre avec les dernières donnée
     page.getByRole("checkbox", { name: known, exact: true }),
   ).toBeVisible();
   await expect.poll(() => ctx.serviceWorkers().length).toBeGreaterThan(0);
-  await ctx.serviceWorkers().at(-1)!.evaluate(() => {
-    (self as unknown as { onHomeMachine: () => boolean }).onHomeMachine = () =>
-      false;
-  });
+  await ctx
+    .serviceWorkers()
+    .at(-1)!
+    .evaluate(() => {
+      (self as unknown as { onHomeMachine: () => boolean }).onHomeMachine =
+        () => false;
+    });
   await page.reload();
   await expect
-    .poll(
-      () => page.evaluate(async () => Boolean(await caches.match("/"))),
-      { timeout: 30_000 },
-    )
+    .poll(() => page.evaluate(async () => Boolean(await caches.match("/"))), {
+      timeout: 30_000,
+    })
     .toBe(true);
 
   await ctx.setOffline(true);

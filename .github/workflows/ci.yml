@@ -67,6 +67,8 @@ jobs:
       - run: npx --yes pnpm@9.15.9 install --frozen-lockfile
       - run: npx tsc --noEmit -p . --incremental false
       - run: npm run lint
+      # Mise en forme du Studio et des tests de bout en bout (chacun avec la configuration de son dossier).
+      - run: npx prettier --check . ../e2e/tests
       - run: npx --yes pnpm@9.15.9 build
 
   e2e:
