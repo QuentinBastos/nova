@@ -2757,10 +2757,11 @@ async def warm_for_talk() -> None:
         if settings.agent.rag_auto_inject:
             await llm.embed(memory.embed_base_url, memory.embed_model, ["bonjour"])
 
+    parts = ("voix (Whisper, Kokoro)", "modèle de chat", "modèle de la mémoire")
     results = await asyncio.gather(voice.preload(), chat_model(), memory_model(), return_exceptions=True)
-    for res in results:
+    for part, res in zip(parts, results, strict=True):
         if isinstance(res, BaseException):
-            log.info("Préchauffage de la conversation vocale : %s", res)
+            log.info("Préchauffage de la conversation vocale, %s : %s", part, res or type(res).__name__)
 
 
 @app.post("/api/voice/preload")

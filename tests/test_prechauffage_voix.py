@@ -51,3 +51,15 @@ def test_une_panne_n_empeche_pas_le_reste(warmed, monkeypatch):
     monkeypatch.setattr(main.router, "mode", Mode.AUTO)
     asyncio.run(main.warm_for_talk())
     assert "voix" in warmed and "mémoire" in warmed
+
+
+def test_le_journal_dit_quelle_partie_a_echoue(warmed, monkeypatch, caplog):
+    async def down(engine):
+        raise OSError("PC éteint")
+
+    monkeypatch.setattr(llm, "warmup", down)
+    monkeypatch.setattr(main.router, "mode", Mode.AUTO)
+    with caplog.at_level("INFO", logger="nova"):
+        asyncio.run(main.warm_for_talk())
+    lines = [r.getMessage() for r in caplog.records if "Préchauffage" in r.getMessage()]
+    assert lines == ["Préchauffage de la conversation vocale, modèle de chat : PC éteint"]
