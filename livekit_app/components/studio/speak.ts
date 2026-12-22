@@ -29,6 +29,12 @@ export function speakable(markdown: string): string {
   return t;
 }
 
+/** La réponse attend une réponse (elle finit par une question) : la conversation vocale réécoute ; sinon elle se
+ *  coupe, comme Siri. */
+export function expectsAnswer(text: string): boolean {
+  return /\?[\s»"”')\]]*$/.test(speakable(text));
+}
+
 /** Arrête la lecture en cours (bouton « Terminer », nouvelle conversation). */
 export function stopSpeaking(): void {
   current?.pause();

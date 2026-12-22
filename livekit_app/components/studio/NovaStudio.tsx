@@ -1,6 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   ArrowUp,
   AudioLines,
@@ -21,6 +29,7 @@ import {
   Mail,
   Menu,
   MessageSquare,
+  Mic,
   Monitor,
   Music2,
   NotebookPen,
@@ -58,6 +67,7 @@ import {
   NativeAppSection,
   NativePushRegister,
   ShellUpdateDialog,
+  novaShell,
   shellDuck,
   shellTalk,
 } from './NativeAppSection';
@@ -74,7 +84,7 @@ import { noteIdFromHref, pageHref } from './notes/mdEdit';
 import { checkBuild } from './offline';
 import { refreshProfile, useProfile } from './profile';
 import { chatRehypePlugins } from './safeMarkdown';
-import { speak, stopSpeaking } from './speak';
+import { expectsAnswer, speak, stopSpeaking } from './speak';
 import { installStreamdownFr } from './streamdownFr';
 import type {
   ChatMessage,
@@ -1572,6 +1582,12 @@ export function NovaStudio() {
       if (!talkRef.current) return;
       if (!ok) {
         endTalk('Lecture à voix haute indisponible : la réponse reste écrite');
+        return;
+      }
+      // Comme Siri : Nova a fait ce qu'on lui a dit, le micro se coupe. Elle ne réécoute que si elle pose une
+      // question (« Je le mets à quelle heure ? »).
+      if (!expectsAnswer(reply)) {
+        endTalk();
         return;
       }
     }
@@ -3238,22 +3254,45 @@ export function NovaStudio() {
           className="glass fixed inset-x-3 bottom-[max(env(safe-area-inset-bottom),12px)] z-20 flex h-[62px] items-center gap-1 rounded-full px-1.5 lg:hidden"
           aria-label="Navigation"
         >
-          {NAV.map(({ id, label, icon: Icon, badge }) => {
+          {NAV.map(({ id, label, icon: Icon, badge }, i) => {
             const active = ready && id === view;
             return (
-              <button
-                key={id}
-                onClick={() => setView(id)}
-                aria-current={active ? 'page' : undefined}
-                className={cx(
-                  'relative flex h-[50px] flex-1 flex-col items-center justify-center gap-0.5 rounded-full text-[11px] font-semibold transition-colors',
-                  active ? 'glass-selected text-label' : 'text-label-2'
+              <Fragment key={id}>
+                {/* Micro au milieu, comme Siri : un appui, Nova écoute, fait ce qu'on lui dit, répond, puis se coupe.
+                  Rien n'écoute en permanence. Appli Android : la conversation continue écran verrouillé. */}
+                {i === Math.floor(NAV.length / 2) && (
+                  <button
+                    type="button"
+                    aria-label={talk ? 'Arrêter Nova' : 'Parler à Nova'}
+                    aria-pressed={Boolean(talk)}
+                    onClick={() => {
+                      if (talk) endTalk();
+                      // Appli Android : l'appli mène la conversation, la page reste où elle est ;
+                      // ailleurs, une nouvelle conversation s'ouvre dans le Chat, avec son bandeau.
+                      else if (novaShell()?.talk) void talkHere();
+                      else openFromUrl('/?new=chat&voice=1');
+                    }}
+                    className={cx(
+                      'mx-0.5 flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-full text-white shadow-[0_6px_20px_-6px_rgb(10_132_255/0.7)] transition-transform active:scale-95',
+                      talk === 'listening' ? 'bg-sys-red motion-safe:animate-pulse' : 'bg-sys-blue'
+                    )}
+                  >
+                    <Mic className="h-6 w-6" />
+                  </button>
                 )}
-              >
-                <Icon className={cx('h-6 w-6', active && 'text-sys-blue')} />
-                <span>{label}</span>
-                {badge && <span className="absolute top-0.5 left-1/2 ml-2">{badge}</span>}
-              </button>
+                <button
+                  onClick={() => setView(id)}
+                  aria-current={active ? 'page' : undefined}
+                  className={cx(
+                    'relative flex h-[50px] flex-1 flex-col items-center justify-center gap-0.5 rounded-full text-[11px] font-semibold transition-colors',
+                    active ? 'glass-selected text-label' : 'text-label-2'
+                  )}
+                >
+                  <Icon className={cx('h-6 w-6', active && 'text-sys-blue')} />
+                  <span>{label}</span>
+                  {badge && <span className="absolute top-0.5 left-1/2 ml-2">{badge}</span>}
+                </button>
+              </Fragment>
             );
           })}
         </nav>

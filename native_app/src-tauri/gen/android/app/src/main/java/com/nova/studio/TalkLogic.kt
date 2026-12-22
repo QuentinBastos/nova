@@ -94,6 +94,9 @@ object TalkText {
     }
     return t
   }
+
+  /** La réponse finit par une question : on réécoute ; sinon la conversation se coupe, comme Siri. */
+  fun expectsAnswer(text: String): Boolean = Regex("\\?[\\s»\"”')\\]]*$").containsMatchIn(speakable(text))
 }
 
 /**

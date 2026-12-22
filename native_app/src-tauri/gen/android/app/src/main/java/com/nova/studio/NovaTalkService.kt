@@ -37,8 +37,9 @@ import java.util.concurrent.TimeUnit
  * web, elle, perd son micro dès que l'écran s'éteint). Lancée par l'appui long des écouteurs ou le geste de
  * l'assistant (VoiceActivity), ou par « Parler à Nova » dans l'appli. Un tour : bip, écoute (micro des écouteurs si
  * possible), fin de phrase (SilenceWatch), transcription par Nova (/api/voice/stt), réponse courte (/api/chat,
- * spoken), lue à voix haute (/api/voice/tts), musique baissée tout du long (NovaDuck), puis on écoute de nouveau.
- * Rien dit pendant 7 s, « Terminer » dans la notification, ou un nouvel appui long : fin, double bip.
+ * spoken), lue à voix haute (/api/voice/tts), musique baissée tout du long (NovaDuck). Puis la conversation se
+ * coupe, comme Siri, sauf si Nova a posé une question : on réécoute alors. Rien dit pendant 7 s, « Terminer » dans la
+ * notification, ou un nouvel appui long : fin.
  */
 class NovaTalkService : Service() {
   @Volatile private var running = false
@@ -103,6 +104,8 @@ class NovaTalkService : Service() {
           NovaDuck.set(this, true)
           say(text)
         }
+        // Comme Siri : Nova a fait ce qu'on lui a dit, le micro se coupe ; il ne se rouvre que pour une question.
+        if (reply.error != null || !TalkText.expectsAnswer(text)) break
       }
     } catch (_: InterruptedException) {
       // « Terminer »

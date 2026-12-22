@@ -1,6 +1,7 @@
 package com.nova.studio
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -49,6 +50,14 @@ class TalkLogicTest {
     val long = "Phrase courte. " + "mot ".repeat(300)
     val cut = TalkText.speakable(long)
     assertTrue(cut.startsWith("Phrase courte. mot") && cut.endsWith("…") && cut.length <= 701)
+  }
+
+  @Test
+  fun commeSiriSeuleUneQuestionRelanceLEcoute() {
+    assertTrue(TalkText.expectsAnswer("Je le mets à quelle heure ?"))
+    assertTrue(TalkText.expectsAnswer("Tu veux **Ham** ou **Milabo** ? »"))
+    assertFalse(TalkText.expectsAnswer("C'est fait, rappel à 18 heures."))
+    assertFalse(TalkText.expectsAnswer("Est-ce utile ? Je l'ai noté."))
   }
 
   @Test
