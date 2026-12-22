@@ -16,10 +16,30 @@ export async function addTodo(page: Page, text: string) {
 export const toast = (page: Page, text: string | RegExp) =>
   page.locator("[data-sonner-toast]").filter({ hasText: text });
 
-/** Date locale AAAA-MM-JJ décalée de `days` jours. */
+// Les dates se calculent à l'heure de Paris, le fuseau du navigateur des tests (timezoneId), jamais à celle de la
+// machine qui les lance : la CI tourne en UTC, et entre 23 h et minuit UTC ce n'est plus le même jour.
+const PARIS = "Europe/Paris";
+
+/** Jour AAAA-MM-JJ à Paris, décalé de `days` jours. */
 export function isoDay(days = 0) {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: PARIS }).format(
+    new Date(),
+  );
+  const d = new Date(`${today}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/** Instant où il est `hour` h `minute` à Paris aujourd'hui (heure d'hiver comme d'été). */
+export function parisAt(hour: number, minute = 0): Date {
+  const [y, m, d] = isoDay().split("-").map(Number);
+  const noon = new Date(Date.UTC(y, m - 1, d, 12));
+  const parisNoon = Number(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: PARIS,
+      hour: "2-digit",
+      hourCycle: "h23",
+    }).format(noon),
+  );
+  return new Date(Date.UTC(y, m - 1, d, hour - (parisNoon - 12), minute));
 }

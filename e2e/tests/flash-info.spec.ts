@@ -22,9 +22,12 @@ const FLASH = {
 
 /** Heure locale « 2026-12-22T07:00 » d'aujourd'hui, comme l'écrit Nova. */
 function todayAt(hour: number): string {
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(hour)}:00`;
+  // Le jour à Paris, fuseau du navigateur des tests (timezoneId), pas celui de la machine qui les lance : la CI
+  // tourne en UTC, et entre 23 h et minuit UTC ce n'est plus le même jour (CI rouge du 22/12 à 23 h UTC).
+  const day = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Europe/Paris",
+  }).format(new Date());
+  return `${day}T${String(hour).padStart(2, "0")}:00`;
 }
 
 async function flashSimule(page: Page, at = FLASH.at) {
