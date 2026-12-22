@@ -15,10 +15,12 @@ export function useVoiceTalk(setDictateNow: (on: boolean) => void) {
   // sous un GPS qui parle ; remise à son niveau à la fin.
   const ducked = useRef(false);
   useEffect(() => {
-    if (talk) {
+    // Une seule demande par conversation : l'écoute, la réflexion et la réponse changent `talk` sans la rendre ;
+    // chaque demande est une navigation vers l'appli, espacée de 400 ms des autres (shellGo).
+    if (talk && !ducked.current) {
       ducked.current = true;
       shellDuck(true);
-    } else if (ducked.current) {
+    } else if (!talk && ducked.current) {
       ducked.current = false;
       shellDuck(false);
     }
