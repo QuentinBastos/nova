@@ -22,6 +22,12 @@ Guides : [IA locale, PC à GPU ou cloud](docs/ia-locale.md) ·
 [PC Windows à GPU](windows_node/WINDOWS_SESSION.md) · [IA de code](docs/ia-de-code.md) ·
 [Appli native](native_app/README.md)
 
+<p align="center">
+  <img src="docs/images/telephone-aujourdhui.png" width="200" alt="Aujourd'hui au téléphone : rappel du jour, semaine, barre du bas avec le bouton Nova">
+  <img src="docs/images/ordinateur-chat.png" width="440" alt="Chat à l'ordinateur : barre latérale, rappels du jour et raccourcis">
+  <img src="docs/images/telephone-reglages.png" width="200" alt="Réglages au téléphone : rubriques groupées">
+</p>
+
 ## Comment c'est fait
 
 ```text

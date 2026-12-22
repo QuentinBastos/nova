@@ -74,3 +74,13 @@ def test_faille_et_code_de_conduite_renvoient_au_signalement_prive():
         assert "@" not in text.replace("https://", ""), name   # aucune adresse e-mail
         assert name in README, name
 
+
+def test_les_captures_du_readme_existent_et_sont_decrites():
+    import re
+
+    images = re.findall(r'<img src="([^"]+)"[^>]*alt="([^"]+)"', README)
+    assert len(images) == 3
+    for src, alt in images:
+        assert (ROOT / src).is_file(), src
+        assert len(alt) > 20, src          # texte de remplacement utile aux lecteurs d'écran
+
