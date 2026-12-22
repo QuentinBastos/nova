@@ -389,3 +389,37 @@ def test_journal_le_plus_recent_du_jour(monkeypatch):
     assert asyncio.run(morning_extras.radio_episode(datetime(2026, 12, 23, 7, 0))) is None
     monkeypatch.setattr(settings.news, "radio", [])
     assert asyncio.run(morning_extras.radio_episode(datetime(2026, 12, 22, 7, 5))) is None
+
+
+class _Kv:
+    def __init__(self):
+        self.data: dict = {}
+
+    def kv_get(self, key, default=None):
+        return self.data.get(key, default)
+
+    def kv_set(self, key, value):
+        self.data[key] = value
+
+
+def test_une_seule_notification_le_matin(sources, monkeypatch):
+    # Le flash du jour parti, le résumé du matin programmé ne repart pas ; « Essayer maintenant » le donne toujours.
+    sent = []
+
+    async def fake(title, body, url, tag, reply=None):
+        sent.append(tag)
+
+    async def summary():
+        return {"title": "Bonjour", "body": "Résumé"}
+
+    kv = _Kv()
+    monkeypatch.setattr(alerts, "_memory", kv)
+    monkeypatch.setattr(alerts, "_notify", fake)
+    monkeypatch.setattr(alerts, "morning_summary", summary)
+    put, _voice = sources
+    put(news=[{"title": "Titre un", "summary": ""}])
+    assert asyncio.run(alerts.send_morning_unless_flash()) is not None       # pas encore de flash : il part
+    asyncio.run(alerts.send_flash())
+    assert asyncio.run(alerts.send_morning_unless_flash()) is None           # flash parti : sauté
+    asyncio.run(alerts.send_morning())                                       # « Essayer maintenant »
+    assert sent == ["morning", "flash", "morning"]

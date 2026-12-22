@@ -113,6 +113,9 @@ export function NotifySection({ open }: { open: boolean }) {
               <p className="text-label text-subhead">Résumé du matin</p>
               <p className="text-label-2 text-footnote">
                 Rappels du jour, tickets en cours et bloqués, ce que les agents ont fait cette nuit.
+                {s.flash_time && s.flash_voice
+                  ? ' Ne part pas les jours où le flash info est parti : il le dit déjà.'
+                  : ''}
               </p>
             </div>
             <Switch

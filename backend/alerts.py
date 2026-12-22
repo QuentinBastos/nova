@@ -210,6 +210,19 @@ def _night_activity() -> str:
     return "cette nuit : " + " ; ".join(said)
 
 
+# Jour où le flash info est vraiment parti (notification envoyée) : le résumé du matin ne repart pas ce jour-là.
+FLASH_DELIVERED = "flash_delivered"
+
+
+async def send_morning_unless_flash() -> dict[str, str] | None:
+    """Résumé du matin programmé : sauté si le flash du jour est déjà parti, qui redit déjà la météo, l'agenda et les
+    rappels (une seule notification le matin). « Essayer maintenant » passe par send_morning, sans ce filtre."""
+    if _memory and _memory.kv_get(FLASH_DELIVERED) == datetime.now().strftime("%Y-%m-%d"):
+        log.info("Résumé du matin non envoyé : le flash info du jour est parti")
+        return None
+    return await send_morning()
+
+
 async def send_morning() -> dict[str, str]:
     summary = await morning_summary()
     await _notify(summary["title"], summary["body"], "/?view=today", "morning")
@@ -223,6 +236,8 @@ async def send_flash() -> dict[str, Any]:
     title = "Ton flash info du matin" if datetime.fromisoformat(meta["at"]).hour < 12 else "Ton flash info"
     await _notify(title, f"À écouter ({flash.duration_words(meta['seconds'])}) : {meta['contains']}",
                   f"/?flash={meta['id']}", "flash")
+    if _memory:
+        _memory.kv_set(FLASH_DELIVERED, datetime.now().strftime("%Y-%m-%d"))
     return meta
 
 
@@ -255,7 +270,7 @@ async def _daily_forever(time_key: str, sent_key: str, send: Any, what: str) -> 
 
 
 async def morning_forever() -> None:
-    await _daily_forever("morning_time", "morning_sent", send_morning, "résumé du matin")
+    await _daily_forever("morning_time", "morning_sent", send_morning_unless_flash, "résumé du matin")
 
 
 async def flash_forever() -> None:
