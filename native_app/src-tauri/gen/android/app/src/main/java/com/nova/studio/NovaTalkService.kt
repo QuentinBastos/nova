@@ -81,6 +81,8 @@ class NovaTalkService : Service() {
 
   private fun loop() {
     var conversation: String? = null
+    // Pendant qu'on parle, Nova charge ses modèles (chat sur le PC, mémoire, voix) : premier tour bien plus court.
+    Thread({ runCatching { warm() } }, "nova-talk-warm").start()
     try {
       while (running) {
         NovaDuck.set(this, true)                       // repousse aussi le garde-fou de 3 min
@@ -187,6 +189,16 @@ class NovaTalkService : Service() {
     c.setRequestProperty("X-Nova", "1")
     CookieManager.getInstance().getCookie(server)?.let { c.setRequestProperty("Cookie", it) }
     return c
+  }
+
+  private fun warm() {
+    val c = open("backend/api/voice/preload", 15000)
+    c.requestMethod = "POST"
+    c.doOutput = true
+    c.setRequestProperty("Content-Type", "application/json")
+    c.outputStream.use { it.write("{}".toByteArray()) }
+    c.responseCode
+    c.disconnect()
   }
 
   private fun transcribe(pcm: ByteArray): String {

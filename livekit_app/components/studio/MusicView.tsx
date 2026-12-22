@@ -534,10 +534,24 @@ export function MusicView({
 }
 
 /** Mini-lecteur des autres vues : ce qui joue sur Spotify, pause/lecture et suivant ; touché, ouvre Musique. */
-export function MiniPlayer({ onOpen, enabled }: { onOpen: () => void; enabled: boolean }) {
+export function MiniPlayer({
+  onOpen,
+  enabled,
+  onShown,
+}: {
+  onOpen: () => void;
+  enabled: boolean;
+  /** Montré ou caché : la page laisse de la place en bas pour ne rien cacher sous lui. */
+  onShown?: (shown: boolean) => void;
+}) {
   const { state, reload, setState } = useSpotifyPlayer(enabled, 10000);
   const item = state?.item;
-  if (!enabled || !item || !state?.playing) return null;
+  const shown = Boolean(enabled && item && state?.playing);
+  useEffect(() => {
+    onShown?.(shown);
+    return () => onShown?.(false);
+  }, [shown, onShown]);
+  if (!shown || !item) return null;
   return (
     <div className="glass flex items-center gap-3 rounded-[18px] p-2 pr-3 shadow-[0_8px_30px_-10px_rgb(0_0_0/0.5)]">
       <button

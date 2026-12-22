@@ -401,3 +401,10 @@
     animation: none;
   }
 }
+
+/* Mini-lecteur Spotify au-dessus de la barre d'onglets (téléphone) : les pages gardent leur bas lisible. */
+@media (max-width: 1023px) {
+  .mini-player-on .pb-28 {
+    padding-bottom: calc(7rem + 68px);
+  }
+}

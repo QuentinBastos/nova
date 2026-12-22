@@ -551,6 +551,12 @@ export function NovaStudio() {
     }
   }, [talk]);
   const startTalk = useCallback(() => {
+    // Pendant qu'on parle, Nova charge ses modèles (chat, mémoire, voix) : le premier tour n'attend plus ~30 s.
+    void fetch('/backend/api/voice/preload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    }).catch(() => undefined);
     talkRef.current = true;
     setTalk('listening');
     setDictateNow(true);
@@ -562,6 +568,7 @@ export function NovaStudio() {
   const closeFlash = useCallback(() => setFlashReq(null), []);
   // Spotify relié (Réglages > Spotify) : mini-lecteur sur les autres vues quand une musique joue.
   const [spotifyLinked, setSpotifyLinked] = useState(false);
+  const [miniShown, setMiniShown] = useState(false);
   useEffect(() => {
     fetch('/backend/api/spotify/status', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
@@ -2420,6 +2427,8 @@ export function NovaStudio() {
         inert={!isDesktop && sidebarOpen}
         className={cx(
           'relative flex min-w-0 flex-1 flex-col pt-[env(safe-area-inset-top)] lg:pt-0',
+          // Mini-lecteur au-dessus des onglets : le bas des listes reste lisible (globals.css).
+          miniShown && view !== 'chat' && view !== 'music' && 'mini-player-on',
           !ready && 'invisible'
         )}
       >
@@ -3221,7 +3230,7 @@ export function NovaStudio() {
         {/* Mini-lecteur Spotify : au-dessus de la barre d'onglets (téléphone), en bas à droite (ordinateur). */}
         {spotifyLinked && view !== 'chat' && view !== 'music' && (
           <div className="fixed inset-x-3 bottom-[calc(max(env(safe-area-inset-bottom),12px)+70px)] z-20 lg:right-6 lg:bottom-6 lg:left-auto lg:w-[360px]">
-            <MiniPlayer enabled onOpen={() => setView('music')} />
+            <MiniPlayer enabled onOpen={() => setView('music')} onShown={setMiniShown} />
           </div>
         )}
         {/* Barre d'onglets flottante (téléphone) */}

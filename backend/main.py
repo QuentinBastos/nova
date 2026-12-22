@@ -2740,9 +2740,34 @@ async def tts(body: TtsBody) -> Response:
     return Response(await voice.synthesize(body.text), media_type="audio/wav")
 
 
+async def warm_for_talk() -> None:
+    """Début d'une conversation vocale (le bip) : pendant qu'on parle, les modèles qui vont servir se chargent —
+    Whisper et Kokoro, le modèle de recherche dans la mémoire, et le modèle de chat du mode en cours (le PC en
+    premier). Sans cela, le premier tour attendait ~30 s : Qwen4 remontait sur la carte graphique (~24 s) et la
+    recherche dans la mémoire rechargeait son modèle (~8 s), alors que la réponse elle-même prend moins d'une
+    seconde."""
+    async def chat_model() -> None:
+        if router.mode not in (Mode.AUTO, Mode.MAC_ONLY, Mode.PC_FIXE):
+            return                          # Claude, Gemini… : rien à charger ici ; Privé : jamais touché d'office
+        route = await router.route(router.mode)
+        if route.engines:
+            await llm.warmup(route.engines[0])
+
+    async def memory_model() -> None:
+        if settings.agent.rag_auto_inject:
+            await llm.embed(memory.embed_base_url, memory.embed_model, ["bonjour"])
+
+    results = await asyncio.gather(voice.preload(), chat_model(), memory_model(), return_exceptions=True)
+    for res in results:
+        if isinstance(res, BaseException):
+            log.info("Préchauffage de la conversation vocale : %s", res)
+
+
 @app.post("/api/voice/preload")
 async def voice_preload() -> dict[str, Any]:
-    task = asyncio.create_task(voice.preload())
+    """Prépare une conversation vocale (appelé au bip, par l'appli et par la page) : tout se charge en tâche de
+    fond, la réponse part aussitôt."""
+    task = asyncio.create_task(warm_for_talk())
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return {"ok": True}
