@@ -247,7 +247,7 @@ print(json.dumps({"seconds": len(job["parts"])}))
 def mlx(monkeypatch, tmp_path):
     """Voix de mlx-audio simulée : un vrai processus (ce Python), une seconde de silence par paragraphe."""
     script = tmp_path / "tts_mlx.py"
-    script.write_text(FAKE_MLX)
+    script.write_text(FAKE_MLX, encoding="utf-8")   # Windows : sinon cp1252, que Python refuse de lire
     monkeypatch.setattr(flash, "MLX_SCRIPT", script)
     monkeypatch.setattr(settings.voice, "flash_python", sys.executable)
 
