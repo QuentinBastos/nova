@@ -236,7 +236,7 @@ def get(fid: str) -> dict[str, Any] | None:
     if not _ID.match(fid):
         return None
     try:
-        meta = json.loads((folder() / f"{fid}.json").read_text())
+        meta = json.loads((folder() / f"{fid}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return meta if isinstance(meta, dict) else None
@@ -373,7 +373,7 @@ async def build(now: datetime | None = None) -> dict[str, Any]:
         meta = {"id": fid, "at": now.isoformat(timespec="minutes"), "made_at": time.time(), "parts": shown,
                 "contains": describe(has), "seconds": round(len(samples) / rate), "audio": audio, "voice": voice}
         tmp = out / f"{fid}.json.tmp"
-        tmp.write_text(json.dumps(meta, ensure_ascii=False))
+        tmp.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
         tmp.replace(out / f"{fid}.json")
         await asyncio.to_thread(_prune, now)
         log.info("Flash info %s : %d s de voix (%s), lu en %.0f s", fid, meta["seconds"], voice,
