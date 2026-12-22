@@ -151,3 +151,12 @@ def test_la_ci_controle_la_mise_en_forme_du_studio_et_des_tests():
     assert "npx prettier --check . ../e2e/tests" in interface
     ignore = (ROOT / "livekit_app" / ".prettierignore").read_text(encoding="utf-8").splitlines()
     assert "tsconfig.json" in ignore
+
+
+def test_le_readme_dit_que_conversation_et_notes_partagent_whisper():
+    """Notes et conversation sur le même Whisper : un seul exemplaire en mémoire (voice.shared_whisper). Le README le
+    dit, et config.yaml ne présente plus le modèle des notes comme forcément plus précis que celui de la dictée."""
+    assert "partagé avec la conversation vocale si `voice.stt_model` est le même" in README
+    config = (ROOT / "config.yaml").read_text(encoding="utf-8")
+    assert "plus précis que celui de la dictée" not in config
+    assert "un seul en mémoire" in config

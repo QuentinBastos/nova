@@ -110,7 +110,8 @@ antigravity:
 # Bitwarden, navigateur, mémoire partagée : voir mcp.yaml (serveurs MCP communs à Nova, Claude et Gemini).
 
 notes:                            # prise de notes : cours ou réunion enregistré, transcrit, mis en notes par l'IA
-  stt_model: large-v3-turbo       # Whisper des longs enregistrements (plus précis que celui de la dictée)
+  stt_model: large-v3-turbo       # Whisper des longs enregistrements ; un seul en mémoire s'il est aussi celui de
+                                  # voice.stt_model
   denoise: true                   # filtre FFmpeg (souffle, ronflement de salle) avant la transcription
   writer: auto                    # auto (Claude, sinon l'IA locale) | claude | local (rien ne part dans le cloud)
 

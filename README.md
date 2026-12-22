@@ -395,7 +395,8 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
     n'arrête pas le micro (pastille « Enregistrement · Revenir ») ; un enregistrement interrompu (page fermée,
     téléphone éteint) se transcrit quand même avec ce qui a été reçu.
   - *Transcription* : sur la machine maison, avec Whisper `large-v3-turbo` (`notes.stt_model`), sur le GPU
-    s'il y en a un (Mac Apple Silicon : ~7 min pour un cours d'1 h 30). Le bruit est filtré (FFmpeg :
+    s'il y en a un (Mac Apple Silicon : ~7 min pour un cours d'1 h 30 ; ~2,3 Go de mémoire, un seul exemplaire
+    partagé avec la conversation vocale si `voice.stt_model` est le même). Le bruit est filtré (FFmpeg :
     souffle, ronflement de salle, volume égalisé ; `notes.denoise`) et les silences écartés.
   - *Notes* : rédigées par Claude (texte seul, aucun outil) ou par l'IA locale (`notes.writer: local` : rien ne
     part dans le cloud ; `auto` : Claude, puis l'IA locale s'il ne répond pas). Résumé, plan, définitions et
