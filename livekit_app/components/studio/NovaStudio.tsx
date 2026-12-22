@@ -22,6 +22,7 @@ import {
   Menu,
   MessageSquare,
   Monitor,
+  Music2,
   NotebookPen,
   PanelRight,
   Route,
@@ -52,6 +53,7 @@ import { FlashPlayer, type FlashRequest, flashIdFromUrl } from './FlashPlayer';
 import { LocalModelCard } from './LocalModelCard';
 import { MaintenanceSection } from './MaintenanceSection';
 import { MemoryPanel } from './MemoryPanel';
+import { MiniPlayer, MusicView } from './MusicView';
 import { NativeAppSection, NativePushRegister, ShellUpdateDialog } from './NativeAppSection';
 import { NotifySection } from './NotifySection';
 import { type SearchHit, SearchPalette } from './SearchPalette';
@@ -115,7 +117,7 @@ type PendingQuestion = {
 
 installNovaHeader();
 
-type View = 'today' | 'chat' | 'tickets' | 'todo' | 'notes' | 'sessions';
+type View = 'today' | 'chat' | 'tickets' | 'todo' | 'notes' | 'sessions' | 'music';
 // Ligne de progression envoyée par chaque IA de code (outil « claude », « gemini ») : masquée quand la réponse a
 // un récit détaillé (agentEvents.ts), qui dit la même chose en mieux.
 const AGENT_PROGRESS = new Set(['claude', 'gemini']);
@@ -125,7 +127,7 @@ const AGENT_MODE_OF: Record<string, Mode | undefined> = {
   'Gemini CLI': 'gemini',
 };
 
-const VIEWS: View[] = ['today', 'chat', 'tickets', 'todo', 'notes', 'sessions'];
+const VIEWS: View[] = ['today', 'chat', 'tickets', 'todo', 'notes', 'sessions', 'music'];
 const isView = (v: unknown): v is View => VIEWS.includes(v as View);
 
 const MODE_OPTIONS: { id: Mode; label: string; hint: string; icon: typeof Cpu }[] = [
@@ -540,6 +542,14 @@ export function NovaStudio() {
   const [flashReq, setFlashReq] = useState<FlashRequest | null>(null);
   const [flashVoice, setFlashVoice] = useState(false);
   const closeFlash = useCallback(() => setFlashReq(null), []);
+  // Spotify relié (Réglages > Spotify) : mini-lecteur sur les autres vues quand une musique joue.
+  const [spotifyLinked, setSpotifyLinked] = useState(false);
+  useEffect(() => {
+    fetch('/backend/api/spotify/status', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { linked?: boolean } | null) => setSpotifyLinked(Boolean(d?.linked)))
+      .catch(() => undefined);
+  }, []);
   const openFlash = useCallback(() => setFlashReq({ n: Date.now() }), []);
   const refreshFlash = useCallback(() => setFlashReq({ fresh: true, n: Date.now() }), []);
   useEffect(() => {
@@ -2103,6 +2113,26 @@ export function NovaStudio() {
           <button
             type="button"
             onClick={() => {
+              setView('music');
+              if (window.history.state?.drawer) closeDrawer();
+              else setSidebarOpen(false);
+            }}
+            aria-current={ready && view === 'music' ? 'page' : undefined}
+            className={cx(
+              'flex h-10 w-full items-center gap-3 rounded-[13px] px-3 text-[14px] font-medium transition-colors lg:h-9 lg:text-[13px]',
+              ready && view === 'music'
+                ? 'glass-selected text-label'
+                : 'text-label-2 hover:text-label hover:bg-white/[0.06]'
+            )}
+          >
+            <Music2
+              className={cx('h-[18px] w-[18px]', ready && view === 'music' && 'text-sys-green')}
+            />
+            <span className="flex-1 text-left">Musique</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               setView('sessions');
               if (window.history.state?.drawer) closeDrawer();
               else setSidebarOpen(false);
@@ -2417,6 +2447,14 @@ export function NovaStudio() {
             <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-white" aria-hidden />
             Enregistrement · Revenir
           </button>
+        )}
+        {view === 'music' && (
+          <MusicView
+            onMenu={openDrawer}
+            menuOpen={sidebarOpen}
+            onTalk={() => openFromUrl('/?new=chat&voice=1')}
+            onSettings={() => openFromUrl('/?settings=spotify')}
+          />
         )}
         {view === 'sessions' && (
           <AiSessionsView
@@ -3153,6 +3191,12 @@ export function NovaStudio() {
           </div>
         }
 
+        {/* Mini-lecteur Spotify : au-dessus de la barre d'onglets (téléphone), en bas à droite (ordinateur). */}
+        {spotifyLinked && view !== 'chat' && view !== 'music' && (
+          <div className="fixed inset-x-3 bottom-[calc(max(env(safe-area-inset-bottom),12px)+70px)] z-20 lg:right-6 lg:bottom-6 lg:left-auto lg:w-[360px]">
+            <MiniPlayer enabled onOpen={() => setView('music')} />
+          </div>
+        )}
         {/* Barre d'onglets flottante (téléphone) */}
         <nav
           className="glass fixed inset-x-3 bottom-[max(env(safe-area-inset-bottom),12px)] z-20 flex h-[62px] items-center gap-1 rounded-full px-1.5 lg:hidden"

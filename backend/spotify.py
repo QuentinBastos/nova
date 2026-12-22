@@ -30,7 +30,10 @@ log = logging.getLogger("nova.spotify")
 AUTH_URL = "https://accounts.spotify.com/authorize"
 TOKEN_URL = "https://accounts.spotify.com/api/token"
 API = "https://api.spotify.com/v1"
-SCOPES = "user-read-playback-state user-modify-playback-state user-read-currently-playing"
+SCOPES = ("user-read-playback-state user-modify-playback-state user-read-currently-playing "
+          "playlist-read-private playlist-read-collaborative")
+# Accès demandés par la première version (sans les playlists) : un compte relié avant n'a que ceux-là.
+FIRST_SCOPES = "user-read-playback-state user-modify-playback-state user-read-currently-playing"
 CALLBACK = "/backend/api/spotify/callback"
 STATE_TTL_S = 600
 _CLIENT_KEY = "spotify_client_id"
@@ -90,8 +93,11 @@ def forget() -> None:
 
 def status() -> dict[str, Any]:
     tok = _load()
+    granted = set(str((tok or {}).get("scope") or FIRST_SCOPES).split())
     return {"client_id": client_id(), "linked": tok is not None, "account": (tok or {}).get("account", ""),
-            "callback": CALLBACK}
+            "callback": CALLBACK,
+            # Relié avant l'ajout des playlists : « Relier de nouveau » pour les voir.
+            "relink": tok is not None and not set(SCOPES.split()) <= granted}
 
 
 # ---------------------------------------------------------------- connexion (PKCE)
@@ -143,7 +149,7 @@ async def finish_login(state: str, code: str) -> dict[str, Any]:
     body = await _token_request({"grant_type": "authorization_code", "code": code, "client_id": client_id(),
                                  "redirect_uri": pending["redirect"], "code_verifier": pending["verifier"]})
     data = {"access_token": body["access_token"], "refresh_token": body["refresh_token"],
-            "expires_at": time.time() + int(body.get("expires_in", 3600)) - 60}
+            "expires_at": time.time() + int(body.get("expires_in", 3600)) - 60, "scope": body.get("scope", SCOPES)}
     _save(data)
     try:
         me = await _api("GET", "/me")
@@ -271,3 +277,109 @@ async def control(action: str, volume: int | None = None) -> dict[str, Any]:
         state = "en lecture" if data.get("is_playing") else "en pause"
         return {"ok": True, "said": f"{item.get('name')} de {artists} ({state})"}
     raise SpotifyError(f"Action inconnue : {action}")
+
+
+# ---------------------------------------------------------------- vue Musique du Studio
+
+_URI = re.compile(r"^spotify:(track|artist|album|playlist):[A-Za-z0-9]{1,64}$")
+
+
+def _image(images: Any, size: int = 300) -> str:
+    """L'image la plus proche de `size` px (les pochettes viennent en 640, 300 et 64)."""
+    imgs = [i for i in images or [] if isinstance(i, dict) and i.get("url")]
+    if not imgs:
+        return ""
+    return min(imgs, key=lambda i: abs(int(i.get("width") or size) - size))["url"]
+
+
+def _artists(item: dict[str, Any]) -> str:
+    return ", ".join(a.get("name", "") for a in item.get("artists") or [] if isinstance(a, dict))
+
+
+async def player() -> dict[str, Any]:
+    """Ce qui joue : morceau, pochette, avancée, appareil, volume, aléatoire ; {} si rien."""
+    data = await _api("GET", "/me/player")
+    if not data:
+        return {}
+    item = data.get("item") or {}
+    device = data.get("device") or {}
+    return {
+        "playing": bool(data.get("is_playing")),
+        "progress_ms": int(data.get("progress_ms") or 0),
+        "shuffle": bool(data.get("shuffle_state")),
+        "item": {"name": item.get("name", ""), "artists": _artists(item), "uri": item.get("uri", ""),
+                 "album": (item.get("album") or {}).get("name", ""),
+                 "image": _image((item.get("album") or {}).get("images")),
+                 "duration_ms": int(item.get("duration_ms") or 0)} if item else None,
+        "device": {"id": device.get("id"), "name": device.get("name", ""), "type": device.get("type", ""),
+                   "volume": device.get("volume_percent"),
+                   "volume_ok": bool(device.get("supports_volume", True))} if device else None,
+    }
+
+
+async def devices() -> list[dict[str, Any]]:
+    out = []
+    for d in (await _api("GET", "/me/player/devices")).get("devices") or []:
+        if d.get("is_restricted"):
+            continue
+        out.append({"id": d.get("id"), "name": d.get("name", ""), "type": d.get("type", ""),
+                    "active": bool(d.get("is_active"))})
+    return out
+
+
+async def search_all(query: str) -> dict[str, list[dict[str, Any]]]:
+    """Artistes, morceaux, albums et playlists pour `query`, avec leur image, à toucher pour les jouer."""
+    query = " ".join(query.split())[:200]
+    if not query:
+        return {"artists": [], "tracks": [], "albums": [], "playlists": []}
+    found = await _api("GET", "/search", params={"q": query, "type": "artist,track,album,playlist", "limit": 6})
+
+    def items(section: str) -> list[dict[str, Any]]:
+        return [i for i in (found.get(section) or {}).get("items") or [] if isinstance(i, dict)]
+
+    return {
+        "artists": [{"name": a["name"], "uri": a["uri"], "image": _image(a.get("images"), 160)}
+                    for a in items("artists")],
+        "tracks": [{"name": t["name"], "uri": t["uri"], "artists": _artists(t),
+                    "image": _image((t.get("album") or {}).get("images"), 64)} for t in items("tracks")],
+        "albums": [{"name": a["name"], "uri": a["uri"], "artists": _artists(a), "image": _image(a.get("images"), 160)}
+                   for a in items("albums")],
+        "playlists": [{"name": p["name"], "uri": p["uri"], "image": _image(p.get("images"), 160),
+                       "owner": (p.get("owner") or {}).get("display_name", "")} for p in items("playlists")],
+    }
+
+
+async def playlists() -> list[dict[str, Any]]:
+    """Les playlists de l'utilisateur (les siennes et celles qu'il suit), 50 au plus."""
+    data = await _api("GET", "/me/playlists", params={"limit": 50})
+    return [{"name": p.get("name", ""), "uri": p.get("uri", ""), "image": _image(p.get("images"), 160),
+             "tracks": int(((p.get("tracks") or p.get("items") or {}).get("total")) or 0)}
+            for p in data.get("items") or [] if isinstance(p, dict) and p.get("uri")]
+
+
+async def play_uri(uri: str, device_id: str | None = None) -> dict[str, Any]:
+    """Joue un élément touché dans la vue Musique (morceau, artiste, album, playlist)."""
+    if not _URI.match(uri):
+        raise SpotifyError("Élément Spotify invalide")
+    device = device_id or (await _device())["id"]
+    body = {"uris": [uri]} if uri.startswith("spotify:track:") else {"context_uri": uri}
+    await _api("PUT", "/me/player/play", params={"device_id": device}, body=body)
+    return {"ok": True}
+
+
+async def studio_control(action: str, *, volume: int | None = None, position_ms: int | None = None,
+                         state: bool | None = None, device_id: str | None = None) -> dict[str, Any]:
+    """Boutons de la vue Musique : en plus de control(), reprise, aléatoire, position, changement d'appareil."""
+    if action == "resume":
+        await _api("PUT", "/me/player/play")
+    elif action == "shuffle":
+        await _api("PUT", "/me/player/shuffle", params={"state": "true" if state else "false"})
+    elif action == "seek":
+        await _api("PUT", "/me/player/seek", params={"position_ms": max(0, int(position_ms or 0))})
+    elif action == "transfer":
+        if not device_id:
+            raise SpotifyError("Appareil manquant")
+        await _api("PUT", "/me/player", body={"device_ids": [device_id], "play": True})
+    else:
+        return await control(action, volume)
+    return {"ok": True}

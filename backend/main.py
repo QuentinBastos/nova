@@ -1090,6 +1090,57 @@ async def spotify_callback(state: str = "", code: str = "", error: str = "") -> 
     return Response(page, media_type="text/html", status_code=200 if ok else 400)
 
 
+class SpotifyPlayBody(BaseModel):
+    uri: str = Field(default="", max_length=120)
+    device_id: str | None = Field(default=None, max_length=100)
+
+
+class SpotifyControlBody(BaseModel):
+    action: Literal["pause", "resume", "next", "previous", "volume", "shuffle", "seek", "transfer"]
+    volume: int | None = Field(default=None, ge=0, le=100)
+    position_ms: int | None = Field(default=None, ge=0)
+    state: bool | None = None
+    device_id: str | None = Field(default=None, max_length=100)
+
+
+async def _spotify(call: Any) -> Any:
+    try:
+        return await call
+    except spotify.SpotifyError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/spotify/player")
+async def spotify_player() -> dict[str, Any]:
+    return await _spotify(spotify.player())
+
+
+@app.get("/api/spotify/devices")
+async def spotify_devices() -> list[dict[str, Any]]:
+    return await _spotify(spotify.devices())
+
+
+@app.get("/api/spotify/search")
+async def spotify_search(q: str = "") -> dict[str, Any]:
+    return await _spotify(spotify.search_all(q))
+
+
+@app.get("/api/spotify/playlists")
+async def spotify_playlists() -> list[dict[str, Any]]:
+    return await _spotify(spotify.playlists())
+
+
+@app.post("/api/spotify/play")
+async def spotify_play(body: SpotifyPlayBody) -> dict[str, Any]:
+    return await _spotify(spotify.play_uri(body.uri, body.device_id))
+
+
+@app.post("/api/spotify/control")
+async def spotify_control(body: SpotifyControlBody) -> dict[str, Any]:
+    return await _spotify(spotify.studio_control(body.action, volume=body.volume, position_ms=body.position_ms,
+                                                 state=body.state, device_id=body.device_id))
+
+
 @app.post("/api/spotify/forget")
 async def spotify_forget() -> dict[str, Any]:
     spotify.forget()

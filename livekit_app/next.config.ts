@@ -17,7 +17,7 @@ const nextConfig: NextConfig = {
   },
   // Filet sous le rendu Markdown (components/studio/safeMarkdown.ts) : le navigateur ne charge
   // d'office aucune image, média, feuille de style ni police d'un autre hôte, sauf les captures
-  // des tickets GitHub. Une
+  // des tickets GitHub et les pochettes de Spotify (CDN de Spotify, que personne d'autre ne remplit). Une
   // image glissée dans une réponse par un texte piégé ne peut donc rien envoyer au dehors.
   async headers() {
     return [
@@ -27,7 +27,8 @@ const nextConfig: NextConfig = {
           {
             key: 'Content-Security-Policy',
             value: [
-              "img-src 'self' data: blob: https://github.com https://*.githubusercontent.com",
+              // Pochettes de la vue Musique (Spotify : i.scdn.co, mosaic.scdn.co, *.spotifycdn.com).
+              "img-src 'self' data: blob: https://github.com https://*.githubusercontent.com https://*.scdn.co https://*.spotifycdn.com",
               "media-src 'self' data: blob:",
               // Styles en ligne posés par Next et les composants ; polices de l'appli (KaTeX et
               // Commit Mono sont servies par /_next). Un @import ou @font-face d'un autre hôte

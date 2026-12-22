@@ -30,6 +30,7 @@ class FakeSpotify:
                        "tracks": {"items": [{"name": "Byoushin wo Kamu", "uri": "spotify:track:byou",
                                              "artists": [{"name": "ZUTOMAYO"}]}]},
                        "albums": {"items": []}, "playlists": {"items": [None]}}
+        self.state = None
         self.verifier_ok = None
         self.tokens = 0
 
@@ -46,6 +47,12 @@ class FakeSpotify:
             return httpx.Response(200, json={"access_token": "a2", "expires_in": 3600})
         if url.path == "/v1/me":
             return httpx.Response(200, json={"display_name": "Alex", "product": "premium"})
+        if url.path == "/v1/me/player" and request.method == "GET":
+            return httpx.Response(200, json=self.state) if self.state else httpx.Response(204)
+        if url.path == "/v1/me/playlists":
+            return httpx.Response(200, json={"items": [{"name": "Matin", "uri": "spotify:playlist:abc",
+                                                        "images": [{"url": "https://i.scdn.co/m", "width": 300}],
+                                                        "tracks": {"total": 12}}]})
         if url.path == "/v1/me/player/devices":
             return httpx.Response(200, json={"devices": self.devices})
         if url.path == "/v1/search":
@@ -161,3 +168,67 @@ def test_client_id_et_routes(fake):
     assert bad.status_code == 400 and "expiré" in bad.text
     assert client.get("/api/spotify/callback", params={"error": "access_denied"}).status_code == 400
     assert "music" in main.settings.agent.local_tools
+
+
+def test_etat_du_lecteur(fake):
+    _link(fake)
+    assert asyncio.run(spotify.player()) == {}                       # rien ne joue
+    fake.state = {"is_playing": True, "progress_ms": 4000, "shuffle_state": False,
+                  "item": {"name": "TAIDADA", "uri": "spotify:track:t", "duration_ms": 200000,
+                           "artists": [{"name": "ZUTOMAYO"}],
+                           "album": {"name": "Single", "images": [{"url": "https://i.scdn.co/640", "width": 640},
+                                                                  {"url": "https://i.scdn.co/300", "width": 300}]}},
+                  "device": {"id": "tel", "name": "Pixel 10 Pro", "type": "Smartphone", "volume_percent": 60,
+                             "supports_volume": False}}
+    st = asyncio.run(spotify.player())
+    assert st["playing"] and st["item"]["image"] == "https://i.scdn.co/300" and st["item"]["artists"] == "ZUTOMAYO"
+    assert st["device"] == {"id": "tel", "name": "Pixel 10 Pro", "type": "Smartphone", "volume": 60,
+                            "volume_ok": False}
+
+
+def test_recherche_playlists_et_lecture_touchee(fake):
+    _link(fake)
+    found = asyncio.run(spotify.search_all("zutomayo"))
+    assert found["artists"][0] == {"name": "ZUTOMAYO", "uri": "spotify:artist:zuto", "image": ""}
+    assert found["playlists"] == []                                   # Spotify rend parfois des trous (None)
+    assert asyncio.run(spotify.playlists()) == [{"name": "Matin", "uri": "spotify:playlist:abc",
+                                                  "image": "https://i.scdn.co/m", "tracks": 12}]
+    asyncio.run(spotify.play_uri("spotify:playlist:abc"))
+    assert json.loads(fake.calls[-1][3]) == {"context_uri": "spotify:playlist:abc"}
+    for bad in ("spotify:user:x", "https://open.spotify.com/x", "spotify:track:../x"):
+        with pytest.raises(spotify.SpotifyError):
+            asyncio.run(spotify.play_uri(bad))
+
+
+def test_boutons_de_la_vue(fake):
+    _link(fake)
+    asyncio.run(spotify.studio_control("transfer", device_id="mac"))
+    assert fake.calls[-1][:2] == ("PUT", "/v1/me/player") and json.loads(fake.calls[-1][3]) == \
+        {"device_ids": ["mac"], "play": True}
+    asyncio.run(spotify.studio_control("shuffle", state=True))
+    assert fake.calls[-1][2] == {"state": "true"}
+    asyncio.run(spotify.studio_control("seek", position_ms=61000))
+    assert fake.calls[-1][2] == {"position_ms": "61000"}
+    with pytest.raises(spotify.SpotifyError):
+        asyncio.run(spotify.studio_control("transfer"))
+
+
+def test_relier_de_nouveau_pour_les_playlists(fake):
+    _link(fake)
+    assert spotify.status()["relink"] is False                       # relié avec tous les accès
+    tok = spotify._load()
+    tok.pop("scope")                                                 # relié par la première version
+    spotify._save(tok)
+    assert spotify.status()["relink"] is True
+
+
+def test_routes_de_la_vue(fake):
+    _link(fake)
+    client = TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420",
+                        headers={"X-Nova": "1"})
+    assert client.get("/api/spotify/player").json() == {}
+    assert client.post("/api/spotify/control", json={"action": "pause"}).json()["ok"] is True
+    assert client.post("/api/spotify/control", json={"action": "eject"}).status_code == 422
+    fake.devices = []
+    r = client.post("/api/spotify/play", json={"uri": "spotify:artist:zuto"})
+    assert r.status_code == 409 and "ouvre Spotify" in r.json()["detail"]
