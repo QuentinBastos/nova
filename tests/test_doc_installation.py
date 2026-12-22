@@ -64,3 +64,13 @@ def test_le_readme_explique_les_fonctions_du_telephone():
                   "pas les AirPods"):
         assert words in README, words
 
+
+def test_faille_et_code_de_conduite_renvoient_au_signalement_prive():
+    # Pas d'adresse e-mail publique : le signalement privé de GitHub (activé sur le dépôt).
+    url = "https://github.com/QuentinBastos/nova/security/advisories/new"
+    for name in ("SECURITY.md", "CODE_OF_CONDUCT.md"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        assert url in text, name
+        assert "@" not in text.replace("https://", ""), name   # aucune adresse e-mail
+        assert name in README, name
+

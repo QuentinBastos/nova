@@ -8,7 +8,8 @@ d'erreur aussi.
 - Regarde le [Dépannage](README.md#dépannage) et les issues déjà ouvertes.
 - **Aucune donnée personnelle** : ni nom, ni adresse e-mail, ni nom de machine ou de tailnet, ni adresse IP, ni
   jeton, ni extrait de tes conversations ou de tes notes. Masque-les dans les journaux que tu colles.
-- Une faille de sécurité ne s'ouvre pas en issue publique.
+- Une faille de sécurité ne s'ouvre pas en issue publique : voir [SECURITY.md](SECURITY.md).
+- Les échanges suivent le [code de conduite](CODE_OF_CONDUCT.md).
 
 ## Proposer un changement
 

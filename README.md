@@ -778,7 +778,8 @@ Windows) et vérifie qu'elle répond, à chaque changement des installateurs et 
 Style de l'interface : matériaux « liquid glass » dans `livekit_app/styles/globals.css`, primitives partagées
 dans `components/studio/ui.tsx`, textes en français.
 
-Pour proposer un changement : [CONTRIBUTING.md](CONTRIBUTING.md).
+Pour proposer un changement : [CONTRIBUTING.md](CONTRIBUTING.md). Pour signaler une faille : [SECURITY.md](SECURITY.md)
+(signalement privé, jamais d'issue publique). Règles des échanges : [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## Licence
 

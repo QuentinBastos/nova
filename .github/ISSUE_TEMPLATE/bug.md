@@ -5,7 +5,7 @@ labels: bug
 ---
 
 <!-- Aucune donnée personnelle : masque noms, adresses, nom de machine ou de tailnet, IP, jetons et extraits de
-conversations ou de notes. Une faille de sécurité ne s'ouvre pas ici. -->
+conversations ou de notes. Une faille de sécurité ne s'ouvre pas ici : voir SECURITY.md. -->
 
 **Ce qui se passe**
 
