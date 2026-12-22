@@ -108,7 +108,7 @@ def test_route_ne_telecharge_que_ce_qui_manque(monkeypatch):
     monkeypatch.setattr(model_pull, "start", lambda url, models, on_end=None: started.append((url, models)) or
                         {"running": True, "models": models})
     client = TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420")
-    status = client.get("/api/status").json()["nodes"]["mac"]
+    status = client.get("/api/status?fresh=1").json()["nodes"]["mac"]
     assert status["model_installed"] is True and status["embed_installed"] is False
     r = client.post("/api/models/pull", headers={"X-Nova": "1"})
     assert r.status_code == 200, r.text

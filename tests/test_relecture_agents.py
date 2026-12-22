@@ -241,4 +241,4 @@ def test_envoi_sans_taille_annoncee_coupe(monkeypatch):
     r = _client().post("/api/share/files", content=chunks(),
                        headers={"content-type": "multipart/form-data; boundary=b"})
     assert r.status_code == 413
-    assert r.json()["detail"] == "Fichier trop gros"   # coupé en lisant (_BodyLimit), pas après par la route
+    assert r.json()["detail"].startswith("Fichier trop gros (plus de ")   # coupé en lisant (_BodyLimit)

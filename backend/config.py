@@ -325,11 +325,33 @@ def _read_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
+def unknown_keys(data: dict[str, Any], model: type[BaseModel] | None = None, prefix: str = "") -> list[str]:
+    """Clés d'un fichier de réglages que config.py ne connaît pas (« weather.cty ») : pydantic les ignore en silence,
+    une faute de frappe n'aurait donc aucun effet sans que personne le voie."""
+    model = model or Settings
+    out: list[str] = []
+    for key, value in (data or {}).items():
+        field = model.model_fields.get(str(key))
+        if field is None:
+            out.append(f"{prefix}{key}")
+            continue
+        ann = field.annotation
+        if isinstance(value, dict) and isinstance(ann, type) and issubclass(ann, BaseModel):
+            out += unknown_keys(value, ann, f"{prefix}{key}.")
+    return out
+
+
+# Clés inconnues de config.local.yaml, relevées au chargement ; le backend les écrit dans son journal au démarrage.
+LOCAL_UNKNOWN: list[str] = []
+
+
 def load_settings(path: Path = CONFIG_PATH, local: Path = LOCAL_CONFIG_PATH) -> Settings:
     raw = _read_yaml(path)
     if EXTRA_DEFAULTS_PATH is not None:
         raw = deep_merge(raw, _read_yaml(EXTRA_DEFAULTS_PATH))
-    raw = deep_merge(raw, _read_yaml(local))
+    local_raw = _read_yaml(local)
+    LOCAL_UNKNOWN[:] = unknown_keys(local_raw)
+    raw = deep_merge(raw, local_raw)
     settings = Settings.model_validate(raw)
     settings.memory_path.mkdir(parents=True, exist_ok=True)
     settings.data_path.mkdir(mode=0o700, parents=True, exist_ok=True)

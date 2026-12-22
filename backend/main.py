@@ -53,6 +53,7 @@ from . import (
     updater,
     work,
 )
+from . import config as config_module
 from .agent import Agent, ConfirmBroker
 from .config import settings
 from .desktop import DesktopPower
@@ -193,6 +194,8 @@ router.sleep_callback = _auto_sleep
 async def lifespan(_: FastAPI):
     # IMPORTANT : aucun préchauffage automatique d'Ollama au démarrage pour économiser la RAM.
     # Ollama et la Voix démarrent uniquement quand l'utilisateur bascule leur switch.
+    for key in config_module.LOCAL_UNKNOWN:
+        log.warning("Réglage inconnu dans config.local.yaml, sans effet : %s (faute de frappe ?)", key)
     try:
         write_client_configs()
     except Exception as exc:  # noqa: BLE001 - mcp.yaml cassé : Nova démarre quand même, le Studio le dit
@@ -509,12 +512,33 @@ def _still_authorized(conn: Any, dev_id: str | None, allow_query: bool = False) 
     return _authorized(conn, allow_query) if dev_id is None else _device_of(conn, allow_query) == dev_id
 
 
+_MB = 1024 * 1024
+_TICKET_FILE_MAX = 200 * _MB
+_STT_MAX = 100 * _MB
+# Toute autre requête POST (JSON, images d'une conversation en base64) : largement assez, sans laisser un client
+# envoyer des gigaoctets en mémoire.
+_DEFAULT_BODY_MAX = 64 * _MB
+
+
 def _upload_limit(path: str) -> int:
+    """Taille d'envoi acceptée par une route : celle de son contenu (+ marge pour l'enveloppe multipart)."""
     if path == "/api/share/files":
-        return sharing.MAX_BYTES + 1024 * 1024
+        return sharing.MAX_BYTES + _MB
     if path.startswith("/api/notes/") and path.endswith("/audio"):
-        return notes.MAX_CHUNK + 1024 * 1024
-    return notes.MAX_IMPORT + 16 * 1024 * 1024   # import d'un enregistrement : jusqu'à 2 Go
+        return notes.MAX_CHUNK + _MB
+    if path.startswith("/api/notes/") and path.endswith("/import"):
+        return notes.MAX_IMPORT + 16 * _MB   # import d'un enregistrement : jusqu'à 2 Go
+    if path.startswith("/api/notes/") and path.endswith("/photo"):
+        return notes.MAX_PHOTO + _MB
+    if path.startswith("/api/tickets/") and path.endswith("/files"):
+        return _TICKET_FILE_MAX + _MB
+    if path in ("/api/voice/stt", "/v1/audio/transcriptions"):
+        return _STT_MAX + _MB
+    return _DEFAULT_BODY_MAX
+
+
+def _too_big(limit: int) -> JSONResponse:
+    return JSONResponse({"detail": f"Fichier trop gros (plus de {max(1, limit // _MB)} Mo)"}, status_code=413)
 
 
 @app.middleware("http")
@@ -523,8 +547,8 @@ async def _limit_uploads(request: Request, call_next: Any) -> Any:
     de taille (fichiers partagés, pièces de ticket, images des notes). Sans taille annoncée (envoi par morceaux),
     _BodyLimit compte en lisant."""
     length = request.headers.get("content-length")
-    if request.method == "POST" and length and length.isdigit() and int(length) > _upload_limit(request.url.path):
-        return JSONResponse({"detail": "Fichier trop gros"}, status_code=413)
+    if request.method == "POST" and length and length.isdigit() and int(length) > (limit := _upload_limit(request.url.path)):
+        return _too_big(limit)
     return await call_next(request)
 
 
@@ -567,7 +591,7 @@ class _BodyLimit:
             if not over:
                 raise
         if over and not started:
-            await JSONResponse({"detail": "Fichier trop gros"}, status_code=413)(scope, receive, send)
+            await _too_big(limit)(scope, receive, send)
 
 
 app.add_middleware(_BodyLimit)
@@ -1320,8 +1344,10 @@ async def post_setup(body: setup.SetupBody, request: Request) -> dict[str, Any]:
 
 
 @app.get("/api/status")
-async def status() -> dict[str, Any]:
-    return await router.status_payload(force=True)
+async def status(fresh: bool = False) -> dict[str, Any]:
+    """État des machines. Les sondes récentes (router.health_cache_s) servent : chaque page ouverte relit ce statut en
+    filet toutes les 20 s, et chaque relecture interrogeait les machines. `?fresh=1` force une nouvelle sonde."""
+    return await router.status_payload(force=fresh)
 
 
 @app.get("/api/events")
@@ -3177,9 +3203,9 @@ async def _require_ticket(number: int) -> None:
 @app.post("/api/tickets/{number}/files")
 async def upload_ticket_file(number: int, file: UploadFile = File(...)) -> dict[str, Any]:
     await _require_ticket(number)
-    data = await file.read(200 * 1024 * 1024 + 1)
-    if len(data) > 200 * 1024 * 1024:
-        raise HTTPException(413, "Fichier de plus de 200 Mo")
+    data = await file.read(_TICKET_FILE_MAX + 1)
+    if len(data) > _TICKET_FILE_MAX:
+        raise HTTPException(413, f"Fichier trop gros (plus de {_TICKET_FILE_MAX // _MB} Mo)")
     saved = work.ticket_save_file(number, file.filename or "fichier", data)
     try:
         await work.ticket_file_comment(number, f"Fichier joint : `{saved['name']}` (sur le Mac : `{saved['path']}`)")
