@@ -111,13 +111,19 @@ def weather_words(w: dict[str, Any] | None) -> str:
     return _end(words)
 
 
+def _short_title(title: str) -> str:
+    """Titre d'un rappel ou d'un rendez-vous sans ses parenthèses (numéro de commande, précisions) : à l'oral,
+    « commande 95AILAMWE4IZY » n'apprend rien."""
+    return sayable(re.sub(r"\s*\([^)]*\)", "", title)) or sayable(title)
+
+
 def agenda_words(items: list[dict[str, str]] | None) -> str:
     if items is None:   # Thunderbird fermé, pas d'agenda : on n'en parle pas
         return ""
     if not items:
         return "Rien à ton agenda aujourd'hui."
-    said = [f"{sayable(i['title'])} toute la journée" if not i["time"]
-            else f"à {_clock(i['time'])}, {sayable(i['title'])}" for i in items[:6]]
+    said = [f"{_short_title(i['title'])} toute la journée" if not i["time"]
+            else f"à {_clock(i['time'])}, {_short_title(i['title'])}" for i in items[:6]]
     more = ", et d'autres rendez-vous" if len(items) > 6 else ""
     return _end("À ton agenda : " + " ; ".join(said) + more)
 
@@ -129,7 +135,7 @@ def todo_words(due: list[dict[str, Any]]) -> str:
     today = len(due) - late
     counts = " et ".join(x for x in (f"{late} en retard" if late else "",
                                       f"{today} pour aujourd'hui" if today else "") if x)
-    titles = [sayable(t["title"]) for t in due[:4]]
+    titles = [_short_title(t["title"]) for t in due[:4]]
     named = titles[0] if len(titles) == 1 else ", ".join(titles[:-1]) + " et " + titles[-1]
     return _end(f"Côté rappels, {counts} : {named}" + (", entre autres" if len(due) > 4 else ""))
 

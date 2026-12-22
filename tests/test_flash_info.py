@@ -101,7 +101,8 @@ def test_agenda_dit():
 
 def test_rappels_dits(monkeypatch):
     monkeypatch.setattr(work, "todo_bucket", lambda t: t["b"])
-    due = [{"title": "Payer la cantine", "b": "retard"}, {"title": "Appeler le garage", "b": "aujourd'hui"}]
+    due = [{"title": "Payer la cantine", "b": "retard"},
+           {"title": "Appeler le garage (commande 95AILAMWE4IZY)", "b": "aujourd'hui"}]
     assert flash.todo_words(due) == \
         "Côté rappels, 1 en retard et 1 pour aujourd'hui : Payer la cantine et Appeler le garage."
     assert flash.todo_words([]) == ""
