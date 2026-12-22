@@ -403,19 +403,31 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
     (« qu'a dit le prof sur la Rubisco ? ») et sauvegardés chaque nuit ; l'audio reste à part dans
     `~/.nova/notes-audio/`, la corbeille dans `~/.nova/notes-trash/` (hors de la mémoire).
 - **Dictée** : le bouton micro du chat transcrit ta voix sur la machine maison (Whisper, rien ne part ailleurs).
-- **Conversation vocale** (écouteurs) : « Parler à Nova » (tuile et raccourci de l'appli Android, appui long sur le
-  bouton des écouteurs) : le message part quand tu te tais, la réponse, courte, est lue à voix haute (Kokoro sur la
+- **Conversation vocale** (écouteurs) : « Parler à Nova » (bouton Nova de la barre du bas, tuile et raccourci de
+  l'appli Android, appui long sur le bouton des écouteurs quand ils l'envoient au téléphone : pas les AirPods sur
+  Android, où il règle la réduction de bruit) : le message part quand tu te tais, la réponse, courte, est lue à voix haute (Kokoro sur la
   machine maison), puis Nova écoute de nouveau ; la musique (Spotify…) est baissée tout du long. Dans l'appli
   Android, c'est l'appli qui la mène (bip, micro du téléphone, notification « Terminer ») : elle marche
   écran verrouillé, téléphone dans la poche, et un nouvel appui long l'arrête ; écran verrouillé, seulement avec des
   écouteurs branchés. Au bip (et dès que des écouteurs se connectent au téléphone), Nova charge ses modèles d'avance :
   le premier tour n'attend plus que le modèle remonte sur la carte graphique. Voir [l'appli native](native_app/README.md).
+  Écran verrouillé sans sortir l'appli : fais de Nova Studio l'assistant du téléphone (Paramètres Android >
+  Applications > Applications par défaut > Assistant numérique), puis lance-la par le geste de l'assistant
+  (appui long sur le bouton Marche/Arrêt ou balayage depuis un coin, selon le téléphone).
+- **Barre du bas** (téléphone) : cinq boutons, Nova au milieu. Toucher Nova ouvre le Chat ; dans le Chat, il fait
+  parler à Nova ; un appui long, partout, fait parler à Nova ; il est rouge pendant l'écoute, et le toucher l'arrête.
+  Sans les tickets, la Musique prend leur place.
+- **Musique** (compte Spotify relié) : ce qui joue, pochette, lecture et pause, morceau suivant ou précédent,
+  recherche et playlists, sur l'appareil Spotify choisi ; un mini-lecteur reste au-dessus de la barre du bas dans
+  les autres vues.
 - **Spotify à la voix** (Réglages > Spotify) : « mets-moi du Zutomayo », « pause », « suivant », « monte le volume » ; Nova pilote le Spotify ouvert sur le téléphone par l'API Web de Spotify (compte Premium). Une fois : une appli « Nova » créée sur developer.spotify.com (Client ID, sans secret ; adresse de retour : celle du Studio + `/backend/api/spotify/callback`), puis « Relier mon compte » ; le jeton reste sur la machine maison (`<données>/spotify.json`).
 - **Notifications** (Réglages > Notifications) : alertes quand une session « Confier à Claude » finit, échoue
   ou attend ta réponse, quand une tâche longue se termine, quand un agent bloque un ticket, quand une nouvelle
   version de Nova est prête à installer (une fois par version) ; résumé du matin à l'heure choisie (météo de
   `weather.city` par Open-Meteo, sans compte ni clé ; rendez-vous du jour des agendas de Thunderbird ; « N à faire
-  aujourd'hui ou en retard », tickets, ce que les agents ont fait la nuit ; grands titres des fils RSS de `news.feeds`) ; flash info parlé à l'heure choisie (éteint par défaut, voix de Nova requise) : météo, agenda, rappels et les `news.flash_count` premiers articles (titre et chapeau) lus par Kokoro, ou par Voxtral (Mistral, voix plus naturelle, Mac Apple Silicon : `scripts/install_voice_mlx.sh` puis `voice.flash_voice: fr_female`, Kokoro en repli) comme à la radio, sans modèle de langue, gardés une semaine dans `<données>/flash` ; la notification ouvre le lecteur, qui se lance seul (aussi « Écouter le flash info » dans Aujourd'hui). Un ticket déjà bloqué qu'un agent
+  aujourd'hui ou en retard », tickets, ce que les agents ont fait la nuit ; grands titres des fils RSS de `news.feeds`) ; flash info parlé à l'heure choisie (éteint par défaut, voix de Nova requise) : météo, agenda, rappels et les `news.flash_count` premiers articles (titre et chapeau) lus par Kokoro, ou par Voxtral (Mistral, voix plus naturelle, Mac Apple Silicon : `scripts/install_voice_mlx.sh` puis `voice.flash_voice: fr_female`, Kokoro en repli) comme à la radio, sans modèle de langue, gardés une semaine dans `<données>/flash` ; avec `news.radio` (fils de
+  podcast, par exemple les journaux de France Inter), le vrai journal du jour le plus récent suit la partie de Nova, à
+  la place des titres ; dans l'appli Android, le flash passe au lecteur du téléphone (écran verrouillé, commandes) ; la notification ouvre le lecteur, qui se lance seul (aussi « Écouter le flash info » dans Aujourd'hui). Un ticket déjà bloqué qu'un agent
   repasse à « bloqué » ne réalerte pas ; une session de ticket relancée après une limite ne notifie sa fin qu'une
   fois. L'alerte de nouvelle version part quel que soit le réglage des
   alertes des agents. Sur la machine maison, elles portent le nom et la
@@ -599,6 +611,8 @@ car la commande `e` de GNU sed lance un programme (sauf l'affichage de lignes pa
 | Pas d'interrupteur pour l'IA locale, avec « systemd absent (conteneur ?) » ou « service non installé » | Normal sans gestionnaire de services (Docker, WSL) : les services se gèrent hors de Nova |
 | Le port 8430 ou 8420 est déjà pris | Arrête l'autre programme (`lsof -i :8430` sur Mac et Linux, `netstat -ano` sous Windows). Les ports sont fixes dans les installateurs : en changer demande `server.port` et `server.ui_url` dans `config.local.yaml`, et `NOVA_BACKEND_URL` au moment de construire l'interface (`pnpm build`) |
 | L'installateur s'arrête sur une erreur de téléchargement (`dns error`, `Request failed`) | Connexion à Internet (GitHub, PyPI, npm) ; relance la même commande, il reprend où il en était |
+| Musique muette dans les écouteurs alors que Spotify joue (AirPods restés en mode « appel ») | Mets à jour l'appli Nova Studio : elle n'utilise plus le micro des écouteurs, seulement celui du téléphone, et rend l'audio en quittant. Sinon, déconnecte puis reconnecte les écouteurs |
+| La première réponse vocale met ~20 s | Le PC à GPU dormait ou son modèle était déchargé : Nova le réveille au bip ; les réponses suivantes sont rapides. Machines > PC à GPU montre son état |
 | Refaire la configuration | Réglages > « Relancer l'assistant », ou supprime `config.local.yaml` puis recharge la page |
 
 **Services et journaux**

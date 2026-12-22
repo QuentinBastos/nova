@@ -57,3 +57,10 @@ def test_le_guide_de_contribution_reprend_les_commandes_de_la_ci():
     for tpl in ("ISSUE_TEMPLATE/bug.md", "ISSUE_TEMPLATE/idee.md", "pull_request_template.md"):
         assert "Aucune donnée personnelle" in (ROOT / ".github" / tpl).read_text(encoding="utf-8"), tpl
 
+
+def test_le_readme_explique_les_fonctions_du_telephone():
+    # Barre du bas, Musique, flash radio, assistant écran verrouillé et écouteurs en mode appel : expliqués.
+    for words in ("Barre du bas", "mini-lecteur", "news.radio", "Assistant numérique", "mode « appel »",
+                  "pas les AirPods"):
+        assert words in README, words
+
