@@ -86,3 +86,39 @@ test("Sessions : le menu au même endroit que sur les autres pages", async ({
   const [m, r] = [await menu.boundingBox(), await relire.boundingBox()];
   expect(m!.x).toBeGreaterThan(r!.x); // le menu tout à droite, comme Aujourd'hui, Todo, Musique
 });
+
+test("Réglages au téléphone : un titre de rubrique long ne passe pas sous « Réglages »", async ({
+  page,
+}) => {
+  await page.goto("/?settings=1");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /^Cette machine/ }).click();
+  const back = await dialog
+    .getByRole("button", { name: "Réglages", exact: true })
+    .boundingBox();
+  const titleLeft = await dialog.locator("#settings-title").evaluate((h) => {
+    const s = getComputedStyle(h);
+    return h.getBoundingClientRect().left + parseFloat(s.paddingLeft);
+  });
+  expect(back).not.toBeNull();
+  expect(titleLeft).toBeGreaterThanOrEqual(back!.x + back!.width);
+});
+
+test("Réglages > Appareils au téléphone : le nom de chaque appareil se lit en entier", async ({
+  page,
+}) => {
+  await page.goto("/?settings=1");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /^Appareils/ }).click();
+  await expect(dialog.getByText("cet appareil")).toBeVisible();
+  const coupes = await dialog.evaluate((d) =>
+    [...d.querySelectorAll("li span, li p")]
+      .filter(
+        (e) =>
+          getComputedStyle(e).textOverflow === "ellipsis" &&
+          e.scrollWidth > e.clientWidth + 1,
+      )
+      .map((e) => (e as HTMLElement).innerText),
+  );
+  expect(coupes).toEqual([]);
+});

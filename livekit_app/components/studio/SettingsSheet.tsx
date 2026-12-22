@@ -210,9 +210,10 @@ export function SettingsSheet({
               Réglages
             </button>
           ) : null}
+          {/* Marge de chaque côté plus large que « ‹ Réglages » (~110 px) : un titre long se coupe avant lui. */}
           <h2
             id="settings-title"
-            className="text-label text-headline pointer-events-none absolute inset-x-0 truncate px-24 text-center font-semibold"
+            className="text-label text-headline pointer-events-none absolute inset-x-0 truncate px-[7.5rem] text-center font-semibold"
           >
             {current ? current.label : 'Réglages'}
           </h2>

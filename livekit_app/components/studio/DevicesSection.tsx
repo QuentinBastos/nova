@@ -337,8 +337,9 @@ export function DevicesSection({ open }: { open: boolean }) {
                       </button>
                     </form>
                   ) : (
-                    <p className="text-label text-subhead flex items-center gap-1.5">
-                      <span className="truncate">{d.label}</span>
+                    <p className="text-label text-subhead flex flex-wrap items-center gap-x-1.5">
+                      {/* Nom en entier, sur deux lignes au besoin (« Mac · machine maison · cet appareil »). */}
+                      <span className="min-w-0 break-words">{d.label}</span>
                       {d.id === current && (
                         <span className="text-sys-green shrink-0">· cet appareil</span>
                       )}
