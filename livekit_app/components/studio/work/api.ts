@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { shellSnapshot } from '../NativeAppSection';
 import { profileNow } from '../profile';
 import { macNow } from './clock';
-import { type TodoBucket, boardCacheKey, todoBucketAt } from './rules';
+import { type TodoBucket, boardCacheKey, isEveningAt, isTomorrowAt, todoBucketAt } from './rules';
 
 export type Priority = 'haute' | 'normale' | 'basse';
 export type Todo = {
@@ -333,6 +333,12 @@ export {
 export function todoBucket(t: Todo): TodoBucket {
   return todoBucketAt(t, nowLocal(), Date.now() / 1000);
 }
+
+/** Tâche à faire demain, et le soir venu (heure du Mac) : bloc « Demain » de la vue Aujourd'hui. */
+export function todoTomorrow(t: Todo): boolean {
+  return isTomorrowAt(t, nowLocal(), Date.now() / 1000);
+}
+export const isEvening = () => isEveningAt(nowLocal());
 
 /**
  * Tâches supprimées dont le délai d'annulation court encore (id → minuterie du DELETE). Vit hors

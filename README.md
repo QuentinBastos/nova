@@ -300,7 +300,8 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   lecture seule) ; limite d'utilisation. Seules les sections qui ont quelque chose s'affichent. Routes en lecture
   seule, appareil appairé seulement : `GET /api/conversations/{id}/session` et
   `GET /api/conversations/{id}/diff?file=…` (un fichier modifié du dossier de la conversation, rien d'autre).
-- **Aujourd'hui** : tâches en retard et du jour, tickets en cours et bloqués. Une tâche est en retard quand son
+- **Aujourd'hui** : tâches en retard et du jour, tickets en cours et bloqués ; le soir (dès 18 h), aussi les tâches
+  de demain. Une tâche est en retard quand son
   échéance est passée, ou, sans échéance, quand son rappel est passé ; un rappel du jour la range dans
   « aujourd'hui » même si son échéance est plus loin. Un ticket est bloqué s'il porte le statut « bloqué » ou
   s'il attend un ticket encore ouvert (il ne compte alors plus parmi les « en cours »). Même règle pour la
@@ -431,7 +432,8 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   ou attend ta réponse, quand une tâche longue se termine, quand un agent bloque un ticket, quand une nouvelle
   version de Nova est prête à installer (une fois par version) ; résumé du matin à l'heure choisie (météo de
   `weather.city` par Open-Meteo, sans compte ni clé ; rendez-vous du jour des agendas de Thunderbird ; « N à faire
-  aujourd'hui ou en retard », tickets, ce que les agents ont fait la nuit ; grands titres des fils RSS de `news.feeds`) ; flash info parlé à l'heure choisie (éteint par défaut, voix de Nova requise) : météo, agenda, rappels et les `news.flash_count` premiers articles (titre et chapeau) lus par Kokoro, ou par Voxtral (Mistral, voix plus naturelle, Mac Apple Silicon : `scripts/install_voice_mlx.sh` puis `voice.flash_voice: fr_female`, Kokoro en repli) comme à la radio, sans modèle de langue, gardés une semaine dans `<données>/flash` ; avec `news.radio` (fils de
+  aujourd'hui ou en retard », tickets, ce que les agents ont fait la nuit ; grands titres des fils RSS de `news.feeds`) ; flash info parlé à l'heure choisie (éteint par défaut, voix de Nova requise ; les jours où il est parti, le
+  résumé du matin ne part pas, une seule notification) : météo, agenda, rappels et les `news.flash_count` premiers articles (titre et chapeau) lus par Kokoro, ou par Voxtral (Mistral, voix plus naturelle, Mac Apple Silicon : `scripts/install_voice_mlx.sh` puis `voice.flash_voice: fr_female`, Kokoro en repli) comme à la radio, sans modèle de langue, gardés une semaine dans `<données>/flash` ; avec `news.radio` (fils de
   podcast, par exemple les journaux de France Inter), le vrai journal du jour le plus récent suit la partie de Nova, à
   la place des titres ; dans l'appli Android, le flash passe au lecteur du téléphone (écran verrouillé, commandes) ; la notification ouvre le lecteur, qui se lance seul (aussi « Écouter le flash info » dans Aujourd'hui). Un ticket déjà bloqué qu'un agent
   repasse à « bloqué » ne réalerte pas ; une session de ticket relancée après une limite ne notifie sa fin qu'une

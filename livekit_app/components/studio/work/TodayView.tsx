@@ -15,11 +15,13 @@ import {
   type WorkData,
   call,
   compareTodoWhen,
+  isEvening,
   refLabel,
   requestTodoFocus,
   ticketBlocked,
   ticketRunning,
   todoBucket,
+  todoTomorrow,
   todoWhenLabel,
 } from './api';
 import { macNow } from './clock';
@@ -261,6 +263,60 @@ function TodoRows({
   );
 }
 
+/** Le soir : ce qui attend demain (rappels et échéances), pour préparer la journée. Rien s'il n'y a rien. */
+function TomorrowRows({ data, onShowTodo }: { data: WorkData; onShowTodo: () => void }) {
+  const rows = (data.todos ?? []).filter(todoTomorrow).sort(compareTodoWhen);
+  if (!isEvening() || rows.length === 0) return null;
+  return (
+    <section aria-labelledby="today-tomorrow">
+      <SectionHeader
+        aside={
+          <span className="text-label-2 text-footnote lg:text-caption tabular-nums">
+            {rows.length}
+          </span>
+        }
+      >
+        <span id="today-tomorrow" className={sectionTitle}>
+          Demain
+        </span>
+      </SectionHeader>
+      <ul className="cell rounded-card overflow-hidden">
+        {rows.map((t, i) => {
+          const { text: when } = todoWhenLabel(t);
+          return (
+            <li key={t.id} className="relative">
+              {i > 0 && <Separator inset="left-3.5" />}
+              <button
+                type="button"
+                onClick={() => {
+                  requestTodoFocus(t.id);
+                  onShowTodo();
+                }}
+                className="flex min-h-11 w-full items-start gap-3 px-3.5 py-3 text-left lg:py-2.5"
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="text-body lg:text-subhead text-label block">{t.title}</span>
+                  {when && (
+                    <span
+                      className={cx(
+                        'text-footnote lg:text-caption mt-1 inline-flex items-center gap-1 lg:mt-0.5',
+                        t.remind_at ? 'text-sys-orange' : 'text-label-2'
+                      )}
+                    >
+                      {t.remind_at && <Bell className="h-3 w-3" />}
+                      {when}
+                    </span>
+                  )}
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 function TicketRow({
   t,
   first,
@@ -403,6 +459,8 @@ function TodayViewInner({
             </SectionHeader>
             <TodoRows data={data} onOpen={onOpen} onShowTodo={onShowTodo} />
           </section>
+
+          <TomorrowRows data={data} onShowTodo={onShowTodo} />
 
           {!ticketsOn ? null : error && !board ? (
             <p className="cell rounded-card text-sys-red text-subhead px-4 py-3.5">

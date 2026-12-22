@@ -56,6 +56,23 @@ export function todoBucketAt(t: TodoDates, now: string, nowTs?: number): TodoBuc
   return days[0] <= addDaysIso(today, 7) ? 'bientot' : 'plustard';
 }
 
+/** À partir de cette heure, Aujourd'hui montre aussi ce qui attend demain (la journée est presque finie). */
+export const EVENING_HOUR = 18;
+
+/** Tâche à faire demain : rangée « bientôt » et son jour le plus proche (rappel ou échéance) est demain. Une tâche
+ *  dont le rappel tombe aujourd'hui reste dans « aujourd'hui », même si son échéance est demain. */
+export function isTomorrowAt(t: TodoDates, now: string, nowTs?: number): boolean {
+  return (
+    todoBucketAt(t, now, nowTs) === 'bientot' &&
+    todoNextDay(t, now) === addDaysIso(now.slice(0, 10), 1)
+  );
+}
+
+/** Le soir (dès EVENING_HOUR), heure murale de la machine maison. */
+export function isEveningAt(now: string): boolean {
+  return Number(now.slice(11, 13)) >= EVENING_HOUR;
+}
+
 /** Le jour qui range une tâche à venir (le plus proche, rappel ou échéance), vide sinon. */
 export function todoNextDay(t: TodoDates, now: string): string {
   const today = now.slice(0, 10);
