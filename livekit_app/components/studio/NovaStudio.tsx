@@ -17,7 +17,6 @@ import {
   Smartphone,
   SquarePen,
   Sun,
-  Trash2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -32,7 +31,6 @@ import { ConnectorsSection } from './ConnectorsSection';
 import { DesktopSleepDialog } from './DesktopSleepDialog';
 import { DevicesSection } from './DevicesSection';
 import { setReplying, setUnsentMessage } from './DictateButton';
-import { DockerWarning } from './DockerWarning';
 import { FlashPlayer, type FlashRequest, flashIdFromUrl } from './FlashPlayer';
 import { MaintenanceSection } from './MaintenanceSection';
 import { MiniPlayer, MusicView } from './MusicView';
@@ -48,6 +46,7 @@ import { type SearchHit, SearchPalette } from './SearchPalette';
 import { SessionPanel } from './SessionPanel';
 import { SettingsSheet } from './SettingsSheet';
 import { ShortcutsDialog, useShortcuts } from './Shortcuts';
+import { SidebarConversations } from './SidebarConversations';
 /** Question d'une IA de code en attente (événement agent_question du backend). */
 import { SidebarMachines } from './SidebarMachines';
 import { SpotifySection } from './SpotifySection';
@@ -66,7 +65,6 @@ import {
   PERM_OPTIONS,
   VIEWS,
   type View,
-  dayGroup,
   extractScreenshotUrl,
   isView,
 } from './studioOptions';
@@ -80,6 +78,7 @@ import type {
 } from './types';
 import { CountBadge, IconButton, cx } from './ui';
 import { useConversationList } from './useConversationList';
+import { useMachineControls } from './useMachineControls';
 import { type AiLimit, type AiProvider, AiSessionsView, LimitCard } from './work/AiSessions';
 import { TicketSheet } from './work/TicketSheet';
 import { TodayView } from './work/TodayView';
@@ -501,20 +500,19 @@ export function NovaStudio() {
     navigator.serviceWorker.addEventListener('message', onMsg);
     return () => navigator.serviceWorker.removeEventListener('message', onMsg);
   }, [openFromUrl]);
-  const [busyService, setBusyService] = useState<string | null>(null);
-  // Interrupteur basculé : il montre tout de suite l'état demandé, jusqu'à ce que l'état réel (relu par le
-  // backend, parfois plusieurs secondes plus tard) le rejoigne, ou qu'une erreur l'annule.
-  const [wanted, setWanted] = useState<Partial<Record<'ollama' | 'voice' | 'desktop', boolean>>>(
-    {}
-  );
-  const want = useCallback((group: 'ollama' | 'voice' | 'desktop', value: boolean | null) => {
-    setWanted((w) => {
-      const next = { ...w };
-      if (value === null) delete next[group];
-      else next[group] = value;
-      return next;
-    });
-  }, []);
+  const {
+    busyService,
+    wanted,
+    setWanted,
+    want,
+    toggleMacService,
+    askDesktopSleep,
+    setAskDesktopSleep,
+    desktopModelBusy,
+    toggleDesktop,
+    setDesktopPower,
+    desktopModelAction,
+  } = useMachineControls(status, profile.desktop_label);
 
   const abortRef = useRef<AbortController | null>(null);
   const streamOwnerRef = useRef(0);
@@ -810,118 +808,6 @@ export function NovaStudio() {
         confirm_critical_external: typeof nextCritical === 'boolean' ? nextCritical : null,
       }),
     });
-  };
-
-  const toggleMacService = async (group: 'ollama' | 'voice', force = false) => {
-    // Docker + modèle local ne tiennent pas ensemble en 16 Go : on prévient avant d'allumer l'IA Mac.
-    const docker = status?.services?.docker;
-    const turningOn = group === 'ollama' && !status?.services?.ollama?.running;
-    if (turningOn && docker?.running && !force) {
-      toast.custom(
-        (id) => (
-          <DockerWarning
-            dockerGb={docker.memory_gb}
-            onKeepOff={() => toast.dismiss(id)}
-            onForce={() => {
-              toast.dismiss(id);
-              void toggleMacService('ollama', true);
-            }}
-          />
-        ),
-        { duration: 15000 }
-      );
-      return;
-    }
-    setBusyService(group);
-    // Allumé seulement si tout le groupe tourne : une voix à moitié lancée (LiveKit sans l'agent) se rallume.
-    // Action explicite (on/off) plutôt que /toggle : le backend ne devine pas à partir d'un état périmé.
-    const current = Boolean(
-      status?.services?.[group]?.all_running ?? status?.services?.[group]?.running
-    );
-    want(group, !current);
-    try {
-      const r = await fetch(`/backend/api/services/${group}/${current ? 'off' : 'on'}`, {
-        method: 'POST',
-      });
-      const data = await r.json();
-      if (!r.ok) {
-        want(group, null);
-        toast.error(data.detail || `Erreur switch ${group}`);
-      } else {
-        toast.success(
-          `${group === 'ollama' ? 'IA locale' : 'Voix'} : ${data.enabled ? 'allumée' : 'coupée'}`
-        );
-      }
-    } catch {
-      want(group, null);
-      toast.error('Backend injoignable');
-    } finally {
-      setBusyService(null);
-    }
-  };
-
-  // Interrupteur du PC : son alimentation seulement (le modèle a son propre bouton). L'éteindre quand Nova ne l'a
-  // pas réveillé, ou sans modèle chargé, demande confirmation : quelqu'un joue peut-être dessus.
-  const [askDesktopSleep, setAskDesktopSleep] = useState(false);
-  const [desktopModelBusy, setDesktopModelBusy] = useState(false);
-  const toggleDesktop = () => {
-    const d = status?.nodes.desktop;
-    const on = Boolean(d?.power_on ?? d?.online);
-    if (on && (!d?.woken_by_nova || !d?.model_loaded)) {
-      setAskDesktopSleep(true);
-      return;
-    }
-    void setDesktopPower(!on);
-  };
-
-  const setDesktopPower = async (turnOn: boolean) => {
-    const endpoint = turnOn ? '/backend/api/desktop/wake' : '/backend/api/desktop/sleep';
-    const online = !turnOn;
-    setBusyService('desktop');
-    want('desktop', turnOn);
-    try {
-      const r = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: online ? JSON.stringify({ force: false }) : undefined,
-      });
-      const data = await r.json();
-      if (data.ok === false && data.error) {
-        want('desktop', null);
-        toast.error(data.error);
-      } else
-        toast.info(
-          online
-            ? `Mise en veille de ${profile.desktop_label} envoyée`
-            : `Paquet Wake-on-LAN envoyé à ${profile.desktop_label}`
-        );
-    } catch {
-      want('desktop', null);
-      toast.error('Impossible de joindre le backend');
-    } finally {
-      setBusyService(null);
-    }
-  };
-
-  // « Charger le modèle » / « Libérer la mémoire vidéo » : le PC reste allumé dans les deux cas.
-  const desktopModelAction = async (load: boolean) => {
-    const d = status?.nodes.desktop;
-    if (!d) return;
-    setDesktopModelBusy(true);
-    try {
-      const r = await fetch(load ? '/backend/api/desktop/warmup' : '/backend/api/desktop/unload', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(load ? { model: d.model } : {}),
-      });
-      const data = await r.json();
-      if (data.ok === false) toast.error(data.error || 'Action refusée');
-      else toast.success(load ? `${d.model} chargé` : 'Mémoire vidéo libérée');
-    } catch {
-      toast.error('Impossible de joindre le backend');
-    } finally {
-      setDesktopModelBusy(false);
-    }
   };
 
   // Échap refuse la demande de validation (sauf si une fiche ou une feuille est ouverte par-dessus).
@@ -1388,7 +1274,7 @@ export function NovaStudio() {
     // L'état réel n'a pas suivi (réveil du PC raté, service qui ne démarre pas) : l'interrupteur dit la vérité.
     const t = window.setTimeout(() => setWanted({}), 90_000);
     return () => window.clearTimeout(t);
-  }, [wantedKey]);
+  }, [wantedKey, setWanted]);
   const aiAvailable = useMemo(
     () => ({ claude: claudeOn, codex: codexOn, antigravity: antigravityOn, gemini: geminiOn }),
     [claudeOn, codexOn, antigravityOn, geminiOn]
@@ -1826,91 +1712,22 @@ export function NovaStudio() {
         <div className="bg-separator mx-4 hidden h-px lg:block" />
 
         {/* Conversations */}
-        <div className="min-h-28 flex-1 overflow-y-auto px-2.5 pt-3 pb-2">
-          <p className="text-label-2 text-caption mb-1 px-3 font-semibold">Conversations</p>
-          {(conversations.length > 5 || convQuery) && (
-            <label className="mx-1 mb-1.5 block">
-              <span className="sr-only">Chercher dans les conversations</span>
-              <input
-                type="search"
-                value={convQuery}
-                onChange={(e) => setConvQuery(e.target.value)}
-                onKeyDown={(e) => e.key === 'Escape' && setConvQuery('')}
-                placeholder="Chercher…"
-                className="bg-fill-2 text-label placeholder:text-label-3 focus-visible:ring-sys-blue h-9 w-full rounded-[10px] px-3 text-[16px] outline-none focus-visible:ring-2 lg:h-8 lg:text-[13px]"
-              />
-            </label>
-          )}
-          {convLoaded && conversations.length === 0 && (
-            <p className="text-label-2 text-footnote px-3 py-2">Aucune pour l&apos;instant.</p>
-          )}
-          {convResults && convResults.length === 0 && (
-            <p className="text-label-2 text-footnote px-3 py-2">
-              Rien trouvé pour « {convQuery.trim()} ».
-            </p>
-          )}
-          <div className="space-y-0.5">
-            {(convResults ?? conversations).map((c, i, list) => (
-              <div key={c.id}>
-                {!convResults &&
-                  dayGroup(c.updated_at) !== (i > 0 ? dayGroup(list[i - 1].updated_at) : '') && (
-                    <p className="text-label-3 text-caption px-3 pt-2 pb-0.5">
-                      {dayGroup(c.updated_at)}
-                    </p>
-                  )}
-                <div
-                  className={cx(
-                    'group flex min-h-11 items-center rounded-[12px] transition-colors lg:min-h-8',
-                    activeCid === c.id && view === 'chat'
-                      ? 'glass-selected'
-                      : 'text-label-2 hover:text-label hover:bg-white/[0.06]'
-                  )}
-                >
-                  <button
-                    type="button"
-                    onClick={() => void openConversation(c.id)}
-                    aria-current={activeCid === c.id && view === 'chat' ? 'page' : undefined}
-                    className="flex min-w-0 flex-1 items-center gap-2 self-stretch rounded-[12px] pl-3 text-left text-[14px] lg:text-[13px]"
-                  >
-                    {activity[c.id] && (
-                      <span
-                        className="bg-sys-blue h-2 w-2 shrink-0 rounded-full"
-                        title={activity[c.id].label}
-                      />
-                    )}
-                    <span className="min-w-0 flex-1 py-1">
-                      <span className="line-clamp-2 block">{c.title}</span>
-                      {c.excerpt && (
-                        <span className="text-label-3 line-clamp-2 block text-[12px] leading-snug">
-                          {c.excerpt}
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => deleteConv(c.id, e)}
-                    className="text-label-2 hover:text-sys-red flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 lg:h-8 lg:w-8 [@media(hover:none)]:opacity-100"
-                    title="Supprimer"
-                    aria-label={`Supprimer la conversation « ${c.title} »`}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-          {(convResults ? convResultsNext : convNext) && (
-            <button
-              type="button"
-              onClick={() => void loadMoreConversations()}
-              disabled={convMoreLoading}
-              className="text-sys-blue text-footnote mt-1 flex min-h-10 w-full items-center justify-center rounded-[12px] px-3 transition-colors hover:bg-white/[0.06] disabled:opacity-50 lg:min-h-8"
-            >
-              {convMoreLoading ? 'Chargement…' : 'Afficher plus'}
-            </button>
-          )}
-        </div>
+        <SidebarConversations
+          activeCid={activeCid}
+          activity={activity}
+          convLoaded={convLoaded}
+          convMoreLoading={convMoreLoading}
+          convNext={convNext}
+          convQuery={convQuery}
+          convResults={convResults}
+          convResultsNext={convResultsNext}
+          conversations={conversations}
+          deleteConv={deleteConv}
+          loadMoreConversations={loadMoreConversations}
+          openConversation={openConversation}
+          setConvQuery={setConvQuery}
+          view={view}
+        />
 
         {/* Machines : IA locale, PC à GPU, Claude, mémoire */}
         <SidebarMachines
