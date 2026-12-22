@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronRight, Image as ImageIcon, Loader2, Lock, Wrench } from 'lucide-react';
 import { toast } from 'sonner';
+import { gigabytes } from './desktopNode';
 import type { StatusPayload } from './types';
 import { ModalDialog, cx } from './ui';
 
@@ -55,11 +56,6 @@ export function modelParts(model: string): { title: string; publisher: string; v
   const before = parts.length >= 2 ? parts[parts.length - 2] : '';
   const publisher = before === 'hf.co' || before === 'huggingface.co' ? '' : before;
   return { title: last, publisher, variant };
-}
-
-function gigabytes(bytes: number): string {
-  const go = bytes / 2 ** 30;
-  return go >= 10 ? `${Math.round(go)} Go` : `${go.toFixed(1).replace('.', ',')} Go`;
 }
 
 /** Deuxième ligne d'un modèle : éditeur, variante, quantification, paramètres, taille (sans doublon). */
