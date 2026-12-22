@@ -2,8 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 import path from "node:path";
 
 // Flash info parlé : le Nova jetable n'a pas la voix de Nova (Kokoro), le bulletin et son audio sont simulés dans le
-// navigateur (un court silence). La notification ouvre le lecteur ; « Écouter le flash info » d'Aujourd'hui en
-// prépare un nouveau quand le dernier est trop vieux.
+// navigateur (un court silence). La notification ouvre le lecteur ; « Écouter le flash info » d'Aujourd'hui lit
+// aussitôt celui du jour (préparé à l'heure réglée), en prépare un s'il n'y en a pas ; « Actualiser » en refait un.
 
 const AUDIO = path.join(__dirname, "..", "fixtures", "silence.wav");
 const FLASH = {
@@ -20,7 +20,14 @@ const FLASH = {
   audio: "20261222-0700.wav",
 };
 
-async function flashSimule(page: Page) {
+/** Heure locale « 2026-12-22T07:00 » d'aujourd'hui, comme l'écrit Nova. */
+function todayAt(hour: number): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(hour)}:00`;
+}
+
+async function flashSimule(page: Page, at = FLASH.at) {
   const made: string[] = [];
   await page.route("**/backend/api/flash", (route) => {
     if (route.request().method() === "POST") {
@@ -29,8 +36,8 @@ async function flashSimule(page: Page) {
     }
     // Préparé en tâche de fond : le nouveau bulletin paraît dans l'état après la demande.
     const flash = made.length
-      ? { ...FLASH, made_at: Date.now() / 1000 }
-      : FLASH;
+      ? { ...FLASH, at: todayAt(9), made_at: Date.now() / 1000 }
+      : { ...FLASH, at };
     return route.fulfill({
       json: { voice: true, flash, building: false, error: "" },
     });
@@ -63,15 +70,27 @@ test("la notification ouvre le flash info, son texte se lit", async ({
   await expect(player).toBeHidden();
 });
 
-test("« Écouter le flash info » prépare un bulletin frais", async ({
+test("« Écouter le flash info » lit tout de suite celui du jour, « Actualiser » en refait un", async ({
   page,
 }) => {
-  const made = await flashSimule(page);
+  const made = await flashSimule(page, todayAt(7));
   await page.goto("/?view=today");
   await page.getByRole("button", { name: /Écouter le flash info/ }).click();
   const player = page.getByRole("region", { name: "Flash info" });
-  await expect(
-    player.getByRole("button", { name: "Lire le texte" }),
-  ).toBeVisible();
-  expect(made).toEqual(["nouveau"]); // le dernier datait de 1970 : un nouveau, pas l'ancien
+  await expect(player).toContainText("7 h 00");
+  expect(made).toEqual([]); // préparé d'avance : rien à attendre
+  await player.getByRole("button", { name: "Actualiser" }).click();
+  await expect(player).toContainText("9 h 00");
+  expect(made).toEqual(["nouveau"]);
+});
+
+test("pas de flash aujourd’hui : « Écouter le flash info » en prépare un", async ({
+  page,
+}) => {
+  const made = await flashSimule(page, "2026-12-01T07:00");
+  await page.goto("/?view=today");
+  await page.getByRole("button", { name: /Écouter le flash info/ }).click();
+  const player = page.getByRole("region", { name: "Flash info" });
+  await expect(player).toContainText("9 h 00");
+  expect(made).toEqual(["nouveau"]);
 });

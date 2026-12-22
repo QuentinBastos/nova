@@ -8,12 +8,17 @@ import { useEffect, useRef, useState } from 'react';
 import { Pause, Play, X } from 'lucide-react';
 import { cx } from './ui';
 
-export type FlashRequest = { id?: string; n: number };
+/** `fresh` : un bulletin tout neuf (« Actualiser ») ; sinon celui du jour s'il existe, lu tout de suite. */
+export type FlashRequest = { id?: string; fresh?: boolean; n: number };
 
 type Flash = { id: string; at: string; parts: string[]; contains: string; seconds: number };
 
-/** Un bulletin de moins de 30 min se réécoute tel quel ; au-delà, Nova en prépare un nouveau. */
-const REUSE_MS = 30 * 60_000;
+/** Bulletin du jour (celui de l'heure réglée, préparé d'avance) : lu tout de suite ; « Actualiser » en refait un. */
+function today(f: Flash): boolean {
+  const at = new Date(f.at);
+  const now = new Date();
+  return at.toDateString() === now.toDateString();
+}
 /** Bulletin préparé en tâche de fond (Voxtral : 2 à 3 min) : le lecteur regarde toutes les 3 s s'il est prêt. */
 const POLL_MS = 3000;
 const WAIT_MS = 16 * 60_000;
@@ -55,7 +60,16 @@ async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
   return (await r.json()) as T;
 }
 
-export function FlashPlayer({ request, onClose }: { request: FlashRequest; onClose: () => void }) {
+export function FlashPlayer({
+  request,
+  onClose,
+  onRefresh,
+}: {
+  request: FlashRequest;
+  onClose: () => void;
+  /** Un bulletin tout neuf, avec les dernières infos. */
+  onRefresh: () => void;
+}) {
   const [flash, setFlash] = useState<Flash | null>(null);
   const [phase, setPhase] = useState<'loading' | 'making' | 'ready' | 'error'>('loading');
   const [slow, setSlow] = useState(false);
@@ -86,7 +100,7 @@ export function FlashPlayer({ request, onClose }: { request: FlashRequest; onClo
           f = await getJson<Flash>(`/backend/api/flash/${request.id}`);
         } else {
           const now = await getJson<FlashState>('/backend/api/flash');
-          if (now.flash && Date.now() - now.flash.made_at * 1000 < REUSE_MS) f = now.flash;
+          if (now.flash && !request.fresh && today(now.flash)) f = now.flash;
           else {
             if (!now.voice)
               throw new Error('Aucune voix de Nova n’est installée sur la machine maison');
@@ -102,7 +116,7 @@ export function FlashPlayer({ request, onClose }: { request: FlashRequest; onClo
             while (!made && !cancelled && Date.now() - asked < WAIT_MS) {
               await sleep(POLL_MS);
               const st = await getJson<FlashState>('/backend/api/flash').catch(() => null);
-              if (st?.flash && st.flash.made_at * 1000 >= asked - REUSE_MS) made = st.flash;
+              if (st?.flash && st.flash.made_at * 1000 >= asked - 5000) made = st.flash;
               else if (st && !st.building && st.error) throw new Error(st.error);
             }
             if (cancelled) return;
@@ -142,7 +156,7 @@ export function FlashPlayer({ request, onClose }: { request: FlashRequest; onClo
       if (url) URL.revokeObjectURL(url);
       audioRef.current = null;
     };
-  }, [request.id, request.n]);
+  }, [request.id, request.fresh, request.n]);
 
   // Écouteurs et écran verrouillé : lecture, pause, ±15 s, arrêt.
   useEffect(() => {
@@ -244,14 +258,23 @@ export function FlashPlayer({ request, onClose }: { request: FlashRequest; onClo
               {clock(length || flash.seconds)}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowText((v) => !v)}
-            aria-expanded={showText}
-            className="text-sys-blue text-footnote mt-1 font-medium"
-          >
-            {showText ? 'Masquer le texte' : 'Lire le texte'}
-          </button>
+          <div className="mt-1 flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() => setShowText((v) => !v)}
+              aria-expanded={showText}
+              className="text-sys-blue text-footnote font-medium"
+            >
+              {showText ? 'Masquer le texte' : 'Lire le texte'}
+            </button>
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="text-sys-blue text-footnote font-medium"
+            >
+              Actualiser
+            </button>
+          </div>
           {showText && (
             <div
               className={cx(

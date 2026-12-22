@@ -540,6 +540,7 @@ export function NovaStudio() {
   const [flashVoice, setFlashVoice] = useState(false);
   const closeFlash = useCallback(() => setFlashReq(null), []);
   const openFlash = useCallback(() => setFlashReq({ n: Date.now() }), []);
+  const refreshFlash = useCallback(() => setFlashReq({ fresh: true, n: Date.now() }), []);
   useEffect(() => {
     fetch('/backend/api/flash', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
@@ -2352,7 +2353,9 @@ export function NovaStudio() {
           !ready && 'invisible'
         )}
       >
-        {flashReq && <FlashPlayer request={flashReq} onClose={closeFlash} />}
+        {flashReq && (
+          <FlashPlayer request={flashReq} onClose={closeFlash} onRefresh={refreshFlash} />
+        )}
         {view === 'today' && (
           <TodayView
             onFlash={flashVoice ? openFlash : undefined}
