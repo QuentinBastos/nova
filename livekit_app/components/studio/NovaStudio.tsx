@@ -1,37 +1,20 @@
 'use client';
 
-import {
-  Fragment,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AppWindow,
-  ArrowUp,
   Bell,
-  Check,
-  ChevronDown,
   Cpu,
-  Globe,
   KanbanSquare,
   ListTodo,
-  Loader2,
-  Lock,
   Menu,
   MessageSquare,
-  Monitor,
   Music2,
   NotebookPen,
   PanelRight,
   Plug,
   Search,
-  ShieldAlert,
   Smartphone,
-  Square,
   SquarePen,
   Sun,
   Trash2,
@@ -39,29 +22,28 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { Streamdown } from 'streamdown';
-import { type Activity, ActivityBar } from './ActivityBar';
-import { AgentTimeline, AgentTodos, type AnswerQuestion, QuestionCard } from './AgentTrace';
+import { type Activity } from './ActivityBar';
+import { type AnswerQuestion, QuestionCard } from './AgentTrace';
 import { AiGuideSection } from './AiGuideSection';
+import { ChatThread } from './ChatThread';
+import { Composer } from './Composer';
+import { ConfirmPanel } from './ConfirmPanel';
 import { ConnectorsSection } from './ConnectorsSection';
 import { DesktopSleepDialog } from './DesktopSleepDialog';
 import { DevicesSection } from './DevicesSection';
-import { DictateButton, setReplying, setUnsentMessage } from './DictateButton';
+import { setReplying, setUnsentMessage } from './DictateButton';
 import { DockerWarning } from './DockerWarning';
 import { FlashPlayer, type FlashRequest, flashIdFromUrl } from './FlashPlayer';
-import { LocalModelCard } from './LocalModelCard';
 import { MaintenanceSection } from './MaintenanceSection';
 import { MiniPlayer, MusicView } from './MusicView';
 import {
   NativeAppSection,
   NativePushRegister,
   ShellUpdateDialog,
-  novaShell,
   shellDuck,
   shellTalk,
 } from './NativeAppSection';
 import { NotifySection } from './NotifySection';
-import { NovaTabButton } from './NovaTabButton';
 import { type SearchHit, SearchPalette } from './SearchPalette';
 import { SessionPanel } from './SessionPanel';
 import { SettingsSheet } from './SettingsSheet';
@@ -69,22 +51,19 @@ import { ShortcutsDialog, useShortcuts } from './Shortcuts';
 /** Question d'une IA de code en attente (événement agent_question du backend). */
 import { SidebarMachines } from './SidebarMachines';
 import { SpotifySection } from './SpotifySection';
-import { RISK_LABEL, ToolCard } from './ToolCard';
+import { TabBar } from './TabBar';
 import { UpdateBanner, UpdateDialog, refreshUpdate, useUpdateWatch } from './UpdateFlow';
 import { type QuestionEvent, agentEventsOf, answerAsMessage, applyAgentEvent } from './agentEvents';
 import { NotesView, requestNoteOpen } from './notes/NotesView';
 import { noteIdFromHref, pageHref } from './notes/mdEdit';
 import { checkBuild } from './offline';
 import { refreshProfile, useProfile } from './profile';
-import { chatRehypePlugins } from './safeMarkdown';
 import { expectsAnswer, speak, stopSpeaking } from './speak';
 import { installStreamdownFr } from './streamdownFr';
 import {
   AGENT_MODE_OF,
-  AGENT_PROGRESS,
   MODE_OPTIONS,
   PERM_OPTIONS,
-  QUICK_PROMPTS,
   VIEWS,
   type View,
   dayGroup,
@@ -99,12 +78,12 @@ import type {
   StatusPayload,
   ToolInvocation,
 } from './types';
-import { CountBadge, GlassMenu, IconButton, MenuItem, MenuLabel, cx } from './ui';
+import { CountBadge, IconButton, cx } from './ui';
 import { useConversationList } from './useConversationList';
 import { type AiLimit, type AiProvider, AiSessionsView, LimitCard } from './work/AiSessions';
 import { TicketSheet } from './work/TicketSheet';
 import { TodayView } from './work/TodayView';
-import { StaleBanner, TicketsView, TodoView, WorkStrip, requestNewTicket } from './work/Workspace';
+import { StaleBanner, TicketsView, TodoView, requestNewTicket } from './work/Workspace';
 import { resumePrompt } from './work/agent';
 import {
   type TicketCard,
@@ -2090,260 +2069,32 @@ export function NovaStudio() {
             )}
 
             {/* Flux de conversation */}
-            <div
-              ref={scrollRef}
-              onScroll={onChatScroll}
-              className="flex-1 overflow-y-auto px-4 pt-4 pb-4 lg:px-8 lg:pt-10"
-            >
-              <div
-                role="log"
-                aria-live="off"
-                aria-label="Conversation"
-                className="mx-auto max-w-3xl space-y-6"
-              >
-                {messages.length === 0 && (
-                  <div className="pb-6">
-                    <div className="mb-8 text-center lg:mb-10">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src="/icons/nova-mark.svg" alt="" className="mx-auto mb-4 h-14 w-14" />
-                      <h1 className="text-label text-title1 font-bold tracking-tight">
-                        Que veux-tu que je fasse ?
-                      </h1>
-                      <p className="text-label-2 text-subhead mx-auto mt-2 max-w-md">
-                        Fichiers, mails, Bitwarden, navigateur
-                        {profile.tickets_label ? `, ${profile.tickets_label}` : ''}. Synchronisé
-                        entre tous tes appareils.
-                      </p>
-                    </div>
-
-                    {localModelMissing && status && (
-                      <LocalModelCard
-                        model={status.nodes.mac.model}
-                        embedModel={status.nodes.mac.embed_model}
-                        chatMissing={!status.nodes.mac.model_installed}
-                        embedMissing={status.nodes.mac.embed_installed === false}
-                      />
-                    )}
-
-                    <WorkStrip
-                      data={work}
-                      onOpen={setOpenTicket}
-                      onShowTickets={() => setView('tickets')}
-                      onShowTodo={() => setView('todo')}
-                    />
-
-                    <p className="text-label-2 text-footnote mb-2 px-1 font-semibold">Raccourcis</p>
-                    <div className="cell divide-separator rounded-card divide-y overflow-hidden">
-                      {QUICK_PROMPTS.map((q) => {
-                        const Icon = q.icon;
-                        return (
-                          <button
-                            key={q.title}
-                            onClick={() => {
-                              // Raccourci à compléter (« …le sujet : ») : il attend dans le champ, pas envoyé vide.
-                              if (q.prompt.trimEnd().endsWith(':')) {
-                                setInput(q.prompt);
-                                requestAnimationFrame(() => textareaRef.current?.focus());
-                              } else void sendMessage(q.prompt);
-                            }}
-                            className="hover:bg-cell-hover flex w-full items-center gap-3 px-4 py-3 text-left transition-colors"
-                          >
-                            <span className="bg-sys-blue/15 text-sys-blue flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
-                              <Icon className="h-4 w-4" />
-                            </span>
-                            <span className="min-w-0">
-                              <span className="text-label text-body lg:text-subhead block">
-                                {q.title}
-                              </span>
-                              <span className="text-label-2 text-footnote block truncate">
-                                {q.prompt}
-                              </span>
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {messages.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className={cx(
-                      'flex flex-col',
-                      msg.role === 'user' ? 'items-end' : 'items-start'
-                    )}
-                  >
-                    {msg.role === 'user' ? (
-                      <div className="bg-sys-blue max-w-[85%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-[15px] leading-snug [overflow-wrap:anywhere] whitespace-pre-wrap text-white">
-                        {msg.content}
-                      </div>
-                    ) : (
-                      <div className="w-full space-y-3">
-                        {msg.engine && (
-                          <div className="text-label-2 flex flex-wrap items-center gap-2 text-[12px]">
-                            <span className="bg-fill-3 text-label-2 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium">
-                              {msg.engine === 'Claude Code' ||
-                              msg.engine === 'Gemini CLI' ||
-                              msg.engine === 'Codex' ||
-                              msg.engine === 'Antigravity' ? (
-                                <Globe className="text-sys-purple h-3 w-3" />
-                              ) : msg.engine.startsWith('Privé') ? (
-                                <Lock className="text-sys-orange h-3 w-3" />
-                              ) : msg.engine.includes('PC') ? (
-                                <Monitor className="text-sys-indigo h-3 w-3" />
-                              ) : (
-                                <Cpu className="text-sys-green h-3 w-3" />
-                              )}
-                              {msg.engine}
-                            </span>
-                            {msg.model && (
-                              <span className="min-w-0 font-mono text-[11px] [overflow-wrap:anywhere]">
-                                {msg.model}
-                              </span>
-                            )}
-                            {msg.tokens_per_s ? <span>{msg.tokens_per_s} tok/s</span> : null}
-                            {/* 0 ms (réponse du routeur) : rien, et surtout pas un « 0 » affiché seul. */}
-                            {msg.duration_ms ? (
-                              <span>{(msg.duration_ms / 1000).toFixed(1)} s</span>
-                            ) : null}
-                          </div>
-                        )}
-
-                        {msg.fallback && (
-                          <div className="text-footnote text-label-2 bg-fill-3 rounded-[12px] px-3 py-2">
-                            <p>
-                              Réponse reprise par{' '}
-                              <span className="text-label">{msg.fallback.to}</span>
-                              {msg.fallback.from ? ` : ${msg.fallback.from} n’a pas pu finir` : ''}
-                              {msg.fallback.reason ? ` (${msg.fallback.reason})` : ''}.
-                            </p>
-                            {msg.fallback.partial.trim() && (
-                              <details className="mt-1">
-                                <summary className="cursor-pointer">Début abandonné</summary>
-                                <p className="mt-1 whitespace-pre-wrap opacity-80">
-                                  {msg.fallback.partial}
-                                </p>
-                              </details>
-                            )}
-                          </div>
-                        )}
-
-                        {msg.tools && msg.tools.length > 0 && (
-                          <div className="space-y-1.5">
-                            {msg.tools
-                              // Avec un récit détaillé, la ligne de progression de l'IA de code fait doublon.
-                              .filter((t) => !(msg.agent?.length && AGENT_PROGRESS.has(t.name)))
-                              .map((t) => (
-                                <ToolCard key={t.id} tool={t} />
-                              ))}
-                          </div>
-                        )}
-
-                        {msg.agent && (
-                          <AgentTimeline
-                            events={msg.agent}
-                            answer={msg.content}
-                            live={isLive(msg)}
-                            onAnswer={answerQuestion(activeCid, msg.engine)}
-                            limitCard={msg.id === limitMsgId ? limitCard : null}
-                          />
-                        )}
-
-                        {!msg.content &&
-                          !msg.tools?.length &&
-                          !msg.agent?.length &&
-                          !msg.status &&
-                          streamingHere &&
-                          msg.id === messages[messages.length - 1]?.id && (
-                            <p
-                              role="status"
-                              className="text-label-2 text-subhead flex items-center gap-2"
-                            >
-                              <Loader2 className="text-sys-blue h-4 w-4 animate-spin" aria-hidden />
-                              Nova réfléchit…
-                            </p>
-                          )}
-
-                        {msg.content && (
-                          <div className="text-label [&_:is(h1,h2,h3,h4)]:text-label [&_a]:text-sys-blue [&_code]:bg-fill-3 max-w-none text-[15px] leading-relaxed [overflow-wrap:anywhere] lg:text-[14.5px] [&_:is(h1,h2,h3,h4)]:mt-5 [&_:is(h1,h2,h3,h4)]:mb-1.5 [&_:is(h1,h2,h3,h4)]:font-semibold [&_:is(h1,h2,h3,h4):first-child]:mt-0 [&_:is(h3,h4)]:text-[16px] [&_code]:rounded-md [&_code]:px-1 [&_h1]:text-[20px] [&_h2]:text-[18px] [&_li_ol]:pl-5 [&_li_ul]:pl-5 [&_strong]:text-white">
-                            <Streamdown rehypePlugins={chatRehypePlugins}>{msg.content}</Streamdown>
-                          </div>
-                        )}
-
-                        {msg.agent && <AgentTodos events={msg.agent} live={isLive(msg)} />}
-
-                        {/* Modes Privé et PC GPU, PC en veille : rien n'est parti ailleurs, on propose de le réveiller. */}
-                        {msg.offerWake && desk?.configured && !desk.online && (
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                            {desk.waking ? (
-                              <span
-                                role="status"
-                                className="text-label-2 text-footnote flex items-center gap-2"
-                              >
-                                <Loader2
-                                  className="text-sys-blue h-4 w-4 animate-spin"
-                                  aria-hidden
-                                />
-                                Réveil de {desk.label} en cours
-                                {desk.wake_progress ? ` (${desk.wake_progress} %)` : ''}
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => void setDesktopPower(true)}
-                                disabled={busyService === 'desktop'}
-                                className="bg-fill-3 text-sys-blue hit-44 relative inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 py-1 text-[13px] font-medium disabled:opacity-50"
-                              >
-                                <Monitor className="h-3.5 w-3.5" aria-hidden />
-                                Réveiller {desk.label}
-                              </button>
-                            )}
-                          </div>
-                        )}
-
-                        {msg.status && (
-                          <div
-                            className={cx(
-                              'text-footnote flex flex-wrap items-center gap-x-3 gap-y-1',
-                              msg.status === 'error' ? 'text-sys-red' : 'text-label-2'
-                            )}
-                          >
-                            <span>
-                              {msg.status === 'error'
-                                ? `Réponse impossible : ${msg.errorText ?? 'erreur'}`
-                                : msg.status === 'stopped'
-                                  ? 'Réponse arrêtée'
-                                  : 'Réponse interrompue (connexion perdue)'}
-                            </span>
-                            {msg.status === 'error' && msg.retryText && !streaming && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const retry = msg.retryText!;
-                                  // La paire en échec laisse la place au nouvel envoi.
-                                  setMessages((prev) => {
-                                    const i = prev.findIndex((m) => m.id === msg.id);
-                                    return i > 0
-                                      ? [...prev.slice(0, i - 1), ...prev.slice(i + 1)]
-                                      : prev;
-                                  });
-                                  if (input === retry) setInput('');
-                                  void sendMessage(retry);
-                                }}
-                                className="text-sys-blue hit-44 relative font-semibold"
-                              >
-                                Réessayer
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
+            <ChatThread
+              activeCid={activeCid}
+              answerQuestion={answerQuestion}
+              busyService={busyService}
+              desk={desk}
+              input={input}
+              isLive={isLive}
+              limitCard={limitCard}
+              limitMsgId={limitMsgId}
+              localModelMissing={localModelMissing}
+              messages={messages}
+              onChatScroll={onChatScroll}
+              profile={profile}
+              scrollRef={scrollRef}
+              sendMessage={sendMessage}
+              setDesktopPower={setDesktopPower}
+              setInput={setInput}
+              setMessages={setMessages}
+              setOpenTicket={setOpenTicket}
+              setView={setView}
+              status={status}
+              streaming={streaming}
+              streamingHere={streamingHere}
+              textareaRef={textareaRef}
+              work={work}
+            />
           </>
         </div>
 
@@ -2405,367 +2156,55 @@ export function NovaStudio() {
           </div>
         )}
         {pendingConfirm && (
-          <div
-            className={cx(
-              'px-3 lg:px-8 lg:pb-2',
-              view === 'chat' ? 'pb-2' : 'pb-[calc(env(safe-area-inset-bottom)+5.5rem)]'
-            )}
-          >
-            <div
-              role="region"
-              aria-label="Demande de validation"
-              className="glass-thick animate-rise mx-auto max-w-3xl rounded-[22px] p-4"
-            >
-              <div className="flex items-start gap-3">
-                <span className="bg-sys-orange/20 text-sys-orange flex h-9 w-9 shrink-0 items-center justify-center rounded-full">
-                  <ShieldAlert className="h-4.5 w-4.5" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  {/* Annoncée tout de suite, sans voler le focus de ce qu'on était en train d'écrire. */}
-                  <p role="alert" className="text-label text-[15px] font-semibold lg:text-[14px]">
-                    {pendingConfirm.reason || `Valider ${pendingConfirm.tool}`}
-                  </p>
-                  <span className="mt-1 flex flex-wrap items-center gap-1.5">
-                    {RISK_LABEL[pendingConfirm.risk] && (
-                      <span
-                        className={cx(
-                          'text-caption rounded-full px-2 py-0.5 font-medium',
-                          pendingConfirm.risk === 'external_critical' ||
-                            pendingConfirm.risk === 'secret'
-                            ? 'bg-sys-red/15 text-sys-red'
-                            : 'bg-sys-orange/15 text-sys-orange'
-                        )}
-                      >
-                        {RISK_LABEL[pendingConfirm.risk]}
-                      </span>
-                    )}
-                    <span className="bg-fill-3 text-label-2 inline-block rounded-full px-2 py-0.5 font-mono text-[11px]">
-                      {pendingConfirm.tool}
-                    </span>
-                    {pendingConfirms.length > 1 && (
-                      <span className="text-label-2 text-caption">
-                        {pendingConfirms.length - 1} autre
-                        {pendingConfirms.length > 2 ? 's' : ''} en attente
-                      </span>
-                    )}
-                  </span>
-                  {pendingConfirm.fields ? (
-                    <form
-                      className="mt-3 flex flex-col gap-2"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        void respondConfirm(true, false);
-                      }}
-                    >
-                      {pendingConfirm.fields.map((f, i) => (
-                        <input
-                          key={f.name}
-                          autoFocus={i === 0}
-                          type={f.secret ? 'password' : 'text'}
-                          autoComplete="off"
-                          placeholder={f.label}
-                          value={confirmValues[f.name] ?? ''}
-                          onChange={(e) =>
-                            setConfirmValues((v) => ({ ...v, [f.name]: e.target.value }))
-                          }
-                          className="bg-fill-3 placeholder:text-label-3 focus:ring-sys-orange/60 w-full rounded-[12px] px-3 py-2 text-[16px] outline-none focus:ring-2 lg:text-[14px]"
-                        />
-                      ))}
-                    </form>
-                  ) : (
-                    <pre className="bg-fill-3 text-label-2 mt-2 max-h-24 overflow-auto rounded-[12px] p-2.5 font-mono text-[11px]">
-                      {JSON.stringify(pendingConfirm.args, null, 2)}
-                    </pre>
-                  )}
-                </div>
-              </div>
-              <div className="mt-3 flex flex-wrap justify-end gap-2">
-                <button
-                  onClick={() => void respondConfirm(false, false)}
-                  className="bg-fill-2 text-label h-11 rounded-full px-4 text-[14px] font-medium lg:h-9"
-                >
-                  Refuser
-                </button>
-                {pendingConfirm.risk !== 'external_critical' &&
-                  pendingConfirm.risk !== 'secret' &&
-                  !pendingConfirm.fields && (
-                    <button
-                      onClick={() => void respondConfirm(true, true)}
-                      className="glass glass-press text-label h-11 rounded-full px-4 text-[14px] font-medium lg:h-9"
-                    >
-                      Toujours (session)
-                    </button>
-                  )}
-                <button
-                  onClick={() => void respondConfirm(true, false)}
-                  className="bg-sys-green flex h-11 items-center gap-1.5 rounded-full px-4 text-[14px] font-semibold text-black shadow-[inset_0_1px_0_rgb(255_255_255/0.4)] lg:h-9"
-                >
-                  <Check className="h-4 w-4" />
-                  {pendingConfirm.fields ? 'Envoyer' : 'Autoriser'}
-                </button>
-              </div>
-            </div>
-          </div>
+          <ConfirmPanel
+            confirmValues={confirmValues}
+            pendingConfirm={pendingConfirm}
+            pendingConfirms={pendingConfirms}
+            respondConfirm={respondConfirm}
+            setConfirmValues={setConfirmValues}
+            view={view}
+          />
         )}
 
         {/* Zone de saisie, avec le choix du cerveau et des permissions */}
-        {
-          <div
-            className={cx(
-              'px-3 pb-[calc(env(safe-area-inset-bottom)+5.5rem)] lg:px-8 lg:pb-5',
-              view !== 'chat' && 'hidden'
-            )}
-          >
-            <div className="mx-auto max-w-3xl">
-              {!limitMsgId && limitCard}
-              {continueWith && (
-                <div className="glass-thin text-footnote text-label-2 mb-2 flex w-fit max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-[14px] px-3 py-1.5">
-                  <span>Cette conversation est avec {continueWith.label}.</span>
-                  <button
-                    type="button"
-                    onClick={() => void changeMode(continueWith.mode)}
-                    className="text-sys-blue hit-44 relative font-medium"
-                  >
-                    Continuer avec {continueWith.label}
-                  </button>
-                </div>
-              )}
-              <ActivityBar
-                activity={activeCid ? activity[activeCid] : undefined}
-                waitingConfirm={Boolean(pendingConfirm)}
-              />
-              {talk && (
-                <div
-                  role="status"
-                  className="glass-thin text-footnote text-label-2 mb-2 flex items-center gap-3 rounded-[14px] px-3 py-2"
-                >
-                  <span
-                    aria-hidden
-                    className={cx(
-                      'h-2 w-2 shrink-0 rounded-full motion-safe:animate-pulse',
-                      talk === 'listening'
-                        ? 'bg-sys-red'
-                        : talk === 'speaking'
-                          ? 'bg-sys-green'
-                          : 'bg-sys-blue'
-                    )}
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="text-label font-medium">Conversation vocale</span> ·{' '}
-                    {talk === 'listening'
-                      ? 'je t’écoute, le message part quand tu te tais'
-                      : talk === 'thinking'
-                        ? 'Nova réfléchit'
-                        : 'Nova te répond'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => endTalk()}
-                    className="text-sys-blue hit-44 relative shrink-0 font-semibold"
-                  >
-                    Terminer
-                  </button>
-                </div>
-              )}
-              <div className="glass rounded-[26px] p-2 transition-shadow focus-within:shadow-[0_0_0_2px_rgb(10_132_255/0.5),0_12px_40px_-12px_rgb(0_0_0/0.55)]">
-                <textarea
-                  ref={textareaRef}
-                  aria-label="Message à Nova"
-                  rows={1}
-                  value={input}
-                  onChange={(e) => {
-                    setInput(e.target.value);
-                  }}
-                  onKeyDown={(e) => {
-                    // Entrée qui valide un caractère composé (accents de macOS, japonais, chinois) : pas un envoi.
-                    // Sur un écran tactile, Entrée va à la ligne ; on envoie avec le bouton.
-                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                    if (
-                      e.key === 'Enter' &&
-                      !e.shiftKey &&
-                      !window.matchMedia('(pointer: coarse)').matches
-                    ) {
-                      e.preventDefault();
-                      void sendMessage();
-                    }
-                  }}
-                  placeholder="Demande n'importe quoi à Nova…"
-                  className="placeholder:text-label-3 max-h-44 w-full resize-none bg-transparent px-3 pt-2 pb-1 text-[16px] outline-none lg:text-[15px]"
-                />
-                <div className="flex items-center gap-1.5 px-1 pt-1">
-                  <GlassMenu
-                    side="top"
-                    trigger={(open, toggle) => (
-                      <button
-                        type="button"
-                        onClick={toggle}
-                        aria-expanded={open}
-                        aria-haspopup="menu"
-                        aria-label={`Cerveau : ${modeOpt.label}`}
-                        className="bg-fill-3 text-label-2 hover:text-label hit-44 relative flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors"
-                      >
-                        <modeOpt.icon
-                          className={cx(
-                            'h-3.5 w-3.5',
-                            modeOpt.id === 'prive' ? 'text-sys-orange' : 'text-sys-blue'
-                          )}
-                        />
-                        {modeOpt.label}
-                        <ChevronDown className="h-3.5 w-3.5 opacity-60" />
-                      </button>
-                    )}
-                  >
-                    {(close) => (
-                      <>
-                        <MenuLabel>Cerveau</MenuLabel>
-                        {MODE_OPTIONS.filter(
-                          (o) =>
-                            (o.id !== 'gemini' || geminiOn) &&
-                            (o.id !== 'codex' || codexOn) &&
-                            (o.id !== 'antigravity' || antigravityOn) &&
-                            (o.id !== 'pc_fixe' || profile.desktop_enabled || !profile.known) &&
-                            (o.id !== 'prive' || privateOn)
-                        ).map((o) => (
-                          <MenuItem
-                            key={o.id}
-                            icon={o.icon}
-                            tone={o.id === 'prive' ? 'text-sys-orange' : undefined}
-                            label={o.label}
-                            hint={o.hint}
-                            checked={mode === o.id}
-                            onClick={() => {
-                              void changeMode(o.id);
-                              close();
-                            }}
-                          />
-                        ))}
-                      </>
-                    )}
-                  </GlassMenu>
-
-                  <GlassMenu
-                    side="top"
-                    trigger={(open, toggle) => (
-                      <button
-                        type="button"
-                        onClick={toggle}
-                        aria-expanded={open}
-                        aria-haspopup="menu"
-                        aria-label={`Permissions : ${permOpt.label}`}
-                        className="bg-fill-3 text-label-2 hover:text-label hit-44 relative flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors"
-                      >
-                        <permOpt.icon className={cx('h-3.5 w-3.5', permOpt.tone)} />
-                        <span className="hidden sm:inline">{permOpt.label}</span>
-                        <ChevronDown className="h-3.5 w-3.5 opacity-60" />
-                      </button>
-                    )}
-                  >
-                    {(close) => (
-                      <>
-                        <MenuLabel>Permissions</MenuLabel>
-                        {PERM_OPTIONS.map((o) => (
-                          <MenuItem
-                            key={o.id}
-                            icon={o.icon}
-                            tone={o.tone}
-                            label={o.label}
-                            hint={o.desc}
-                            checked={permMode === o.id}
-                            onClick={() => {
-                              void changePermission(o.id);
-                              if (o.id !== 'unrestricted') close();
-                            }}
-                          />
-                        ))}
-                        {permMode === 'unrestricted' && (
-                          <button
-                            type="button"
-                            role="menuitemcheckbox"
-                            aria-checked={confirmCritical}
-                            onClick={() => void changePermission(undefined, !confirmCritical)}
-                            className="border-separator mt-1 flex w-full items-center gap-3 rounded-b-[12px] border-t px-2.5 pt-2.5 pb-2 text-left hover:bg-white/[0.08]"
-                          >
-                            <span className="min-w-0 flex-1">
-                              <span className="text-label text-footnote block font-medium">
-                                Garde-fou
-                              </span>
-                              <span className="text-label-2 text-caption block">
-                                Confirmer quand même mails, publications et suppressions
-                              </span>
-                            </span>
-                            <span
-                              aria-hidden
-                              className={cx(
-                                'relative h-[24px] w-[42px] shrink-0 rounded-full transition-colors',
-                                confirmCritical ? 'bg-sys-green' : 'bg-fill'
-                              )}
-                            >
-                              <span
-                                className={cx(
-                                  'absolute top-[2px] left-[2px] h-5 w-5 rounded-full bg-white transition-transform',
-                                  confirmCritical && 'translate-x-[18px]'
-                                )}
-                              />
-                            </span>
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </GlassMenu>
-
-                  <span className="flex-1" />
-                  <DictateButton
-                    disabled={streaming}
-                    autoStart={dictateNow}
-                    onAutoStart={() => setDictateNow(false)}
-                    handsFree={talk !== null}
-                    cancelKey={talkCancel}
-                    onNothing={() => endTalk('Conversation vocale terminée')}
-                    onText={(t) => {
-                      if (talkRef.current) {
-                        void talkTurn(t);
-                        return;
-                      }
-                      setInput((cur) => (cur.trim() ? `${cur.trimEnd()} ${t}` : t));
-                      requestAnimationFrame(() => textareaRef.current?.focus());
-                    }}
-                  />
-                  {streamingHere ? (
-                    <button
-                      onClick={() => {
-                        // Le serveur arrête le tour (une session de ticket ne s'arrête plus seule
-                        // quand la connexion se coupe), puis on lâche le flux.
-                        const target = streamCidRef.current;
-                        if (target) void stopConversation(target);
-                        stoppingRef.current = true;
-                        abortRef.current?.abort();
-                      }}
-                      className="bg-sys-red/20 text-sys-red hit-44 relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-                      title="Arrêter"
-                      aria-label="Arrêter"
-                    >
-                      <Square className="h-3.5 w-3.5 fill-current" />
-                    </button>
-                  ) : (
-                    <button
-                      onClick={() => void sendMessage()}
-                      disabled={!input.trim() || streaming}
-                      className="btn-tint hit-44 relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-                      title={
-                        streaming
-                          ? 'Une réponse s’écrit dans une autre conversation : envoi possible à sa fin'
-                          : 'Envoyer'
-                      }
-                      aria-label="Envoyer"
-                    >
-                      <ArrowUp className="h-4.5 w-4.5" strokeWidth={2.5} />
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        }
+        <Composer
+          abortRef={abortRef}
+          activeCid={activeCid}
+          activity={activity}
+          antigravityOn={antigravityOn}
+          changeMode={changeMode}
+          changePermission={changePermission}
+          codexOn={codexOn}
+          confirmCritical={confirmCritical}
+          continueWith={continueWith}
+          dictateNow={dictateNow}
+          endTalk={endTalk}
+          geminiOn={geminiOn}
+          input={input}
+          limitCard={limitCard}
+          limitMsgId={limitMsgId}
+          mode={mode}
+          modeOpt={modeOpt}
+          pendingConfirm={pendingConfirm}
+          permMode={permMode}
+          permOpt={permOpt}
+          privateOn={privateOn}
+          profile={profile}
+          sendMessage={sendMessage}
+          setDictateNow={setDictateNow}
+          setInput={setInput}
+          stopConversation={stopConversation}
+          stoppingRef={stoppingRef}
+          streamCidRef={streamCidRef}
+          streaming={streaming}
+          streamingHere={streamingHere}
+          talk={talk}
+          talkCancel={talkCancel}
+          talkRef={talkRef}
+          talkTurn={talkTurn}
+          textareaRef={textareaRef}
+          view={view}
+        />
 
         {/* Mini-lecteur Spotify : au-dessus de la barre d'onglets (téléphone), en bas à droite (ordinateur). */}
         {spotifyLinked && view !== 'chat' && view !== 'music' && (
@@ -2774,48 +2213,16 @@ export function NovaStudio() {
           </div>
         )}
         {/* Barre d'onglets flottante (téléphone) */}
-        <nav
-          className="glass fixed inset-x-4 bottom-[max(env(safe-area-inset-bottom),10px)] z-20 flex h-[54px] items-center rounded-full px-1 lg:hidden"
-          aria-label="Navigation"
-        >
-          {TABS.map(({ id, label, icon: Icon, badge }, i) => {
-            const active = ready && id === view;
-            return (
-              <Fragment key={id}>
-                {i === Math.floor(TABS.length / 2) && (
-                  <NovaTabButton
-                    view={view}
-                    talk={talk}
-                    onChat={() => setView('chat')}
-                    onTalk={() => {
-                      // Appli Android : l'appli mène la conversation, la page reste où elle est ;
-                      // ailleurs, une nouvelle conversation s'ouvre dans le Chat, avec son bandeau.
-                      if (novaShell()?.talk) void talkHere();
-                      else openFromUrl('/?new=chat&voice=1');
-                    }}
-                    onStop={() => endTalk()}
-                  />
-                )}
-                <button
-                  onClick={() => setView(id)}
-                  aria-current={active ? 'page' : undefined}
-                  className={cx(
-                    'relative flex h-[46px] min-w-0 flex-1 flex-col items-center justify-center gap-[3px] text-[10px] font-medium tracking-tight transition-colors',
-                    active ? 'text-sys-blue' : 'text-label-2'
-                  )}
-                >
-                  <Icon className="h-[22px] w-[22px]" strokeWidth={active ? 2.25 : 1.75} />
-                  <span className="max-w-full truncate">{label}</span>
-                  {badge && (
-                    <span className="absolute top-0 left-1/2 ml-1.5 origin-left scale-[0.85]">
-                      {badge}
-                    </span>
-                  )}
-                </button>
-              </Fragment>
-            );
-          })}
-        </nav>
+        <TabBar
+          TABS={TABS}
+          endTalk={endTalk}
+          openFromUrl={openFromUrl}
+          ready={ready}
+          setView={setView}
+          talk={talk}
+          talkHere={talkHere}
+          view={view}
+        />
       </main>
 
       {view === 'chat' && (
