@@ -29,3 +29,12 @@ def test_les_installateurs_ne_nient_pas_la_conversation_vocale():
     for name in ("install.sh", "install.ps1"):
         text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
         assert "n'a pas de conversation vocale" not in text, name
+
+
+def test_chaque_workflow_de_la_ci_est_cite_dans_le_readme():
+    # Un workflow que le README ne cite pas passe inaperçu (l'installation sur machine vierge l'était).
+    for wf in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        if wf.name in ("ci.yml", "native-android.yml", "native-windows.yml"):
+            continue        # la CI de chaque push et les builds de l'appli, décrits dans leurs sections
+        assert f".github/workflows/{wf.name}" in README, wf.name
+

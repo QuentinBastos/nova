@@ -750,6 +750,8 @@ Les tests de bout en bout (`e2e/`) lancent un Nova jetable sur les ports 8520 et
 `e2e/.data`, aucune IA ni aucun connecteur, interface construite à part dans `livekit_app/.next-e2e`) et y font de
 vrais parcours dans un navigateur, au bureau et au format d'un téléphone. Ils ne touchent jamais au Nova installé.
 La CI les lance à chaque push.
+Le workflow « Installation » (`.github/workflows/install.yml`) installe Nova sur des machines vierges (Ubuntu, macOS,
+Windows) et vérifie qu'elle répond, à chaque changement des installateurs et chaque lundi.
 
 Style de l'interface : matériaux « liquid glass » dans `livekit_app/styles/globals.css`, primitives partagées
 dans `components/studio/ui.tsx`, textes en français.
