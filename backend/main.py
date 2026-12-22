@@ -1050,6 +1050,8 @@ class NotifySettings(BaseModel):
     agents: bool | None = None
     morning_time: str | None = Field(default=None, max_length=5)
     flash_time: str | None = Field(default=None, max_length=5)
+    morning_weekdays: bool | None = None
+    flash_weekdays: bool | None = None
 
 
 @app.get("/api/notify/settings")
@@ -1060,7 +1062,8 @@ async def get_notify_settings() -> dict[str, Any]:
 @app.post("/api/notify/settings")
 async def post_notify_settings(body: NotifySettings) -> dict[str, Any]:
     try:
-        return alerts.save_settings(body.agents, body.morning_time, body.flash_time)
+        return alerts.save_settings(body.agents, body.morning_time, body.flash_time, body.morning_weekdays,
+                                   body.flash_weekdays)
     except ValueError as exc:
         raise HTTPException(400, "Heure attendue sous la forme HH:MM") from exc
 

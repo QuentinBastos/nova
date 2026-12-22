@@ -38,14 +38,21 @@ def get_settings() -> dict[str, Any]:
         "agents": bool(_memory.kv_get("notify_agents", True)) if _memory else True,
         "morning_time": str(_memory.kv_get("morning_time", "08:00") or "") if _memory else "",
         "flash_time": str(_memory.kv_get("flash_time", "") or "") if _memory else "",
+        # « En semaine seulement » : rien le samedi ni le dimanche (par défaut, tous les jours).
+        "morning_weekdays": bool(_memory.kv_get("morning_weekdays", False)) if _memory else False,
+        "flash_weekdays": bool(_memory.kv_get("flash_weekdays", False)) if _memory else False,
         "flash_voice": flash.available(),
     }
 
 
 def save_settings(agents: bool | None = None, morning_time: str | None = None,
-                  flash_time: str | None = None) -> dict[str, Any]:
+                  flash_time: str | None = None, morning_weekdays: bool | None = None,
+                  flash_weekdays: bool | None = None) -> dict[str, Any]:
     if agents is not None:
         _memory.kv_set("notify_agents", bool(agents))
+    for key, on in (("morning_weekdays", morning_weekdays), ("flash_weekdays", flash_weekdays)):
+        if on is not None:
+            _memory.kv_set(key, bool(on))
     for key, raw in (("morning_time", morning_time), ("flash_time", flash_time)):
         if raw is not None:
             value = raw.strip()
@@ -244,15 +251,22 @@ async def send_flash() -> dict[str, Any]:
 MORNING_TRIES = 3
 
 
+def weekend_off(weekdays_only: bool, now: datetime) -> bool:
+    """Vrai le samedi et le dimanche quand « En semaine seulement » est coché."""
+    return weekdays_only and now.weekday() >= 5
+
+
 async def _daily_forever(time_key: str, sent_key: str, send: Any, what: str) -> None:
     """Toutes les 30 s : `send` part une fois par jour, à l'heure réglée sous `time_key` (rattrapé dans l'heure qui
-    suit si la machine dormait)."""
+    suit si la machine dormait), sauf le week-end si `<nom>_weekdays` est coché."""
     tries: dict[str, int] = {}
+    weekdays_key = time_key.replace("_time", "_weekdays")
     while True:
         try:
-            at = get_settings()[time_key]
-            if at:
-                now = datetime.now()
+            conf = get_settings()
+            at = conf[time_key]
+            now = datetime.now()
+            if at and not weekend_off(bool(conf.get(weekdays_key)), now):
                 hh, mm = (int(x) for x in at.split(":"))
                 target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
                 today = now.strftime("%Y-%m-%d")

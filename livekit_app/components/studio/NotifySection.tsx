@@ -10,8 +10,28 @@ type Settings = {
   agents: boolean;
   morning_time: string;
   flash_time: string;
+  morning_weekdays: boolean;
+  flash_weekdays: boolean;
   flash_voice: boolean;
 };
+
+// « En semaine seulement » sous l'heure : rien le samedi ni le dimanche.
+function WeekdaysRow({
+  on,
+  onChange,
+  label,
+}: {
+  on: boolean;
+  onChange: () => void;
+  label: string;
+}) {
+  return (
+    <div className="flex items-center gap-3">
+      <p className="text-label-2 text-footnote min-w-0 flex-1">En semaine seulement</p>
+      <Switch on={on} onChange={onChange} label={label} />
+    </div>
+  );
+}
 
 export function NotifySection({ open }: { open: boolean }) {
   const [s, setS] = useState<Settings | null>(null);
@@ -148,6 +168,13 @@ export function NotifySection({ open }: { open: boolean }) {
               </button>
             </div>
           )}
+          {s.morning_time && (
+            <WeekdaysRow
+              on={s.morning_weekdays}
+              onChange={() => void save({ morning_weekdays: !s.morning_weekdays })}
+              label="Résumé du matin en semaine seulement"
+            />
+          )}
         </div>
         {s.flash_voice && (
           <div className="space-y-2 px-4 py-3">
@@ -190,6 +217,13 @@ export function NotifySection({ open }: { open: boolean }) {
                   Essayer maintenant
                 </button>
               </div>
+            )}
+            {s.flash_time && (
+              <WeekdaysRow
+                on={s.flash_weekdays}
+                onChange={() => void save({ flash_weekdays: !s.flash_weekdays })}
+                label="Flash info en semaine seulement"
+              />
             )}
           </div>
         )}

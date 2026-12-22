@@ -310,6 +310,48 @@ def test_heure_venue_une_fois_par_jour(sources, monkeypatch):
     main.memory.kv_set("flash_time", "")
 
 
+def test_en_semaine_seulement(sources, monkeypatch):
+    """« En semaine seulement » : ni flash ni résumé le samedi et le dimanche, rien de changé en semaine ; éteint par
+    défaut (tous les jours, comme avant)."""
+    from datetime import datetime as real
+
+    alerts.setup(main.memory)
+    client = TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420",
+                        headers={"X-Nova": "1"})
+    got = client.get("/api/notify/settings").json()
+    assert got["flash_weekdays"] is False and got["morning_weekdays"] is False
+    r = client.post("/api/notify/settings", json={"flash_weekdays": True}).json()
+    assert r["flash_weekdays"] is True and r["morning_weekdays"] is False
+    assert alerts.weekend_off(True, real(2026, 12, 26, 7)) and alerts.weekend_off(True, real(2026, 12, 27, 7))
+    assert not alerts.weekend_off(True, real(2026, 12, 28, 7)) and not alerts.weekend_off(False, real(2026, 12, 26, 7))
+
+    main.memory.kv_set("flash_time", "07:00")
+    calls = []
+
+    async def send():
+        calls.append(1)
+
+    async def stop(_s):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(alerts.asyncio, "sleep", stop)
+    for day, expected in ((26, []), (28, [1])):      # samedi : rien ; lundi : parti
+        main.memory.kv_set("flash_sent", "")
+
+        class Fixed(real):
+            at = real(2026, 12, day, 7, 5)
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.at
+
+        monkeypatch.setattr(alerts, "datetime", Fixed)
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(alerts._daily_forever("flash_time", "flash_sent", send, "flash info"))
+        assert calls == expected
+    client.post("/api/notify/settings", json={"flash_weekdays": False, "flash_time": ""})
+
+
 RADIO = {"title": "Le journal de 07h00 du mardi 22 décembre 2026", "station": "France Inter",
          "url": "https://radiofrance-podcast.net/journal.m4a", "published": NOW, "seconds": 771}
 

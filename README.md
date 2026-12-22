@@ -430,9 +430,10 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
 - **Spotify à la voix** (Réglages > Spotify) : « mets-moi du Zutomayo », « pause », « suivant », « monte le volume » ; Nova pilote le Spotify ouvert sur le téléphone par l'API Web de Spotify (compte Premium). Une fois : une appli « Nova » créée sur developer.spotify.com (Client ID, sans secret ; adresse de retour : celle du Studio + `/backend/api/spotify/callback`), puis « Relier mon compte » ; le jeton reste sur la machine maison (`<données>/spotify.json`).
 - **Notifications** (Réglages > Notifications) : alertes quand une session « Confier à Claude » finit, échoue
   ou attend ta réponse, quand une tâche longue se termine, quand un agent bloque un ticket, quand une nouvelle
-  version de Nova est prête à installer (une fois par version) ; résumé du matin à l'heure choisie (météo de
+  version de Nova est prête à installer (une fois par version) ; résumé du matin à l'heure choisie, tous les jours ou
+  « En semaine seulement » (météo de
   `weather.city` par Open-Meteo, sans compte ni clé ; rendez-vous du jour des agendas de Thunderbird ; « N à faire
-  aujourd'hui ou en retard », tickets, ce que les agents ont fait la nuit ; grands titres des fils RSS de `news.feeds`) ; flash info parlé à l'heure choisie (éteint par défaut, voix de Nova requise ; les jours où il est parti, le
+  aujourd'hui ou en retard », tickets, ce que les agents ont fait la nuit ; grands titres des fils RSS de `news.feeds`) ; flash info parlé à l'heure choisie, tous les jours ou en semaine seulement (éteint par défaut, voix de Nova requise ; les jours où il est parti, le
   résumé du matin ne part pas, une seule notification) : météo, agenda, rappels et les `news.flash_count` premiers articles (titre et chapeau) lus par Kokoro, ou par Voxtral (Mistral, voix plus naturelle, Mac Apple Silicon : `scripts/install_voice_mlx.sh` puis `voice.flash_voice: fr_female`, Kokoro en repli) comme à la radio, sans modèle de langue, gardés une semaine dans `<données>/flash` ; avec `news.radio` (fils de
   podcast, par exemple les journaux de France Inter), le vrai journal du jour le plus récent suit la partie de Nova, à
   la place des titres ; dans l'appli Android, le flash passe au lecteur du téléphone (écran verrouillé, commandes) ; la notification ouvre le lecteur, qui se lance seul (aussi « Écouter le flash info » dans Aujourd'hui). Un ticket déjà bloqué qu'un agent
