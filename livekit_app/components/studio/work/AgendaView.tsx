@@ -7,7 +7,7 @@ import { Bell, CalendarDays, Repeat, Ticket } from 'lucide-react';
 import { SectionHeader, cx } from '../ui';
 import { type Todo, todoBucket } from './api';
 import { macNow } from './clock';
-import { RECUR_LABELS, type Recur } from './when';
+import { RECUR_LABELS, type Recur, isWorkingDay } from './when';
 
 export const AGENDA_DAYS = 14;
 
@@ -36,7 +36,7 @@ export function occurrence(base: Date, recur: Recur, k: number): Date {
     let left = k;
     while (left > 0) {
       d.setDate(d.getDate() + 1);
-      if (d.getDay() !== 0 && d.getDay() !== 6) left--;
+      if (isWorkingDay(d)) left--; // ni samedi, ni dimanche, ni jour férié
     }
     return d;
   }

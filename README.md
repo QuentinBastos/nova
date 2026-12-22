@@ -309,7 +309,9 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
 - **Todo et rappels** : par projet, avec échéance (un jour) et rappel daté ; notification sur la machine maison,
   dans le Studio et sur le téléphone (Web Push). Dans le titre, « demain », « lundi soir », « le 12 à 14h »
   posent le rappel ; un jour sans heure tombe à 9 h, ou à l'heure pile suivante si c'est aujourd'hui et que 9 h
-  est passée ; « 2h de parking » reste dans le titre (une durée, pas une heure). Les données sont vérifiées
+  est passée ; « 2h de parking » reste dans le titre (une durée, pas une heure). Un rappel répété « en semaine »
+  saute le week-end et les jours fériés (France métropolitaine : fériés fixes, lundi de Pâques, Ascension, lundi
+  de Pentecôte). Les données sont vérifiées
   (titre de 500 caractères au plus, notes de 20 000, priorité haute, normale ou basse, dates lisibles entre 2000
   et 2100) : une donnée refusée répond 400, une tâche absente 404.
 - **Tickets** (facultatif) : les issues d'un dépôt GitHub en kanban, avec étapes à cocher, sous-tickets, liens
@@ -433,9 +435,9 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
 - **Notifications** (Réglages > Notifications) : alertes quand une session « Confier à Claude » finit, échoue
   ou attend ta réponse, quand une tâche longue se termine, quand un agent bloque un ticket, quand une nouvelle
   version de Nova est prête à installer (une fois par version) ; résumé du matin à l'heure choisie, tous les jours ou
-  « En semaine seulement » (météo de
+  « En semaine seulement », hors jours fériés (météo de
   `weather.city` par Open-Meteo, sans compte ni clé ; rendez-vous du jour des agendas de Thunderbird ; « N à faire
-  aujourd'hui ou en retard », tickets, ce que les agents ont fait la nuit ; grands titres des fils RSS de `news.feeds`) ; flash info parlé à l'heure choisie, tous les jours ou en semaine seulement (éteint par défaut, voix de Nova requise ; les jours où il est parti, le
+  aujourd'hui ou en retard », tickets, ce que les agents ont fait la nuit ; grands titres des fils RSS de `news.feeds`) ; flash info parlé à l'heure choisie, tous les jours ou en semaine seulement, hors jours fériés (éteint par défaut, voix de Nova requise ; les jours où il est parti, le
   résumé du matin ne part pas, une seule notification) : météo, agenda, rappels et les `news.flash_count` premiers articles (titre et chapeau) lus par Kokoro, ou par Voxtral (Mistral, voix plus naturelle, Mac Apple Silicon : `scripts/install_voice_mlx.sh` puis `voice.flash_voice: fr_female`, Kokoro en repli) comme à la radio, sans modèle de langue, gardés une semaine dans `<données>/flash` ; avec `news.radio` (fils de
   podcast, par exemple les journaux de France Inter), le vrai journal du jour le plus récent suit la partie de Nova, à
   la place des titres ; dans l'appli Android, le flash passe au lecteur du téléphone (écran verrouillé, commandes) ; la notification ouvre le lecteur, qui se lance seul (aussi « Écouter le flash info » dans Aujourd'hui). Un ticket déjà bloqué qu'un agent

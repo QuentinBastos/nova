@@ -19,7 +19,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from . import flash, morning_extras, oskit, push, work
+from . import feries, flash, morning_extras, oskit, push, work
 from .config import settings
 
 log = logging.getLogger("nova.alerts")
@@ -252,8 +252,8 @@ MORNING_TRIES = 3
 
 
 def weekend_off(weekdays_only: bool, now: datetime) -> bool:
-    """Vrai le samedi et le dimanche quand « En semaine seulement » est coché."""
-    return weekdays_only and now.weekday() >= 5
+    """Vrai le samedi, le dimanche et les jours fériés quand « En semaine seulement » est coché."""
+    return weekdays_only and not feries.is_working_day(now.date())
 
 
 async def _daily_forever(time_key: str, sent_key: str, send: Any, what: str) -> None:

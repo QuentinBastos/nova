@@ -96,9 +96,47 @@ type Rule = { re: RegExp; hit: (m: RegExpExecArray, now: Date) => Hit | null };
 
 const WEEKDAY_RE = 'lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche';
 
+// Jours fériés de France métropolitaine : les tâches répétées les jours ouvrés les sautent. Même règle côté
+// backend : backend/feries.py.
+// Mois (1 à 12) et jour des fériés fixes : jour de l'an, 1er et 8 mai, 14 juillet, 15 août, Toussaint,
+// 11 novembre, Noël.
+const FIXED = new Set(['1-1', '5-1', '5-8', '7-14', '8-15', '11-1', '11-11', '12-25']);
+
+/** Dimanche de Pâques (calendrier grégorien, algorithme de Meeus), à minuit local. */
+export function easter(year: number): Date {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const g = Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const n = h + l - 7 * m + 114;
+  return new Date(year, Math.floor(n / 31) - 1, (n % 31) + 1);
+}
+
+/** Férié : fixe, ou lundi de Pâques, Ascension, lundi de Pentecôte. */
+export function isHoliday(d: Date): boolean {
+  if (FIXED.has(`${d.getMonth() + 1}-${d.getDate()}`)) return true;
+  const e = easter(d.getFullYear());
+  return [1, 39, 50].some(
+    (n) =>
+      new Date(e.getFullYear(), e.getMonth(), e.getDate() + n).toDateString() === d.toDateString()
+  );
+}
+
+/** Du lundi au vendredi, sauf les jours fériés. */
+export function isWorkingDay(d: Date): boolean {
+  return d.getDay() !== 0 && d.getDay() !== 6 && !isHoliday(d);
+}
+
 function nextWeekday(d: Date): Date {
   let x = d;
-  while (x.getDay() === 0 || x.getDay() === 6) x = addDays(x, 1);
+  while (!isWorkingDay(x)) x = addDays(x, 1); // ni samedi, ni dimanche, ni jour férié
   return x;
 }
 

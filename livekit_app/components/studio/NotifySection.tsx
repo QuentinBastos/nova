@@ -15,7 +15,7 @@ type Settings = {
   flash_voice: boolean;
 };
 
-// « En semaine seulement » sous l'heure : rien le samedi ni le dimanche.
+// « En semaine seulement » sous l'heure : rien le samedi, le dimanche ni les jours fériés.
 function WeekdaysRow({
   on,
   onChange,
@@ -27,7 +27,7 @@ function WeekdaysRow({
 }) {
   return (
     <div className="flex items-center gap-3">
-      <p className="text-label-2 text-footnote min-w-0 flex-1">En semaine seulement</p>
+      <p className="text-label-2 text-footnote min-w-0 flex-1">En semaine, hors jours fériés</p>
       <Switch on={on} onChange={onChange} label={label} />
     </div>
   );

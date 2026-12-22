@@ -28,6 +28,7 @@ from datetime import time as dtime
 from pathlib import Path
 from typing import Any
 
+from . import feries
 from .config import settings
 from .texte import printable
 
@@ -368,8 +369,8 @@ def _norm_recur(v: Any) -> str:
 
 def next_occurrence(remind_at: str, recur: str, now: datetime | None = None, anchor: str | None = None) -> str:
     """Prochaine heure murale d'un rappel répété, après `now` et après le rappel actuel : la série part de
-    `anchor` (son début ; à défaut, le rappel actuel), même heure, jour suivant (ouvrés : sans samedi ni
-    dimanche), semaine, mois (le 31 devient le dernier jour d'un mois plus court, et redevient le 31 ensuite) ou
+    `anchor` (son début ; à défaut, le rappel actuel), même heure, jour suivant (ouvrés : sans samedi, dimanche
+    ni jour férié), semaine, mois (le 31 devient le dernier jour d'un mois plus court, et redevient le 31 ensuite) ou
     année (29 février : 28 les autres années). Un rappel reporté (10 h 07 au lieu de 9 h) ne décale pas la suite."""
     import calendar
 
@@ -379,7 +380,7 @@ def next_occurrence(remind_at: str, recur: str, now: datetime | None = None, anc
         cur = start
         if (floor - start).days > 2:   # série ancienne : on saute près du but au lieu d'avancer jour par jour
             cur = start + timedelta(days=(floor - start).days - 1)
-        while cur <= floor or (recur == "ouvres" and cur.weekday() >= 5):
+        while cur <= floor or (recur == "ouvres" and not feries.is_working_day(cur.date())):
             cur = cur + timedelta(days=1)
         return cur.strftime("%Y-%m-%dT%H:%M")
     if recur == "semaine":
