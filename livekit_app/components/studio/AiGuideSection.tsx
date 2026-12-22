@@ -123,7 +123,7 @@ export function AiGuideSection({ open }: { open: boolean }) {
             )}
           <div className="border-separator space-y-1 border-t pt-3">
             <p className="text-label text-subhead">Cloud</p>
-            <p className="text-label-2 text-footnote">
+            <p className="text-label-2 text-footnote [overflow-wrap:anywhere]">
               Claude Code :{' '}
               {setup?.tools.claude
                 ? 'installé'

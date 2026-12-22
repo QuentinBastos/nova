@@ -412,7 +412,11 @@
   }
 }
 
-/* Réglages façon iOS : une rubrique ouverte porte déjà son titre en haut ; l'en-tête de sa section est masqué. */
-.settings-page > section > [data-section-header]:first-child {
+/* Réglages façon iOS : une rubrique ouverte porte déjà son titre en haut ; le titre de sa section est masqué. Ses
+   boutons restent (« Relire » d'IA locale et d'Entretien) ; sans bouton, l'en-tête entier disparaît. */
+.settings-page > section > [data-section-header]:first-child > h3 {
+  display: none;
+}
+.settings-page > section > [data-section-header]:first-child:not(:has(> :not(h3))) {
   display: none;
 }

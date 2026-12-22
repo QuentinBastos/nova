@@ -122,3 +122,87 @@ test("Réglages > Appareils au téléphone : le nom de chaque appareil se lit en
   );
   expect(coupes).toEqual([]);
 });
+
+test("Réglages au téléphone : les rubriques gardent leur bouton « Relire »", async ({
+  page,
+}) => {
+  // Le titre de la section double celui de la feuille et reste caché, mais pas les boutons de l'en-tête.
+  for (const [rubrique, bouton] of [
+    ["IA locale", "Relire la machine"],
+    ["Entretien et mises à jour", "Relire l’état de santé"],
+  ]) {
+    await page.goto("/?settings=1");
+    const dialog = page.getByRole("dialog");
+    await dialog
+      .getByRole("button", { name: new RegExp(`^${rubrique}`) })
+      .click();
+    await expect(dialog.getByRole("button", { name: bouton })).toBeVisible();
+  }
+});
+
+test("Réglages > IA locale au téléphone : aucun texte ne sort de la feuille", async ({
+  page,
+}) => {
+  // La commande d'installation de Claude Code porte un long chemin (CLAUDE_CONFIG_DIR=…) sans espace.
+  await page.goto("/?settings=1");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /^IA locale/ }).click();
+  await expect(dialog.getByText(/^Claude Code :/)).toBeVisible();
+  // Texte plus large que sa boîte : il en sort, même si la boîte, elle, reste dans la feuille.
+  const sortent = await dialog.evaluate((d) =>
+    [...d.querySelectorAll("p, li")]
+      .filter((e) => e.scrollWidth > e.clientWidth + 1)
+      .map((e) => (e as HTMLElement).innerText.slice(0, 60)),
+  );
+  expect(sortent).toEqual([]);
+});
+
+test("tiroir au téléphone : chaque ligne se touche facilement (44 px)", async ({
+  page,
+}) => {
+  await page.goto("/?view=today");
+  await page
+    .getByRole("button", { name: "Conversations et machines" })
+    .first()
+    .click();
+  for (const name of [
+    /^Musique/,
+    /^Sessions des IA/,
+    /^Réglages/,
+    /^Machines/,
+  ]) {
+    const box = await page.getByRole("button", { name }).last().boundingBox();
+    expect(box, String(name)).not.toBeNull();
+    expect(box!.height, String(name)).toBeGreaterThanOrEqual(44);
+  }
+});
+
+test("interrupteur au téléphone : la taille d'iOS (51 × 31)", async ({
+  page,
+}) => {
+  await page.goto("/?settings=1");
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /^Notifications/ }).click();
+  const box = await dialog
+    .getByRole("switch", { name: "Alertes des agents" })
+    .boundingBox();
+  expect(box && [Math.round(box.width), Math.round(box.height)]).toEqual([
+    51, 31,
+  ]);
+});
+
+test("Réglages au téléphone : les titres de rubrique se lisent en entier", async ({
+  page,
+}) => {
+  for (const rubrique of ["Entretien et mises à jour", "Cette machine"]) {
+    await page.goto("/?settings=1");
+    const dialog = page.getByRole("dialog");
+    await dialog
+      .getByRole("button", { name: new RegExp(`^${rubrique}`) })
+      .click();
+    const coupe = await dialog
+      .locator("#settings-title")
+      .evaluate((h) => h.scrollWidth > h.clientWidth + 1);
+    expect(coupe, rubrique).toBe(false);
+  }
+});

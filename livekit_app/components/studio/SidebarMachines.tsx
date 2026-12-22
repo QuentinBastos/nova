@@ -85,7 +85,7 @@ export function SidebarMachines({
         }}
         aria-current={ready && view === 'music' ? 'page' : undefined}
         className={cx(
-          'flex h-10 w-full items-center gap-3 rounded-[13px] px-3 text-[14px] font-medium transition-colors lg:h-9 lg:text-[13px]',
+          'text-body flex h-11 w-full items-center gap-3 rounded-[13px] px-3 font-medium transition-colors lg:h-9 lg:text-[13px]',
           ready && view === 'music'
             ? 'glass-selected text-label'
             : 'text-label-2 hover:text-label hover:bg-white/[0.06]'
@@ -105,7 +105,7 @@ export function SidebarMachines({
         }}
         aria-current={ready && view === 'sessions' ? 'page' : undefined}
         className={cx(
-          'flex h-10 w-full items-center gap-3 rounded-[13px] px-3 text-[14px] font-medium transition-colors lg:h-9 lg:text-[13px]',
+          'text-body flex h-11 w-full items-center gap-3 rounded-[13px] px-3 font-medium transition-colors lg:h-9 lg:text-[13px]',
           ready && view === 'sessions'
             ? 'glass-selected text-label'
             : 'text-label-2 hover:text-label hover:bg-white/[0.06]'
@@ -124,7 +124,7 @@ export function SidebarMachines({
           else setSidebarOpen(false);
           setSettingsOpen(true);
         }}
-        className="text-label-2 hover:text-label flex h-10 w-full items-center gap-3 rounded-[13px] px-3 text-[14px] font-medium transition-colors hover:bg-white/[0.06] lg:h-9 lg:text-[13px]"
+        className="text-label-2 hover:text-label text-body flex h-11 w-full items-center gap-3 rounded-[13px] px-3 font-medium transition-colors hover:bg-white/[0.06] lg:h-9 lg:text-[13px]"
       >
         <Settings className="h-[18px] w-[18px]" />
         <span className="flex-1 text-left">Réglages</span>
@@ -141,7 +141,7 @@ export function SidebarMachines({
       <button
         onClick={toggleMachines}
         aria-expanded={machinesOpen}
-        className="text-label-2 hover:text-label flex h-10 w-full items-center gap-3 rounded-[13px] px-3 text-[14px] font-medium transition-colors hover:bg-white/[0.06] lg:h-9 lg:text-[13px]"
+        className="text-label-2 hover:text-label text-body flex h-11 w-full items-center gap-3 rounded-[13px] px-3 font-medium transition-colors hover:bg-white/[0.06] lg:h-9 lg:text-[13px]"
       >
         <Server className="h-[18px] w-[18px]" />
         <span className="flex-1 text-left">Machines</span>

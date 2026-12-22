@@ -134,14 +134,15 @@ export function Switch({
       disabled={disabled}
       onClick={onChange}
       className={cx(
-        'hit-44 relative h-[24px] w-[42px] shrink-0 rounded-full transition-colors duration-200 disabled:opacity-50',
+        // Taille d'iOS au doigt (51 × 31, bouton de 27), celle de macOS à l'ordinateur (42 × 24, bouton de 20).
+        'hit-44 relative h-[31px] w-[51px] shrink-0 rounded-full transition-colors duration-200 disabled:opacity-50 lg:h-[24px] lg:w-[42px]',
         on ? (tone === 'green' ? 'bg-sys-green' : 'bg-sys-blue') : 'bg-fill'
       )}
     >
       <span
         className={cx(
-          'absolute top-[2px] left-[2px] h-5 w-5 rounded-full bg-white shadow-[0_2px_6px_rgb(0_0_0/0.35)] transition-transform duration-200',
-          on && 'translate-x-[18px]'
+          'absolute top-[2px] left-[2px] h-[27px] w-[27px] rounded-full bg-white shadow-[0_2px_6px_rgb(0_0_0/0.35)] transition-transform duration-200 lg:h-5 lg:w-5',
+          on && 'translate-x-[20px] lg:translate-x-[18px]'
         )}
       />
     </button>

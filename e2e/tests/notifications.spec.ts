@@ -31,3 +31,13 @@ test("résumé du matin « En semaine seulement » : coché, gardé, décoché",
       .morning_weekdays,
   ).toBe(false);
 });
+
+test("interrupteur à l'ordinateur : la taille de macOS (42 × 24)", async ({
+  page,
+}) => {
+  const weekdays = await openNotifications(page);
+  const box = await weekdays.boundingBox();
+  expect(box && [Math.round(box.width), Math.round(box.height)]).toEqual([
+    42, 24,
+  ]);
+});

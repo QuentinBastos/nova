@@ -207,13 +207,15 @@ export function SettingsSheet({
               className="text-sys-blue text-body hit-44 relative z-10 flex items-center gap-0.5 pr-2"
             >
               <ChevronLeft className="h-5 w-5" />
-              Réglages
+              {/* Au téléphone, le chevron seul (comme iOS quand la place manque) : le titre garde la sienne. */}
+              <span className="max-sm:sr-only">Réglages</span>
             </button>
           ) : null}
-          {/* Marge de chaque côté plus large que « ‹ Réglages » (~110 px) : un titre long se coupe avant lui. */}
+          {/* Marge de chaque côté plus large que le bouton retour (chevron seul au téléphone, « ‹ Réglages » de
+              ~110 px ailleurs) : un titre long se coupe avant lui. */}
           <h2
             id="settings-title"
-            className="text-label text-headline pointer-events-none absolute inset-x-0 truncate px-[7.5rem] text-center font-semibold"
+            className="text-label text-headline pointer-events-none absolute inset-x-0 truncate px-14 text-center font-semibold sm:px-[7.5rem]"
           >
             {current ? current.label : 'Réglages'}
           </h2>
