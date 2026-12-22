@@ -205,6 +205,9 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
     val result = JSObject()
     val ok = NovaTalkService.ready(activity)
     if (ok) NovaTalkService.toggle(activity)
+    // Au premier « Parler à Nova » : autorisation de voir les écouteurs se connecter, pour que Nova soit prête
+    // d'avance la fois suivante (NovaHeadset.kt).
+    NovaHeadset.ask(activity)
     result.put("ok", ok)
     invoke.resolve(result)
   }

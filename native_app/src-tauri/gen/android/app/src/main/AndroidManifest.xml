@@ -13,6 +13,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Conversation vocale écran verrouillé (NovaTalkService.kt) : micro gardé ouvert par l'appli. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Écouteurs connectés : Nova charge ses modèles d'avance (NovaHeadset.kt). Android 12 et plus. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- Page « Diagnostic » : un VPN (Tailscale) est-il actif ? -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Caméra de « Scanner le QR code » (écran de démarrage) : déclarée par tauri-plugin-barcode-scanner. -->
@@ -152,6 +154,15 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+
+        <!-- Écouteurs connectés : préchauffage de Nova (NovaHeadset.kt). Diffusion système, protégée. -->
+        <receiver
+            android:name=".NovaHeadsetReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Boutons « Fait » et « Reporter 1 h » des rappels (NovaPoll.kt). -->
         <receiver
