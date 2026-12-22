@@ -58,6 +58,7 @@ import { type SearchHit, SearchPalette } from './SearchPalette';
 import { SessionPanel } from './SessionPanel';
 import { SettingsSheet } from './SettingsSheet';
 import { ShortcutsDialog, useShortcuts } from './Shortcuts';
+import { SpotifySection } from './SpotifySection';
 import { UpdateBanner, UpdateDialog, refreshUpdate, useUpdateWatch } from './UpdateFlow';
 import { type QuestionEvent, agentEventsOf, answerAsMessage, applyAgentEvent } from './agentEvents';
 import { NotesView, requestNoteOpen } from './notes/NotesView';
@@ -569,6 +570,18 @@ export function NovaStudio() {
       if (params.get('settings')) {
         setOpenTicket(null); // une fiche ouverte passerait devant les Réglages
         setSettingsOpen(true);
+        // Retour de Spotify après la connexion : la section Spotify, qui dit si le compte est relié.
+        if (params.get('settings') === 'spotify') {
+          for (const delay of [400, 1500]) {
+            window.setTimeout(
+              () =>
+                document
+                  .getElementById('settings-spotify-anchor')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+              delay
+            );
+          }
+        }
         if (params.get('settings') === 'maintenance') {
           // Deux fois : les sections du dessus (appareils, notifications) arrivent après leur chargement et
           // repoussent Entretien vers le bas.
@@ -3207,6 +3220,7 @@ export function NovaStudio() {
       <SettingsSheet open={settingsOpen} onClose={closeSettings}>
         <DevicesSection open={settingsOpen} />
         <NotifySection open={settingsOpen} />
+        <SpotifySection open={settingsOpen} />
         <MaintenanceSection open={settingsOpen} />
         <ConnectorsSection open={settingsOpen} />
         <NativeAppSection open={settingsOpen} />

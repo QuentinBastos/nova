@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import html
 import ipaddress
 import json
 import logging
@@ -48,6 +49,7 @@ from . import (
     session_info,
     setup,
     sharing,
+    spotify,
     updater,
     work,
 )
@@ -119,6 +121,7 @@ macos_tools.runtime.desktop = desktop
 work.set_default_actor("nova")
 alerts.setup(memory)
 flash.setup(voice, memory)
+spotify.setup(memory)
 agent.on_turn_finished = lambda *a: alerts.schedule(alerts.turn_finished(*a))   # outils de travail appelés par le modèle local, dans ce processus
 macos_tools.runtime.broadcast = hub.broadcast
 
@@ -248,7 +251,7 @@ _GUARDED_POST = (
     "/api/services/", "/api/desktop/", "/api/memory/reindex", "/api/voice/preload", "/v1/prime",
     "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices", "/api/notify/", "/api/backup", "/api/update",
     "/api/ai-sessions/", "/api/voice/stt", "/api/native/", "/api/share/", "/api/notes", "/api/mcp/",
-    "/api/models/", "/api/flash",
+    "/api/models/", "/api/flash", "/api/spotify/",
 )
 
 
@@ -1034,6 +1037,60 @@ async def notify_flash_now() -> dict[str, Any]:
     if not flash.available():
         raise HTTPException(503, "Aucune voix de Nova (Kokoro, Voxtral) n'est installée sur la machine maison")
     return {"started": flash.start(alerts.send_flash), "voice": flash.voice_name()}
+
+
+# ---------------------------------------------------------------- Spotify (musique à la voix)
+
+
+class SpotifyClientBody(BaseModel):
+    client_id: str = Field(max_length=64)
+
+
+@app.get("/api/spotify/status")
+async def spotify_status() -> dict[str, Any]:
+    return spotify.status()
+
+
+@app.post("/api/spotify/client")
+async def spotify_client(body: SpotifyClientBody) -> dict[str, Any]:
+    try:
+        spotify.set_client_id(body.client_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return spotify.status()
+
+
+@app.get("/api/spotify/login")
+async def spotify_login(origin: str) -> RedirectResponse:
+    """Ouvert dans le navigateur (Réglages > Spotify) : vers la page de connexion de Spotify."""
+    try:
+        return RedirectResponse(spotify.login_url(origin), status_code=302)
+    except spotify.SpotifyError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/spotify/callback")
+async def spotify_callback(state: str = "", code: str = "", error: str = "") -> Response:
+    """Retour de Spotify après « Accepter » : le compte est relié, la page le dit et ramène au Studio."""
+    if error or not code:
+        message, ok = f"Connexion annulée ({html.escape(error or 'pas de code')}).", False
+    else:
+        try:
+            st = await spotify.finish_login(state, code)
+            message, ok = f"Spotify est relié à Nova{' (' + html.escape(st['account']) + ')' if st['account'] else ''}.", True
+        except spotify.SpotifyError as exc:
+            message, ok = html.escape(str(exc)), False
+    page = (f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+            f"<title>Spotify</title><body style='font:17px system-ui;background:#000;color:#fff;padding:40px'>"
+            f"<h1>{'C’est fait' if ok else 'Pas relié'}</h1><p>{message}</p>"
+            f"<p><a style='color:#0a84ff' href='/?settings=spotify'>Revenir à Nova</a></p>")
+    return Response(page, media_type="text/html", status_code=200 if ok else 400)
+
+
+@app.post("/api/spotify/forget")
+async def spotify_forget() -> dict[str, Any]:
+    spotify.forget()
+    return spotify.status()
 
 
 # ---------------------------------------------------------------- flash info parlé

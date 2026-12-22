@@ -407,6 +407,7 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   machine maison), puis Nova écoute de nouveau. Voir [l'appli native](native_app/README.md).
   « Parler à Nova » (raccourci de l'icône, tuile d'Android, lien `/?new=chat&voice=1`) ouvre une nouvelle
   conversation, dictée lancée ; le texte attend dans le champ, à relire avant envoi.
+- **Spotify à la voix** (Réglages > Spotify) : « mets-moi du Zutomayo », « pause », « suivant », « monte le volume » ; Nova pilote le Spotify ouvert sur le téléphone par l'API Web de Spotify (compte Premium). Une fois : une appli « Nova » créée sur developer.spotify.com (Client ID, sans secret ; adresse de retour : celle du Studio + `/backend/api/spotify/callback`), puis « Relier mon compte » ; le jeton reste sur la machine maison (`<données>/spotify.json`).
 - **Notifications** (Réglages > Notifications) : alertes quand une session « Confier à Claude » finit, échoue
   ou attend ta réponse, quand une tâche longue se termine, quand un agent bloque un ticket, quand une nouvelle
   version de Nova est prête à installer (une fois par version) ; résumé du matin à l'heure choisie (météo de

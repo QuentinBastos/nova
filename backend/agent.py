@@ -26,6 +26,7 @@ from mcp_servers import (  # noqa: F401 - enregistre les outils maison dans REGI
     files_tools,
     gemini_delegate,
     macos_tools,
+    music_tools,
     work_tools,
 )
 from mcp_servers.claude_delegate import _SHELL_RC_FILES, DATA_RULE

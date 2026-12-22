@@ -217,7 +217,7 @@ class AgentCfg(BaseModel):
         "list_installed_apps", "apps_memory_usage", "quit_app", "run_shell", "web_search",
         "delegate_to_claude_code", "delegate_to_gemini",
         "todo_list", "todo_add", "todo_update", "ticket_list", "ticket_get",
-        "note_search", "note_read", "note_create", "note_append",
+        "note_search", "note_read", "note_create", "note_append", "music",
     ])
 
 
