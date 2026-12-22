@@ -31,16 +31,10 @@ import { ConnectorsSection } from './ConnectorsSection';
 import { DesktopSleepDialog } from './DesktopSleepDialog';
 import { DevicesSection } from './DevicesSection';
 import { setReplying, setUnsentMessage } from './DictateButton';
-import { FlashPlayer, type FlashRequest, flashIdFromUrl } from './FlashPlayer';
+import { FlashPlayer, flashIdFromUrl } from './FlashPlayer';
 import { MaintenanceSection } from './MaintenanceSection';
 import { MiniPlayer, MusicView } from './MusicView';
-import {
-  NativeAppSection,
-  NativePushRegister,
-  ShellUpdateDialog,
-  shellDuck,
-  shellTalk,
-} from './NativeAppSection';
+import { NativeAppSection, NativePushRegister, ShellUpdateDialog } from './NativeAppSection';
 import { NotifySection } from './NotifySection';
 import { type SearchHit, SearchPalette } from './SearchPalette';
 import { SessionPanel } from './SessionPanel';
@@ -79,6 +73,8 @@ import type {
 import { CountBadge, IconButton, cx } from './ui';
 import { useConversationList } from './useConversationList';
 import { useMachineControls } from './useMachineControls';
+import { useMorningMedia } from './useMorningMedia';
+import { useVoiceTalk } from './useVoiceTalk';
 import { type AiLimit, type AiProvider, AiSessionsView, LimitCard } from './work/AiSessions';
 import { TicketSheet } from './work/TicketSheet';
 import { TodayView } from './work/TodayView';
@@ -365,65 +361,19 @@ export function NovaStudio() {
   // openConversation est défini plus bas ; les liens des notifications passent par ce relais stable.
   const openConversationRef = useRef<((cid: string) => Promise<void>) | null>(null);
   const [dictateNow, setDictateNow] = useState(false);
-  // Conversation vocale (« Parler à Nova », bouton des écouteurs) : tu parles, le message part quand tu te tais,
-  // Nova répond à voix haute, puis écoute de nouveau ; un silence ou « Terminer » y met fin (talkTurn, plus bas).
-  const [talk, setTalk] = useState<null | 'listening' | 'thinking' | 'speaking'>(null);
-  const talkRef = useRef(false);
-  const [talkCancel, setTalkCancel] = useState(0);
-  // Pendant toute la conversation (écoute, réflexion, réponse lue) : musique baissée par l'appli Android, comme
-  // sous un GPS qui parle ; remise à son niveau à la fin.
-  const ducked = useRef(false);
-  useEffect(() => {
-    if (talk) {
-      ducked.current = true;
-      shellDuck(true);
-    } else if (ducked.current) {
-      ducked.current = false;
-      shellDuck(false);
-    }
-  }, [talk]);
-  const startTalk = useCallback(() => {
-    // Pendant qu'on parle, Nova charge ses modèles (chat, mémoire, voix) : le premier tour n'attend plus ~30 s.
-    void fetch('/backend/api/voice/preload', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: '{}',
-    }).catch(() => undefined);
-    talkRef.current = true;
-    setTalk('listening');
-    setDictateNow(true);
-  }, []);
-  // Flash info parlé : lecteur ouvert par sa notification ou le bouton de la vue Aujourd'hui (si la voix de Nova,
-  // Kokoro, est installée sur la machine maison).
-  const [flashReq, setFlashReq] = useState<FlashRequest | null>(null);
-  const [flashVoice, setFlashVoice] = useState(false);
-  const closeFlash = useCallback(() => setFlashReq(null), []);
-  // Spotify relié (Réglages > Spotify) : mini-lecteur sur les autres vues quand une musique joue.
-  const [spotifyLinked, setSpotifyLinked] = useState(false);
-  const [miniShown, setMiniShown] = useState(false);
-  useEffect(() => {
-    fetch('/backend/api/spotify/status', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: { linked?: boolean } | null) => setSpotifyLinked(Boolean(d?.linked)))
-      .catch(() => undefined);
-  }, []);
-  const openFlash = useCallback(() => setFlashReq({ n: Date.now() }), []);
-  const refreshFlash = useCallback(() => setFlashReq({ fresh: true, n: Date.now() }), []);
-  useEffect(() => {
-    fetch('/backend/api/flash', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: { voice?: boolean } | null) => setFlashVoice(Boolean(d?.voice)))
-      .catch(() => undefined);
-  }, []);
-  // Appli Android : la conversation est menée par l'appli (écran verrouillé, téléphone dans la poche) ; ailleurs,
-  // ou si le micro n'y est pas encore autorisé, par la page.
-  const talkHere = useCallback(async () => {
-    if (await shellTalk()) {
-      toast('Nova t’écoute, même écran verrouillé : parle après le bip');
-      return;
-    }
-    startTalk();
-  }, [startTalk]);
+  const { talk, setTalk, talkRef, talkCancel, setTalkCancel, talkHere } =
+    useVoiceTalk(setDictateNow);
+  const {
+    flashReq,
+    setFlashReq,
+    openFlash,
+    refreshFlash,
+    closeFlash,
+    flashVoice,
+    spotifyLinked,
+    miniShown,
+    setMiniShown,
+  } = useMorningMedia();
   const openFromUrl = useCallback(
     (href: string) => {
       const params = new URL(href, window.location.origin).searchParams;
@@ -477,7 +427,7 @@ export function NovaStudio() {
         if (params.get('voice') === '1') void talkHere();
       }
     },
-    [setView, talkHere]
+    [setView, talkHere, setFlashReq]
   );
   useEffect(() => {
     if (window.location.search) {
@@ -1187,14 +1137,17 @@ export function NovaStudio() {
     return gotDone && !failed ? finalText : '';
   };
 
-  const endTalk = useCallback((why?: string) => {
-    if (!talkRef.current) return;
-    talkRef.current = false;
-    setTalk(null);
-    setTalkCancel((n) => n + 1);
-    stopSpeaking();
-    if (why) toast(why);
-  }, []);
+  const endTalk = useCallback(
+    (why?: string) => {
+      if (!talkRef.current) return;
+      talkRef.current = false;
+      setTalk(null);
+      setTalkCancel((n) => n + 1);
+      stopSpeaking();
+      if (why) toast(why);
+    },
+    [setTalk, setTalkCancel, talkRef]
+  );
   // Nova passe en arrière-plan (autre appli, écran éteint) pendant une conversation menée par la page : elle s'arrête
   // et rend le micro. Sinon le micro restait ouvert derrière l'autre appli, et Android gardait les écouteurs en mode
   // « appel » : musique muette dans les oreilles alors que Spotify jouait toujours. (Dans l'appli Android, la
