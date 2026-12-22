@@ -26,6 +26,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 private const val TAILSCALE = "com.tailscale.ipn"
 
 @InvokeArg
+class FlashArgs {
+  var id: String = ""
+  var subtitle: String = ""
+}
+
+@InvokeArg
 class RegisterArgs {
   var server: String = ""
   var fcm: Boolean = true
@@ -187,6 +193,17 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
 
   /** Lien de la dernière notification touchée ou du dernier partage (une seule fois), gardé aussi d'un lancement
    * à l'autre pour un partage (NovaShare.open). */
+  /** Flash info parlé joué par l'appli (FlashService.kt) : continue écran éteint, commandes comme une musique. */
+  @Command
+  fun playFlash(invoke: Invoke) {
+    val args = invoke.parseArgs(FlashArgs::class.java)
+    NovaFlash.play(activity, args.id, args.subtitle) { ok ->
+      val result = JSObject()
+      result.put("ok", ok)
+      invoke.resolve(result)
+    }
+  }
+
   @Command
   fun takeUrl(invoke: Invoke) {
     val result = JSObject()

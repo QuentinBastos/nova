@@ -8,6 +8,9 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Notifications de Nova (Android 13 et plus : demandée au premier enregistrement). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Flash info parlé (FlashService.kt) : lecture qui continue écran éteint, comme une musique. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <!-- Page « Diagnostic » : un VPN (Tailscale) est-il actif ? -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Caméra de « Scanner le QR code » (écran de démarrage) : déclarée par tauri-plugin-barcode-scanner. -->
@@ -129,6 +132,16 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <!-- Flash info parlé : lecteur de l'appli, commandes sur l'écran verrouillé et les écouteurs. -->
+        <service
+            android:name=".FlashService"
+            android:exported="true"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
 

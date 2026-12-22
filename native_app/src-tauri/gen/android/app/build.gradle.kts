@@ -115,6 +115,9 @@ dependencies {
     implementation("com.google.firebase:firebase-messaging:26.0.3")
     // Relève des notifications sans Firebase (NovaPoll.kt).
     implementation("androidx.work:work-runtime:2.12.0")
+    // Flash info parlé joué par l'appli (FlashService.kt) : écran verrouillé, notifications, écouteurs.
+    implementation("androidx.media3:media3-exoplayer:1.11.2")
+    implementation("androidx.media3:media3-session:1.11.2")
     testImplementation("junit:junit:4.13.2")
     // Tests sur la JVM (src/test, ./gradlew :app:testArm64DebugUnitTest) : l'org.json d'Android n'y est qu'une coquille.
     testImplementation("org.json:json:20250517")

@@ -87,6 +87,23 @@ pub fn today_changed(app: &AppHandle) {
 #[cfg(not(target_os = "android"))]
 pub fn today_changed(_app: &AppHandle) {}
 
+/// Flash info parlé joué par l'appli (FlashService.kt) : vrai si la lecture a démarré.
+#[cfg(target_os = "android")]
+pub fn play_flash(app: &AppHandle, id: &str, subtitle: &str) -> bool {
+    app.state::<Push>()
+        .0
+        .run_mobile_plugin::<serde_json::Value>("playFlash", serde_json::json!({ "id": id, "subtitle": subtitle }))
+        .ok()
+        .and_then(|r| r.get("ok").and_then(|v| v.as_bool()))
+        == Some(true)
+}
+
+/// Hors Android, pas de lecteur dans l'appli : la page joue le flash.
+#[cfg(not(target_os = "android"))]
+pub fn play_flash(_app: &AppHandle, _id: &str, _subtitle: &str) -> bool {
+    false
+}
+
 /// Lien de la dernière notification touchée, à ouvrir dans la fenêtre (une seule fois).
 #[cfg(target_os = "android")]
 fn take_url(app: &AppHandle) -> Option<String> {

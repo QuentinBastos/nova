@@ -6,6 +6,7 @@
 // (Media Session) le mettent en pause, le relancent et avancent de 15 s.
 import { useEffect, useRef, useState } from 'react';
 import { Pause, Play, X } from 'lucide-react';
+import { shellPlayFlash } from './NativeAppSection';
 import { cx } from './ui';
 
 /** `fresh` : un bulletin tout neuf (« Actualiser ») ; sinon celui du jour s'il existe, lu tout de suite. */
@@ -71,7 +72,10 @@ export function FlashPlayer({
   onRefresh: () => void;
 }) {
   const [flash, setFlash] = useState<Flash | null>(null);
-  const [phase, setPhase] = useState<'loading' | 'making' | 'ready' | 'error'>('loading');
+  // « native » : joué par l'appli Android (écran éteint, commandes sur l'écran verrouillé et les écouteurs).
+  const [phase, setPhase] = useState<'loading' | 'making' | 'ready' | 'native' | 'error'>(
+    'loading'
+  );
   const [slow, setSlow] = useState(false);
   const [error, setError] = useState('');
   const [playing, setPlaying] = useState(false);
@@ -123,6 +127,14 @@ export function FlashPlayer({
             if (!made) throw new Error('Le flash info n’est pas prêt : réessaie dans un moment');
             f = made;
           }
+        }
+        // Appli Android : elle joue le flash comme une musique, écran éteint compris.
+        if (await shellPlayFlash(f.id, label(f))) {
+          if (cancelled) return;
+          setFlash(f);
+          setLength(f.seconds);
+          setPhase('native');
+          return;
         }
         const r = await fetch(`/backend/api/flash/${f.id}/audio`);
         if (!r.ok) throw new Error('Ce flash info n’est plus gardé');
@@ -193,6 +205,11 @@ export function FlashPlayer({
   }, [phase, onClose]);
 
   const toggle = () => {
+    // Joué par l'appli : ses commandes sont sur l'écran verrouillé ; ce bouton le relance depuis le début.
+    if (phase === 'native' && flash) {
+      void shellPlayFlash(flash.id, label(flash));
+      return;
+    }
     const a = audioRef.current;
     if (!a) return;
     if (a.paused) void a.play();
@@ -209,8 +226,8 @@ export function FlashPlayer({
         <button
           type="button"
           onClick={toggle}
-          disabled={phase !== 'ready'}
-          aria-label={playing ? 'Pause' : 'Lecture'}
+          disabled={phase !== 'ready' && phase !== 'native'}
+          aria-label={phase === 'native' ? 'Relancer' : playing ? 'Pause' : 'Lecture'}
           className="bg-sys-blue flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-40"
         >
           {playing ? <Pause className="h-5 w-5" /> : <Play className="ml-0.5 h-5 w-5" />}
@@ -224,7 +241,9 @@ export function FlashPlayer({
                 ? `Nova prépare ton flash (${slow ? '2 à 3 min' : 'une demi-minute'})…`
                 : phase === 'error'
                   ? error
-                  : flash && `${label(flash)} · ${clock(length || flash.seconds)}`}
+                  : phase === 'native'
+                    ? 'Joué par l’appli : écran verrouillé et écouteurs'
+                    : flash && `${label(flash)} · ${clock(length || flash.seconds)}`}
           </p>
         </div>
         <button
@@ -236,9 +255,9 @@ export function FlashPlayer({
           <X className="h-4 w-4" />
         </button>
       </div>
-      {phase === 'ready' && flash && (
+      {(phase === 'ready' || phase === 'native') && flash && (
         <>
-          <div className="mt-2 flex items-center gap-2">
+          <div className={cx('mt-2 flex items-center gap-2', phase === 'native' && 'hidden')}>
             <span className="text-label-2 text-caption w-9 tabular-nums">{clock(time)}</span>
             <input
               type="range"

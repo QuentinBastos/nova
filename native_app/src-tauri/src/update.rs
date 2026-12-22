@@ -13,6 +13,8 @@
 //!   ouvre sa page (src/tray.rs) ;
 //! - `/__nova_shell__/queue` : rend à la page les changements faits hors connexion (src/offline.rs), qu'elle
 //!   applique puis acquitte par `/__nova_shell__/queue-done?ids=…`.
+//! - `/__nova_shell__/flash?id=…&s=…` (Android) : joue le flash info parlé dans l'appli (FlashService.kt), écran
+//!   éteint compris, avec ses commandes sur l'écran verrouillé et les écouteurs ; ailleurs, la page le joue.
 //!
 //! L'appli répond à la page par un évènement `nova-shell` (window), et dit qui elle est à chaque page par
 //! `window.__novaShell` = {version, build, platform}.
@@ -80,6 +82,8 @@ pub fn identity_script(platform: &str) -> String {
         "diagnostic": true,
         // Changements faits hors connexion, envoyés par la page (actions « queue » et « queue-done »).
         "queue": true,
+        // Android : l'appli joue le flash info parlé elle-même, écran éteint compris (action « flash »).
+        "flash": cfg!(target_os = "android"),
         "key": key(),
     });
     format!("window.__novaShell = Object.freeze({info});")
@@ -130,6 +134,19 @@ pub enum Action {
     QueueDone {
         ids: Vec<String>,
     },
+    /// Flash info parlé `id` (« 20261222-0700 »), joué par l'appli ; `subtitle` : sa date, sous « Flash info ».
+    Flash {
+        id: String,
+        subtitle: String,
+    },
+}
+
+/// Bulletin du flash info : « AAAAMMJJ-HHMM » (backend/flash.py).
+fn valid_flash_id(id: &str) -> bool {
+    id.len() == 13
+        && id
+            .char_indices()
+            .all(|(i, c)| if i == 8 { c == '-' } else { c.is_ascii_digit() })
 }
 
 /// Tâche de la copie d'Aujourd'hui : son numéro chez Nova (absent avec une page de Nova d'avant les changements
@@ -274,6 +291,12 @@ fn parse_with_key(url: &Url, expected: &str) -> Option<Action> {
             });
             Some(Action::Push { no_fcm })
         }
+        "flash" => {
+            let get = |k: &str| url.query_pairs().find(|(key, _)| key == k).map(|(_, v)| v.into_owned());
+            let id = get("id")?;
+            let subtitle: String = get("s").unwrap_or_default().chars().take(80).collect();
+            valid_flash_id(&id).then_some(Action::Flash { id, subtitle })
+        }
         "snapshot" => {
             let raw = url.query_pairs().find(|(k, _)| k == "d").map(|(_, v)| v.into_owned())?;
             snapshot_items(&raw).map(|items| Action::Snapshot { items })
@@ -374,6 +397,11 @@ pub fn run(app: &AppHandle, server: &Url, action: Action) {
             Action::Notify { items } => {
                 let shown = show_notifications(&app, &items);
                 reply(&app, "notify", shown, "");
+            }
+            Action::Flash { id, subtitle } => {
+                // Sans lecteur dans l'appli (Mac, Windows), la page joue le flash elle-même.
+                let ok = crate::push::play_flash(&app, &id, &subtitle);
+                reply(&app, "flash", ok, "");
             }
             Action::Push { no_fcm } => {
                 let data = crate::push::register(&app, &server, no_fcm);
@@ -706,6 +734,39 @@ mod tests {
         assert_eq!(push("&fcm=1&why=mismatch"), Some(Action::Push { no_fcm: None }));
         assert_eq!(parse(&url("https://nova.ts.net:8430/?view=today")), None);
         assert_eq!(parse(&url("https://nova.ts.net:8430/__nova_shell__/rm?k=cle")), None);
+    }
+
+    #[test]
+    fn flash_seulement_un_bulletin_valide() {
+        let flash = |q: &str| parse(&url(&format!("https://nova.ts.net:8430/__nova_shell__/flash?k=cle{q}")));
+        assert_eq!(
+            flash("&id=20261222-0700&s=mardi%2022%20d%C3%A9cembre"),
+            Some(Action::Flash {
+                id: "20261222-0700".into(),
+                subtitle: "mardi 22 décembre".into()
+            })
+        );
+        assert_eq!(
+            flash("&id=20261222-0700"),
+            Some(Action::Flash {
+                id: "20261222-0700".into(),
+                subtitle: String::new()
+            })
+        );
+        for bad in [
+            "",
+            "&id=../secret",
+            "&id=2026122-07000",
+            "&id=20261222_0700",
+            "&id=20261222-07001",
+        ] {
+            assert_eq!(flash(bad), None, "{bad}");
+        }
+        let long = "x".repeat(300);
+        match flash(&format!("&id=20261222-0700&s={long}")) {
+            Some(Action::Flash { subtitle, .. }) => assert_eq!(subtitle.chars().count(), 80),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

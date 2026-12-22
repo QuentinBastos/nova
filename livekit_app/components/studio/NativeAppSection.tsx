@@ -57,6 +57,8 @@ type Shell = {
   /** L'appli garde les changements faits hors connexion (adresses réservées « queue » et « queue-done »). Absent :
    *  version plus ancienne. */
   queue?: boolean;
+  /** Android : l'appli joue le flash info parlé elle-même, écran éteint compris (adresse réservée « flash »). */
+  flash?: boolean;
 };
 
 /** L'appli qui affiche cette page (posé par Nova Studio, src/update.rs), sinon null (navigateur, PWA). */
@@ -202,6 +204,31 @@ function openDiagnostic(shell: Shell) {
 }
 
 type ShellReply = { action: string; ok: boolean; message: string };
+
+/** Flash info parlé joué par l'appli Android (FlashService.kt) : continue écran éteint, avec ses commandes sur
+ *  l'écran verrouillé et les écouteurs. Faux si l'appli ne sait pas (ancienne version, autre système) ou n'a pas
+ *  pu : la page le joue alors elle-même. */
+export function shellPlayFlash(id: string, subtitle: string): Promise<boolean> {
+  const shell = novaShell();
+  if (!shell?.flash || !shell.key) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const done = (ok: boolean) => {
+      window.removeEventListener('nova-shell', listener);
+      window.clearTimeout(timer);
+      resolve(ok);
+    };
+    const listener = (e: Event) => {
+      const d = (e as CustomEvent<ShellReply>).detail;
+      if (d?.action === 'flash') done(d.ok);
+    };
+    const timer = window.setTimeout(() => done(false), 8000);
+    window.addEventListener('nova-shell', listener);
+    shellGo(
+      `/__nova_shell__/flash?k=${encodeURIComponent(shell.key ?? '')}&id=${encodeURIComponent(id)}` +
+        `&s=${encodeURIComponent(subtitle)}`
+    );
+  });
+}
 
 /** Réponses de l'appli (évènement posé par src/update.rs). */
 function useShellReply(onReply: (d: ShellReply) => void) {

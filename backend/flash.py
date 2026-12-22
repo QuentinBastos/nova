@@ -268,7 +268,8 @@ async def _speak_mlx(parts: list[str], out: Path) -> tuple[Any, int]:
     le modèle est déjà téléchargé (install_voice_mlx.sh), rien ne part sur le réseau au moment du flash."""
     cfg = settings.voice
     wav = out / ".lecture.wav"
-    env = {**os.environ, "HF_HUB_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false"}
+    # UTF-8 imposé : sous Windows, l'erreur du processus arrivait en cp1252, accents illisibles.
+    env = {**os.environ, "HF_HUB_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false", "PYTHONIOENCODING": "utf-8"}
     proc = await asyncio.create_subprocess_exec(
         str(expand(cfg.flash_python)), str(MLX_SCRIPT), str(wav), stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env)
