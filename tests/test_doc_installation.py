@@ -46,3 +46,14 @@ def test_le_readme_dit_ce_qui_sort_de_la_machine():
                  "Referrer-Policy"):
         assert name in securite, name
 
+
+def test_le_guide_de_contribution_reprend_les_commandes_de_la_ci():
+    # CONTRIBUTING.md donne les mêmes vérifications que la section Développer du README, sans en inventer.
+    guide = (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+    assert "CONTRIBUTING.md" in README
+    for cmd in ("uv run pytest -q", "uvx ruff@0.17.7 check .", "npx tsc --noEmit -p . && npm run lint",
+                "npx playwright test"):
+        assert cmd in guide and cmd in README, cmd
+    for tpl in ("ISSUE_TEMPLATE/bug.md", "ISSUE_TEMPLATE/idee.md", "pull_request_template.md"):
+        assert "Aucune donnée personnelle" in (ROOT / ".github" / tpl).read_text(encoding="utf-8"), tpl
+

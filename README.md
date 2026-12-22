@@ -764,6 +764,8 @@ Windows) et vérifie qu'elle répond, à chaque changement des installateurs et 
 Style de l'interface : matériaux « liquid glass » dans `livekit_app/styles/globals.css`, primitives partagées
 dans `components/studio/ui.tsx`, textes en français.
 
+Pour proposer un changement : [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Licence
 
 [MIT](LICENSE). Le dossier `livekit_app/` part du modèle d'interface de LiveKit, sous licence MIT
