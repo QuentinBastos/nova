@@ -2002,6 +2002,10 @@ export function NovaStudio() {
     { id: 'notes', label: 'Notes', icon: NotebookPen },
   ];
   const NAV = NAV_ALL.filter((n) => n.id !== 'tickets' || ticketsOn);
+  // Barre du bas (téléphone) : le Chat devient le bouton central (Nova), entre deux onglets de chaque côté. Sans
+  // les tickets, la Musique prend la quatrième place : la barre reste symétrique.
+  const TABS: typeof NAV = NAV.filter((n) => n.id !== 'chat');
+  if (TABS.length < 4) TABS.push({ id: 'music', label: 'Musique', icon: Music2 });
 
   return (
     <div className="lg-wallpaper lg-app text-label flex h-dvh w-full overflow-hidden">
@@ -3256,31 +3260,23 @@ export function NovaStudio() {
           className="glass fixed inset-x-4 bottom-[max(env(safe-area-inset-bottom),10px)] z-20 flex h-[54px] items-center rounded-full px-1 lg:hidden"
           aria-label="Navigation"
         >
-          {NAV.map(({ id, label, icon: Icon, badge }, i) => {
+          {TABS.map(({ id, label, icon: Icon, badge }, i) => {
             const active = ready && id === view;
             return (
               <Fragment key={id}>
-                {/* Micro au milieu, comme Siri : un appui, Nova écoute, fait ce qu'on lui dit, répond, puis se coupe.
-                  Rien n'écoute en permanence. Appli Android : la conversation continue écran verrouillé. */}
-                {i === Math.floor(NAV.length / 2) && (
-                  <button
-                    type="button"
-                    aria-label={talk ? 'Arrêter Nova' : 'Parler à Nova'}
-                    aria-pressed={Boolean(talk)}
-                    onClick={() => {
-                      if (talk) endTalk();
+                {i === Math.floor(TABS.length / 2) && (
+                  <NovaTabButton
+                    view={view}
+                    talk={talk}
+                    onChat={() => setView('chat')}
+                    onTalk={() => {
                       // Appli Android : l'appli mène la conversation, la page reste où elle est ;
                       // ailleurs, une nouvelle conversation s'ouvre dans le Chat, avec son bandeau.
-                      else if (novaShell()?.talk) void talkHere();
+                      if (novaShell()?.talk) void talkHere();
                       else openFromUrl('/?new=chat&voice=1');
                     }}
-                    className={cx(
-                      'mx-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white transition-transform active:scale-90',
-                      talk === 'listening' ? 'bg-sys-red motion-safe:animate-pulse' : 'bg-sys-blue'
-                    )}
-                  >
-                    <Mic className="h-[18px] w-[18px]" strokeWidth={2.25} />
-                  </button>
+                    onStop={() => endTalk()}
+                  />
                 )}
                 <button
                   onClick={() => setView(id)}
@@ -3576,5 +3572,67 @@ function DesktopSleepDialog({
         </button>
       </div>
     </ModalDialog>
+  );
+}
+
+/**
+ * Bouton central de la barre du bas : Chat et micro fusionnés. Toucher : ouvre le Chat ; dans le Chat, parle à Nova
+ * (comme Siri : elle écoute, fait ce qu'on lui dit, répond, puis se coupe). Appui long, partout : parle à Nova. Pendant
+ * l'écoute, rouge : toucher l'arrête.
+ */
+function NovaTabButton({
+  view,
+  talk,
+  onChat,
+  onTalk,
+  onStop,
+}: {
+  view: string;
+  talk: null | 'listening' | 'thinking' | 'speaking';
+  onChat: () => void;
+  onTalk: () => void;
+  onStop: () => void;
+}) {
+  const timer = useRef<number | null>(null);
+  const long = useRef(false);
+  const inChat = view === 'chat';
+  const Icon = talk || inChat ? Mic : MessageSquare;
+  const press = () => {
+    long.current = false;
+    timer.current = window.setTimeout(() => {
+      long.current = true;
+      navigator.vibrate?.(12);
+      if (!talk) onTalk();
+    }, 450);
+  };
+  const release = () => {
+    if (timer.current) window.clearTimeout(timer.current);
+    timer.current = null;
+  };
+  return (
+    <button
+      type="button"
+      aria-label={
+        talk ? 'Arrêter Nova' : inChat ? 'Parler à Nova' : 'Chat (appui long : parler à Nova)'
+      }
+      aria-current={inChat ? 'page' : undefined}
+      onPointerDown={press}
+      onPointerUp={release}
+      onPointerLeave={release}
+      onPointerCancel={release}
+      onContextMenu={(e) => e.preventDefault()}
+      onClick={() => {
+        if (long.current) return; // l'appui long a déjà lancé la conversation
+        if (talk) onStop();
+        else if (inChat) onTalk();
+        else onChat();
+      }}
+      className={cx(
+        'mx-1 flex h-11 w-11 shrink-0 touch-none items-center justify-center rounded-full text-white transition-transform select-none active:scale-90',
+        talk === 'listening' ? 'bg-sys-red motion-safe:animate-pulse' : 'bg-sys-blue'
+      )}
+    >
+      <Icon className="h-5 w-5" strokeWidth={2.25} />
+    </button>
   );
 }
