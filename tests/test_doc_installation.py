@@ -84,3 +84,15 @@ def test_les_captures_du_readme_existent_et_sont_decrites():
         assert (ROOT / src).is_file(), src
         assert len(alt) > 20, src          # texte de remplacement utile aux lecteurs d'écran
 
+
+def test_le_choix_d_issue_renvoie_les_failles_au_signalement_prive():
+    import yaml
+
+    cfg = yaml.safe_load((ROOT / ".github" / "ISSUE_TEMPLATE" / "config.yml").read_text(encoding="utf-8"))
+    urls = [link["url"] for link in cfg["contact_links"]]
+    assert "https://github.com/QuentinBastos/nova/security/advisories/new" in urls
+    for tpl in ("bug.md", "idee.md"):
+        head = (ROOT / ".github" / "ISSUE_TEMPLATE" / tpl).read_text(encoding="utf-8").split("---")[1]
+        meta = yaml.safe_load(head)
+        assert meta["name"] and meta["about"], tpl   # champs exigés par GitHub pour proposer le modèle
+

@@ -1,0 +1,7 @@
+# Choix proposé à « New issue » : les deux modèles (bug, idée), une issue libre, et le signalement privé pour une
+# faille de sécurité, qui ne doit jamais devenir une issue publique (SECURITY.md).
+blank_issues_enabled: true
+contact_links:
+  - name: Signaler une faille de sécurité
+    url: https://github.com/QuentinBastos/nova/security/advisories/new
+    about: En privé, jamais en issue publique (voir SECURITY.md).
