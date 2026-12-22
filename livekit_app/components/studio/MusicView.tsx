@@ -279,6 +279,11 @@ export function MusicView({
         {status && !status.linked && (
           <div className="cell rounded-card space-y-2 px-4 py-3.5">
             <p className="text-label text-subhead">Spotify n’est pas relié à Nova.</p>
+            <p className="text-label-2 text-footnote">
+              Relie ton compte (Spotify Premium) pour voir ce qui joue, chercher un morceau ou une
+              playlist et piloter la musique du téléphone, aussi à la voix : « mets du jazz », «
+              suivant ».
+            </p>
             <button
               type="button"
               onClick={onSettings}

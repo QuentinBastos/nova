@@ -430,7 +430,7 @@ function TodoViewInner({ data, onOpen }: { data: WorkData; onOpen: (n: number) =
           title="Todo"
           subtitle={
             <>
-              {today} aujourd&apos;hui
+              {today > 0 ? `${today} aujourd'hui` : "Rien pour aujourd'hui"}
               {late > 0 && <span className="text-sys-red"> · {late} en retard</span>}
             </>
           }

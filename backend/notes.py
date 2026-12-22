@@ -1197,6 +1197,9 @@ def _ensure_photos(md: str, meta: dict[str, Any]) -> str:
     return md.rstrip() + extra + "\n"
 
 
+_WRITER_NAMES = {"claude": "Claude Code", "local": "IA locale"}
+
+
 async def write_notes(note_id: str, segments: list[tuple[float, float, str]]) -> str:
     meta = _update(note_id, step="writing", progress=0.0)
     prompt = build_prompt(meta, segments)
@@ -1213,8 +1216,9 @@ async def write_notes(note_id: str, segments: list[tuple[float, float, str]]) ->
             return md
         except Exception as exc:  # noqa: BLE001 - rédacteur suivant
             log.warning("Notes %s : rédaction par %s impossible : %s", note_id, who, exc)
-            errors.append(f"{who} : {exc}")
-    raise RuntimeError("Rédaction impossible (" + " ; ".join(errors)[:400] + ")")
+            errors.append(f"{_WRITER_NAMES.get(who, who)} : {exc}")
+    # La transcription est déjà enregistrée : on le dit d'abord, puis pourquoi aucune IA n'a rédigé la page.
+    raise RuntimeError("Transcription gardée, mais aucune IA n'a pu rédiger la page (" + " ; ".join(errors)[:400] + ")")
 
 
 # ---------------------------------------------------------------- file de traitement

@@ -118,7 +118,7 @@ def test_redaction_sans_ia_erreur_claire_transcription_gardee(rec, monkeypatch):
     _run(rec)
     meta = notes.read(rec)
     assert meta["step"] == "error"
-    assert meta["error"].startswith("Rédaction impossible (claude : CLI « claude » introuvable")
+    assert meta["error"].startswith("Transcription gardée, mais aucune IA n'a pu rédiger la page (Claude Code : CLI « claude » introuvable")
     detail = notes.detail(rec)
     assert "Bonjour, ceci est un cours de test." in detail["transcript"] and detail["markdown"] == ""
 

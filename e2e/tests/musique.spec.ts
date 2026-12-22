@@ -109,4 +109,8 @@ test("Musique sans compte relié : renvoie aux Réglages", async ({ page }) => {
   await spotifySimule(page, false);
   await page.goto("/?view=music");
   await expect(page.getByText("Spotify n’est pas relié à Nova.")).toBeVisible();
+  // Ce que la vue apporte, dit avant de renvoyer vers les Réglages.
+  await expect(
+    page.getByText(/piloter la musique du téléphone, aussi à la voix/),
+  ).toBeVisible();
 });
