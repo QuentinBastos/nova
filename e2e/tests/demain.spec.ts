@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { addTodo, parisAt, unique } from "./aide";
+import { addTodo, isoDay, parisAt, unique } from "./aide";
 
 // Le soir, la vue Aujourd'hui montre aussi ce qui attend demain ; l'après-midi, non.
 test("bloc « Demain » le soir seulement", async ({ page }) => {
@@ -22,4 +22,23 @@ test("bloc « Demain » le soir seulement", async ({ page }) => {
   const demain = page.getByRole("region", { name: "Demain" });
   await expect(demain).toBeVisible();
   await expect(demain.getByText(title)).toBeVisible();
+});
+
+test("vendredi soir, rien le week-end : le bloc montre lundi", async ({
+  page,
+}) => {
+  // Un vendredi dans plus d'une semaine : aucune tâche des autres tests ne tombe ce week-end-là.
+  let days = 8;
+  while (new Date(`${isoDay(days)}T12:00:00Z`).getUTCDay() !== 5) days++;
+  const title = unique("Préparer la réunion");
+  await page.clock.setFixedTime(parisAt(15, 30, days));
+  await page.goto("/?view=todo");
+  await addTodo(page, `${title} lundi 10h`);
+
+  await page.clock.setFixedTime(parisAt(19, 30, days));
+  await page.goto("/?view=today");
+  const lundi = page.getByRole("region", { name: "Lundi" });
+  await expect(lundi).toBeVisible();
+  await expect(lundi.getByText(title)).toBeVisible();
+  await expect(page.getByRole("region", { name: "Demain" })).toHaveCount(0);
 });

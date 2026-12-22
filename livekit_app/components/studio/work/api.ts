@@ -6,7 +6,13 @@ import { toast } from 'sonner';
 import { shellSnapshot } from '../NativeAppSection';
 import { profileNow } from '../profile';
 import { macNow } from './clock';
-import { type TodoBucket, boardCacheKey, isEveningAt, isTomorrowAt, todoBucketAt } from './rules';
+import {
+  type TodoBucket,
+  boardCacheKey,
+  isEveningAt,
+  nextDayWithTasks,
+  todoBucketAt,
+} from './rules';
 
 export type Priority = 'haute' | 'normale' | 'basse';
 export type Todo = {
@@ -335,8 +341,9 @@ export function todoBucket(t: Todo): TodoBucket {
 }
 
 /** Tâche à faire demain, et le soir venu (heure du Mac) : bloc « Demain » de la vue Aujourd'hui. */
-export function todoTomorrow(t: Todo): boolean {
-  return isTomorrowAt(t, nowLocal(), Date.now() / 1000);
+/** Bloc du soir : demain, ou le prochain jour qui a des tâches dans les trois jours (le vendredi : lundi). */
+export function nextDayTodos(todos: Todo[]) {
+  return nextDayWithTasks(todos, nowLocal(), Date.now() / 1000);
 }
 export const isEvening = () => isEveningAt(nowLocal());
 

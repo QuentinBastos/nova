@@ -62,3 +62,32 @@ def test_taille_en_go_une_seule_regle(tmp_path):
     assert p.returncode == 0, p.stderr
     assert json.loads(p.stdout.strip().splitlines()[-1]) == ["8,5 Go", "12 Go"]
 
+
+
+@pytest.mark.skipif(not NODE, reason="Node requis")
+def test_vendredi_soir_le_prochain_jour_qui_a_des_taches(tmp_path):
+    """A-048 : demain vide, le bloc du soir montre le premier jour qui a des tâches dans les trois jours (un
+    vendredi soir sans rien le week-end : lundi) ; une tâche le samedi reste « demain » ; rien : pas de bloc."""
+    shutil.copy(WORK_UI / "rules.ts", tmp_path / "rules.ts")
+    (tmp_path / "essai.mts").write_text("""
+import { nextDayWithTasks } from './rules.ts';
+const friday = '2027-01-08T19:30';
+const t = (title, due, remind_at = '', done = false) => ({ title, due, remind_at, done });
+const pick = (r) => r && { day: r.day, offset: r.offset, titles: r.tasks.map((x) => x.title) };
+console.log(JSON.stringify({
+  lundi: pick(nextDayWithTasks([t('rapport', '', '2027-01-11T10:00'), t('fait', '2027-01-09', '', true)], friday)),
+  samedi: pick(nextDayWithTasks([t('marché', '2027-01-09'), t('rapport', '', '2027-01-11T10:00')], friday)),
+  rien: pick(nextDayWithTasks([t('loin', '2027-01-15')], friday)),
+}));
+""", encoding="utf-8")
+    p = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60,
+                       env={**os.environ, "TZ": "Europe/Paris"})
+    if p.returncode and "strip-types" in p.stderr:
+        pytest.skip("Node trop ancien pour --experimental-strip-types")
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout.strip().splitlines()[-1]) == {
+        "lundi": {"day": "2027-01-11", "offset": 3, "titles": ["rapport"]},
+        "samedi": {"day": "2027-01-09", "offset": 1, "titles": ["marché"]},
+        "rien": None,
+    }

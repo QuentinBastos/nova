@@ -68,6 +68,28 @@ export function isTomorrowAt(t: TodoDates, now: string, nowTs?: number): boolean
   );
 }
 
+/** Jours regardés par le bloc du soir : demain, puis, s'il est vide, les deux suivants (le vendredi : lundi). */
+export const NEXT_DAY_SPAN = 3;
+
+/**
+ * Prochain jour qui a des tâches à venir, de demain à NEXT_DAY_SPAN jours : son jour (AAAA-MM-JJ), son écart
+ * avec aujourd'hui (1 = demain) et ses tâches ; null si aucun. Un vendredi soir sans rien le week-end donne lundi.
+ */
+export function nextDayWithTasks<T extends TodoDates>(
+  todos: T[],
+  now: string,
+  nowTs?: number
+): { day: string; offset: number; tasks: T[] } | null {
+  const today = now.slice(0, 10);
+  const coming = todos.filter((t) => todoBucketAt(t, now, nowTs) === 'bientot');
+  for (let offset = 1; offset <= NEXT_DAY_SPAN; offset++) {
+    const day = addDaysIso(today, offset);
+    const tasks = coming.filter((t) => todoNextDay(t, now) === day);
+    if (tasks.length) return { day, offset, tasks };
+  }
+  return null;
+}
+
 /** Le soir (dès EVENING_HOUR), heure murale de la machine maison. */
 export function isEveningAt(now: string): boolean {
   return Number(now.slice(11, 13)) >= EVENING_HOUR;

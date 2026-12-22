@@ -16,12 +16,12 @@ import {
   call,
   compareTodoWhen,
   isEvening,
+  nextDayTodos,
   refLabel,
   requestTodoFocus,
   ticketBlocked,
   ticketRunning,
   todoBucket,
-  todoTomorrow,
   todoWhenLabel,
 } from './api';
 import { macNow } from './clock';
@@ -265,8 +265,16 @@ function TodoRows({
 
 /** Le soir : ce qui attend demain (rappels et échéances), pour préparer la journée. Rien s'il n'y a rien. */
 function TomorrowRows({ data, onShowTodo }: { data: WorkData; onShowTodo: () => void }) {
-  const rows = (data.todos ?? []).filter(todoTomorrow).sort(compareTodoWhen);
-  if (!isEvening() || rows.length === 0) return null;
+  const next = nextDayTodos(data.todos ?? []);
+  if (!isEvening() || !next) return null;
+  const rows = [...next.tasks].sort(compareTodoWhen);
+  // « Demain », sinon le nom du jour : un vendredi soir sans rien le week-end, « Lundi ».
+  const title =
+    next.offset === 1
+      ? 'Demain'
+      : new Date(`${next.day}T12:00`)
+          .toLocaleDateString('fr-FR', { weekday: 'long' })
+          .replace(/^\p{L}/u, (c) => c.toUpperCase());
   return (
     <section aria-labelledby="today-tomorrow">
       <SectionHeader
@@ -277,7 +285,7 @@ function TomorrowRows({ data, onShowTodo }: { data: WorkData; onShowTodo: () => 
         }
       >
         <span id="today-tomorrow" className={sectionTitle}>
-          Demain
+          {title}
         </span>
       </SectionHeader>
       <ul className="cell rounded-card overflow-hidden">

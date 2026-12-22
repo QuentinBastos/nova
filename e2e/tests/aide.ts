@@ -30,9 +30,9 @@ export function isoDay(days = 0) {
   return d.toISOString().slice(0, 10);
 }
 
-/** Instant où il est `hour` h `minute` à Paris aujourd'hui (heure d'hiver comme d'été). */
-export function parisAt(hour: number, minute = 0): Date {
-  const [y, m, d] = isoDay().split("-").map(Number);
+/** Instant où il est `hour` h `minute` à Paris, aujourd'hui ou `days` jours plus tard (heure d'hiver comme d'été). */
+export function parisAt(hour: number, minute = 0, days = 0): Date {
+  const [y, m, d] = isoDay(days).split("-").map(Number);
   const noon = new Date(Date.UTC(y, m - 1, d, 12));
   const parisNoon = Number(
     new Intl.DateTimeFormat("en-GB", {
