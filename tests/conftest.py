@@ -24,3 +24,11 @@ def data_dir() -> Path:
     from backend.config import settings
 
     return settings.data_path
+
+
+def studio_source() -> str:
+    """Tout le code du Studio (components/studio, sans les sous-dossiers) : NovaStudio.tsx et les composants et
+    hooks qui en sont sortis. Un test qui y cherche un morceau ne casse pas quand le code change de fichier."""
+    folder = Path(__file__).resolve().parents[1] / "livekit_app" / "components" / "studio"
+    return "\n".join(p.read_text(encoding="utf-8") for p in sorted([*folder.glob("*.tsx"), *folder.glob("*.ts")]))
+

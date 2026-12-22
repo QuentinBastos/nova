@@ -41,7 +41,9 @@ def test_restauration_tasks_db_sans_wal(data_dir: Path) -> None:
 
 def test_voix_interrupteur_du_studio() -> None:
     """La ligne Voix du panneau Machines s'affiche dès que la voix est installée, et l'allume comme la coupe."""
-    studio = (ROOT / "livekit_app" / "components" / "studio" / "NovaStudio.tsx").read_text(encoding="utf-8")
+    from tests.conftest import studio_source
+
+    studio = studio_source()
     assert "services?.voice?.installed" in studio
     assert "Allumer la voix" in studio
     assert "ligne Voix dès qu'elle est installée" in README

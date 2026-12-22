@@ -158,7 +158,13 @@ def test_gemini_ne_reprend_pas_sa_session_dans_un_autre_dossier(tmp_path, monkey
     cid = agent.memory.ensure_conversation(None, "x")
     agent.memory.set_meta(cid, gemini_session="ancienne", gemini_dir=str(REPO))
     _, send = _sink()
-    other = REPO.parent   # un dossier hors du projet de la session
+    # Un dossier hors du projet de la session. Créé dans le dossier temporaire, que la règle des dossiers système
+    # (/var, /private, /tmp) écarte d'ordinaire : retirés le temps du test, qui passe où que soit cloné le dépôt.
+    from backend import agent as agent_module
+
+    monkeypatch.setattr(agent_module, "_SYSTEM_TOP", agent_module._SYSTEM_TOP - {"var", "private", "tmp"})
+    other = tmp_path / "autre-projet"
+    other.mkdir()
     asyncio.run(agent.handle(f"@gemini regarde {other}", cid, Mode.GEMINI, send))
     assert calls[0]["workdir"] == str(other) and calls[0]["session"] is None
     # Échec : ni l'ancienne session notée avec le nouveau dossier, ni rien de changé.

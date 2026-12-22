@@ -546,4 +546,6 @@ def test_verrou_des_tickets_entre_processus(tmp_path):
         return float(out.decode().strip().splitlines()[-1])
 
     waited = asyncio.run(hold())
-    assert waited >= 0.8
+    # Sans verrou, ~0 s. Le chronomètre de l'autre processus ne part qu'après son démarrage et l'import du backend,
+    # qui prennent une part de la seconde sous charge (0,75 s mesuré) : 0,3 s prouve l'attente, avec de la marge.
+    assert waited >= 0.3

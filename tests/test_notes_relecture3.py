@@ -340,7 +340,9 @@ def test_titre_sans_caractere_de_controle(native, page, raw, clean):
 
 def test_page_ouverte_dans_l_adresse():
     nv = (ROOT / "livekit_app/components/studio/notes/NotesView.tsx").read_text(encoding="utf-8")
-    studio = (ROOT / "livekit_app/components/studio/NovaStudio.tsx").read_text(encoding="utf-8")
+    from tests.conftest import studio_source
+
+    studio = studio_source()
     # Ouvrir une page pousse une entrée d'historique avec son adresse ; le retour arrière la suit.
     assert "window.history.pushState(next, '', url)" in nv and "pageHref(openId)" in nv
     assert "addEventListener('popstate'" in nv

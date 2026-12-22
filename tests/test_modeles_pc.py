@@ -296,7 +296,9 @@ def test_studio_choix_en_feuille_et_reponse_gemini_en_direct():
     from pathlib import Path
 
     studio_dir = Path(__file__).resolve().parents[1] / "livekit_app" / "components" / "studio"
-    studio = (studio_dir / "NovaStudio.tsx").read_text(encoding="utf-8")
+    from tests.conftest import studio_source
+
+    studio = studio_source()
     picker = (studio_dir / "DesktopModels.tsx").read_text(encoding="utf-8")
     # Plus de <select> natif (il coupe les longs noms) : lignes « Modèle de Nova » et « Modèle Privé » en feuille.
     assert "<select" not in picker and "desk.models.map" not in studio
