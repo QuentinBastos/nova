@@ -116,3 +116,29 @@ def test_gpu_vu_mais_inutilisable(monkeypatch):
     _machine(monkeypatch, "Linux", "x86_64", 1)
     monkeypatch.setattr(voice, "_cuda_probe", lambda: False)
     assert voice.stt_device("auto", "int8") == ("cpu", "int8")
+
+
+def test_conversation_et_notes_partagent_le_meme_whisper(monkeypatch):
+    """Même modèle pour la conversation et les notes (large-v3-turbo) : chargé une fois, pas deux (~1,7 Go de plus
+    sur un Mac) ; deux noms différents donnent deux modèles."""
+    from backend import notes
+    from backend.config import settings
+
+    _machine(monkeypatch, "Darwin", "arm64", 0)
+    names: list[str] = []
+
+    class WhisperModel:
+        def __init__(self, name, device, compute_type):
+            names.append(name)
+
+    mod = types.ModuleType("faster_whisper")
+    mod.WhisperModel = WhisperModel  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "faster_whisper", mod)
+    for name in ("large-v3-turbo", "small"):
+        monkeypatch.setattr(notes, "_whisper", None)
+        monkeypatch.setattr(settings.notes, "stt_model", "large-v3-turbo")
+        v = voice.Voice(VoiceCfg(stt_model=name))
+        talk = asyncio.run(v._stt_model())
+        taken = asyncio.run(notes._model())
+        assert (talk is taken) == (name == "large-v3-turbo")
+    assert names == ["large-v3-turbo", "small"]

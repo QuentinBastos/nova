@@ -10,6 +10,7 @@ import io
 import logging
 import platform
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +92,31 @@ def stt_device(requested: str, compute_type: str) -> tuple[str, str]:
     return device, ("float16" if device in ("cuda", "mps") else compute_type)
 
 
+# Un seul Whisper en mémoire par (modèle, appareil, calcul) : la conversation vocale et les notes réglées sur le même
+# modèle (large-v3-turbo) le partagent. Une deuxième copie coûtait ~1,7 Go sur un Mac (Metal). Le modèle accepte des
+# appels venus de plusieurs fils à la fois (CTranslate2 les met en file).
+_whispers: dict[tuple[Any, str, str, str], Any] = {}
+_whispers_lock = threading.Lock()
+
+
+def shared_whisper(name: str, device: str, compute_type: str) -> Any:
+    """Whisper `name` chargé une fois (appel bloquant : depuis un fil). Un échec de chargement n'est pas retenu."""
+    from faster_whisper import WhisperModel
+
+    key = (WhisperModel, name, device, compute_type)
+    with _whispers_lock:
+        if key not in _whispers:
+            _whispers[key] = WhisperModel(name, device=device, compute_type=compute_type)
+        return _whispers[key]
+
+
+def forget_whisper(model: Any) -> None:
+    """Retire un Whisper qui ne sait pas calculer (GPU sans cuDNN…) : il ne resservira plus et sa mémoire part."""
+    with _whispers_lock:
+        for key in [k for k, m in _whispers.items() if m is model]:
+            del _whispers[key]
+
+
 class Voice:
     def __init__(self, cfg: VoiceCfg):
         self.cfg = cfg
@@ -110,13 +136,10 @@ class Voice:
     async def _stt_model(self) -> Any:
         async with self._stt_lock:
             if self._stt is None:
-                from faster_whisper import WhisperModel
-
                 device, compute = await asyncio.to_thread(stt_device, self.cfg.stt_device, self.cfg.stt_compute_type)
                 log.info("Chargement de Whisper %s (%s, %s)…", self.cfg.stt_model, device, compute)
                 try:
-                    self._stt = await asyncio.to_thread(WhisperModel, self.cfg.stt_model, device=device,
-                                                        compute_type=compute)
+                    self._stt = await asyncio.to_thread(shared_whisper, self.cfg.stt_model, device, compute)
                     self._stt_device = device
                 except Exception:
                     if device == "cpu":
@@ -127,10 +150,7 @@ class Voice:
             return self._stt
 
     async def _stt_on_cpu(self) -> None:
-        from faster_whisper import WhisperModel
-
-        self._stt = await asyncio.to_thread(WhisperModel, self.cfg.stt_model, device="cpu",
-                                            compute_type=self.cfg.stt_compute_type)
+        self._stt = await asyncio.to_thread(shared_whisper, self.cfg.stt_model, "cpu", self.cfg.stt_compute_type)
         self._stt_device = "cpu"
 
     async def _tts_model(self) -> Any:
@@ -164,6 +184,7 @@ class Voice:
             log.exception("Transcription sur %s impossible, repli sur le processeur", device)
             async with self._stt_lock:
                 if self._stt is model:
+                    forget_whisper(model)
                     await self._stt_on_cpu()
             return await asyncio.to_thread(run, self._stt)
 
