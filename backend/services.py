@@ -40,21 +40,26 @@ async def docker_status() -> dict[str, Any]:
 
 
 async def group_status() -> dict[str, dict[str, Any]]:
+    """État de chaque groupe de services et de Docker, lus en même temps : relu par chaque page ouverte (statut des
+    machines), il ne doit pas attendre chaque groupe l'un après l'autre (ps pour Docker prend ~25 ms sur un Mac)."""
     manager, why = oskit.service_manager()
-    result: dict[str, dict[str, Any]] = {}
-    for group, names in GROUPS.items():
+
+    async def one(names: list[str]) -> dict[str, Any]:
         if manager is None:
             # Sans gestionnaire (conteneur Docker) : l'état est inconnu, pas « éteint ». null reste faux pour
             # l'interface, qui peut afficher « géré hors de Nova ».
-            result[group] = {"running": None, "all_running": None, "installed": False,
-                             "manageable": False, "detail": why}
-            continue
-        states = await asyncio.gather(*(is_running(n) for n in names))
-        installed = all(await asyncio.gather(*(oskit.service_installed(n) for n in names)))
-        result[group] = {"running": any(states), "all_running": all(states), "installed": installed,
-                         "manageable": installed,
-                         "detail": "" if installed else f"service non installé ({manager})"}
-    result["docker"] = await docker_status()
+            return {"running": None, "all_running": None, "installed": False, "manageable": False, "detail": why}
+        states, installed = await asyncio.gather(
+            asyncio.gather(*(is_running(n) for n in names)),
+            asyncio.gather(*(oskit.service_installed(n) for n in names)))
+        ok = all(installed)
+        return {"running": any(states), "all_running": all(states), "installed": ok, "manageable": ok,
+                "detail": "" if ok else f"service non installé ({manager})"}
+
+    groups = list(GROUPS.items())
+    *states, docker = await asyncio.gather(*(one(names) for _, names in groups), docker_status())
+    result: dict[str, dict[str, Any]] = {group: state for (group, _), state in zip(groups, states, strict=True)}
+    result["docker"] = docker
     return result
 
 
