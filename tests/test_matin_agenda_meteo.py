@@ -222,3 +222,16 @@ def test_titres_en_fin_de_resume(monkeypatch):
     monkeypatch.setattr(morning_extras, "news_line", news)
     monkeypatch.setattr(settings.work, "github_repo", "", raising=False)
     assert asyncio.run(alerts.morning_summary())["body"].endswith(" · à la une : Titre")
+
+
+def test_chapeaux_des_articles(feeds):
+    """Flash info parlé : chaque article garde son chapeau, HTML retiré (RSS « description », Atom « summary »)."""
+    rss = RSS.replace("<title>Premier titre &amp; suite</title>",
+                      "<title>Premier titre &amp; suite</title>"
+                      "<description>&lt;p&gt;Un &lt;b&gt;chapeau&lt;/b&gt; en HTML.&lt;/p&gt;</description>")
+    atom = ATOM.replace("<title>Atom un</title>", "<title>Atom un</title><summary>Résumé Atom.</summary>")
+    feeds({"https://a.example/rss": rss, "https://b.example/atom": atom})
+    items = asyncio.run(morning_extras.news_items(3))
+    assert items == [{"title": "Premier titre & suite", "summary": "Un chapeau en HTML."},
+                     {"title": "Atom un", "summary": "Résumé Atom."},
+                     {"title": "Deuxième titre", "summary": ""}]

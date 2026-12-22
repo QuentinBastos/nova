@@ -170,6 +170,23 @@ class Voice:
         sf.write(buf, samples, rate, format="WAV")
         return buf.getvalue()
 
+    async def speak_parts(self, parts: list[str], pause_s: float = 0.6) -> tuple[Any, int]:
+        """Lit chaque morceau (un paragraphe, un article) et les met bout à bout, séparés d'un court silence : un
+        bulletin entier dépasse ce que synthesize() lit d'une traite. Rend (échantillons, fréquence)."""
+        import numpy as np
+
+        model = await self._tts_model()
+        chunks: list[Any] = []
+        rate = 24000
+        for part in parts:
+            clean = strip_markdown(part)[:2000]
+            if not clean:
+                continue
+            samples, rate = await asyncio.to_thread(
+                model.create, clean, voice=self.cfg.tts_voice, speed=self.cfg.tts_speed, lang=self.cfg.tts_lang)
+            chunks += [samples, np.zeros(int(rate * pause_s), dtype=samples.dtype)]
+        return (np.concatenate(chunks) if chunks else np.zeros(0, dtype="float32")), rate
+
     async def preload(self) -> None:
         """Charge les deux modèles en tâche de fond (appelé quand l'utilisateur active la voix)."""
         avail = self.availability()

@@ -1,0 +1,225 @@
+"""Flash info parlé : texte du bulletin (lu tel quel, sans modèle de langue), bulletins gardés, notification à l'heure
+réglée. Ni Kokoro ni réseau : la voix et les sources sont simulées, les données sont celles des tests (conftest)."""
+
+import asyncio
+import json
+import shutil
+import time
+from datetime import datetime
+
+import numpy as np
+import pytest
+from starlette.testclient import TestClient
+
+from backend import alerts, flash, main, morning_extras, work
+from backend.config import settings
+
+NOW = datetime(2026, 12, 22, 7, 0)
+
+
+class _Voice:
+    """Kokoro simulé : une seconde de silence par paragraphe."""
+
+    def __init__(self, tts=True):
+        self.tts, self.read = tts, []
+
+    def availability(self):
+        return {"stt": False, "tts": self.tts}
+
+    async def speak_parts(self, parts, pause_s=0.6):
+        self.read.append(list(parts))
+        return np.zeros(24000 * len(parts), dtype="float32"), 24000
+
+
+@pytest.fixture
+def sources(monkeypatch):
+    """Météo, agenda, rappels et titres simulés ; renvoie la voix, réglable."""
+    shutil.rmtree(flash.folder(), ignore_errors=True)
+    voice = _Voice()
+    flash.setup(voice, main.memory)
+    monkeypatch.setattr(settings.user, "name", "Alex")
+
+    def put(weather=None, agenda=None, news=(), due=()):
+        async def w(_memory):
+            return weather
+
+        async def a(_now=None):
+            return agenda
+
+        async def n(count):
+            return list(news)[:count]
+
+        monkeypatch.setattr(morning_extras, "weather_today", w)
+        monkeypatch.setattr(morning_extras, "agenda_today", a)
+        monkeypatch.setattr(morning_extras, "news_items", n)
+        monkeypatch.setattr(work, "todos_urgent", lambda: list(due))
+    put()
+    yield put, voice
+    shutil.rmtree(flash.folder(), ignore_errors=True)
+
+
+@pytest.mark.parametrize("h,m,said", [(7, 0, "7 heures"), (1, 5, "1 heure 5"), (12, 30, "midi 30"),
+                                      (0, 0, "minuit"), (18, 45, "18 heures 45")])
+def test_heures_dites(h, m, said):
+    assert flash.hour_words(h, m) == said
+
+
+def test_texte_lisible():
+    assert flash.sayable('« Il ne faut pas »\u00a0: "vide"… hausse de 30%') == \
+        "Il ne faut pas : vide. hausse de 30 pour cent"
+
+
+def test_chapeau_coupe_a_la_phrase():
+    text = "Première phrase assez courte. " + "Deuxième phrase " * 30 + "."
+    assert flash.first_sentences(text, 100) == "Première phrase assez courte."
+    endless = "mot " * 200
+    cut = flash.first_sentences(endless, 100)
+    assert len(cut) <= 101 and cut.endswith(".")
+
+
+@pytest.mark.parametrize("weather,said", [
+    ({"name": "Lyon", "low": -2, "high": 4, "sky": "grand soleil", "rain": 0},
+     "La météo à Lyon : grand soleil, de moins 2 à 4 degrés."),
+    ({"name": "Lyon", "low": 6, "high": 8, "sky": "pluie", "rain": 70},
+     "La météo à Lyon : pluie, de 6 à 8 degrés, 70 pour cent de risque."),
+    ({"name": "Lyon", "low": 6, "high": 8, "sky": "pluie", "rain": 100}, "La météo à Lyon : pluie, de 6 à 8 degrés."),
+    ({"name": "", "low": 5, "high": 5, "sky": "couvert", "rain": 40},
+     "La météo : couvert, 5 degrés, et un risque de pluie de 40 pour cent."),
+    (None, ""),
+])
+def test_meteo_dite(weather, said):
+    assert flash.weather_words(weather) == said
+
+
+def test_agenda_dit():
+    assert flash.agenda_words(None) == ""                     # Thunderbird fermé : on n'en parle pas
+    assert flash.agenda_words([]) == "Rien à ton agenda aujourd'hui."
+    assert flash.agenda_words([{"time": "", "title": "Anniversaire de Léa"},
+                               {"time": "09h30", "title": "Dentiste"}]) == \
+        "À ton agenda : Anniversaire de Léa toute la journée ; à 9 heures 30, Dentiste."
+
+
+def test_rappels_dits(monkeypatch):
+    monkeypatch.setattr(work, "todo_bucket", lambda t: t["b"])
+    due = [{"title": "Payer la cantine", "b": "retard"}, {"title": "Appeler le garage", "b": "aujourd'hui"}]
+    assert flash.todo_words(due) == \
+        "Côté rappels, 1 en retard et 1 pour aujourd'hui : Payer la cantine et Appeler le garage."
+    assert flash.todo_words([]) == ""
+
+
+def test_article_sans_chapeau_qui_repete_le_titre():
+    assert flash.article_words({"title": "Grève à la SNCF", "summary": "Grève à la SNCF demain"}) == "Grève à la SNCF."
+    assert flash.article_words({"title": "Grève à la SNCF ?", "summary": "Trois lignes touchées"}) == \
+        "Grève à la SNCF ? Trois lignes touchées."
+
+
+def test_bulletin_dans_l_ordre(sources):
+    put, _voice = sources
+    put(weather={"name": "Lyon", "low": 3, "high": 9, "sky": "éclaircies", "rain": 10}, agenda=[],
+        news=[{"title": "Titre un", "summary": "Chapeau un."}, {"title": "Titre deux", "summary": ""}])
+    parts, has = asyncio.run(flash.script(NOW))
+    assert parts == [
+        "Bonjour Alex. Nous sommes le mardi 22 décembre, il est 7 heures. Voici ton flash info.",
+        "La météo à Lyon : éclaircies, de 3 à 9 degrés.",
+        "Rien à ton agenda aujourd'hui.",
+        "Les titres de l'actualité.",
+        "Titre un. Chapeau un.",
+        "Titre deux.",
+        "C'était ton flash info. Bonne journée !",
+    ]
+    assert flash.describe(has) == "la météo, ton agenda et 2 titres de l'actualité"
+
+
+def test_bulletin_sans_aucune_source(sources):
+    parts, has = asyncio.run(flash.script(datetime(2026, 12, 1, 19, 5)))
+    assert parts == ["Bonjour Alex. Nous sommes le mardi 1er décembre, il est 19 heures 5. Voici ton flash info.",
+                     "C'était ton flash info. Bonne soirée !"]
+    assert flash.describe(has) == "les nouvelles"
+
+
+def test_bulletin_garde_puis_retrouve(sources):
+    put, voice = sources
+    put(news=[{"title": "Titre un", "summary": ""}])
+    meta = asyncio.run(flash.build(NOW))
+    assert meta["id"] == "20261222-0700" and meta["seconds"] == 4 and meta["audio"] in ("20261222-0700.mp3",
+                                                                                        "20261222-0700.wav")
+    assert flash.latest() == meta == flash.get("20261222-0700")
+    assert flash.audio_file("20261222-0700").is_file()
+    # Deuxième demande aussitôt (notification puis bouton) : le même bulletin, pas une seconde lecture.
+    assert asyncio.run(flash.build(datetime(2026, 12, 22, 7, 1)))["id"] == "20261222-0700"
+    assert len(voice.read) == 1
+    for bad in ("../secret", "20261222-0700.json", ""):
+        assert flash.get(bad) is None and flash.audio_file(bad) is None
+
+
+def test_vieux_bulletins_effaces(sources):
+    old = flash.folder()
+    old.mkdir(parents=True, exist_ok=True)
+    (old / "20261201-0700.json").write_text(json.dumps({"id": "20261201-0700", "made_at": 0}))
+    (old / "20261201-0700.mp3").write_bytes(b"x")
+    (old / "notes.txt").write_text("à garder")
+    asyncio.run(flash.build(NOW))
+    assert sorted(p.name for p in old.iterdir() if not p.name.startswith("20261222")) == ["notes.txt"]
+
+
+def test_sans_voix_pas_de_flash(sources):
+    _put, voice = sources
+    voice.tts = False
+    with pytest.raises(RuntimeError):
+        asyncio.run(flash.build(NOW))
+
+
+def test_notification_ouvre_le_flash(sources, monkeypatch):
+    sent = []
+
+    async def fake(title, body, url, tag, reply=None):
+        sent.append((title, body, url, tag))
+
+    monkeypatch.setattr(alerts, "_notify", fake)
+    put, _voice = sources
+    put(news=[{"title": "Titre un", "summary": ""}])
+    meta = asyncio.run(alerts.send_flash())
+    title, body, url, tag = sent[0]
+    assert title.startswith("Ton flash info")
+    assert url == f"/?flash={meta['id']}" and tag == "flash"
+    assert body.startswith("À écouter (") and body.endswith(" : 1 titre de l'actualité")
+    assert "Titre un" not in body                       # rien du contenu sur l'écran verrouillé
+
+
+def test_reglage_et_api(sources):
+    alerts.setup(main.memory)
+    client = TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420",
+                        headers={"X-Nova": "1"})
+    assert client.get("/api/notify/settings").json()["flash_time"] == ""      # éteint par défaut
+    assert client.post("/api/notify/settings", json={"flash_time": "7h"}).status_code == 400
+    r = client.post("/api/notify/settings", json={"flash_time": "07:00"}).json()
+    assert r["flash_time"] == "07:00" and r["flash_voice"] is True
+    assert client.get("/api/flash").json() == {"voice": True, "flash": None}
+    made = client.post("/api/flash", json={}).json()
+    assert client.get(f"/api/flash/{made['id']}").json()["parts"] == made["parts"]
+    audio = client.get(f"/api/flash/{made['id']}/audio")
+    assert audio.status_code == 200 and audio.headers["content-type"] in ("audio/mpeg", "audio/wav")
+    assert client.get("/api/flash/20200101-0700/audio").status_code == 404
+    client.post("/api/notify/settings", json={"flash_time": ""})
+
+
+def test_heure_venue_une_fois_par_jour(sources, monkeypatch):
+    """La boucle quotidienne : partie à l'heure, pas deux fois le même jour."""
+    alerts.setup(main.memory)
+    main.memory.kv_set("flash_time", time.strftime("%H:%M"))
+    main.memory.kv_set("flash_sent", "")
+    calls = []
+
+    async def send():
+        calls.append(1)
+
+    async def stop(_s):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(alerts, "send_flash", send)
+    monkeypatch.setattr(alerts.asyncio, "sleep", stop)
+    for _ in range(2):
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(alerts._daily_forever("flash_time", "flash_sent", alerts.send_flash, "flash info"))
+    assert calls == [1]
+    main.memory.kv_set("flash_time", "")

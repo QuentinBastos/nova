@@ -8,6 +8,7 @@ import asyncio
 import html
 import json
 import logging
+import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 from typing import Any
@@ -63,28 +64,40 @@ async def _place(memory: Any) -> dict[str, Any] | None:
     return place
 
 
-async def weather_line(memory: Any) -> str:
-    """« Lyon : 3 à 9 °C, pluie (70 %) » ; vide sans ville réglée ou si Open-Meteo ne répond pas."""
+async def weather_today(memory: Any) -> dict[str, Any] | None:
+    """{"name", "low", "high", "sky", "rain"} du jour ; None sans ville réglée ou si Open-Meteo ne répond pas."""
     try:
         place = await _place(memory)
         if not place:
-            return ""
+            return None
         data = await _get_json(FORECAST_URL, {
             "latitude": place["latitude"], "longitude": place["longitude"], "timezone": "auto", "forecast_days": 1,
             "daily": "weather_code,temperature_2m_min,temperature_2m_max,precipitation_probability_max"})
         d = data["daily"]
-        low, high = round(d["temperature_2m_min"][0]), round(d["temperature_2m_max"][0])
         rain = d.get("precipitation_probability_max", [None])[0]
-        sky = _sky(d.get("weather_code", [None])[0])
-        words = f"{low} à {high} °C" + (f", {sky}" if sky else "")
-        if isinstance(rain, int | float) and rain >= 30 and sky not in ("pluie", "forte pluie", "orages", "bruine"):
-            words += f", risque de pluie ({round(rain)} %)"
-        elif isinstance(rain, int | float) and rain >= 30:
-            words += f" ({round(rain)} %)"
-        return f"{place['name']} : {words}" if place.get("name") else words
+        return {"name": place.get("name") or "", "low": round(d["temperature_2m_min"][0]),
+                "high": round(d["temperature_2m_max"][0]), "sky": _sky(d.get("weather_code", [None])[0]),
+                "rain": round(rain) if isinstance(rain, int | float) else None}
     except Exception as exc:  # noqa: BLE001 - réseau, réponse inattendue : le résumé part sans la météo
         log.warning("Météo du matin impossible : %s", exc)
+        return None
+
+
+WET = ("pluie", "forte pluie", "orages", "bruine")
+
+
+async def weather_line(memory: Any) -> str:
+    """« Lyon : 3 à 9 °C, pluie (70 %) » ; vide sans ville réglée ou si Open-Meteo ne répond pas."""
+    w = await weather_today(memory)
+    if not w:
         return ""
+    sky, rain = w["sky"], w["rain"]
+    words = f"{w['low']} à {w['high']} °C" + (f", {sky}" if sky else "")
+    if rain is not None and rain >= 30 and sky not in WET:
+        words += f", risque de pluie ({rain} %)"
+    elif rain is not None and rain >= 30:
+        words += f" ({rain} %)"
+    return f"{w['name']} : {words}" if w["name"] else words
 
 
 def _local(iso: str) -> datetime:
@@ -92,13 +105,14 @@ def _local(iso: str) -> datetime:
     return datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone().replace(tzinfo=None)
 
 
-async def agenda_line(now: datetime | None = None) -> str:
-    """« agenda : 09h30 Dentiste, 18h00 Réunion école » ; « rien à l'agenda » ; vide sans agenda lisible."""
+async def agenda_today(now: datetime | None = None) -> list[dict[str, str]] | None:
+    """Rendez-vous du jour dans l'ordre, ceux de toute la journée d'abord : [{"time": "09h30" (vide : toute la
+    journée), "title"}] ; None sans agenda lisible (Thunderbird fermé, agendas désactivés)."""
     from .mcp_hub import mcp_hub
 
     spec = mcp_hub.specs.get("thunderbird_listEvents")
     if spec is None:
-        return ""
+        return None
     now = now or datetime.now()
     start = now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone()
     end = start + timedelta(days=1)
@@ -107,11 +121,11 @@ async def agenda_line(now: datetime | None = None) -> str:
         events = json.loads(raw) if isinstance(raw, str) else raw
     except Exception as exc:  # noqa: BLE001 - Thunderbird fermé : le résumé part sans l'agenda
         log.warning("Agenda du matin illisible : %s", exc)
-        return ""
+        return None
     if isinstance(events, dict):   # {"error": …} : tous les agendas désactivés, Thunderbird pas prêt
-        return ""
+        return None
     today = start.date()
-    items: list[tuple[str, str]] = []
+    items: list[tuple[str, dict[str, str]]] = []
     for ev in events if isinstance(events, list) else []:
         if not isinstance(ev, dict) or ev.get("status") == "cancelled":
             continue
@@ -120,18 +134,27 @@ async def agenda_line(now: datetime | None = None) -> str:
         title = " ".join(str(ev.get("title") or "Sans titre").split())
         try:
             if ev.get("allDay"):
-                items.append(("", f"{title} (toute la journée)"))
+                items.append(("", {"time": "", "title": title}))
                 continue
             at = _local(str(ev["startDate"]))
         except (KeyError, ValueError):
             continue
         if at.date() != today:   # commencé la veille (fin aujourd'hui) : pas un rendez-vous du jour
             continue
-        items.append((at.strftime("%H%M"), f"{at:%H}h{at:%M} {title}"))
+        items.append((at.strftime("%H%M"), {"time": f"{at:%H}h{at:%M}", "title": title}))
+    items.sort(key=lambda x: x[0])
+    return [item for _key, item in items]
+
+
+async def agenda_line(now: datetime | None = None) -> str:
+    """« agenda : 09h30 Dentiste, 18h00 Réunion école » ; « rien à l'agenda » ; vide sans agenda lisible."""
+    items = await agenda_today(now)
+    if items is None:
+        return ""
     if not items:
         return "rien à l'agenda"
-    items.sort()
-    shown = ", ".join(text[:60] for _key, text in items[:4])
+    texts = [f"{i['time']} {i['title']}" if i["time"] else f"{i['title']} (toute la journée)" for i in items]
+    shown = ", ".join(text[:60] for text in texts[:4])
     return f"agenda : {shown}{', …' if len(items) > 4 else ''}"
 
 
@@ -139,8 +162,17 @@ _ATOM = "{http://www.w3.org/2005/Atom}"
 _MAX_FEED = 2 * 1024 * 1024
 
 
-async def _feed_titles(url: str) -> list[str]:
-    """Titres d'un fil RSS ou Atom, dans son ordre (le plus récent en tête chez les journaux)."""
+def _text(node: Any) -> str:
+    """Texte d'un élément du fil, entités décodées, balises HTML retirées (chapeaux en HTML de certains fils)."""
+    if node is None:
+        return ""
+    raw = html.unescape("".join(node.itertext()))
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", raw)).split())
+
+
+async def _feed_items(url: str) -> list[dict[str, str]]:
+    """Articles d'un fil RSS ou Atom, dans son ordre (le plus récent en tête chez les journaux) : {"title",
+    "summary"}, le chapeau pouvant être vide."""
     # En-tête HTTP : ASCII seulement (un accent faisait échouer chaque lecture).
     async with httpx.AsyncClient(timeout=8.0, follow_redirects=True,
                                  headers={"User-Agent": "Nova (morning summary)"}) as client:
@@ -149,37 +181,50 @@ async def _feed_titles(url: str) -> list[str]:
     if len(resp.content) > _MAX_FEED:
         raise ValueError("fil trop gros")
     root = ET.fromstring(resp.content)
-    nodes = root.findall(".//item/title") or root.findall(f".//{_ATOM}entry/{_ATOM}title")
-    titles = []
-    for node in nodes:
-        title = " ".join(html.unescape("".join(node.itertext())).split())
-        if title:
-            titles.append(title)
-    return titles
+    items = []
+    for node in root.findall(".//item"):
+        items.append({"title": _text(node.find("title")), "summary": _text(node.find("description"))})
+    if not items:
+        for node in root.findall(f".//{_ATOM}entry"):
+            summary = node.find(f"{_ATOM}summary")
+            items.append({"title": _text(node.find(f"{_ATOM}title")),
+                          "summary": _text(summary if summary is not None else node.find(f"{_ATOM}content"))})
+    return [i for i in items if i["title"]]
+
+
+async def _feed_titles(url: str) -> list[str]:
+    return [i["title"] for i in await _feed_items(url)]
 
 
 def _cut(title: str, n: int = 110) -> str:
     return title if len(title) <= n else title[:n - 1].rsplit(" ", 1)[0] + "…"
 
 
-async def news_line() -> str:
-    """« à la une : titre ; titre ; titre » : les premiers titres de chaque fil, pris tour à tour, sans doublon ; vide
-    sans fil réglé ou si aucun ne répond."""
+async def news_items(count: int) -> list[dict[str, str]]:
+    """Les `count` premiers articles des fils réglés, pris tour à tour, sans doublon de titre ; vide sans fil réglé
+    ou si aucun ne répond."""
     feeds = [f.strip() for f in settings.news.feeds if f.strip()]
-    if not feeds or settings.news.count < 1:
-        return ""
-    results = await asyncio.gather(*(_feed_titles(f) for f in feeds), return_exceptions=True)
+    if not feeds or count < 1:
+        return []
+    results = await asyncio.gather(*(_feed_items(f) for f in feeds), return_exceptions=True)
     lists = []
     for url, res in zip(feeds, results, strict=True):
         if isinstance(res, BaseException):
             log.warning("Fil d'actualités %s illisible : %s", url, res)
         else:
             lists.append(res)
-    picked: list[str] = []
+    picked: list[dict[str, str]] = []
     seen: set[str] = set()
     for rank in range(max((len(x) for x in lists), default=0)):
-        for titles in lists:
-            if rank < len(titles) and titles[rank].lower() not in seen and len(picked) < settings.news.count:
-                seen.add(titles[rank].lower())
-                picked.append(_cut(titles[rank]))
-    return "à la une : " + " ; ".join(picked) if picked else ""
+        for items in lists:
+            if rank < len(items) and items[rank]["title"].lower() not in seen and len(picked) < count:
+                seen.add(items[rank]["title"].lower())
+                picked.append(items[rank])
+    return picked
+
+
+async def news_line() -> str:
+    """« à la une : titre ; titre ; titre » : les premiers titres de chaque fil, pris tour à tour, sans doublon ; vide
+    sans fil réglé ou si aucun ne répond."""
+    picked = await news_items(settings.news.count)
+    return "à la une : " + " ; ".join(_cut(i["title"]) for i in picked) if picked else ""

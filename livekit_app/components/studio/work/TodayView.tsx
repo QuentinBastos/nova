@@ -1,7 +1,7 @@
 'use client';
 
 import { memo, useEffect, useRef, useState } from 'react';
-import { Bell, Check, ChevronRight, Lock, Menu, Ticket } from 'lucide-react';
+import { Bell, Check, ChevronRight, Lock, Menu, Radio, Ticket } from 'lucide-react';
 import { toast } from 'sonner';
 import { useProfile } from '../profile';
 import { IconButton, SectionHeader, cx } from '../ui';
@@ -329,9 +329,12 @@ function TodayViewInner({
   onShowTickets,
   onShowTodo,
   onMenu,
+  onFlash,
   menuOpen = false,
 }: {
   menuOpen?: boolean;
+  /** Flash info parlé (météo, agenda, rappels, titres lus par Nova) ; absent sans la voix de Nova. */
+  onFlash?: () => void;
   data: WorkData;
   onOpen: (n: number) => void;
   onShowTickets: () => void;
@@ -374,6 +377,24 @@ function TodayViewInner({
         <StaleBanner data={data} source="both" />
 
         <div className="space-y-6">
+          {onFlash && (
+            <button
+              type="button"
+              onClick={onFlash}
+              className="cell cell-press rounded-card text-label text-body lg:text-subhead flex min-h-11 w-full items-center gap-3 px-4 py-3 text-left"
+            >
+              <span className="bg-sys-orange/20 text-sys-orange flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
+                <Radio className="h-3.5 w-3.5" />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block">Écouter le flash info</span>
+                <span className="text-label-2 text-footnote block">
+                  Météo, agenda, rappels et titres du jour, lus par Nova
+                </span>
+              </span>
+              <ChevronRight className="text-label-4 h-4 w-4 shrink-0" />
+            </button>
+          )}
           <section aria-labelledby="today-todos">
             <SectionHeader aside={<SeeAll label="Tout voir" onClick={onShowTodo} />}>
               <span id="today-todos" className={sectionTitle}>

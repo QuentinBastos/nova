@@ -5,10 +5,11 @@
   relance du backend) ne notifie pas.
 - Un agent (Claude, Gemini, outil) passe un ticket à « bloqué » ; quand c'est toi, pas d'alerte.
 - Résumé du matin à l'heure choisie : tâches du jour ou en retard, tickets, ce que les agents ont fait cette nuit.
+- Flash info parlé à l'heure choisie (flash.py) : la notification l'ouvre dans le Studio, qui le lit.
 - Nouvelle version de Nova (vérification horaire, une alerte par version, seulement si « Mettre à jour » marche).
 
 Les réglages vivent dans la base (Réglages > Notifications), sans redémarrage : `notify_agents` (vrai par
-défaut) et `morning_time` (« 08:00 », vide = pas de résumé).
+défaut), `morning_time` (« 08:00 », vide = pas de résumé) et `flash_time` (vide par défaut = pas de flash).
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from . import morning_extras, oskit, push, work
+from . import flash, morning_extras, oskit, push, work
 from .config import settings
 
 log = logging.getLogger("nova.alerts")
@@ -36,17 +37,21 @@ def get_settings() -> dict[str, Any]:
     return {
         "agents": bool(_memory.kv_get("notify_agents", True)) if _memory else True,
         "morning_time": str(_memory.kv_get("morning_time", "08:00") or "") if _memory else "",
+        "flash_time": str(_memory.kv_get("flash_time", "") or "") if _memory else "",
+        "flash_voice": flash.available(),
     }
 
 
-def save_settings(agents: bool | None = None, morning_time: str | None = None) -> dict[str, Any]:
+def save_settings(agents: bool | None = None, morning_time: str | None = None,
+                  flash_time: str | None = None) -> dict[str, Any]:
     if agents is not None:
         _memory.kv_set("notify_agents", bool(agents))
-    if morning_time is not None:
-        value = morning_time.strip()
-        if value:
-            datetime.strptime(value, "%H:%M")   # ValueError si l'heure est mal écrite
-        _memory.kv_set("morning_time", value)
+    for key, raw in (("morning_time", morning_time), ("flash_time", flash_time)):
+        if raw is not None:
+            value = raw.strip()
+            if value:
+                datetime.strptime(value, "%H:%M")   # ValueError si l'heure est mal écrite
+            _memory.kv_set(key, value)
     return get_settings()
 
 
@@ -211,32 +216,50 @@ async def send_morning() -> dict[str, str]:
     return summary
 
 
+async def send_flash() -> dict[str, Any]:
+    """Prépare le flash info parlé (environ une minute de lecture pour Kokoro), puis l'annonce : la notification
+    ne dit que ce qu'il contient, rien de personnel sur l'écran verrouillé."""
+    meta = await flash.build()
+    title = "Ton flash info du matin" if datetime.fromisoformat(meta["at"]).hour < 12 else "Ton flash info"
+    await _notify(title, f"À écouter ({flash.duration_words(meta['seconds'])}) : {meta['contains']}",
+                  f"/?flash={meta['id']}", "flash")
+    return meta
+
+
 MORNING_TRIES = 3
 
 
-async def morning_forever() -> None:
-    """Toutes les 30 s : le résumé part une fois par jour, à l'heure choisie (rattrapé dans l'heure qui suit
-    si la machine dormait)."""
+async def _daily_forever(time_key: str, sent_key: str, send: Any, what: str) -> None:
+    """Toutes les 30 s : `send` part une fois par jour, à l'heure réglée sous `time_key` (rattrapé dans l'heure qui
+    suit si la machine dormait)."""
     tries: dict[str, int] = {}
     while True:
         try:
-            at = get_settings()["morning_time"]
+            at = get_settings()[time_key]
             if at:
                 now = datetime.now()
                 hh, mm = (int(x) for x in at.split(":"))
                 target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
                 today = now.strftime("%Y-%m-%d")
-                if target <= now < target + timedelta(hours=1) and _memory.kv_get("morning_sent") != today:
+                if target <= now < target + timedelta(hours=1) and _memory.kv_get(sent_key) != today:
                     # Marqué une fois parti. Un échec (base occupée…) est retenté au tour suivant, trois fois au plus
-                    # (une partie a pu partir : pas un résumé toutes les 30 s pendant une heure).
+                    # (une partie a pu partir : pas un envoi toutes les 30 s pendant une heure).
                     tries[today] = tries.get(today, 0) + 1
                     if tries[today] >= MORNING_TRIES:
-                        _memory.kv_set("morning_sent", today)
-                    await send_morning()
-                    _memory.kv_set("morning_sent", today)
-        except Exception:  # noqa: BLE001 - un résumé raté ne doit pas tuer la boucle
-            log.exception("résumé du matin")
+                        _memory.kv_set(sent_key, today)
+                    await send()
+                    _memory.kv_set(sent_key, today)
+        except Exception:  # noqa: BLE001 - un envoi raté ne doit pas tuer la boucle
+            log.exception(what)
         await asyncio.sleep(30)
+
+
+async def morning_forever() -> None:
+    await _daily_forever("morning_time", "morning_sent", send_morning, "résumé du matin")
+
+
+async def flash_forever() -> None:
+    await _daily_forever("flash_time", "flash_sent", send_flash, "flash info")
 
 
 def schedule(coro: Any) -> None:

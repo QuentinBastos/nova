@@ -48,6 +48,7 @@ import { DesktopModelRows } from './DesktopModels';
 import { DevicesSection } from './DevicesSection';
 import { DictateButton, setReplying, setUnsentMessage } from './DictateButton';
 import { DockerWarning } from './DockerWarning';
+import { FlashPlayer, type FlashRequest, flashIdFromUrl } from './FlashPlayer';
 import { LocalModelCard } from './LocalModelCard';
 import { MaintenanceSection } from './MaintenanceSection';
 import { MemoryPanel } from './MemoryPanel';
@@ -518,7 +519,8 @@ export function NovaStudio() {
 
   // Liens des notifications et des raccourcis de l'icône : /?ticket=12 ouvre la fiche,
   // /?view=today|chat|tickets|todo une vue (work = ancien nom de la todo), /?new=chat une conversation
-  // (&voice=1 : « Parler à Nova », dictée lancée), /?settings=maintenance les Réglages.
+  // (&voice=1 : « Parler à Nova », dictée lancée), /?settings=maintenance les Réglages, /?flash=<id> le flash info
+  // parlé (flash=new : un bulletin tout frais).
   // openConversation est défini plus bas ; les liens des notifications passent par ce relais stable.
   const openConversationRef = useRef<((cid: string) => Promise<void>) | null>(null);
   const [dictateNow, setDictateNow] = useState(false);
@@ -531,6 +533,18 @@ export function NovaStudio() {
     talkRef.current = true;
     setTalk('listening');
     setDictateNow(true);
+  }, []);
+  // Flash info parlé : lecteur ouvert par sa notification ou le bouton de la vue Aujourd'hui (si la voix de Nova,
+  // Kokoro, est installée sur la machine maison).
+  const [flashReq, setFlashReq] = useState<FlashRequest | null>(null);
+  const [flashVoice, setFlashVoice] = useState(false);
+  const closeFlash = useCallback(() => setFlashReq(null), []);
+  const openFlash = useCallback(() => setFlashReq({ n: Date.now() }), []);
+  useEffect(() => {
+    fetch('/backend/api/flash', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { voice?: boolean } | null) => setFlashVoice(Boolean(d?.voice)))
+      .catch(() => undefined);
   }, []);
   const openFromUrl = useCallback(
     (href: string) => {
@@ -574,6 +588,11 @@ export function NovaStudio() {
       if (note && /^[0-9a-z-]{10,80}$/.test(note)) {
         setView('notes');
         requestNoteOpen(note);
+      }
+      const fl = params.get('flash');
+      if (fl) {
+        setView('today');
+        setFlashReq({ id: flashIdFromUrl(fl) ?? undefined, n: Date.now() });
       }
       if (params.get('new') === 'chat') {
         setView('chat');
@@ -2333,8 +2352,10 @@ export function NovaStudio() {
           !ready && 'invisible'
         )}
       >
+        {flashReq && <FlashPlayer request={flashReq} onClose={closeFlash} />}
         {view === 'today' && (
           <TodayView
+            onFlash={flashVoice ? openFlash : undefined}
             data={work}
             onOpen={setOpenTicket}
             onShowTickets={showTickets}

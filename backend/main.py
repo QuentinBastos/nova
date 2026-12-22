@@ -34,6 +34,7 @@ from . import (
     desktop_notify,
     devices,
     fcm,
+    flash,
     hardware,
     llm,
     maintenance,
@@ -117,6 +118,7 @@ router.on_choice_repaired = _choice_repaired
 macos_tools.runtime.desktop = desktop
 work.set_default_actor("nova")
 alerts.setup(memory)
+flash.setup(voice, memory)
 agent.on_turn_finished = lambda *a: alerts.schedule(alerts.turn_finished(*a))   # outils de travail appelés par le modèle local, dans ce processus
 macos_tools.runtime.broadcast = hub.broadcast
 
@@ -208,6 +210,7 @@ async def lifespan(_: FastAPI):
                             name="notes"),
         asyncio.create_task(reminders_forever(), name="reminders"),
         asyncio.create_task(alerts.morning_forever(), name="morning"),
+        asyncio.create_task(alerts.flash_forever(), name="flash"),
         asyncio.create_task(ai_resume_forever(), name="ai-resume"),
         asyncio.create_task(maintenance.backup_forever(memory), name="backup"),
         asyncio.create_task(updater.check_forever(alerts.update_available), name="update-check"),
@@ -245,7 +248,7 @@ _GUARDED_POST = (
     "/api/services/", "/api/desktop/", "/api/memory/reindex", "/api/voice/preload", "/v1/prime",
     "/api/tickets/", "/api/chat/", "/api/pair/", "/api/devices", "/api/notify/", "/api/backup", "/api/update",
     "/api/ai-sessions/", "/api/voice/stt", "/api/native/", "/api/share/", "/api/notes", "/api/mcp/",
-    "/api/models/",
+    "/api/models/", "/api/flash",
 )
 
 
@@ -1003,6 +1006,7 @@ async def create_api_key(body: ApiKeyBody, request: Request) -> dict[str, Any]:
 class NotifySettings(BaseModel):
     agents: bool | None = None
     morning_time: str | None = Field(default=None, max_length=5)
+    flash_time: str | None = Field(default=None, max_length=5)
 
 
 @app.get("/api/notify/settings")
@@ -1013,7 +1017,7 @@ async def get_notify_settings() -> dict[str, Any]:
 @app.post("/api/notify/settings")
 async def post_notify_settings(body: NotifySettings) -> dict[str, Any]:
     try:
-        return alerts.save_settings(body.agents, body.morning_time)
+        return alerts.save_settings(body.agents, body.morning_time, body.flash_time)
     except ValueError as exc:
         raise HTTPException(400, "Heure attendue sous la forme HH:MM") from exc
 
@@ -1022,6 +1026,49 @@ async def post_notify_settings(body: NotifySettings) -> dict[str, Any]:
 async def notify_morning_now() -> dict[str, str]:
     """Envoie le résumé du matin tout de suite (bouton « Essayer » des Réglages)."""
     return await alerts.send_morning()
+
+
+@app.post("/api/notify/flash")
+async def notify_flash_now() -> dict[str, Any]:
+    """Prépare le flash info et envoie sa notification tout de suite (bouton « Essayer » des Réglages)."""
+    try:
+        return await alerts.send_flash()
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+# ---------------------------------------------------------------- flash info parlé
+
+
+@app.get("/api/flash")
+async def flash_latest() -> dict[str, Any]:
+    """Le dernier bulletin (vide s'il n'y en a pas) et si la voix de Nova peut en lire un."""
+    return {"voice": flash.available(), "flash": flash.latest()}
+
+
+@app.post("/api/flash")
+async def flash_new() -> dict[str, Any]:
+    """Un bulletin tout frais, sans notification (bouton « Écouter le flash info » de la vue Aujourd'hui)."""
+    try:
+        return await flash.build()
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+@app.get("/api/flash/{fid}")
+async def flash_one(fid: str) -> dict[str, Any]:
+    meta = flash.get(fid)
+    if not meta:
+        raise HTTPException(404, "Ce flash info n'est plus gardé (une semaine au plus)")
+    return meta
+
+
+@app.get("/api/flash/{fid}/audio")
+async def flash_audio(fid: str) -> FileResponse:
+    path = flash.audio_file(fid)
+    if not path:
+        raise HTTPException(404, "Ce flash info n'est plus gardé (une semaine au plus)")
+    return FileResponse(path, media_type="audio/mpeg" if path.suffix == ".mp3" else "audio/wav")
 
 
 class DesktopNotifyBody(BaseModel):

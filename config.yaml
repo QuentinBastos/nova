@@ -23,6 +23,7 @@ weather:                          # météo du résumé du matin (Open-Meteo, sa
 news:                             # grands titres du résumé du matin (fils RSS ou Atom) ; vide = pas de titres
   feeds: []                       # ex. ["https://www.franceinfo.fr/titres.rss", "https://www.lemonde.fr/rss/une.xml"]
   count: 3
+  flash_count: 6                  # articles lus (titre et chapeau) dans le flash info parlé
 
 mac:                              # la machine maison (Mac, PC Windows ou Linux) : son Ollama local
   label: Machine maison

@@ -1,17 +1,24 @@
 'use client';
 
-// Réglages > Notifications : alertes des agents (fin de session, attente de ta réponse, ticket bloqué) et
-// résumé du matin.
+// Réglages > Notifications : alertes des agents (fin de session, attente de ta réponse, ticket bloqué), résumé du
+// matin et flash info parlé (si la voix de Nova, Kokoro, est installée sur la machine maison).
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { SectionHeader, Switch } from './ui';
 
-type Settings = { agents: boolean; morning_time: string };
+type Settings = {
+  agents: boolean;
+  morning_time: string;
+  flash_time: string;
+  flash_voice: boolean;
+};
 
 export function NotifySection({ open }: { open: boolean }) {
   const [s, setS] = useState<Settings | null>(null);
   const [time, setTime] = useState('');
+  const [flashTime, setFlashTime] = useState('');
   const [busy, setBusy] = useState(false);
+  const [flashBusy, setFlashBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -20,6 +27,7 @@ export function NotifySection({ open }: { open: boolean }) {
       const data = (await r.json()) as Settings;
       setS(data);
       setTime(data.morning_time);
+      setFlashTime(data.flash_time);
     } catch {
       /* hors connexion */
     }
@@ -55,6 +63,21 @@ export function NotifySection({ open }: { open: boolean }) {
       toast.error('Résumé non envoyé');
     } finally {
       setBusy(false);
+    }
+  };
+
+  // Prépare le bulletin (une demi-minute de lecture pour Kokoro) puis envoie sa notification, comme à l'heure dite.
+  const tryFlash = async () => {
+    setFlashBusy(true);
+    try {
+      const r = await fetch('/backend/api/notify/flash', { method: 'POST' });
+      if (!r.ok) throw new Error(String(r.status));
+      const f = (await r.json()) as { contains: string };
+      toast.success('Flash info envoyé', { description: f.contains });
+    } catch {
+      toast.error('Flash info non préparé');
+    } finally {
+      setFlashBusy(false);
     }
   };
 
@@ -121,6 +144,50 @@ export function NotifySection({ open }: { open: boolean }) {
             </div>
           )}
         </div>
+        {s.flash_voice && (
+          <div className="space-y-2 px-4 py-3">
+            <div className="flex items-center gap-3">
+              <div className="min-w-0 flex-1">
+                <p className="text-label text-subhead">Flash info parlé</p>
+                <p className="text-label-2 text-footnote">
+                  Météo, agenda, rappels et titres du jour lus par Nova, comme à la radio. La
+                  notification ouvre le flash, qui se lance tout seul.
+                </p>
+              </div>
+              <Switch
+                on={Boolean(s.flash_time)}
+                onChange={() => void save({ flash_time: s.flash_time ? '' : flashTime || '07:00' })}
+                label="Flash info parlé"
+              />
+            </div>
+            {s.flash_time && (
+              <div className="flex items-center gap-2">
+                <label className="text-label-2 text-footnote" htmlFor="flash-time">
+                  Heure
+                </label>
+                <input
+                  id="flash-time"
+                  type="time"
+                  value={flashTime}
+                  onChange={(e) => setFlashTime(e.target.value)}
+                  onBlur={() =>
+                    flashTime && flashTime !== s.flash_time && void save({ flash_time: flashTime })
+                  }
+                  className="bg-fill-2 text-label rounded-[10px] px-2.5 py-1.5 text-[16px] lg:text-[14px]"
+                />
+                <span className="flex-1" />
+                <button
+                  type="button"
+                  onClick={() => void tryFlash()}
+                  disabled={flashBusy}
+                  className="text-sys-blue text-subhead font-semibold disabled:opacity-50"
+                >
+                  {flashBusy ? 'Préparation…' : 'Essayer maintenant'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );

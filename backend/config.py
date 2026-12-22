@@ -41,9 +41,10 @@ class WeatherCfg(BaseModel):
 
 class NewsCfg(BaseModel):
     """Grands titres du résumé du matin : adresses de fils RSS ou Atom (ex. https://www.franceinfo.fr/titres.rss).
-    Vide : pas de titres."""
+    Vide : pas de titres. `flash_count` : articles lus (titre et chapeau) dans le flash info parlé."""
     feeds: list[str] = Field(default_factory=list)
     count: int = Field(default=3, ge=0, le=10)
+    flash_count: int = Field(default=6, ge=0, le=15)
 
 
 class UserCfg(BaseModel):
