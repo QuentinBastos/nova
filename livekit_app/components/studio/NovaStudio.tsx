@@ -160,6 +160,9 @@ export function NovaStudio() {
   ticketsOnRef.current = ticketsOn;
   const [status, setStatus] = useState<StatusPayload | null>(null);
   const [mode, setMode] = useState<Mode>('auto');
+  // Mode connu (premier état du backend reçu, ou choisi ici) : avant, un message part sans mode et le backend prend
+  // le sien. Sinon un message envoyé à l'ouverture partait en Auto (valeur de départ), même en Privé ou Locale.
+  const modeKnown = useRef(false);
   const [permMode, setPermMode] = useState<PermissionMode>('auto');
   const [confirmCritical, setConfirmCritical] = useState<boolean>(true);
   const {
@@ -603,6 +606,7 @@ export function NovaStudio() {
         if (data.type === 'status') {
           setStatus(data);
           setMode(data.mode);
+          modeKnown.current = true;
           if (data.permission_mode) setPermMode(data.permission_mode);
           if (typeof data.confirm_critical_external === 'boolean') {
             setConfirmCritical(data.confirm_critical_external);
@@ -740,6 +744,7 @@ export function NovaStudio() {
 
   const changeMode = async (next: Mode) => {
     setMode(next);
+    modeKnown.current = true;
     await fetch('/backend/api/mode', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -914,7 +919,7 @@ export function NovaStudio() {
         body: JSON.stringify({
           text,
           conversation_id: cid,
-          mode: opts?.mode ?? mode,
+          mode: opts?.mode ?? (modeKnown.current ? mode : undefined),
           ticket: opts?.ticket ?? null,
           spoken: Boolean(opts?.spoken),
         }),

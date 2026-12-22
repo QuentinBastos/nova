@@ -56,3 +56,25 @@ test("une question de Claude Code reçoit sa réponse depuis la Todo", async ({
   expect(answer.updated_input.answers).toEqual({ "Quelle base ?": "SQLite" });
   await expect(card).toHaveCount(0);
 });
+
+test("message envoyé avant le premier état : le mode du backend, pas « Auto » par défaut", async ({
+  page,
+}) => {
+  // Flux d'état retenu (réseau lent à l'ouverture) : le Studio ne connaît pas encore le mode choisi (ici Locale).
+  // Avant, il envoyait « auto », sa valeur de départ : la demande partait vers Claude, même en Privé ou Locale.
+  await page.route("**/backend/api/events", () => {});
+  await page.goto("/?view=chat");
+  const box = page.getByRole("textbox", { name: "Message à Nova" });
+  await box.fill("Avant le premier état");
+  const sent = page.waitForRequest("**/backend/api/chat");
+  await box.press("Enter");
+  expect((await sent).postDataJSON().mode).toBeUndefined();
+  await expect(
+    page
+      .getByText(/IA locale .* est coupée|Aucun moteur n'a pu répondre/)
+      .first(),
+  ).toBeVisible({ timeout: 45_000 });
+  await expect(
+    page.getByText("Cette conversation est avec Claude", { exact: false }),
+  ).toHaveCount(0);
+});
