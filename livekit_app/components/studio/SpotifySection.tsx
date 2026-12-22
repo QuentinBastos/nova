@@ -34,7 +34,19 @@ export function SpotifySection({ open }: { open: boolean }) {
     }
   }, []);
   useEffect(() => {
-    if (open) void load();
+    if (!open) return;
+    void load();
+    // Retour de la page de Spotify (ouverte dans Chrome sur le téléphone, dans un onglet ailleurs) : l'état
+    // « relié » se relit dès que Nova revient à l'écran.
+    const again = () => {
+      if (document.visibilityState === 'visible') void load();
+    };
+    document.addEventListener('visibilitychange', again);
+    window.addEventListener('focus', again);
+    return () => {
+      document.removeEventListener('visibilitychange', again);
+      window.removeEventListener('focus', again);
+    };
   }, [open, load]);
 
   const post = async (path: string, body: unknown) => {

@@ -239,8 +239,8 @@ async def play(query: str, kind: str = "auto") -> dict[str, Any]:
     if not query:
         await _api("PUT", "/me/player/play", params={"device_id": (await _device())["id"]})
         return {"ok": True, "said": "Lecture reprise"}
-    found = await _api("GET", "/search", params={"q": query, "type": "artist,track,album,playlist", "limit": 3,
-                                                  "market": "from_token"})
+    # Sans « market=from_token » : il demande l'accès au profil privé (user-read-private), refusé (403) sinon.
+    found = await _api("GET", "/search", params={"q": query, "type": "artist,track,album,playlist", "limit": 3})
     uri, label = pick(found, query, kind)
     device = await _device()
     body = {"uris": [uri]} if uri.startswith("spotify:track:") else {"context_uri": uri}

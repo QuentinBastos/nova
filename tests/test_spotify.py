@@ -106,6 +106,8 @@ def test_artiste_nomme_joue_sur_le_telephone(fake):
     assert (method, path, params) == ("PUT", "/v1/me/player/play", {"device_id": "tel"})
     assert json.loads(body) == {"context_uri": "spotify:artist:zuto"}
     assert said["said"] == "Je lance les titres de ZUTOMAYO sur Pixel 10 Pro"
+    search = next(c for c in fake.calls if c[1] == "/v1/search")
+    assert "market" not in search[2]       # « from_token » demanderait l'accès au profil privé : 403
 
 
 def test_morceau_et_appareil_deja_actif(fake):
