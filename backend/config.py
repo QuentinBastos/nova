@@ -41,10 +41,14 @@ class WeatherCfg(BaseModel):
 
 class NewsCfg(BaseModel):
     """Grands titres du résumé du matin : adresses de fils RSS ou Atom (ex. https://www.franceinfo.fr/titres.rss).
-    Vide : pas de titres. `flash_count` : articles lus (titre et chapeau) dans le flash info parlé."""
+    Vide : pas de titres. `flash_count` : articles lus (titre et chapeau) dans le flash info parlé ; `radio` : vrai
+    journal de radio pour le flash, à la place de ces articles."""
     feeds: list[str] = Field(default_factory=list)
     count: int = Field(default=3, ge=0, le=10)
     flash_count: int = Field(default=6, ge=0, le=15)
+    # Flash info : vrai journal de radio (fils de podcast, ex. les journaux de France Inter) lu après la partie de
+    # Nova (météo, agenda, rappels), à la place des titres lus par Nova. Le plus récent publié le jour même est pris.
+    radio: list[str] = Field(default_factory=list)
 
 
 class UserCfg(BaseModel):

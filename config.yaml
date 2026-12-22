@@ -24,6 +24,11 @@ news:                             # grands titres du résumé du matin (fils RSS
   feeds: []                       # ex. ["https://www.franceinfo.fr/titres.rss", "https://www.lemonde.fr/rss/une.xml"]
   count: 3
   flash_count: 6                  # articles lus (titre et chapeau) dans le flash info parlé
+  radio: []                       # flash info : vrai journal de radio après la partie de Nova (fils de podcast), ex.
+                                  # France Inter 6h30, 7h, 8h (le plus récent du jour est pris) :
+                                  # https://radiofrance-podcast.net/podcast09/podcast_7cdabb5c-967c-11e0-b8ee-842b2b72cd1d.xml
+                                  # https://radiofrance-podcast.net/podcast09/podcast_5df86824-829a-41b9-96c5-89795abb6fee.xml
+                                  # https://radiofrance-podcast.net/podcast09/podcast_72410411-a76f-4c36-99f5-3918fbc24bb8.xml
 
 mac:                              # la machine maison (Mac, PC Windows ou Linux) : son Ollama local
   label: Machine maison

@@ -179,9 +179,16 @@ def _goodbye(now: datetime) -> str:
     return f"C'était ton flash info. {wish} !"
 
 
-async def script(now: datetime) -> tuple[list[str], list[str]]:
-    """Les paragraphes du bulletin, lus un à un, et ce qu'il contient (« la météo », « 6 titres »…)."""
-    count = settings.news.flash_count
+def radio_intro(radio: dict[str, Any]) -> str:
+    """« Place au journal de France Inter. » : la voix de Nova passe la main au vrai journal."""
+    station = radio.get("station") or ""
+    return f"Place au journal{' de ' + station if station else ''}."
+
+
+async def script(now: datetime, radio: dict[str, Any] | None = None) -> tuple[list[str], list[str]]:
+    """Les paragraphes du bulletin, lus un à un, et ce qu'il contient (« la météo », « 6 titres »…). Avec `radio`
+    (vrai journal, joué après) : pas de titres lus par Nova, elle passe la main au journal à la fin."""
+    count = 0 if radio else settings.news.flash_count
     weather, agenda, news = await asyncio.gather(morning_extras.weather_today(_memory),
                                                  morning_extras.agenda_today(now),
                                                  morning_extras.news_items(count))
@@ -201,7 +208,11 @@ async def script(now: datetime) -> tuple[list[str], list[str]]:
         parts.append("Les titres de l'actualité.")
         parts += [article_words(item) for item in news]
         has.append(f"{len(news)} titre{'s' if len(news) > 1 else ''} de l'actualité")
-    parts.append(_goodbye(now))
+    if radio:
+        parts.append(radio_intro(radio))
+        has.append(f"le journal{' de ' + radio['station'] if radio.get('station') else ''}")
+    else:
+        parts.append(_goodbye(now))
     return parts, has
 
 
@@ -302,6 +313,24 @@ async def _speak(parts: list[str], out: Path) -> tuple[Any, int, str]:
     return samples, rate, "kokoro"
 
 
+MAX_RADIO_BYTES = 80 * 1024 * 1024
+
+
+async def _radio_audio(radio: dict[str, Any], rate: int) -> Any:
+    """Le vrai journal (m4a, mp3) téléchargé puis décodé en mono à `rate` Hz, pour suivre la voix de Nova."""
+    import httpx
+
+    from .voice import decode_audio
+
+    async with httpx.AsyncClient(timeout=60.0, follow_redirects=True,
+                                 headers={"User-Agent": "Nova (morning summary)"}) as client:
+        resp = await client.get(radio["url"])
+        resp.raise_for_status()
+    if len(resp.content) > MAX_RADIO_BYTES:
+        raise ValueError("journal trop gros")
+    return await asyncio.to_thread(decode_audio, resp.content, rate)
+
+
 def describe(has: list[str]) -> str:
     """« la météo, ton agenda et 6 titres de l'actualité »."""
     return has[0] if len(has) == 1 else ", ".join(has[:-1]) + " et " + has[-1] if has else "les nouvelles"
@@ -316,14 +345,32 @@ async def build(now: datetime | None = None) -> dict[str, Any]:
         if last and time.time() - float(last.get("made_at") or 0) < FRESH_S:
             return last
         now = now or datetime.now()
-        parts, has = await script(now)
+        # Vrai journal de radio (news.radio) : téléchargé avant la lecture, pour que Nova ne lui passe pas la main
+        # s'il ne vient pas (les titres lus par Nova le remplacent alors).
+        radio = await morning_extras.radio_episode(now)
+        radio_audio = None
+        if radio:
+            try:
+                radio_audio = await _radio_audio(radio, 24000)
+            except Exception as exc:  # noqa: BLE001 - réseau, format : le flash part avec les titres lus par Nova
+                log.warning("Journal de radio %s : %s ; titres lus par Nova", radio.get("title"), exc)
+                radio = None
+        parts, has = await script(now, radio)
         started = time.monotonic()
         out = folder()
         out.mkdir(parents=True, exist_ok=True)
         samples, rate, voice = await _speak(parts, out)
+        shown = list(parts)
+        if radio and radio_audio is not None:
+            import numpy as np
+
+            if rate != 24000:
+                radio_audio = await _radio_audio(radio, rate)
+            samples = np.concatenate([np.asarray(samples, dtype=np.float32), radio_audio])
+            shown.append(f"▶ {radio['title']}" + (f" ({radio['station']})" if radio.get("station") else ""))
         fid = now.strftime("%Y%m%d-%H%M")
         audio = await asyncio.to_thread(_encode, samples, rate, out / fid)
-        meta = {"id": fid, "at": now.isoformat(timespec="minutes"), "made_at": time.time(), "parts": parts,
+        meta = {"id": fid, "at": now.isoformat(timespec="minutes"), "made_at": time.time(), "parts": shown,
                 "contains": describe(has), "seconds": round(len(samples) / rate), "audio": audio, "voice": voice}
         tmp = out / f"{fid}.json.tmp"
         tmp.write_text(json.dumps(meta, ensure_ascii=False))

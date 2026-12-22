@@ -308,3 +308,84 @@ def test_heure_venue_une_fois_par_jour(sources, monkeypatch):
             asyncio.run(alerts._daily_forever("flash_time", "flash_sent", alerts.send_flash, "flash info"))
     assert calls == [1]
     main.memory.kv_set("flash_time", "")
+
+
+RADIO = {"title": "Le journal de 07h00 du mardi 22 décembre 2026", "station": "France Inter",
+         "url": "https://radiofrance-podcast.net/journal.m4a", "published": NOW, "seconds": 771}
+
+
+def test_vrai_journal_apres_la_partie_de_nova(sources, monkeypatch):
+    put, kokoro = sources
+    put(news=[{"title": "Titre lu par Nova", "summary": ""}], weather={"name": "Lyon", "low": 3, "high": 9,
+                                                                         "sky": "pluie", "rain": 90})
+
+    async def episode(_now):
+        return RADIO
+
+    async def audio(radio, rate):
+        assert radio is RADIO and rate == 24000
+        return np.zeros(24000 * 5, dtype="float32")
+
+    monkeypatch.setattr(morning_extras, "radio_episode", episode)
+    monkeypatch.setattr(flash, "_radio_audio", audio)
+    meta = asyncio.run(flash.build(NOW))
+    spoken = kokoro.read[0]
+    assert spoken[-1] == "Place au journal de France Inter." and "Titre lu par Nova." not in spoken
+    assert meta["parts"][-1] == "▶ Le journal de 07h00 du mardi 22 décembre 2026 (France Inter)"
+    assert meta["seconds"] == len(spoken) + 5           # la voix de Nova puis le journal, d'un seul tenant
+    assert meta["contains"] == "la météo et le journal de France Inter"
+
+
+def test_journal_injoignable_titres_lus_par_nova(sources, monkeypatch):
+    put, kokoro = sources
+    put(news=[{"title": "Titre lu par Nova", "summary": ""}])
+
+    async def episode(_now):
+        return RADIO
+
+    async def down(radio, rate):
+        raise OSError("coupé")
+
+    monkeypatch.setattr(morning_extras, "radio_episode", episode)
+    monkeypatch.setattr(flash, "_radio_audio", down)
+    meta = asyncio.run(flash.build(NOW))
+    assert "Titre lu par Nova." in kokoro.read[0] and not meta["parts"][-1].startswith("▶")
+    assert meta["parts"][-1] == "C'était ton flash info. Bonne journée !"
+
+
+def _podcast(*items):
+    body = "".join(f"<item><title>{t}</title><pubDate>{d}</pubDate><itunes:duration>{dur}</itunes:duration>"
+                   f'<enclosure url="{u}" type="audio/mp4"/></item>' for t, d, dur, u in items)
+    return ('<?xml version="1.0"?><rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" version="2.0">'
+            f"<channel><title>Journal</title><itunes:author>France Inter</itunes:author>{body}</channel></rss>").encode()
+
+
+def test_journal_le_plus_recent_du_jour(monkeypatch):
+    from datetime import UTC
+
+    def rfc(local):
+        return datetime.fromisoformat(local).astimezone(UTC).strftime("%a, %d %b %Y %H:%M:%S +0000")
+
+    feeds = {
+        "https://r/6h30": _podcast(("Journal de 6h30", rfc("2026-12-22T06:30"), "00:12:13", "https://a/630.m4a"),
+                                   ("Journal d'hier", rfc("2026-12-21T06:30"), "12:00", "https://a/hier.m4a")),
+        "https://r/7h": _podcast(("Journal de 7h", rfc("2026-12-22T07:00"), "771", "https://a/7.m4a")),
+        "https://r/8h": _podcast(("Journal de 8h (pas encore)", rfc("2026-12-22T08:00"), "1057", "https://a/8.m4a")),
+        "https://r/panne": OSError("coupé"),
+    }
+
+    async def fetch(url):
+        if isinstance(feeds[url], Exception):
+            raise feeds[url]
+        return feeds[url]
+
+    monkeypatch.setattr(morning_extras, "_feed_bytes", fetch)
+    monkeypatch.setattr(settings.news, "radio", list(feeds))
+    # À 7 h 05 : celui de 7 h (pas celui de 8 h, à venir ; pas celui d'hier) ; à 7 h, celui de 6 h 30.
+    got = asyncio.run(morning_extras.radio_episode(datetime(2026, 12, 22, 7, 5)))
+    assert (got["title"], got["station"], got["url"], got["seconds"]) == \
+        ("Journal de 7h", "France Inter", "https://a/7.m4a", 771)
+    assert asyncio.run(morning_extras.radio_episode(datetime(2026, 12, 22, 6, 59)))["title"] == "Journal de 6h30"
+    assert asyncio.run(morning_extras.radio_episode(datetime(2026, 12, 23, 7, 0))) is None
+    monkeypatch.setattr(settings.news, "radio", [])
+    assert asyncio.run(morning_extras.radio_episode(datetime(2026, 12, 22, 7, 5))) is None

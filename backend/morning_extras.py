@@ -11,6 +11,7 @@ import logging
 import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -170,9 +171,7 @@ def _text(node: Any) -> str:
     return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", raw)).split())
 
 
-async def _feed_items(url: str) -> list[dict[str, str]]:
-    """Articles d'un fil RSS ou Atom, dans son ordre (le plus récent en tête chez les journaux) : {"title",
-    "summary"}, le chapeau pouvant être vide."""
+async def _feed_bytes(url: str) -> bytes:
     # En-tête HTTP : ASCII seulement (un accent faisait échouer chaque lecture).
     async with httpx.AsyncClient(timeout=8.0, follow_redirects=True,
                                  headers={"User-Agent": "Nova (morning summary)"}) as client:
@@ -180,7 +179,13 @@ async def _feed_items(url: str) -> list[dict[str, str]]:
         resp.raise_for_status()
     if len(resp.content) > _MAX_FEED:
         raise ValueError("fil trop gros")
-    root = ET.fromstring(resp.content)
+    return resp.content
+
+
+async def _feed_items(url: str) -> list[dict[str, str]]:
+    """Articles d'un fil RSS ou Atom, dans son ordre (le plus récent en tête chez les journaux) : {"title",
+    "summary"}, le chapeau pouvant être vide."""
+    root = ET.fromstring(await _feed_bytes(url))
     items = []
     for node in root.findall(".//item"):
         items.append({"title": _text(node.find("title")), "summary": _text(node.find("description"))})
@@ -228,3 +233,57 @@ async def news_line() -> str:
     sans fil réglé ou si aucun ne répond."""
     picked = await news_items(settings.news.count)
     return "à la une : " + " ; ".join(_cut(i["title"]) for i in picked) if picked else ""
+
+
+_ITUNES = "{http://www.itunes.com/dtds/podcast-1.0.dtd}"
+
+
+def _seconds(duration: str) -> int:
+    """« 00:12:51 », « 12:51 » ou « 771 » → secondes (0 si illisible)."""
+    try:
+        total = 0
+        for part in duration.strip().split(":"):
+            total = total * 60 + int(part)
+        return total
+    except ValueError:
+        return 0
+
+
+def _episodes(xml: bytes) -> list[dict[str, Any]]:
+    channel = ET.fromstring(xml).find("channel")
+    if channel is None:
+        return []
+    station = " ".join((channel.findtext(f"{_ITUNES}author") or "").split())
+    out = []
+    for item in channel.findall("item"):
+        enclosure = item.find("enclosure")
+        url = enclosure.get("url", "") if enclosure is not None else ""
+        try:
+            published = parsedate_to_datetime(item.findtext("pubDate") or "").astimezone().replace(tzinfo=None)
+        except (TypeError, ValueError):
+            continue
+        if not url.startswith("https://"):
+            continue
+        out.append({"title": " ".join((item.findtext("title") or "").split()), "station": station, "url": url,
+                    "published": published, "seconds": _seconds(item.findtext(f"{_ITUNES}duration") or "")})
+    return out
+
+
+async def radio_episode(now: datetime | None = None) -> dict[str, Any] | None:
+    """Le journal le plus récent publié aujourd'hui parmi les fils de news.radio (ex. France Inter 6h30, 7h, 8h :
+    à 7 h pile, celui de 7 h n'est pas encore en ligne, celui de 6 h 30 l'est) ; None sans fil, sans journal du jour,
+    ou si aucun fil ne répond. {"title", "station", "url", "published", "seconds"}."""
+    feeds = [f.strip() for f in settings.news.radio if f.strip()]
+    if not feeds:
+        return None
+    now = now or datetime.now()
+    results = await asyncio.gather(*(_feed_bytes(f) for f in feeds), return_exceptions=True)
+    today: list[dict[str, Any]] = []
+    for url, res in zip(feeds, results, strict=True):
+        try:
+            if isinstance(res, BaseException):
+                raise res
+            today += [e for e in _episodes(res) if e["published"].date() == now.date() and e["published"] <= now]
+        except Exception as exc:  # noqa: BLE001 - un fil en panne n'empêche pas les autres
+            log.warning("Journal de radio %s illisible : %s", url, exc)
+    return max(today, key=lambda e: e["published"]) if today else None
