@@ -754,6 +754,18 @@ export function openLayer(): { top: () => boolean; close: () => void } {
 const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+/** Tab et Maj+Tab tournent dans une fenêtre modale (`root`) au lieu de passer à la page derrière elle. */
+export function trapTab(e: KeyboardEvent, root: HTMLElement | null): void {
+  const items = Array.from(root?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []).filter(
+    (el) => el.offsetParent !== null || el === document.activeElement
+  );
+  if (!items.length) return;
+  const i = items.indexOf(document.activeElement as HTMLElement);
+  const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i + 1) % items.length;
+  e.preventDefault();
+  items[next]?.focus();
+}
+
 /** Rend le focus à ce qui a ouvert une fenêtre. Remplacé ou caché entre-temps (bouton du bandeau devenu la ligne
  *  d'attente, bouton d'Entretien caché pendant l'attente), il va au plus proche de ses parents encore affichés :
  *  à ce qui y est marqué data-focus-return (la ligne d'attente, pas son « Annuler »), sinon à son premier élément
@@ -820,13 +832,7 @@ export function ModalDialog({
         onCloseRef.current();
         return;
       }
-      if (e.key !== 'Tab') return;
-      const items = Array.from(panelRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);
-      if (!items.length) return;
-      const i = items.indexOf(document.activeElement as HTMLElement);
-      const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i + 1) % items.length;
-      e.preventDefault();
-      items[next]?.focus();
+      if (e.key === 'Tab') trapTab(e, panelRef.current);
     };
     document.addEventListener('keydown', onKey, true);
     return () => {

@@ -13,7 +13,7 @@ import {
   RotateCcw,
   X,
 } from 'lucide-react';
-import { cx, openLayer } from './ui';
+import { cx, openLayer, trapTab } from './ui';
 
 export interface Capability {
   available: boolean;
@@ -139,6 +139,7 @@ export function SettingsSheet({
   const { info, error } = useSystemInfo(open);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -151,6 +152,8 @@ export function SettingsSheet({
         e.stopPropagation();
         onClose();
       }
+      // Fenêtre modale : le clavier reste dedans (il passait à la recherche et aux conversations derrière).
+      if (e.key === 'Tab' && layer.top()) trapTab(e, dialogRef.current);
     };
     window.addEventListener('keydown', onKey, true);
     return () => {
@@ -190,6 +193,7 @@ export function SettingsSheet({
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
