@@ -142,3 +142,20 @@ def test_conversation_et_notes_partagent_le_meme_whisper(monkeypatch):
         taken = asyncio.run(notes._model())
         assert (talk is taken) == (name == "large-v3-turbo")
     assert names == ["large-v3-turbo", "small"]
+
+
+def test_notes_repli_sur_le_processeur_comme_la_conversation(monkeypatch):
+    """Les notes passent par le même chargement que la conversation (voice.load_whisper) : GPU qui refuse, puis
+    processeur ; et la conversation retrouve ensuite ce modèle du processeur sans le recharger."""
+    from backend import notes
+    from backend.config import settings
+
+    _machine(monkeypatch, "Darwin", "arm64", 0)
+    loads = _fake_whisper(monkeypatch, fail_load={"mps"}, fail_run=set())
+    monkeypatch.setattr(notes, "_whisper", None)
+    monkeypatch.setattr(settings.notes, "stt_model", "large-v3-turbo")
+    assert asyncio.run(notes._model()) is not None
+    assert loads == [("mps", "float16"), ("cpu", "int8")]
+    v = voice.Voice(VoiceCfg(stt_model="large-v3-turbo"))
+    asyncio.run(v._stt_model())
+    assert v._stt_device == "cpu" and loads == [("mps", "float16"), ("cpu", "int8"), ("mps", "float16")]

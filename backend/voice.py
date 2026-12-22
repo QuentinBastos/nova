@@ -110,6 +110,18 @@ def shared_whisper(name: str, device: str, compute_type: str) -> Any:
         return _whispers[key]
 
 
+def load_whisper(name: str, device: str, compute_type: str, cpu_compute_type: str) -> tuple[Any, str]:
+    """(Whisper `name`, périphérique) : sur `device`, sinon sur le processeur si le GPU refuse (pilote, CUDA, cuDNN,
+    Metal). Appel bloquant : depuis un fil. Sert à la conversation vocale et aux notes."""
+    try:
+        return shared_whisper(name, device, compute_type), device
+    except Exception:
+        if device == "cpu":
+            raise
+        log.exception("Whisper %s sur %s impossible, repli sur le processeur", name, device)
+        return shared_whisper(name, "cpu", cpu_compute_type), "cpu"
+
+
 def forget_whisper(model: Any) -> None:
     """Retire un Whisper qui ne sait pas calculer (GPU sans cuDNN…) : il ne resservira plus et sa mémoire part."""
     with _whispers_lock:
@@ -138,15 +150,8 @@ class Voice:
             if self._stt is None:
                 device, compute = await asyncio.to_thread(stt_device, self.cfg.stt_device, self.cfg.stt_compute_type)
                 log.info("Chargement de Whisper %s (%s, %s)…", self.cfg.stt_model, device, compute)
-                try:
-                    self._stt = await asyncio.to_thread(shared_whisper, self.cfg.stt_model, device, compute)
-                    self._stt_device = device
-                except Exception:
-                    if device == "cpu":
-                        raise
-                    # GPU indisponible (pilote, CUDA, cuDNN, backend expérimental) : repli sur le processeur.
-                    log.exception("Whisper sur %s impossible, repli sur le processeur", device)
-                    await self._stt_on_cpu()
+                self._stt, self._stt_device = await asyncio.to_thread(
+                    load_whisper, self.cfg.stt_model, device, compute, self.cfg.stt_compute_type)
             return self._stt
 
     async def _stt_on_cpu(self) -> None:

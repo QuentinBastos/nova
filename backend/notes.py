@@ -896,22 +896,16 @@ async def _model() -> Any:
     global _whisper
     async with _whisper_lock:
         if _whisper is None:
-            from .voice import shared_whisper, stt_device
+            from .voice import load_whisper, stt_device
 
             device, compute = await asyncio.to_thread(stt_device, settings.voice.stt_device,
                                                       settings.voice.stt_compute_type)
             log.info("Whisper des notes : %s (%s)", settings.notes.stt_model, device)
             try:
-                _whisper = await asyncio.to_thread(shared_whisper, settings.notes.stt_model, device, compute)
+                _whisper, _device = await asyncio.to_thread(load_whisper, settings.notes.stt_model, device, compute,
+                                                            settings.voice.stt_compute_type)
             except Exception as exc:
-                if device == "cpu":
-                    raise _model_error(exc) from exc
-                log.exception("Whisper des notes sur %s impossible : processeur", device)
-                try:
-                    _whisper = await asyncio.to_thread(shared_whisper, settings.notes.stt_model, "cpu",
-                                                       settings.voice.stt_compute_type)
-                except Exception as exc:
-                    raise _model_error(exc) from exc
+                raise _model_error(exc) from exc
         return _whisper
 
 
