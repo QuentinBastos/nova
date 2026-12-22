@@ -198,7 +198,7 @@ function LimitActions({
             })
           }
           className={cx(
-            'bg-sys-blue flex items-center gap-1.5 rounded-full font-semibold text-white',
+            'bg-sys-blue-fill flex items-center gap-1.5 rounded-full font-semibold text-white',
             size
           )}
         >

@@ -129,7 +129,7 @@ export function LocalModelCard({
           <button
             type="button"
             onClick={() => void start()}
-            className="bg-sys-blue mt-3 flex min-h-11 items-center gap-1.5 rounded-full px-4 text-[14px] font-semibold text-white lg:min-h-8 lg:text-[13px]"
+            className="bg-sys-blue-fill mt-3 flex min-h-11 items-center gap-1.5 rounded-full px-4 text-[14px] font-semibold text-white lg:min-h-8 lg:text-[13px]"
           >
             <Download className="h-3.5 w-3.5" aria-hidden />
             {pull?.error ? 'Réessayer' : 'Télécharger'}

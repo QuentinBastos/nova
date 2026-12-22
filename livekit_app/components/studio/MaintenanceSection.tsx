@@ -742,7 +742,7 @@ function RestoreDialog({
         <button
           type="button"
           disabled={!picked.size || busy}
-          className="bg-sys-blue text-footnote flex h-9 items-center gap-1.5 rounded-full px-4 font-semibold text-white disabled:opacity-50"
+          className="bg-sys-blue-fill text-footnote flex h-9 items-center gap-1.5 rounded-full px-4 font-semibold text-white disabled:opacity-50"
           onClick={() => void restore()}
         >
           {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}

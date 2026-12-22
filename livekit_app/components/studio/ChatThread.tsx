@@ -158,7 +158,7 @@ export function ChatThread({
             className={cx('flex flex-col', msg.role === 'user' ? 'items-end' : 'items-start')}
           >
             {msg.role === 'user' ? (
-              <div className="bg-sys-blue max-w-[85%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-[15px] leading-snug [overflow-wrap:anywhere] whitespace-pre-wrap text-white">
+              <div className="bg-sys-blue-fill max-w-[85%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-[15px] leading-snug [overflow-wrap:anywhere] whitespace-pre-wrap text-white">
                 {msg.content}
               </div>
             ) : (

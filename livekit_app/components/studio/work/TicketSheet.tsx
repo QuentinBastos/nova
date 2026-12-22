@@ -1398,7 +1398,7 @@ export function TicketSheet({
                       type="button"
                       disabled={savingDesc}
                       onClick={() => saveDescription()}
-                      className="bg-sys-blue text-body lg:text-footnote flex min-h-11 items-center rounded-full px-4 font-semibold text-white disabled:opacity-50 lg:min-h-8"
+                      className="bg-sys-blue-fill text-body lg:text-footnote flex min-h-11 items-center rounded-full px-4 font-semibold text-white disabled:opacity-50 lg:min-h-8"
                     >
                       {savingDesc ? 'Enregistrement…' : 'Enregistrer'}
                     </button>

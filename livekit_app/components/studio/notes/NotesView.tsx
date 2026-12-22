@@ -587,7 +587,7 @@ function TodoDialog({
         <button
           type="button"
           disabled={!count || busy}
-          className="bg-sys-blue text-footnote h-9 rounded-full px-4 font-semibold text-white disabled:opacity-50"
+          className="bg-sys-blue-fill text-footnote h-9 rounded-full px-4 font-semibold text-white disabled:opacity-50"
           onClick={async () => {
             setBusy(true);
             let done = 0;
@@ -2004,7 +2004,7 @@ function PageSheet({
           <div className="flex gap-2">
             <button
               type="button"
-              className="bg-sys-blue text-footnote h-9 rounded-full px-3.5 font-semibold text-white"
+              className="bg-sys-blue-fill text-footnote h-9 rounded-full px-3.5 font-semibold text-white"
               onClick={() => setTodoItems(actions)}
             >
               Choisir
@@ -2641,7 +2641,7 @@ function NotesViewInner({
           onClick={toggle}
           disabled={importing}
           className={cx(
-            'bg-sys-blue flex items-center gap-1.5 rounded-full font-semibold text-white disabled:opacity-50',
+            'bg-sys-blue-fill flex items-center gap-1.5 rounded-full font-semibold text-white disabled:opacity-50',
             compact ? 'h-8 px-3 text-[13px]' : 'h-10 px-4 text-[14px]'
           )}
         >
@@ -2845,7 +2845,7 @@ function NotesViewInner({
             <button
               type="button"
               onClick={() => void createPage(null).catch((e: Error) => toast.error(e.message))}
-              className="bg-sys-blue inline-flex h-11 items-center gap-2 rounded-full px-5 font-semibold text-white"
+              className="bg-sys-blue-fill inline-flex h-11 items-center gap-2 rounded-full px-5 font-semibold text-white"
             >
               <Plus className="h-4 w-4" /> Nouvelle page
             </button>

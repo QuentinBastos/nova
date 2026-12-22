@@ -270,7 +270,9 @@ export function QuestionCard({
                           onClick={() => pick(q.question, opt.label, Boolean(q.multi_select))}
                           className={cx(
                             'min-h-11 max-w-full rounded-[14px] px-3.5 py-2 text-left text-[14px] transition-colors lg:min-h-8 lg:py-1.5 lg:text-[13px]',
-                            on ? 'bg-sys-blue text-white' : 'bg-fill-2 text-label hover:bg-fill-3'
+                            on
+                              ? 'bg-sys-blue-fill text-white'
+                              : 'bg-fill-2 text-label hover:bg-fill-3'
                           )}
                         >
                           <span className="block font-medium [overflow-wrap:anywhere]">

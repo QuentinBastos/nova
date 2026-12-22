@@ -86,6 +86,8 @@
 
   /* Couleurs système (mode sombre d'iOS et macOS). */
   --color-sys-blue: #0a84ff;
+  /* Fond bleu sous du texte blanc (boutons pleins, bulle du chat) : 4,7:1 au lieu de 3,65:1 avec #0a84ff. */
+  --color-sys-blue-fill: #0071e3;
   --color-sys-green: #30d158;
   --color-sys-orange: #ff9f0a;
   --color-sys-red: #ff453a;
@@ -98,7 +100,8 @@
   /* Libellés et remplissages : opacités d'Apple, lisibles sur le verre. */
   --color-label: rgb(255 255 255 / 0.94);
   --color-label-2: rgb(235 235 245 / 0.64);
-  --color-label-3: rgb(235 235 245 / 0.46);
+  /* 0,55 et non 0,46 (iOS) : les notes d'explication en gris tertiaire atteignent 4,5:1 sur les cellules. */
+  --color-label-3: rgb(235 235 245 / 0.55);
   --color-label-4: rgb(235 235 245 / 0.2);
   --color-fill: rgb(120 120 128 / 0.32);
   --color-fill-2: rgb(120 120 128 / 0.22);

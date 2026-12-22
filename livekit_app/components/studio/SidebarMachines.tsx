@@ -130,7 +130,7 @@ export function SidebarMachines({
         <span className="flex-1 text-left">Réglages</span>
         {updateCount > 0 && (
           <span
-            className="bg-sys-blue rounded-full px-1.5 text-[11px] leading-[18px] font-semibold text-white"
+            className="bg-sys-blue-fill rounded-full px-1.5 text-[11px] leading-[18px] font-semibold text-white"
             aria-label={`${updateCount} nouveauté${updateCount > 1 ? 's' : ''} de Nova à installer`}
             title="Mise à jour de Nova disponible"
           >
