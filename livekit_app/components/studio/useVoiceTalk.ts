@@ -15,9 +15,11 @@ export function useVoiceTalk(setDictateNow: (on: boolean) => void) {
   // sous un GPS qui parle ; remise à son niveau à la fin.
   const ducked = useRef(false);
   useEffect(() => {
-    // Une seule demande par conversation : l'écoute, la réflexion et la réponse changent `talk` sans la rendre ;
-    // chaque demande est une navigation vers l'appli, espacée de 400 ms des autres (shellGo).
-    if (talk && !ducked.current) {
+    // Une demande à chaque tour d'écoute, pas à chaque état (réflexion, réponse) : chaque demande est une
+    // navigation vers l'appli, espacée de 400 ms des autres (shellGo), qui retardait le « rends la musique » de la
+    // fin. Une par tour suffit à repousser le garde-fou de l'appli (NovaDuck.kt : musique rendue d'office après
+    // 3 minutes sans demande), qu'une seule demande par conversation aurait laissé expirer en pleine conversation.
+    if (talk === 'listening') {
       ducked.current = true;
       shellDuck(true);
     } else if (!talk && ducked.current) {

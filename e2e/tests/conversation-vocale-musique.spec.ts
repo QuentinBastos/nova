@@ -35,6 +35,7 @@ test("musique baissée pendant la conversation vocale, rendue à la fin", async 
   // La conversation va à son terme (une question, puis une réponse simple), puis se coupe seule.
   await expect.poll(() => asked.tts.length, { timeout: 45_000 }).toBe(2);
   await expect(bandeau(page)).toHaveCount(0, { timeout: 10_000 });
-  // Baissée une fois au début, rendue une fois à la fin : pas une demande à chaque changement d'état.
-  await expect.poll(() => duck, { timeout: 10_000 }).toEqual(["1", "0"]);
+  // Une demande par tour d'écoute (deux tours : elle repousse le garde-fou de 3 minutes de l'appli), pas une à
+  // chaque changement d'état (réflexion, réponse), puis la musique rendue une fois à la fin.
+  await expect.poll(() => duck, { timeout: 10_000 }).toEqual(["1", "1", "0"]);
 });
