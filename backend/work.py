@@ -1804,7 +1804,7 @@ def ticket_attach_path(number: int, source: str) -> dict[str, Any]:
     if not src.is_file():
         raise ValueError(f"Fichier introuvable : {src}")
     if src.stat().st_size > 200 * 1024 * 1024:
-        raise ValueError("Fichier de plus de 200 Mo")
+        raise ValueError("Fichier trop gros (plus de 200 Mo)")
     d = files_dir(number)
     d.mkdir(parents=True, exist_ok=True)
     target = _free_name(d, src.name)

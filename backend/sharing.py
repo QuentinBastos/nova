@@ -46,7 +46,7 @@ def put(name: str, data: bytes) -> dict[str, Any]:
     if not data:
         raise ValueError("Fichier vide")
     if len(data) > MAX_BYTES:
-        raise ValueError("Fichier de plus de 50 Mo")
+        raise ValueError(f"Fichier trop gros (plus de {MAX_BYTES // (1024 * 1024)} Mo)")
     cleanup()
     # Fichiers en attente (24 h) bornés en tout : un appareil ne peut pas remplir le disque à coups de partages.
     pending = sum(f.stat().st_size for f in _folder().glob("*/*") if f.is_file()) if _folder().is_dir() else 0

@@ -328,7 +328,7 @@ def _import_audio(note_id: str, src: BinaryIO, filename: str) -> dict[str, Any]:
             while block := src.read(_COPY_BLOCK):
                 size += len(block)
                 if size > MAX_IMPORT:
-                    raise ValueError("Fichier de plus de 2 Go")
+                    raise ValueError("Fichier trop gros (plus de 2 Go)")
                 out.write(block)
         if not size:
             raise ValueError("Fichier vide")
@@ -348,7 +348,7 @@ def add_photo(note_id: str, data: bytes, at_s: float | None) -> dict[str, Any]:
     if not data:
         raise ValueError("Photo vide")
     if len(data) > MAX_PHOTO:
-        raise ValueError("Photo de plus de 20 Mo")
+        raise ValueError("Photo trop grosse (plus de 20 Mo)")
     ext = next((e for magic, e in _PHOTO_TYPES.items() if data.startswith(magic)), None)
     if ext is None or (ext == ".webp" and data[8:12] != b"WEBP"):
         raise ValueError("Image non reconnue (JPEG, PNG, WebP ou GIF)")

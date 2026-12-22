@@ -28,3 +28,19 @@ def test_requete_json_trop_grosse_refusee_avec_la_limite(monkeypatch):
                     headers={"content-type": "application/json", "x-nova": "1"})
     assert r.status_code == 413
     assert r.json()["detail"] == "Fichier trop gros (plus de 2 Mo)"
+
+
+def test_meme_phrase_du_filtre_et_de_la_route():
+    # Le refus dit la taille du fichier, pas celle de son enveloppe : « plus de 50 Mo » partout pour un partage.
+    from backend import sharing
+
+    assert main.too_big_message(sharing.MAX_BYTES) == "Fichier trop gros (plus de 50 Mo)"
+    assert main._too_big("/api/share/files").body == b'{"detail":"Fichier trop gros (plus de 50 Mo)"}'
+    assert main.too_big_message(notes.MAX_IMPORT) == "Fichier trop gros (plus de 2 Go)"
+    try:
+        sharing.put("a.bin", b"x" * (sharing.MAX_BYTES + 1))
+    except ValueError as exc:
+        assert str(exc) == main.too_big_message(sharing.MAX_BYTES)
+    else:
+        raise AssertionError("partage trop gros accepté")
+

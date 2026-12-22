@@ -520,25 +520,38 @@ _STT_MAX = 100 * _MB
 _DEFAULT_BODY_MAX = 64 * _MB
 
 
-def _upload_limit(path: str) -> int:
-    """Taille d'envoi acceptée par une route : celle de son contenu (+ marge pour l'enveloppe multipart)."""
+def _upload_rule(path: str) -> tuple[int, int]:
+    """Taille d'envoi d'une route : (taille du fichier acceptée, marge pour l'enveloppe multipart)."""
     if path == "/api/share/files":
-        return sharing.MAX_BYTES + _MB
+        return sharing.MAX_BYTES, _MB
     if path.startswith("/api/notes/") and path.endswith("/audio"):
-        return notes.MAX_CHUNK + _MB
+        return notes.MAX_CHUNK, _MB
     if path.startswith("/api/notes/") and path.endswith("/import"):
-        return notes.MAX_IMPORT + 16 * _MB   # import d'un enregistrement : jusqu'à 2 Go
+        return notes.MAX_IMPORT, 16 * _MB   # import d'un enregistrement : jusqu'à 2 Go
     if path.startswith("/api/notes/") and path.endswith("/photo"):
-        return notes.MAX_PHOTO + _MB
+        return notes.MAX_PHOTO, _MB
     if path.startswith("/api/tickets/") and path.endswith("/files"):
-        return _TICKET_FILE_MAX + _MB
+        return _TICKET_FILE_MAX, _MB
     if path in ("/api/voice/stt", "/v1/audio/transcriptions"):
-        return _STT_MAX + _MB
-    return _DEFAULT_BODY_MAX
+        return _STT_MAX, _MB
+    return _DEFAULT_BODY_MAX, 0
 
 
-def _too_big(limit: int) -> JSONResponse:
-    return JSONResponse({"detail": f"Fichier trop gros (plus de {max(1, limit // _MB)} Mo)"}, status_code=413)
+def _upload_limit(path: str) -> int:
+    """Octets acceptés pour le corps d'un envoi : le fichier et son enveloppe."""
+    content, margin = _upload_rule(path)
+    return content + margin
+
+
+def too_big_message(content_max: int) -> str:
+    """« Fichier trop gros (plus de 50 Mo) » : la même phrase que le refus vienne du filtre d'entrée ou de la route,
+    avec la taille du fichier (pas celle de son enveloppe)."""
+    size = f"{content_max // (1024 * _MB)} Go" if content_max >= 1024 * _MB else f"{max(1, content_max // _MB)} Mo"
+    return f"Fichier trop gros (plus de {size})"
+
+
+def _too_big(path: str) -> JSONResponse:
+    return JSONResponse({"detail": too_big_message(_upload_rule(path)[0])}, status_code=413)
 
 
 @app.middleware("http")
@@ -547,8 +560,8 @@ async def _limit_uploads(request: Request, call_next: Any) -> Any:
     de taille (fichiers partagés, pièces de ticket, images des notes). Sans taille annoncée (envoi par morceaux),
     _BodyLimit compte en lisant."""
     length = request.headers.get("content-length")
-    if request.method == "POST" and length and length.isdigit() and int(length) > (limit := _upload_limit(request.url.path)):
-        return _too_big(limit)
+    if request.method == "POST" and length and length.isdigit() and int(length) > _upload_limit(request.url.path):
+        return _too_big(request.url.path)
     return await call_next(request)
 
 
@@ -591,7 +604,7 @@ class _BodyLimit:
             if not over:
                 raise
         if over and not started:
-            await _too_big(limit)(scope, receive, send)
+            await _too_big(scope["path"])(scope, receive, send)
 
 
 app.add_middleware(_BodyLimit)
@@ -3205,7 +3218,7 @@ async def upload_ticket_file(number: int, file: UploadFile = File(...)) -> dict[
     await _require_ticket(number)
     data = await file.read(_TICKET_FILE_MAX + 1)
     if len(data) > _TICKET_FILE_MAX:
-        raise HTTPException(413, f"Fichier trop gros (plus de {_TICKET_FILE_MAX // _MB} Mo)")
+        raise HTTPException(413, too_big_message(_TICKET_FILE_MAX))
     saved = work.ticket_save_file(number, file.filename or "fichier", data)
     try:
         await work.ticket_file_comment(number, f"Fichier joint : `{saved['name']}` (sur le Mac : `{saved['path']}`)")
