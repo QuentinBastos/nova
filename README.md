@@ -568,10 +568,18 @@ car la commande `e` de GNU sed lance un programme (sauf l'affichage de lignes pa
   (`https://<machine>.<tailnet>.ts.net:8430`, lue dans `tailscale status`) et la coquille de Nova Studio
   (`tauri://localhost`, `http(s)://tauri.localhost`). Une page d'un autre port de la machine ou d'un autre nœud du
   tailnet ne peut ni valider une action ni changer le mode de permission. Le Studio ne s'affiche jamais dans un
-  cadre d'une autre page (`frame-ancestors 'none'`, `X-Frame-Options: DENY`).
+  cadre d'une autre page (`frame-ancestors 'none'`, `X-Frame-Options: DENY`), et un lien ouvert depuis une réponse ne
+  transmet pas son adresse au site visité (`Referrer-Policy: no-referrer`).
 - **Réseau** : le backend écoute sur 127.0.0.1:8420, l'interface sur 127.0.0.1:8430. **Ne publie jamais le port
   8430 sur ton réseau local** (pas de `0.0.0.0`, pas de redirection de port sur la box) : passe par Tailscale.
   Si tu mets quand même un autre proxy devant, mets `security.trust_local_browser: false`.
+- **Ce qui sort de la machine**, et seulement si la fonction est utilisée : la ville de `weather.city` vers
+  Open-Meteo (météo du matin et du flash) ; les fils RSS et podcasts de `news.feeds` et `news.radio` (franceinfo,
+  Radio France…) ; les recherches web de l'agent vers DuckDuckGo ; les commandes et recherches Spotify vers l'API de
+  Spotify (compte relié) ; les tickets vers GitHub ; le texte des notifications vers Firebase (appli Android) ou le
+  service web push du navigateur ; les téléchargements de modèles depuis ollama.com ; les demandes faites à une IA
+  cloud (Claude Code, Gemini, Codex), quand c'est elle qui répond. Le reste (conversations, notes, voix, mémoire,
+  IA locale) reste sur tes machines.
 - **Secrets** : clés cloud dans `~/.nova/cloud.env`, jeton du PC dans `~/.nova/power_token`, tous deux en 600 ;
   le mot de passe maître de Bitwarden ne passe jamais par Nova.
 

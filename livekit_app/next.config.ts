@@ -38,9 +38,17 @@ const nextConfig: NextConfig = {
               // Jamais dans un cadre d'une autre page (clic piégé sur « Valider ») : Nova Studio et Nova.app
               // ouvrent le Studio comme page principale, pas dans un cadre.
               "frame-ancestors 'none'",
+              // Ni plugin, ni <base> qui détournerait les adresses relatives, ni formulaire envoyé ailleurs.
+              "object-src 'none'",
+              "base-uri 'self'",
+              "form-action 'self'",
             ].join('; '),
           },
           { key: 'X-Frame-Options', value: 'DENY' },
+          // Un lien ouvert depuis une réponse ou une note ne dit pas au site visité l'adresse de Nova (nom de la
+          // machine et du tailnet).
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
         ],
       },
     ];

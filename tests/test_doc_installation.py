@@ -38,3 +38,11 @@ def test_chaque_workflow_de_la_ci_est_cite_dans_le_readme():
             continue        # la CI de chaque push et les builds de l'appli, décrits dans leurs sections
         assert f".github/workflows/{wf.name}" in README, wf.name
 
+
+def test_le_readme_dit_ce_qui_sort_de_la_machine():
+    # Chaque service extérieur que le code appelle est nommé dans la section Sécurité du README.
+    securite = README.split("## Sécurité", 1)[1].split("\n## ", 1)[0]
+    for name in ("Open-Meteo", "Radio France", "DuckDuckGo", "Spotify", "GitHub", "Firebase", "ollama.com",
+                 "Referrer-Policy"):
+        assert name in securite, name
+
