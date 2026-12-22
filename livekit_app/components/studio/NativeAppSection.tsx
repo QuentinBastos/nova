@@ -61,6 +61,8 @@ type Shell = {
   flash?: boolean;
   /** Android : l'appli baisse la musique pendant la conversation vocale (adresse réservée « duck »). */
   duck?: boolean;
+  /** Android : l'appli mène la conversation vocale elle-même, écran verrouillé compris (adresse « talk »). */
+  talk?: boolean;
 };
 
 /** L'appli qui affiche cette page (posé par Nova Studio, src/update.rs), sinon null (navigateur, PWA). */
@@ -206,6 +208,28 @@ function openDiagnostic(shell: Shell) {
 }
 
 type ShellReply = { action: string; ok: boolean; message: string };
+
+/** Conversation vocale menée par l'appli Android (NovaTalkService.kt) : elle continue écran verrouillé, téléphone
+ *  dans la poche. Faux si l'appli ne sait pas (ancienne version, autre système) ou si le micro n'est pas encore
+ *  autorisé : la page la mène alors elle-même (et demande le micro). */
+export function shellTalk(): Promise<boolean> {
+  const shell = novaShell();
+  if (!shell?.talk || !shell.key) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const done = (ok: boolean) => {
+      window.removeEventListener('nova-shell', listener);
+      window.clearTimeout(timer);
+      resolve(ok);
+    };
+    const listener = (e: Event) => {
+      const d = (e as CustomEvent<ShellReply>).detail;
+      if (d?.action === 'talk') done(d.ok);
+    };
+    const timer = window.setTimeout(() => done(false), 5000);
+    window.addEventListener('nova-shell', listener);
+    shellGo(`/__nova_shell__/talk?k=${encodeURIComponent(shell.key ?? '')}`);
+  });
+}
 
 /** Musique (Spotify…) baissée pendant la conversation vocale, puis remise (appli Android, NovaDuck.kt). Sans
  *  effet ailleurs. Répété à chaque étape de la conversation : l'appli rend la main seule après 3 min sans nouvelle. */

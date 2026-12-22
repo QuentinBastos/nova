@@ -11,6 +11,8 @@
     <!-- Flash info parlé (FlashService.kt) : lecture qui continue écran éteint, comme une musique. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Conversation vocale écran verrouillé (NovaTalkService.kt) : micro gardé ouvert par l'appli. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- Page « Diagnostic » : un VPN (Tailscale) est-il actif ? -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Caméra de « Scanner le QR code » (écran de démarrage) : déclarée par tauri-plugin-barcode-scanner. -->
@@ -134,6 +136,12 @@
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>
+
+        <!-- Conversation vocale menée par l'appli : écran verrouillé, téléphone dans la poche. -->
+        <service
+            android:name=".NovaTalkService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
 
         <!-- Flash info parlé : lecteur de l'appli, commandes sur l'écran verrouillé et les écouteurs. -->
         <service

@@ -198,6 +198,17 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
 
   /** Lien de la dernière notification touchée ou du dernier partage (une seule fois), gardé aussi d'un lancement
    * à l'autre pour un partage (NovaShare.open). */
+  /** Conversation vocale menée par l'appli (NovaTalkService.kt), qui continue écran verrouillé ; faux si le micro
+   *  n'est pas autorisé (la page la mène alors elle-même, et demande le micro). */
+  @Command
+  fun talk(invoke: Invoke) {
+    val result = JSObject()
+    val ok = NovaTalkService.ready(activity)
+    if (ok) NovaTalkService.toggle(activity)
+    result.put("ok", ok)
+    invoke.resolve(result)
+  }
+
   /** Musique baissée pendant la conversation vocale (NovaDuck.kt). */
   @Command
   fun duck(invoke: Invoke) {

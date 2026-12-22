@@ -98,6 +98,22 @@ pub fn play_flash(app: &AppHandle, id: &str, subtitle: &str) -> bool {
         == Some(true)
 }
 
+/// Conversation vocale menée par l'appli (NovaTalkService.kt) : vrai si elle a démarré (micro autorisé).
+#[cfg(target_os = "android")]
+pub fn talk(app: &AppHandle) -> bool {
+    app.state::<Push>()
+        .0
+        .run_mobile_plugin::<serde_json::Value>("talk", serde_json::json!({}))
+        .ok()
+        .and_then(|r| r.get("ok").and_then(|v| v.as_bool()))
+        == Some(true)
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn talk(_app: &AppHandle) -> bool {
+    false
+}
+
 /// Musique des autres applis baissée ou remise (NovaDuck.kt).
 #[cfg(target_os = "android")]
 pub fn duck(app: &AppHandle, on: bool) {

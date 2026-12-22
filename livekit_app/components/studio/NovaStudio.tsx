@@ -59,6 +59,7 @@ import {
   NativePushRegister,
   ShellUpdateDialog,
   shellDuck,
+  shellTalk,
 } from './NativeAppSection';
 import { NotifySection } from './NotifySection';
 import { type SearchHit, SearchPalette } from './SearchPalette';
@@ -575,6 +576,15 @@ export function NovaStudio() {
       .then((d: { voice?: boolean } | null) => setFlashVoice(Boolean(d?.voice)))
       .catch(() => undefined);
   }, []);
+  // Appli Android : la conversation est menée par l'appli (écran verrouillé, téléphone dans la poche) ; ailleurs,
+  // ou si le micro n'y est pas encore autorisé, par la page.
+  const talkHere = useCallback(async () => {
+    if (await shellTalk()) {
+      toast('Nova t’écoute, même écran verrouillé : parle après le bip');
+      return;
+    }
+    startTalk();
+  }, [startTalk]);
   const openFromUrl = useCallback(
     (href: string) => {
       const params = new URL(href, window.location.origin).searchParams;
@@ -646,10 +656,10 @@ export function NovaStudio() {
         if (prompt) setInput(prompt.slice(0, 4000));
         // « Parler à Nova » (tuile, raccourci et bouton des écouteurs de l'appli Android, raccourci de la PWA) :
         // conversation vocale, le micro écoute aussitôt.
-        if (params.get('voice') === '1') startTalk();
+        if (params.get('voice') === '1') void talkHere();
       }
     },
-    [setView, startTalk]
+    [setView, talkHere]
   );
   useEffect(() => {
     if (window.location.search) {
