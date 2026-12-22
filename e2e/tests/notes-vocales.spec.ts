@@ -401,6 +401,9 @@ test.describe("deux appareils", () => {
     await expect(
       other.getByText("Enregistrement interrompu", { exact: false }),
     ).toHaveCount(0);
+    // L'enregistrement relit /notes tant que la page est ouverte : une relecture en vol à la fermeture faisait
+    // échouer l'interception (« Response has been disposed ») une fois sur deux en suite complète (A-052).
+    await context.unrouteAll({ behavior: "ignoreErrors" });
   });
 });
 

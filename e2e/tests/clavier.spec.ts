@@ -23,6 +23,9 @@ test("⌘K ouvre la recherche, le champ prend le focus, Échap la ferme", async 
   page,
 }) => {
   await page.goto("/?view=today");
+  // Page active d'abord (données d'Aujourd'hui affichées) : un ⌘K parti avant que React écoute le clavier se perdait
+  // (1 suite complète sur 2 au tour 8 de la passe 3). Pas de second appui : ⌘K ouvre ou referme.
+  await expect(page.getByText("Ta semaine")).toBeVisible();
   await page.keyboard.press("Meta+k");
   await expect(page.getByRole("combobox")).toBeFocused();
   await page.keyboard.press("Escape");
