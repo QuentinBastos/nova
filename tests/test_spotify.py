@@ -5,6 +5,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 import stat
 import time
 from urllib.parse import parse_qs, urlparse
@@ -101,7 +102,8 @@ def test_connexion_pkce_puis_jeton_garde(fake):
     assert q["code_challenge"] == [expected]               # le secret ne part qu'à l'échange, et correspond
     st = spotify.status()
     assert st["linked"] and st["account"] == "Alex"
-    assert stat.S_IMODE(spotify._token_file().stat().st_mode) == 0o600
+    if os.name != "nt":   # Windows n'a pas les droits Unix
+        assert stat.S_IMODE(spotify._token_file().stat().st_mode) == 0o600
     with pytest.raises(spotify.SpotifyError, match="expiré ou déjà utilisé"):
         asyncio.run(spotify.finish_login(q["state"][0], "encore"))   # un lien ne sert qu'une fois
 
