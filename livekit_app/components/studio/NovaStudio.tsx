@@ -16,7 +16,6 @@ import {
   Bell,
   Check,
   ChevronDown,
-  ChevronRight,
   Cpu,
   FolderSearch,
   Globe,
@@ -31,7 +30,6 @@ import {
   Mail,
   Menu,
   MessageSquare,
-  Mic,
   Monitor,
   Music2,
   NotebookPen,
@@ -60,6 +58,7 @@ import { AgentTimeline, AgentTodos, type AnswerQuestion, QuestionCard } from './
 import { AiGuideSection } from './AiGuideSection';
 import { ConnectorsSection } from './ConnectorsSection';
 import { DesktopModelRows } from './DesktopModels';
+import { DesktopSleepDialog } from './DesktopSleepDialog';
 import { DevicesSection } from './DevicesSection';
 import { DictateButton, setReplying, setUnsentMessage } from './DictateButton';
 import { DockerWarning } from './DockerWarning';
@@ -77,13 +76,16 @@ import {
   shellTalk,
 } from './NativeAppSection';
 import { NotifySection } from './NotifySection';
+import { NovaTabButton } from './NovaTabButton';
 import { type SearchHit, SearchPalette } from './SearchPalette';
 import { SessionPanel } from './SessionPanel';
 import { SettingsSheet } from './SettingsSheet';
 import { ShortcutsDialog, useShortcuts } from './Shortcuts';
 import { SpotifySection } from './SpotifySection';
+import { RISK_LABEL, ToolCard } from './ToolCard';
 import { UpdateBanner, UpdateDialog, refreshUpdate, useUpdateWatch } from './UpdateFlow';
 import { type QuestionEvent, agentEventsOf, answerAsMessage, applyAgentEvent } from './agentEvents';
+import { desktopDetail, hasDesktopModel } from './desktopNode';
 import { NotesView, requestNoteOpen } from './notes/NotesView';
 import { noteIdFromHref, pageHref } from './notes/mdEdit';
 import { checkBuild } from './offline';
@@ -101,16 +103,7 @@ import type {
   StatusPayload,
   ToolInvocation,
 } from './types';
-import {
-  CountBadge,
-  GlassMenu,
-  IconButton,
-  MenuItem,
-  MenuLabel,
-  ModalDialog,
-  Switch,
-  cx,
-} from './ui';
+import { CountBadge, GlassMenu, IconButton, MenuItem, MenuLabel, Switch, cx } from './ui';
 import { type AiLimit, type AiProvider, AiSessionsView, LimitCard } from './work/AiSessions';
 import { TicketSheet } from './work/TicketSheet';
 import { TodayView } from './work/TodayView';
@@ -228,30 +221,6 @@ const QUICK_PROMPTS = [
       '@claude Fais une veille rapide sur le sujet que je te donne et résume les nouveautés : ',
   },
 ];
-
-type DesktopNode = StatusPayload['nodes']['desktop'];
-
-/** Un modèle (celui choisi ou un autre) occupe-t-il la mémoire vidéo du PC ? */
-function hasDesktopModel(d: DesktopNode): boolean {
-  return Boolean(d.model_loaded || d.loaded_models?.length);
-}
-
-function gigabytes(bytes: number): string {
-  const go = bytes / 2 ** 30;
-  return go >= 10 ? `${Math.round(go)} Go` : `${go.toFixed(1).replace('.', ',')} Go`;
-}
-
-/** Ce qui suit « Allumé » : IA coupée (Ollama muet), modèle pas chargé, ou modèles en mémoire vidéo. */
-function desktopDetail(d: DesktopNode): string {
-  if (!d.online) return 'IA coupée';
-  const loaded = d.loaded_models ?? [];
-  // Backend d'avant les états : le nom du modèle, comme avant.
-  if (!d.state) return d.model;
-  if (!loaded.length) return 'modèle pas chargé';
-  return loaded
-    .map((m) => `${m.name} chargé${m.vram_bytes ? ` (${gigabytes(m.vram_bytes)})` : ''}`)
-    .join(', ');
-}
 
 /** Groupe de date d'une conversation (liste de gauche) : Aujourd'hui, Hier, 7 derniers jours, Plus ancien. */
 function dayGroup(updatedAtS: number): string {
@@ -3450,189 +3419,3 @@ export function NovaStudio() {
 }
 
 // Niveau de risque d'une demande de validation, en clair.
-const RISK_LABEL: Record<string, string> = {
-  write_local: 'Modifie la machine maison',
-  external_critical: 'Action externe',
-  secret: 'Secret',
-};
-
-function ToolCard({ tool }: { tool: ToolInvocation }) {
-  const [open, setOpen] = useState(Boolean(tool.screenshotUrl));
-  const running = tool.state === 'pending' || tool.state === 'running' || tool.state === 'progress';
-  const denied = tool.state === 'denied';
-  const cut = tool.state === 'interrupted';
-  return (
-    <div className="cell rounded-[12px] px-3 py-2">
-      <button
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        className="flex min-h-8 w-full items-center justify-between gap-2 text-left"
-      >
-        <span className="flex min-w-0 items-center gap-2">
-          {running ? (
-            <Loader2 className="text-sys-blue h-3.5 w-3.5 shrink-0 animate-spin" />
-          ) : denied ? (
-            <X className="text-sys-red h-3.5 w-3.5 shrink-0" />
-          ) : cut ? (
-            <X className="text-label-3 h-3.5 w-3.5 shrink-0" />
-          ) : (
-            <Check className="text-sys-green h-3.5 w-3.5 shrink-0" />
-          )}
-          <span className="text-label truncate font-mono text-[12px]">{tool.name}</span>
-          {tool.text && <span className="text-label-2 text-footnote truncate">{tool.text}</span>}
-        </span>
-        <span className="text-label-2 text-caption flex shrink-0 items-center gap-1 tabular-nums">
-          {denied ? 'refusé' : cut ? 'interrompu' : running ? 'en cours' : `${tool.ms ?? 0} ms`}
-          <ChevronRight className={cx('h-3.5 w-3.5 transition-transform', open && 'rotate-90')} />
-        </span>
-      </button>
-      {open && (
-        <div className="border-separator mt-2 space-y-2 border-t pt-2">
-          {tool.args && (
-            <pre className="bg-fill-3 text-label-2 max-h-32 overflow-auto rounded-[8px] p-2 font-mono text-[12px]">
-              {JSON.stringify(tool.args, null, 2)}
-            </pre>
-          )}
-          {tool.screenshotUrl && (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={tool.screenshotUrl}
-              alt="Capture navigateur"
-              className="max-h-64 rounded-[10px] object-contain"
-            />
-          )}
-          {tool.preview && !tool.screenshotUrl && (
-            <pre className="bg-fill-3 text-label-2 max-h-32 overflow-auto rounded-[8px] p-2 font-mono text-[12px]">
-              {tool.preview}
-            </pre>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** « Mettre le PC en veille ? » : le PC n'a pas été allumé par Nova, ou aucun modèle n'y est chargé (jeu). */
-function DesktopSleepDialog({
-  desk,
-  label,
-  onClose,
-  onUnload,
-  onSleep,
-}: {
-  desk: DesktopNode;
-  label: string;
-  onClose: () => void;
-  onUnload: () => void;
-  onSleep: () => void;
-}) {
-  const canUnload = desk.online && hasDesktopModel(desk);
-  const mainRef = useRef<HTMLButtonElement | null>(null);
-  useEffect(() => {
-    mainRef.current?.focus();
-  }, []);
-  return (
-    <ModalDialog labelledBy="desktop-sleep-title" onClose={onClose} closeLabel="Annuler">
-      <div className="flex items-center gap-3">
-        <Monitor className="text-sys-indigo h-5 w-5 shrink-0" />
-        <h2 id="desktop-sleep-title" className="text-headline text-label font-semibold">
-          Mettre le PC en veille ?
-        </h2>
-      </div>
-      <p className="text-subhead text-label-2">
-        Quelqu&apos;un l&apos;utilise peut-être.
-        {!desk.woken_by_nova && ` ${label} n'a pas été allumé par Nova.`}
-        {canUnload && ' Libérer la mémoire vidéo suffit pour jouer.'}
-      </p>
-      <div className="flex flex-col gap-2.5 pt-2">
-        {canUnload && (
-          <button
-            ref={mainRef}
-            type="button"
-            onClick={onUnload}
-            className="btn-tint text-headline flex h-[50px] items-center justify-center rounded-full font-semibold lg:h-10 lg:text-[15px]"
-          >
-            Libérer la mémoire vidéo
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={onSleep}
-          className="bg-fill-2 text-sys-red text-headline flex h-[50px] items-center justify-center rounded-full font-semibold lg:h-10 lg:text-[15px]"
-        >
-          Mettre en veille
-        </button>
-        <button
-          ref={canUnload ? undefined : mainRef}
-          type="button"
-          onClick={onClose}
-          className="text-label-2 text-subhead hover:text-label hit-44 relative mx-auto mt-0.5 min-h-9 px-4 transition-colors"
-        >
-          Annuler
-        </button>
-      </div>
-    </ModalDialog>
-  );
-}
-
-/**
- * Bouton central de la barre du bas : Chat et micro fusionnés. Toucher : ouvre le Chat ; dans le Chat, parle à Nova
- * (comme Siri : elle écoute, fait ce qu'on lui dit, répond, puis se coupe). Appui long, partout : parle à Nova. Pendant
- * l'écoute, rouge : toucher l'arrête.
- */
-function NovaTabButton({
-  view,
-  talk,
-  onChat,
-  onTalk,
-  onStop,
-}: {
-  view: string;
-  talk: null | 'listening' | 'thinking' | 'speaking';
-  onChat: () => void;
-  onTalk: () => void;
-  onStop: () => void;
-}) {
-  const timer = useRef<number | null>(null);
-  const long = useRef(false);
-  const inChat = view === 'chat';
-  const Icon = talk || inChat ? Mic : MessageSquare;
-  const press = () => {
-    long.current = false;
-    timer.current = window.setTimeout(() => {
-      long.current = true;
-      navigator.vibrate?.(12);
-      if (!talk) onTalk();
-    }, 450);
-  };
-  const release = () => {
-    if (timer.current) window.clearTimeout(timer.current);
-    timer.current = null;
-  };
-  return (
-    <button
-      type="button"
-      aria-label={
-        talk ? 'Arrêter Nova' : inChat ? 'Parler à Nova' : 'Chat (appui long : parler à Nova)'
-      }
-      aria-current={inChat ? 'page' : undefined}
-      onPointerDown={press}
-      onPointerUp={release}
-      onPointerLeave={release}
-      onPointerCancel={release}
-      onContextMenu={(e) => e.preventDefault()}
-      onClick={() => {
-        if (long.current) return; // l'appui long a déjà lancé la conversation
-        if (talk) onStop();
-        else if (inChat) onTalk();
-        else onChat();
-      }}
-      className={cx(
-        'mx-1 flex h-11 w-11 shrink-0 touch-none items-center justify-center rounded-full text-white transition-transform select-none active:scale-90',
-        talk === 'listening' ? 'bg-sys-red motion-safe:animate-pulse' : 'bg-sys-blue'
-      )}
-    >
-      <Icon className="h-5 w-5" strokeWidth={2.25} />
-    </button>
-  );
-}
