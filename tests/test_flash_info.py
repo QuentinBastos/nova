@@ -37,6 +37,9 @@ def sources(monkeypatch):
     shutil.rmtree(flash.folder(), ignore_errors=True)
     voice = _Voice()
     flash.setup(voice, main.memory)
+    # Encodage MP3 simulé : soundfile vient avec la voix (facultative), absent de la CI.
+    monkeypatch.setattr(flash, "_encode", lambda samples, rate, stem: (stem.with_suffix(".mp3").write_bytes(b"ID3")
+                                                                      and stem.with_suffix(".mp3").name))
     monkeypatch.setattr(settings.user, "name", "Alex")
 
     def put(weather=None, agenda=None, news=(), due=()):
@@ -142,8 +145,7 @@ def test_bulletin_garde_puis_retrouve(sources):
     put, voice = sources
     put(news=[{"title": "Titre un", "summary": ""}])
     meta = asyncio.run(flash.build(NOW))
-    assert meta["id"] == "20261222-0700" and meta["seconds"] == 4 and meta["audio"] in ("20261222-0700.mp3",
-                                                                                        "20261222-0700.wav")
+    assert meta["id"] == "20261222-0700" and meta["seconds"] == 4 and meta["audio"] == "20261222-0700.mp3"
     assert flash.latest() == meta == flash.get("20261222-0700")
     assert flash.audio_file("20261222-0700").is_file()
     # Deuxième demande aussitôt (notification puis bouton) : le même bulletin, pas une seconde lecture.
@@ -199,7 +201,7 @@ def test_reglage_et_api(sources):
     made = client.post("/api/flash", json={}).json()
     assert client.get(f"/api/flash/{made['id']}").json()["parts"] == made["parts"]
     audio = client.get(f"/api/flash/{made['id']}/audio")
-    assert audio.status_code == 200 and audio.headers["content-type"] in ("audio/mpeg", "audio/wav")
+    assert audio.status_code == 200 and audio.headers["content-type"] == "audio/mpeg"
     assert client.get("/api/flash/20200101-0700/audio").status_code == 404
     client.post("/api/notify/settings", json={"flash_time": ""})
 
