@@ -72,10 +72,12 @@ export function NotifySection({ open }: { open: boolean }) {
     try {
       const r = await fetch('/backend/api/notify/flash', { method: 'POST' });
       if (!r.ok) throw new Error(String(r.status));
-      const f = (await r.json()) as { contains: string };
-      toast.success('Flash info envoyé', { description: f.contains });
+      const f = (await r.json()) as { started: boolean; voice: string };
+      toast.success(f.started ? 'Flash info en préparation' : 'Un flash info se prépare déjà', {
+        description: `La notification arrive dans ${f.voice === 'kokoro' ? 'une demi-minute' : '2 à 3 min'}.`,
+      });
     } catch {
-      toast.error('Flash info non préparé');
+      toast.error('Flash info non lancé');
     } finally {
       setFlashBusy(false);
     }
@@ -182,7 +184,7 @@ export function NotifySection({ open }: { open: boolean }) {
                   disabled={flashBusy}
                   className="text-sys-blue text-subhead font-semibold disabled:opacity-50"
                 >
-                  {flashBusy ? 'Préparation…' : 'Essayer maintenant'}
+                  Essayer maintenant
                 </button>
               </div>
             )}

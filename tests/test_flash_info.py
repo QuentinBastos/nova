@@ -4,6 +4,7 @@ réglée. Ni Kokoro ni réseau : la voix et les sources sont simulées, les donn
 import asyncio
 import json
 import shutil
+import sys
 import time
 from datetime import datetime
 
@@ -189,7 +190,7 @@ def test_notification_ouvre_le_flash(sources, monkeypatch):
     assert "Titre un" not in body                       # rien du contenu sur l'écran verrouillé
 
 
-def test_reglage_et_api(sources):
+def test_reglage_et_api(sources, monkeypatch):
     alerts.setup(main.memory)
     client = TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420",
                         headers={"X-Nova": "1"})
@@ -197,13 +198,94 @@ def test_reglage_et_api(sources):
     assert client.post("/api/notify/settings", json={"flash_time": "7h"}).status_code == 400
     r = client.post("/api/notify/settings", json={"flash_time": "07:00"}).json()
     assert r["flash_time"] == "07:00" and r["flash_voice"] is True
-    assert client.get("/api/flash").json() == {"voice": True, "flash": None}
-    made = client.post("/api/flash", json={}).json()
+    assert client.get("/api/flash").json() == {"voice": True, "flash": None, "building": False, "error": ""}
+    # Préparé en tâche de fond (Voxtral lit en 2 à 3 min, plus que ce qu'attend le relais du Studio).
+    jobs = []
+    monkeypatch.setattr(flash, "start", lambda job=None: jobs.append(job) or True)
+    assert client.post("/api/flash", json={}).json() == {"started": True, "voice": "kokoro"}
+    assert client.post("/api/notify/flash").json()["started"] is True
+    assert jobs == [None, alerts.send_flash]
+    made = asyncio.run(flash.build(NOW))
+    assert client.get("/api/flash").json()["flash"]["id"] == made["id"]
     assert client.get(f"/api/flash/{made['id']}").json()["parts"] == made["parts"]
     audio = client.get(f"/api/flash/{made['id']}/audio")
     assert audio.status_code == 200 and audio.headers["content-type"] == "audio/mpeg"
     assert client.get("/api/flash/20200101-0700/audio").status_code == 404
     client.post("/api/notify/settings", json={"flash_time": ""})
+
+
+def test_tache_de_fond_une_a_la_fois(sources):
+    """start() : un seul bulletin à la fois ; l'échec reste lisible par le Studio qui l'attendait."""
+    async def scenario():
+        gate = asyncio.Event()
+
+        async def slow():
+            await gate.wait()
+            raise RuntimeError("voix en panne")
+
+        assert flash.start(slow) is True
+        assert flash.start(slow) is False and flash.state()["building"] is True
+        gate.set()
+        await asyncio.sleep(0.01)
+        return flash.state()
+
+    assert asyncio.run(scenario()) == {"building": False, "error": "voix en panne"}
+
+
+FAKE_MLX = """import json, sys, wave
+job = json.load(sys.stdin)
+if job["voice"] == "panne":
+    sys.exit("modèle introuvable")
+with wave.open(sys.argv[1], "wb") as w:
+    w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000)
+    w.writeframes(b"\\0\\0" * 24000 * len(job["parts"]))
+print(json.dumps({"seconds": len(job["parts"])}))
+"""
+
+
+@pytest.fixture
+def mlx(monkeypatch, tmp_path):
+    """Voix de mlx-audio simulée : un vrai processus (ce Python), une seconde de silence par paragraphe."""
+    script = tmp_path / "tts_mlx.py"
+    script.write_text(FAKE_MLX)
+    monkeypatch.setattr(flash, "MLX_SCRIPT", script)
+    monkeypatch.setattr(settings.voice, "flash_python", sys.executable)
+
+    def voice(name):
+        monkeypatch.setattr(settings.voice, "flash_voice", name)
+    return voice
+
+
+def test_voix_voxtral_choisie(sources, mlx):
+    put, kokoro = sources
+    put(news=[{"title": "Titre un", "summary": ""}])
+    mlx("fr_female")
+    assert flash.voice_name() == "fr_female"
+    meta = asyncio.run(flash.build(NOW))
+    assert meta["voice"] == "fr_female" and meta["seconds"] == 4 and kokoro.read == []
+    assert not (flash.folder() / ".lecture.wav").exists()
+
+
+def test_voxtral_en_panne_kokoro_prend_le_relais(sources, mlx):
+    _put, kokoro = sources
+    mlx("panne")
+    meta = asyncio.run(flash.build(NOW))
+    assert meta["voice"] == "kokoro" and len(kokoro.read) == 1
+
+
+def test_voxtral_seule_et_en_panne(sources, mlx):
+    _put, kokoro = sources
+    kokoro.tts = False
+    mlx("panne")
+    assert flash.available()                 # une voix est réglée…
+    with pytest.raises(RuntimeError, match="modèle introuvable"):
+        asyncio.run(flash.build(NOW))        # …mais ne lit rien : pas de bulletin muet
+
+
+def test_sans_python_de_mlx_audio_kokoro(sources, monkeypatch):
+    monkeypatch.setattr(settings.voice, "flash_voice", "fr_female")
+    monkeypatch.setattr(settings.voice, "flash_python", "/nulle/part/python")
+    assert flash.voice_name() == "kokoro"
 
 
 def test_heure_venue_une_fois_par_jour(sources, monkeypatch):

@@ -14,6 +14,18 @@ type Flash = { id: string; at: string; parts: string[]; contains: string; second
 
 /** Un bulletin de moins de 30 min se réécoute tel quel ; au-delà, Nova en prépare un nouveau. */
 const REUSE_MS = 30 * 60_000;
+/** Bulletin préparé en tâche de fond (Voxtral : 2 à 3 min) : le lecteur regarde toutes les 3 s s'il est prêt. */
+const POLL_MS = 3000;
+const WAIT_MS = 16 * 60_000;
+
+type FlashState = {
+  voice: boolean;
+  flash: (Flash & { made_at: number }) | null;
+  building: boolean;
+  error: string;
+};
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const STEP_S = 15;
 
 export function flashIdFromUrl(value: string | null): string | null {
@@ -46,6 +58,7 @@ async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
 export function FlashPlayer({ request, onClose }: { request: FlashRequest; onClose: () => void }) {
   const [flash, setFlash] = useState<Flash | null>(null);
   const [phase, setPhase] = useState<'loading' | 'making' | 'ready' | 'error'>('loading');
+  const [slow, setSlow] = useState(false);
   const [error, setError] = useState('');
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
@@ -72,20 +85,29 @@ export function FlashPlayer({ request, onClose }: { request: FlashRequest; onClo
         if (request.id) {
           f = await getJson<Flash>(`/backend/api/flash/${request.id}`);
         } else {
-          const now = await getJson<{
-            voice: boolean;
-            flash: (Flash & { made_at: number }) | null;
-          }>('/backend/api/flash');
+          const now = await getJson<FlashState>('/backend/api/flash');
           if (now.flash && Date.now() - now.flash.made_at * 1000 < REUSE_MS) f = now.flash;
           else {
             if (!now.voice)
-              throw new Error('La voix de Nova n’est pas installée sur la machine maison');
+              throw new Error('Aucune voix de Nova n’est installée sur la machine maison');
             if (!cancelled) setPhase('making');
-            f = await getJson<Flash>('/backend/api/flash', {
+            const asked = Date.now();
+            const started = await getJson<{ voice: string }>('/backend/api/flash', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: '{}',
             });
+            if (!cancelled) setSlow(started.voice !== 'kokoro');
+            let made: Flash | null = null;
+            while (!made && !cancelled && Date.now() - asked < WAIT_MS) {
+              await sleep(POLL_MS);
+              const st = await getJson<FlashState>('/backend/api/flash').catch(() => null);
+              if (st?.flash && st.flash.made_at * 1000 >= asked - REUSE_MS) made = st.flash;
+              else if (st && !st.building && st.error) throw new Error(st.error);
+            }
+            if (cancelled) return;
+            if (!made) throw new Error('Le flash info n’est pas prêt : réessaie dans un moment');
+            f = made;
           }
         }
         const r = await fetch(`/backend/api/flash/${f.id}/audio`);
@@ -185,7 +207,7 @@ export function FlashPlayer({ request, onClose }: { request: FlashRequest; onClo
             {phase === 'loading'
               ? 'Chargement…'
               : phase === 'making'
-                ? 'Nova prépare ton flash (une demi-minute)…'
+                ? `Nova prépare ton flash (${slow ? '2 à 3 min' : 'une demi-minute'})…`
                 : phase === 'error'
                   ? error
                   : flash && `${label(flash)} · ${clock(length || flash.seconds)}`}

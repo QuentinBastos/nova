@@ -25,9 +25,15 @@ async function flashSimule(page: Page) {
   await page.route("**/backend/api/flash", (route) => {
     if (route.request().method() === "POST") {
       made.push("nouveau");
-      return route.fulfill({ json: { ...FLASH, made_at: Date.now() / 1000 } });
+      return route.fulfill({ json: { started: true, voice: "kokoro" } });
     }
-    return route.fulfill({ json: { voice: true, flash: FLASH } });
+    // Préparé en tâche de fond : le nouveau bulletin paraît dans l'état après la demande.
+    const flash = made.length
+      ? { ...FLASH, made_at: Date.now() / 1000 }
+      : FLASH;
+    return route.fulfill({
+      json: { voice: true, flash, building: false, error: "" },
+    });
   });
   await page.route("**/backend/api/flash/20261222-0700", (route) =>
     route.fulfill({ json: FLASH }),

@@ -1030,11 +1030,10 @@ async def notify_morning_now() -> dict[str, str]:
 
 @app.post("/api/notify/flash")
 async def notify_flash_now() -> dict[str, Any]:
-    """Prépare le flash info et envoie sa notification tout de suite (bouton « Essayer » des Réglages)."""
-    try:
-        return await alerts.send_flash()
-    except RuntimeError as exc:
-        raise HTTPException(503, str(exc)) from exc
+    """Prépare le flash info en tâche de fond, puis envoie sa notification (bouton « Essayer » des Réglages)."""
+    if not flash.available():
+        raise HTTPException(503, "Aucune voix de Nova (Kokoro, Voxtral) n'est installée sur la machine maison")
+    return {"started": flash.start(alerts.send_flash), "voice": flash.voice_name()}
 
 
 # ---------------------------------------------------------------- flash info parlé
@@ -1042,17 +1041,18 @@ async def notify_flash_now() -> dict[str, Any]:
 
 @app.get("/api/flash")
 async def flash_latest() -> dict[str, Any]:
-    """Le dernier bulletin (vide s'il n'y en a pas) et si la voix de Nova peut en lire un."""
-    return {"voice": flash.available(), "flash": flash.latest()}
+    """Le dernier bulletin (vide s'il n'y en a pas), si une voix peut en lire un, et si un bulletin se prépare
+    (`building`, `error` : échec du dernier)."""
+    return {"voice": flash.available(), "flash": flash.latest(), **flash.state()}
 
 
 @app.post("/api/flash")
 async def flash_new() -> dict[str, Any]:
-    """Un bulletin tout frais, sans notification (bouton « Écouter le flash info » de la vue Aujourd'hui)."""
-    try:
-        return await flash.build()
-    except RuntimeError as exc:
-        raise HTTPException(503, str(exc)) from exc
+    """Un bulletin tout frais, en tâche de fond, sans notification (« Écouter le flash info » d'Aujourd'hui) : le
+    Studio attend qu'il paraisse dans GET /api/flash."""
+    if not flash.available():
+        raise HTTPException(503, "Aucune voix de Nova (Kokoro, Voxtral) n'est installée sur la machine maison")
+    return {"started": flash.start(), "voice": flash.voice_name()}
 
 
 @app.get("/api/flash/{fid}")

@@ -125,6 +125,10 @@ voice:
   tts_voice: ff_siwis
   tts_lang: fr-fr
   tts_speed: 1.1
+  flash_voice: ""                 # flash info parlé : voix Voxtral (fr_female, fr_male) sur Mac Apple Silicon,
+                                  # après scripts/install_voice_mlx.sh ; vide = Kokoro
+  flash_model: mlx-community/Voxtral-4B-TTS-2603-mlx-bf16
+  flash_python: ~/.nova/tts-mlx/bin/python
 
 agent:
   max_steps: 12

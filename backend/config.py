@@ -181,6 +181,11 @@ class VoiceCfg(BaseModel):
     tts_voice: str = "ff_siwis"
     tts_lang: str = "fr-fr"
     tts_speed: float = 1.1
+    # Flash info parlé : voix d'un modèle de mlx-audio (Apple Silicon, scripts/install_voice_mlx.sh), plus naturelle
+    # que Kokoro mais plus lente (~1,3 fois la durée lue) ; vide = Kokoro. Repli sur Kokoro si elle échoue.
+    flash_voice: str = ""                      # ex. fr_female, fr_male (Voxtral)
+    flash_model: str = "mlx-community/Voxtral-4B-TTS-2603-mlx-bf16"
+    flash_python: str = "~/.nova/tts-mlx/bin/python"
 
 
 class NotesCfg(BaseModel):

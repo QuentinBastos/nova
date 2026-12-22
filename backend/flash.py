@@ -1,6 +1,8 @@
 """Flash info parlé : un bulletin façon radio (date, météo, agenda, rappels du jour, titres de l'actualité avec leur
-chapeau) lu par la voix de Nova (Kokoro, sur la machine maison) et gardé une semaine, en MP3. Préparé à l'heure
-choisie (Réglages > Notifications, `flash_time`) ; la notification l'ouvre dans le Studio, qui le lance. Aucun modèle
+chapeau) lu sur la machine maison et gardé une semaine, en MP3. Voix : celle de voice.flash_voice (Voxtral par
+mlx-audio, dans son propre processus, scripts/tts_mlx.py), sinon ou en repli Kokoro. Préparé à l'heure choisie
+(Réglages > Notifications, `flash_time`) ou à la demande, toujours en tâche de fond (Voxtral lit en 2 à 3 min, plus
+que ce qu'attend le relais /backend du Studio) ; la notification l'ouvre dans le Studio, qui le lance. Aucun modèle
 de langue : le texte vient tel quel des sources (rien d'inventé, et le PC à GPU peut dormir à 7 h)."""
 
 from __future__ import annotations
@@ -8,20 +10,25 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import time
+import wave
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from . import morning_extras, work
-from .config import settings
+from .config import expand, settings
 
 log = logging.getLogger("nova.flash")
 
 KEEP_DAYS = 7
 FRESH_S = 120          # deux demandes coup sur coup (notification et bouton) : un seul bulletin
 SUMMARY_CHARS = 320    # chapeau d'un article : ses premières phrases jusqu'à cette longueur
+MLX_TIMEOUT_S = 900   # Voxtral : ~1,3 fois la durée lue, chargement compris ; au-delà, repli sur Kokoro
+MLX_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "tts_mlx.py"
 _ID = re.compile(r"^\d{8}-\d{4}$")
 _DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 _MONTHS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
@@ -30,6 +37,8 @@ _MONTHS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "ao
 _voice: Any = None
 _memory: Any = None   # base de Nova : la ville de la météo déjà cherchée y est gardée
 _lock = asyncio.Lock()
+_task: asyncio.Task[Any] | None = None
+_last_error = ""
 
 
 def setup(voice: Any, memory: Any = None) -> None:
@@ -37,9 +46,18 @@ def setup(voice: Any, memory: Any = None) -> None:
     _voice, _memory = voice, memory
 
 
+def _mlx_ready() -> bool:
+    cfg = settings.voice
+    return bool(cfg.flash_voice.strip()) and expand(cfg.flash_python).is_file()
+
+
 def available() -> bool:
-    """La voix de la machine maison (Kokoro) est installée : sans elle, pas de flash."""
-    return bool(_voice and _voice.availability()["tts"])
+    """Une voix peut lire le bulletin : Voxtral (mlx-audio) ou Kokoro."""
+    return _mlx_ready() or bool(_voice and _voice.availability()["tts"])
+
+
+def voice_name() -> str:
+    return settings.voice.flash_voice.strip() if _mlx_ready() else "kokoro"
 
 
 def folder() -> Path:
@@ -236,6 +254,53 @@ def _prune(now: datetime) -> None:
             p.unlink(missing_ok=True)
 
 
+def _read_wav(path: Path) -> tuple[Any, int]:
+    import numpy as np
+
+    with wave.open(str(path), "rb") as w:
+        rate, frames = w.getframerate(), w.readframes(w.getnframes())
+    return np.frombuffer(frames, dtype="<i2").astype("float32") / 32767, rate
+
+
+async def _speak_mlx(parts: list[str], out: Path) -> tuple[Any, int]:
+    """Voxtral (ou une autre voix de mlx-audio) dans son propre environnement et son propre processus : ses
+    dépendances ne touchent pas celles de Nova, et ses ~8 Go quittent la mémoire à la fin de la lecture. Hors ligne :
+    le modèle est déjà téléchargé (install_voice_mlx.sh), rien ne part sur le réseau au moment du flash."""
+    cfg = settings.voice
+    wav = out / ".lecture.wav"
+    env = {**os.environ, "HF_HUB_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false"}
+    proc = await asyncio.create_subprocess_exec(
+        str(expand(cfg.flash_python)), str(MLX_SCRIPT), str(wav), stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env)
+    job = {"model": cfg.flash_model, "voice": cfg.flash_voice.strip(), "parts": parts, "pause": 0.6}
+    try:
+        _out, err = await asyncio.wait_for(proc.communicate(json.dumps(job).encode()), MLX_TIMEOUT_S)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError(f"voix {cfg.flash_voice} : pas finie en {MLX_TIMEOUT_S // 60} min") from None
+    if proc.returncode:
+        raise RuntimeError(f"voix {cfg.flash_voice} en échec : {err.decode(errors='replace').strip()[-400:]}")
+    try:
+        return await asyncio.to_thread(_read_wav, wav)
+    finally:
+        wav.unlink(missing_ok=True)
+
+
+async def _speak(parts: list[str], out: Path) -> tuple[Any, int, str]:
+    """La voix choisie (voice.flash_voice), sinon Kokoro ; Kokoro aussi en repli si elle échoue."""
+    if _mlx_ready():
+        try:
+            samples, rate = await _speak_mlx(parts, out)
+            return samples, rate, settings.voice.flash_voice.strip()
+        except Exception as exc:  # noqa: BLE001 - modèle absent, mémoire, plantage : Kokoro prend le relais
+            log.warning("Flash info : %s ; lecture par Kokoro", exc)
+            if not (_voice and _voice.availability()["tts"]):
+                raise
+    samples, rate = await _voice.speak_parts(parts)
+    return samples, rate, "kokoro"
+
+
 def describe(has: list[str]) -> str:
     """« la météo, ton agenda et 6 titres de l'actualité »."""
     return has[0] if len(has) == 1 else ", ".join(has[:-1]) + " et " + has[-1] if has else "les nouvelles"
@@ -244,7 +309,7 @@ def describe(has: list[str]) -> str:
 async def build(now: datetime | None = None) -> dict[str, Any]:
     """Écrit, lit et garde un bulletin ; un bulletin fait il y a moins de deux minutes est rendu tel quel."""
     if not available():
-        raise RuntimeError("La voix de Nova (Kokoro) n'est pas installée sur la machine maison")
+        raise RuntimeError("Aucune voix de Nova (Kokoro, Voxtral) n'est installée sur la machine maison")
     async with _lock:
         last = latest()
         if last and time.time() - float(last.get("made_at") or 0) < FRESH_S:
@@ -252,19 +317,44 @@ async def build(now: datetime | None = None) -> dict[str, Any]:
         now = now or datetime.now()
         parts, has = await script(now)
         started = time.monotonic()
-        samples, rate = await _voice.speak_parts(parts)
         out = folder()
         out.mkdir(parents=True, exist_ok=True)
+        samples, rate, voice = await _speak(parts, out)
         fid = now.strftime("%Y%m%d-%H%M")
         audio = await asyncio.to_thread(_encode, samples, rate, out / fid)
         meta = {"id": fid, "at": now.isoformat(timespec="minutes"), "made_at": time.time(), "parts": parts,
-                "contains": describe(has), "seconds": round(len(samples) / rate), "audio": audio}
+                "contains": describe(has), "seconds": round(len(samples) / rate), "audio": audio, "voice": voice}
         tmp = out / f"{fid}.json.tmp"
         tmp.write_text(json.dumps(meta, ensure_ascii=False))
         tmp.replace(out / f"{fid}.json")
         await asyncio.to_thread(_prune, now)
-        log.info("Flash info %s : %d s de voix, lu en %.0f s", fid, meta["seconds"], time.monotonic() - started)
+        log.info("Flash info %s : %d s de voix (%s), lu en %.0f s", fid, meta["seconds"], voice,
+                 time.monotonic() - started)
         return meta
+
+
+def start(job: Callable[[], Awaitable[Any]] | None = None) -> bool:
+    """Prépare un bulletin en tâche de fond (`job`, par défaut build ; alerts.send_flash l'annonce en plus) ; faux
+    si un bulletin se prépare déjà. Le Studio suit l'avancement par state() et latest()."""
+    global _task, _last_error
+    if _task is not None and not _task.done():
+        return False
+
+    async def run() -> None:
+        global _last_error
+        try:
+            await (job or build)()
+        except Exception as exc:  # noqa: BLE001 - affiché par le Studio qui attendait ce bulletin
+            log.exception("Flash info")
+            _last_error = str(exc)[:300]
+
+    _last_error = ""
+    _task = asyncio.get_running_loop().create_task(run(), name="flash")
+    return True
+
+
+def state() -> dict[str, Any]:
+    return {"building": _task is not None and not _task.done(), "error": _last_error}
 
 
 def duration_words(seconds: int) -> str:
