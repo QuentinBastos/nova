@@ -11,7 +11,7 @@
 #   --model NOM      modèle Ollama à télécharger (sinon celui conseillé selon la RAM / VRAM)
 #   --voice          installe aussi la voix locale : Whisper (dictée du bouton micro), Kokoro (synthèse), serveur
 #                    LiveKit et agent vocal (services nova-livekit et nova-voice, installés sans démarrage
-#                    automatique, pour un client LiveKit : le Studio n'a pas de conversation vocale). Quelques
+#                    automatique, pour un client LiveKit : la conversation vocale du Studio n'en a pas besoin). Quelques
 #                    centaines de Mo de modèles.
 #   --tailscale      publie l'interface sur le tailnet (tailscale serve, HTTPS) pour le téléphone
 #   --no-open        n'ouvre pas le navigateur à la fin
@@ -675,11 +675,11 @@ $(printf '\033[1;32m')Nova est installée.$(printf '\033[0m')
 MSG
 if [[ $VOICE_READY == 1 && $SERVICES == 1 ]]; then
   echo "  Voix : la dictée (bouton micro) marche déjà. LiveKit et l'agent vocal ne démarrent pas seuls : l'interrupteur"
-  echo "  Voix du panneau Machines les allume ou les éteint, pour un client LiveKit que tu relies toi-même (le Studio"
-  echo "  n'a pas de conversation vocale)."
+  echo "  Voix du panneau Machines les allume ou les éteint, pour un client LiveKit que tu relies toi-même (la"
+  echo "  conversation vocale du Studio n'en a pas besoin)."
 elif [[ $VOICE_READY == 1 ]]; then
   echo "  Voix : la dictée (bouton micro) marche déjà. LiveKit et l'agent vocal (commandes ci-dessus) ne servent"
-  echo "  qu'à un client LiveKit que tu relies toi-même (le Studio n'a pas de conversation vocale)."
+  echo "  qu'à un client LiveKit que tu relies toi-même (la conversation vocale du Studio n'en a pas besoin)."
 elif [[ $WITH_VOICE == 0 && $KEEP_VOICE == 0 ]]; then
   echo "  Voix (dictée du bouton micro) : relance \"$REPO/scripts/install.sh\" --voice."
 fi

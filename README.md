@@ -142,6 +142,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Ollama -Tailscal
 
 | Option | Effet |
 |---|---|
+| `--dir DOSSIER` / `-Dir DOSSIER` | où cloner Nova quand le script est lancé hors d'un dépôt (défaut : `~/nova`) |
 | `--ollama` / `-Ollama` | installe Ollama et télécharge le modèle conseillé pour la machine |
 | `--model NOM` / `-Model NOM` | télécharge ce modèle à la place |
 | `--voice` / `-Voice` | installe la voix locale : Whisper (dictée du bouton micro), Kokoro (synthèse), serveur LiveKit et agent vocal, éteints (quelques centaines de Mo de modèles) |
@@ -738,7 +739,11 @@ cd livekit_app && npx pnpm@9.15.9 install
 NOVA_UI_HOST=127.0.0.1 npx pnpm@9.15.9 dev -H 127.0.0.1 -p 8430   # jamais sans -H : next dev écoute sinon sur tout le réseau
 npx tsc --noEmit -p . && npm run lint                      # dans livekit_app
 uv run pytest -q                                           # tests du backend (dossiers temporaires)
+uvx ruff@0.17.7 check .                                    # style Python (comme la CI)
 cd e2e && npm ci && npx playwright install chromium && npx playwright test   # Studio de bout en bout
+npx playwright test -c playwright.pwa.config.ts            # dans e2e : appli hors connexion (son Nova coupé et relancé)
+cd native_app/src-tauri && cargo test && cargo clippy --all-targets -- -D warnings   # appli native (Rust)
+cd native_app/src-tauri/gen/android && ./gradlew :app:testArm64DebugUnitTest          # appli Android (Kotlin)
 ```
 
 Les tests de bout en bout (`e2e/`) lancent un Nova jetable sur les ports 8520 et 8530 (données vides dans

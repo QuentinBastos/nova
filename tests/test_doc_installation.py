@@ -1,0 +1,31 @@
+"""Démarrage à neuf : le README dit vrai sur l'installation. Chaque option des installateurs y est décrite, et les
+installateurs ne contredisent pas ce que fait le Studio."""
+
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+README = (ROOT / "README.md").read_text(encoding="utf-8")
+
+
+def test_chaque_option_de_install_sh_est_dans_le_readme():
+    script = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
+    options = set(re.findall(r"^\s+(--[a-z-]+)\)", script, re.M))
+    assert {"--dir", "--ollama", "--voice"} <= options
+    missing = sorted(o for o in options if f"`{o}" not in README)
+    assert not missing, f"options de install.sh absentes du README : {missing}"
+
+
+def test_chaque_option_de_install_ps1_est_dans_le_readme():
+    script = (ROOT / "scripts" / "install.ps1").read_text(encoding="utf-8")
+    block = script[script.index("param("):]
+    params = re.findall(r"^\s*\[(?:switch|string)\]\$([A-Za-z]+)", block[:block.index("\n)")], re.M)
+    assert "Dir" in params and "Ollama" in params
+    missing = sorted(p for p in params if f"-{p}" not in README)
+    assert not missing, f"options de install.ps1 absentes du README : {missing}"
+
+
+def test_les_installateurs_ne_nient_pas_la_conversation_vocale():
+    for name in ("install.sh", "install.ps1"):
+        text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+        assert "n'a pas de conversation vocale" not in text, name
