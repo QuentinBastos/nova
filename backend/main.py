@@ -365,7 +365,10 @@ async def _require_studio_header(request: Request, call_next: Any) -> Any:
 
 # ---------------------------------------------------------------- appairage des appareils
 # Routes ouvertes sans jeton : de quoi savoir s'il faut s'appairer, et s'appairer.
-_OPEN_PATHS = {"/", "/api/health", "/api/pair/status", "/api/pair/claim", "/api/pair/local"}
+# Retour de Spotify (connexion du compte) : il arrive souvent dans un navigateur que Nova ne connaît pas (sur le
+# téléphone, l'appli ouvre la page de Spotify dans Chrome). Il ne fait rien sans l'état à usage unique créé par un
+# appareil appairé (« Relier mon compte »), ni sans le secret PKCE resté sur la machine maison.
+_OPEN_PATHS = {"/", "/api/health", "/api/pair/status", "/api/pair/claim", "/api/pair/local", "/api/spotify/callback"}
 _NATIVE_DOWNLOAD = "/api/native/download/"
 _API_KEY_PATHS = ("/ollama/", "/v1/")
 # Jetons limités à certaines API : clé API (clients Ollama et OpenAI) et agent vocal (~/.nova/voice_token).
@@ -1083,7 +1086,7 @@ async def spotify_callback(state: str = "", code: str = "", error: str = "") -> 
     page = (f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
             f"<title>Spotify</title><body style='font:17px system-ui;background:#000;color:#fff;padding:40px'>"
             f"<h1>{'C’est fait' if ok else 'Pas relié'}</h1><p>{message}</p>"
-            f"<p><a style='color:#0a84ff' href='/?settings=spotify'>Revenir à Nova</a></p>")
+            f"<p>Tu peux fermer cette page et revenir dans Nova.</p>")
     return Response(page, media_type="text/html", status_code=200 if ok else 400)
 
 

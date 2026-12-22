@@ -13,7 +13,9 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 from backend import main
 
 # Routes ouvertes sans appareil appairé : ce qu'il faut pour savoir s'il faut s'appairer, et s'appairer.
-OPEN = {"/", "/api/health", "/api/pair/status", "/api/pair/claim", "/api/pair/local"}
+# Retour de Spotify : arrive dans un navigateur que Nova ne connaît pas ; sans effet sans l'état à usage unique et le
+# secret PKCE (backend/spotify.py).
+OPEN = {"/", "/api/health", "/api/pair/status", "/api/pair/claim", "/api/pair/local", "/api/spotify/callback"}
 
 # POST sans X-Nova ni corps JSON déclaré, et pourquoi c'est voulu.
 EXEMPT_POST = {
