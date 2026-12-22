@@ -96,3 +96,18 @@ def test_le_choix_d_issue_renvoie_les_failles_au_signalement_prive():
         meta = yaml.safe_load(head)
         assert meta["name"] and meta["about"], tpl   # champs exigés par GitHub pour proposer le modèle
 
+
+def test_le_readme_dit_les_limites_d_envoi_et_les_reglages_inconnus():
+    # Les limites écrites dans le README sont celles du code (main._upload_rule), et le message des réglages inconnus
+    # est celui que le backend écrit au démarrage.
+    from backend import main, notes, sharing
+
+    mb = 1024 * 1024
+    for size, words in ((sharing.MAX_BYTES, "50 Mo pour un fichier partagé"), (notes.MAX_PHOTO, "20 Mo pour une photo"),
+                        (main._TICKET_FILE_MAX, "200 Mo pour une pièce de ticket"),
+                        (main._STT_MAX, "100 Mo pour une transcription"),
+                        (main._DEFAULT_BODY_MAX, "64 Mo pour tout le reste")):
+        assert words in README and words.startswith(str(size // mb)), words
+    assert notes.MAX_IMPORT == 2 * 1024 * mb and "2 Go pour un enregistrement importé" in README
+    assert "Réglage inconnu dans\nconfig.local.yaml" in README or "Réglage inconnu dans config.local.yaml" in README
+

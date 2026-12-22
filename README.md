@@ -621,6 +621,8 @@ car la commande `e` de GNU sed lance un programme (sauf l'affichage de lignes pa
 | L'installateur s'arrête sur une erreur de téléchargement (`dns error`, `Request failed`) | Connexion à Internet (GitHub, PyPI, npm) ; relance la même commande, il reprend où il en était |
 | Musique muette dans les écouteurs alors que Spotify joue (AirPods restés en mode « appel ») | Mets à jour l'appli Nova Studio : elle n'utilise plus le micro des écouteurs, seulement celui du téléphone, et rend l'audio en quittant. Sinon, déconnecte puis reconnecte les écouteurs |
 | La première réponse vocale met ~20 s | Le PC à GPU dormait ou son modèle était déchargé : Nova le réveille au bip ; les réponses suivantes sont rapides. Machines > PC à GPU montre son état |
+| Un réglage de `config.local.yaml` n'a aucun effet | Le journal du backend, au démarrage : « Réglage inconnu dans config.local.yaml » nomme la clé mal écrite ; les clés valides sont celles de `config.yaml` |
+| « Fichier trop gros (plus de N Mo) » | Limites d'envoi : 50 Mo pour un fichier partagé, 20 Mo pour une photo de note, 200 Mo pour une pièce de ticket, 100 Mo pour une transcription, 2 Go pour un enregistrement importé, 64 Mo pour tout le reste |
 | Refaire la configuration | Réglages > « Relancer l'assistant », ou supprime `config.local.yaml` puis recharge la page |
 
 **Services et journaux**
@@ -745,6 +747,10 @@ Réglages > Entretien :
 | `mcp.yaml` | serveurs d'outils (MCP) partagés par le modèle local, Claude et Gemini |
 | `~/.nova/` | données : conversations, todo, appareils, jetons, clés cloud, journaux |
 | `~/NovaMemory/` | mémoire de l'assistante (dossier synchronisable) |
+
+Une clé que Nova ne connaît pas dans `config.local.yaml` (faute de frappe : `weather.cty` au lieu de
+`weather.city`) n'a aucun effet : au démarrage, le journal du backend le dit (« Réglage inconnu dans
+config.local.yaml, sans effet : weather.cty (faute de frappe ?) »).
 
 ## Développer
 
