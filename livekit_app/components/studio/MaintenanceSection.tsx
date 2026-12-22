@@ -610,7 +610,7 @@ function MirrorRow({
             type="button"
             disabled={busy}
             onClick={() => void save('')}
-            className="text-label-2 text-subhead disabled:opacity-50"
+            className="hit-44 text-label-2 text-subhead relative disabled:opacity-50"
           >
             Arrêter
           </button>
