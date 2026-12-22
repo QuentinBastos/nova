@@ -40,3 +40,22 @@ test("le bouton micro reste une simple dictée : le texte attend dans le champ",
   ).toBeVisible();
   await expect(bandeau(page)).toHaveCount(0);
 });
+
+test("Nova passe en arrière-plan : la conversation s’arrête et rend le micro", async ({
+  page,
+}) => {
+  const asked = await simuler(page);
+  await page.goto("/?new=chat&voice=1");
+  await expect(bandeau(page)).toContainText("je t’écoute");
+  // Autre appli ouverte : la page est cachée. Le micro ouvert derrière gardait les écouteurs en mode « appel ».
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "hidden",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(bandeau(page)).toHaveCount(0);
+  await page.waitForTimeout(3000);
+  expect(asked.stt).toBe(0); // rien d'envoyé
+});

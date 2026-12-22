@@ -66,6 +66,8 @@ class NovaTalkService : Service() {
     running = false
     player?.release()
     player = null
+    // Filet : écouteurs rendus à la musique même si l'écoute a été interrompue en route.
+    releaseHeadsetMic(getSystemService(Context.AUDIO_SERVICE) as AudioManager)
     NovaDuck.set(this, false)
     super.onDestroy()
   }
@@ -132,15 +134,16 @@ class NovaTalkService : Service() {
     }
     val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
     val headset = useHeadsetMic(audio)
+    var rec: AudioRecord? = null
     val frame = RATE / 10                              // 100 ms
-    val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-    val source = if (headset) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
-    @Suppress("MissingPermission")
-    val rec = AudioRecord(source, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, frame * 4))
     val pcm = ByteArrayOutputStream()
     val buf = ShortArray(frame)
     val watch = SilenceWatch()
     try {
+      val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+      val source = if (headset) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
+      @Suppress("MissingPermission")
+      rec = AudioRecord(source, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, frame * 4))
       rec.startRecording()
       val deadline = System.currentTimeMillis() + MAX_LISTEN_MS
       while (running && System.currentTimeMillis() < deadline) {
@@ -164,10 +167,18 @@ class NovaTalkService : Service() {
       }
       return if (running) pcm.toByteArray() else null
     } finally {
-      runCatching { rec.stop() }
-      rec.release()
-      if (headset && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audio.clearCommunicationDevice()
+      rec?.let {
+        runCatching { it.stop() }
+        it.release()
+      }
+      // Écouteurs rendus à la musique quoi qu'il arrive (erreur, « Terminer », appli fermée) : sinon ils restaient en
+      // mode « appel », musique muette dans les oreilles.
+      if (headset) releaseHeadsetMic(audio)
     }
+  }
+
+  private fun releaseHeadsetMic(audio: AudioManager) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) runCatching { audio.clearCommunicationDevice() }
   }
 
   /** Micro des écouteurs Bluetooth (téléphone dans la poche, vent) : vrai s'il est pris pour cette écoute. */

@@ -234,6 +234,22 @@ export function DictateButton({
     }
   };
 
+  // Page cachée (autre appli, écran éteint) pendant une dictée : l'enregistrement s'arrête et part à la transcription,
+  // le micro est rendu. Ouvert derrière une autre appli, il gardait les écouteurs Bluetooth en mode « appel »
+  // (musique muette dans les oreilles).
+  const stopRef = useRef(stop);
+  useEffect(() => {
+    stopRef.current = stop;
+  });
+  useEffect(() => {
+    const hidden = () => {
+      if (document.visibilityState === 'hidden' && rec.current?.state === 'recording')
+        stopRef.current();
+    };
+    document.addEventListener('visibilitychange', hidden);
+    return () => document.removeEventListener('visibilitychange', hidden);
+  }, []);
+
   // Dernière version de start pour le démarrage sans appui (l'effet ne dépend que de la demande).
   const startRef = useRef(start);
   useEffect(() => {

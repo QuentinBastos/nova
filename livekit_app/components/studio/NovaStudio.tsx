@@ -1572,6 +1572,19 @@ export function NovaStudio() {
     stopSpeaking();
     if (why) toast(why);
   }, []);
+  // Nova passe en arrière-plan (autre appli, écran éteint) pendant une conversation menée par la page : elle s'arrête
+  // et rend le micro. Sinon le micro restait ouvert derrière l'autre appli, et Android gardait les écouteurs en mode
+  // « appel » : musique muette dans les oreilles alors que Spotify jouait toujours. (Dans l'appli Android, la
+  // conversation est menée par l'appli elle-même et continue, écran verrouillé compris.)
+  useEffect(() => {
+    if (!talk) return;
+    const hidden = () => {
+      if (document.visibilityState === 'hidden')
+        endTalk('Conversation vocale arrêtée : Nova est passée en arrière-plan');
+    };
+    document.addEventListener('visibilitychange', hidden);
+    return () => document.removeEventListener('visibilitychange', hidden);
+  }, [talk, endTalk]);
   const talkTurn = async (said: string) => {
     setTalk('thinking');
     const reply = await sendMessage(said, { spoken: true });
