@@ -54,7 +54,12 @@ import { LocalModelCard } from './LocalModelCard';
 import { MaintenanceSection } from './MaintenanceSection';
 import { MemoryPanel } from './MemoryPanel';
 import { MiniPlayer, MusicView } from './MusicView';
-import { NativeAppSection, NativePushRegister, ShellUpdateDialog } from './NativeAppSection';
+import {
+  NativeAppSection,
+  NativePushRegister,
+  ShellUpdateDialog,
+  shellDuck,
+} from './NativeAppSection';
 import { NotifySection } from './NotifySection';
 import { type SearchHit, SearchPalette } from './SearchPalette';
 import { SessionPanel } from './SessionPanel';
@@ -532,6 +537,18 @@ export function NovaStudio() {
   const [talk, setTalk] = useState<null | 'listening' | 'thinking' | 'speaking'>(null);
   const talkRef = useRef(false);
   const [talkCancel, setTalkCancel] = useState(0);
+  // Pendant toute la conversation (écoute, réflexion, réponse lue) : musique baissée par l'appli Android, comme
+  // sous un GPS qui parle ; remise à son niveau à la fin.
+  const ducked = useRef(false);
+  useEffect(() => {
+    if (talk) {
+      ducked.current = true;
+      shellDuck(true);
+    } else if (ducked.current) {
+      ducked.current = false;
+      shellDuck(false);
+    }
+  }, [talk]);
   const startTalk = useCallback(() => {
     talkRef.current = true;
     setTalk('listening');

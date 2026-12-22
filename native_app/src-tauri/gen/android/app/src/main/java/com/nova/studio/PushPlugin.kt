@@ -26,6 +26,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 private const val TAILSCALE = "com.tailscale.ipn"
 
 @InvokeArg
+class DuckArgs {
+  var on: Boolean = false
+}
+
+@InvokeArg
 class FlashArgs {
   var id: String = ""
   var subtitle: String = ""
@@ -193,6 +198,13 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
 
   /** Lien de la dernière notification touchée ou du dernier partage (une seule fois), gardé aussi d'un lancement
    * à l'autre pour un partage (NovaShare.open). */
+  /** Musique baissée pendant la conversation vocale (NovaDuck.kt). */
+  @Command
+  fun duck(invoke: Invoke) {
+    NovaDuck.set(activity, invoke.parseArgs(DuckArgs::class.java).on)
+    invoke.resolve()
+  }
+
   /** Flash info parlé joué par l'appli (FlashService.kt) : continue écran éteint, commandes comme une musique. */
   @Command
   fun playFlash(invoke: Invoke) {

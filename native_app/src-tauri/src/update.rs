@@ -15,6 +15,8 @@
 //!   applique puis acquitte par `/__nova_shell__/queue-done?ids=…`.
 //! - `/__nova_shell__/flash?id=…&s=…` (Android) : joue le flash info parlé dans l'appli (FlashService.kt), écran
 //!   éteint compris, avec ses commandes sur l'écran verrouillé et les écouteurs ; ailleurs, la page le joue.
+//! - `/__nova_shell__/duck?on=1|0` (Android) : baisse la musique (Spotify…) pendant la conversation vocale, puis la
+//!   remet (NovaDuck.kt).
 //!
 //! L'appli répond à la page par un évènement `nova-shell` (window), et dit qui elle est à chaque page par
 //! `window.__novaShell` = {version, build, platform}.
@@ -84,6 +86,8 @@ pub fn identity_script(platform: &str) -> String {
         "queue": true,
         // Android : l'appli joue le flash info parlé elle-même, écran éteint compris (action « flash »).
         "flash": cfg!(target_os = "android"),
+        // Android : musique baissée pendant la conversation vocale (action « duck »).
+        "duck": cfg!(target_os = "android"),
         "key": key(),
     });
     format!("window.__novaShell = Object.freeze({info});")
@@ -133,6 +137,10 @@ pub enum Action {
     /// Changements appliqués par la page : retirés de la file.
     QueueDone {
         ids: Vec<String>,
+    },
+    /// Musique des autres applis baissée (`on`) ou remise, pendant la conversation vocale.
+    Duck {
+        on: bool,
     },
     /// Flash info parlé `id` (« 20261222-0700 »), joué par l'appli ; `subtitle` : sa date, sous « Flash info ».
     Flash {
@@ -291,6 +299,16 @@ fn parse_with_key(url: &Url, expected: &str) -> Option<Action> {
             });
             Some(Action::Push { no_fcm })
         }
+        "duck" => match url
+            .query_pairs()
+            .find(|(k, _)| k == "on")
+            .map(|(_, v)| v.into_owned())
+            .as_deref()
+        {
+            Some("1") => Some(Action::Duck { on: true }),
+            Some("0") => Some(Action::Duck { on: false }),
+            _ => None,
+        },
         "flash" => {
             let get = |k: &str| url.query_pairs().find(|(key, _)| key == k).map(|(_, v)| v.into_owned());
             let id = get("id")?;
@@ -398,6 +416,7 @@ pub fn run(app: &AppHandle, server: &Url, action: Action) {
                 let shown = show_notifications(&app, &items);
                 reply(&app, "notify", shown, "");
             }
+            Action::Duck { on } => crate::push::duck(&app, on),
             Action::Flash { id, subtitle } => {
                 // Sans lecteur dans l'appli (Mac, Windows), la page joue le flash elle-même.
                 let ok = crate::push::play_flash(&app, &id, &subtitle);
@@ -734,6 +753,16 @@ mod tests {
         assert_eq!(push("&fcm=1&why=mismatch"), Some(Action::Push { no_fcm: None }));
         assert_eq!(parse(&url("https://nova.ts.net:8430/?view=today")), None);
         assert_eq!(parse(&url("https://nova.ts.net:8430/__nova_shell__/rm?k=cle")), None);
+    }
+
+    #[test]
+    fn duck_seulement_on_ou_off() {
+        let duck = |q: &str| parse(&url(&format!("https://nova.ts.net:8430/__nova_shell__/duck?k=cle{q}")));
+        assert_eq!(duck("&on=1"), Some(Action::Duck { on: true }));
+        assert_eq!(duck("&on=0"), Some(Action::Duck { on: false }));
+        for bad in ["", "&on=oui", "&on=2"] {
+            assert_eq!(duck(bad), None, "{bad}");
+        }
     }
 
     #[test]

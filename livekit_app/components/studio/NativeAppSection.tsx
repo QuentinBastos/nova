@@ -59,6 +59,8 @@ type Shell = {
   queue?: boolean;
   /** Android : l'appli joue le flash info parlé elle-même, écran éteint compris (adresse réservée « flash »). */
   flash?: boolean;
+  /** Android : l'appli baisse la musique pendant la conversation vocale (adresse réservée « duck »). */
+  duck?: boolean;
 };
 
 /** L'appli qui affiche cette page (posé par Nova Studio, src/update.rs), sinon null (navigateur, PWA). */
@@ -204,6 +206,14 @@ function openDiagnostic(shell: Shell) {
 }
 
 type ShellReply = { action: string; ok: boolean; message: string };
+
+/** Musique (Spotify…) baissée pendant la conversation vocale, puis remise (appli Android, NovaDuck.kt). Sans
+ *  effet ailleurs. Répété à chaque étape de la conversation : l'appli rend la main seule après 3 min sans nouvelle. */
+export function shellDuck(on: boolean): void {
+  const shell = novaShell();
+  if (!shell?.duck || !shell.key) return;
+  shellGo(`/__nova_shell__/duck?k=${encodeURIComponent(shell.key)}&on=${on ? 1 : 0}`);
+}
 
 /** Flash info parlé joué par l'appli Android (FlashService.kt) : continue écran éteint, avec ses commandes sur
  *  l'écran verrouillé et les écouteurs. Faux si l'appli ne sait pas (ancienne version, autre système) ou n'a pas

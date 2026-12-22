@@ -98,6 +98,18 @@ pub fn play_flash(app: &AppHandle, id: &str, subtitle: &str) -> bool {
         == Some(true)
 }
 
+/// Musique des autres applis baissée ou remise (NovaDuck.kt).
+#[cfg(target_os = "android")]
+pub fn duck(app: &AppHandle, on: bool) {
+    let _ = app
+        .state::<Push>()
+        .0
+        .run_mobile_plugin::<serde_json::Value>("duck", serde_json::json!({ "on": on }));
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn duck(_app: &AppHandle, _on: bool) {}
+
 /// Hors Android, pas de lecteur dans l'appli : la page joue le flash.
 #[cfg(not(target_os = "android"))]
 pub fn play_flash(_app: &AppHandle, _id: &str, _subtitle: &str) -> bool {
