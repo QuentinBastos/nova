@@ -139,7 +139,7 @@ export function NotifySection({ open }: { open: boolean }) {
                 type="button"
                 onClick={() => void tryMorning()}
                 disabled={busy}
-                className="text-sys-blue text-subhead font-semibold disabled:opacity-50"
+                className="hit-44 text-sys-blue text-subhead relative font-semibold disabled:opacity-50"
               >
                 Essayer maintenant
               </button>
@@ -182,7 +182,7 @@ export function NotifySection({ open }: { open: boolean }) {
                   type="button"
                   onClick={() => void tryFlash()}
                   disabled={flashBusy}
-                  className="text-sys-blue text-subhead font-semibold disabled:opacity-50"
+                  className="hit-44 text-sys-blue text-subhead relative font-semibold disabled:opacity-50"
                 >
                   Essayer maintenant
                 </button>

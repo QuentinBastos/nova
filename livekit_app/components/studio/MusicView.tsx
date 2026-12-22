@@ -282,7 +282,7 @@ export function MusicView({
             <button
               type="button"
               onClick={onSettings}
-              className="text-sys-blue text-subhead font-semibold"
+              className="hit-44 text-sys-blue text-subhead relative font-semibold"
             >
               Réglages &gt; Spotify
             </button>
@@ -502,7 +502,7 @@ export function MusicView({
                     <button
                       type="button"
                       onClick={onSettings}
-                      className="text-sys-blue text-subhead font-semibold"
+                      className="hit-44 text-sys-blue text-subhead relative font-semibold"
                     >
                       Réglages &gt; Spotify
                     </button>

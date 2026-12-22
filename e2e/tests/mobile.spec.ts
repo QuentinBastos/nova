@@ -42,3 +42,47 @@ test("barre du bas symétrique : Chat au milieu, deux onglets de chaque côté",
     nav.getByRole("button", { name: "Parler à Nova" }),
   ).toBeVisible();
 });
+
+test("Réglages au téléphone : chaque bouton se touche facilement (44 px)", async ({
+  page,
+}) => {
+  for (const rubrique of [
+    "Notifications",
+    "Entretien et mises à jour",
+    "IA locale",
+  ]) {
+    await page.goto("/?settings=1");
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: new RegExp(`^${rubrique}`) })
+      .click();
+    await page.waitForTimeout(500);
+    const petits = await page.getByRole("dialog").evaluate((d) =>
+      [...d.querySelectorAll("button, a[href]")]
+        .filter((e) => {
+          const r = e.getBoundingClientRect();
+          return (
+            r.width > 0 &&
+            r.height > 0 &&
+            !e.classList.contains("hit-44") &&
+            Math.min(r.width, r.height) < 32
+          );
+        })
+        .map((e) =>
+          (e.getAttribute("aria-label") || (e as HTMLElement).innerText).trim(),
+        ),
+    );
+    expect(petits, rubrique).toEqual([]);
+  }
+});
+
+test("Sessions : le menu au même endroit que sur les autres pages", async ({
+  page,
+}) => {
+  await page.goto("/?view=sessions");
+  const menu = page.getByRole("button", { name: "Conversations et machines" });
+  await expect(menu).toBeVisible();
+  const relire = page.getByRole("button", { name: "Relire les sessions" });
+  const [m, r] = [await menu.boundingBox(), await relire.boundingBox()];
+  expect(m!.x).toBeGreaterThan(r!.x); // le menu tout à droite, comme Aujourd'hui, Todo, Musique
+});

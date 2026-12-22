@@ -2112,7 +2112,7 @@ export function NovaStudio() {
                   )}
                 <div
                   className={cx(
-                    'group flex min-h-10 items-center rounded-[12px] transition-colors lg:min-h-8',
+                    'group flex min-h-11 items-center rounded-[12px] transition-colors lg:min-h-8',
                     activeCid === c.id && view === 'chat'
                       ? 'glass-selected'
                       : 'text-label-2 hover:text-label hover:bg-white/[0.06]'
@@ -2122,7 +2122,7 @@ export function NovaStudio() {
                     type="button"
                     onClick={() => void openConversation(c.id)}
                     aria-current={activeCid === c.id && view === 'chat' ? 'page' : undefined}
-                    className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-[12px] pl-3 text-left text-[14px] lg:text-[13px]"
+                    className="flex min-w-0 flex-1 items-center gap-2 self-stretch rounded-[12px] pl-3 text-left text-[14px] lg:text-[13px]"
                   >
                     {activity[c.id] && (
                       <span

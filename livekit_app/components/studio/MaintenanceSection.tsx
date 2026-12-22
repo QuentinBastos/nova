@@ -241,7 +241,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
               type="button"
               onClick={() => void check()}
               disabled={checking}
-              className="text-sys-blue text-subhead font-semibold disabled:opacity-50"
+              className="hit-44 text-sys-blue text-subhead relative font-semibold disabled:opacity-50"
             >
               {checking ? 'Vérification…' : 'Rechercher une mise à jour'}
             </button>
@@ -490,7 +490,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
               type="button"
               onClick={() => void backupNow()}
               disabled={backingUp}
-              className="text-sys-blue text-subhead font-semibold disabled:opacity-50"
+              className="hit-44 text-sys-blue text-subhead relative font-semibold disabled:opacity-50"
             >
               {backingUp ? 'En cours…' : 'Sauvegarder'}
             </button>
@@ -511,7 +511,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
                   <button
                     type="button"
                     onClick={() => setRestoring({ day: b.day, label: b.label ?? b.day })}
-                    className="text-sys-blue text-subhead shrink-0 font-semibold"
+                    className="hit-44 text-sys-blue text-subhead relative shrink-0 font-semibold"
                   >
                     Restaurer…
                   </button>
@@ -601,7 +601,7 @@ function MirrorRow({
         <button
           type="submit"
           disabled={busy || path.trim() === current}
-          className="text-sys-blue text-subhead font-semibold disabled:opacity-50"
+          className="hit-44 text-sys-blue text-subhead relative font-semibold disabled:opacity-50"
         >
           {busy ? 'Copie…' : 'Enregistrer'}
         </button>

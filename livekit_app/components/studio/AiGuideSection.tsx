@@ -139,7 +139,7 @@ export function AiGuideSection({ open }: { open: boolean }) {
           <button
             type="button"
             onClick={() => window.dispatchEvent(new Event('nova:reconfigure'))}
-            className="text-sys-blue text-subhead font-semibold"
+            className="hit-44 text-sys-blue text-subhead relative font-semibold"
           >
             Changer de modèle ou d’IA…
           </button>

@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { cx } from '../ui';
+import { IconButton, cx } from '../ui';
 import { PageHeader } from './Workspace';
 
 export type AiProvider = 'claude' | 'codex' | 'antigravity' | 'gemini';
@@ -424,24 +424,17 @@ export function AiSessionsView({
           subtitle="Les IA de code, lancées par Nova ou à la main sur la machine maison"
           actions={
             <>
-              {onMenu && (
-                <button
-                  type="button"
-                  onClick={onMenu}
-                  aria-label="Menu"
-                  className="bg-fill-2 text-label-2 flex h-9 w-9 items-center justify-center rounded-full lg:hidden"
-                >
-                  <Menu className="h-4 w-4" />
-                </button>
-              )}
-              <button
-                type="button"
+              <IconButton
+                icon={RefreshCw}
+                label="Relire les sessions"
                 onClick={reload}
-                aria-label="Relire les sessions"
-                className="bg-fill-2 text-label-2 flex h-9 w-9 items-center justify-center rounded-full"
-              >
-                <RefreshCw className={cx('h-4 w-4', loading && 'animate-spin')} />
-              </button>
+                spin={loading}
+              />
+              {onMenu && (
+                <span className="lg:hidden">
+                  <IconButton icon={Menu} label="Conversations et machines" onClick={onMenu} />
+                </span>
+              )}
             </>
           }
         />
