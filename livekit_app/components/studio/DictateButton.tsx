@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, Mic, Square } from 'lucide-react';
 import { toast } from 'sonner';
+import { shellAudioReset } from './NativeAppSection';
 import { STEP_MS, SilenceWatch, rmsOf } from './silence';
 import { cx } from './ui';
 
@@ -203,6 +204,8 @@ export function DictateButton({
       r.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
         stopListening();
+        // Appli Android : son remis hors du mode « appel » (écouteurs Bluetooth rendus à la musique).
+        window.setTimeout(shellAudioReset, 300);
         const blob = new Blob(chunks.current, { type: r.mimeType });
         if (discard.current) {
           // Rien dit (mains libres) ou « Terminer » : pas de transcription.

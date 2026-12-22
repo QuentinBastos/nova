@@ -63,6 +63,8 @@ type Shell = {
   duck?: boolean;
   /** Android : l'appli mène la conversation vocale elle-même, écran verrouillé compris (adresse « talk »). */
   talk?: boolean;
+  /** Android : la page signale qu'elle a rendu le micro (adresse « audio-reset »). */
+  audio_reset?: boolean;
 };
 
 /** L'appli qui affiche cette page (posé par Nova Studio, src/update.rs), sinon null (navigateur, PWA). */
@@ -208,6 +210,14 @@ function openDiagnostic(shell: Shell) {
 }
 
 type ShellReply = { action: string; ok: boolean; message: string };
+
+/** La page a rendu le micro : l'appli Android sort les écouteurs du mode « appel » où le navigateur intégré les
+ *  laissait parfois (musique muette dans les oreilles alors que Spotify jouait). Sans effet ailleurs. */
+export function shellAudioReset(): void {
+  const shell = novaShell();
+  if (!shell?.audio_reset || !shell.key) return;
+  shellGo(`/__nova_shell__/audio-reset?k=${encodeURIComponent(shell.key)}`);
+}
 
 /** Conversation vocale menée par l'appli Android (NovaTalkService.kt) : elle continue écran verrouillé, téléphone
  *  dans la poche. Faux si l'appli ne sait pas (ancienne version, autre système) ou si le micro n'est pas encore

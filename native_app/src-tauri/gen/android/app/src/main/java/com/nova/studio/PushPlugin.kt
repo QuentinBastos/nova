@@ -212,6 +212,13 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(result)
   }
 
+  /** La page a rendu le micro : écouteurs sortis du mode « appel » (NovaAudio.kt). */
+  @Command
+  fun audioReset(invoke: Invoke) {
+    NovaAudio.reset(activity)
+    invoke.resolve()
+  }
+
   /** Musique baissée pendant la conversation vocale (NovaDuck.kt). */
   @Command
   fun duck(invoke: Invoke) {

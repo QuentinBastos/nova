@@ -35,8 +35,8 @@ import java.util.concurrent.TimeUnit
 /**
  * Conversation vocale menée par l'appli elle-même : elle marche écran verrouillé, téléphone dans la poche (la vue
  * web, elle, perd son micro dès que l'écran s'éteint). Lancée par l'appui long des écouteurs ou le geste de
- * l'assistant (VoiceActivity), ou par « Parler à Nova » dans l'appli. Un tour : bip, écoute (micro des écouteurs si
- * possible), fin de phrase (SilenceWatch), transcription par Nova (/api/voice/stt), réponse courte (/api/chat,
+ * l'assistant (VoiceActivity), ou par « Parler à Nova » dans l'appli. Un tour : bip, écoute (micro du téléphone : celui
+ * des AirPods les fait passer en mode « appel », musique muette), fin de phrase (SilenceWatch), transcription par Nova (/api/voice/stt), réponse courte (/api/chat,
  * spoken), lue à voix haute (/api/voice/tts), musique baissée tout du long (NovaDuck). Puis la conversation se
  * coupe, comme Siri, sauf si Nova a posé une question : on réécoute alors. Rien dit pendant 7 s, « Terminer » dans la
  * notification, ou un nouvel appui long : fin.
@@ -58,16 +58,18 @@ class NovaTalkService : Service() {
     val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
     ServiceCompat.startForeground(this, NOTIFICATION_ID, notification("Nova t'écoute…"), type)
     running = true
+    active = true
     worker = Thread({ loop() }, "nova-talk").also { it.start() }
     return START_NOT_STICKY
   }
 
   override fun onDestroy() {
     running = false
+    active = false
     player?.release()
     player = null
-    // Filet : écouteurs rendus à la musique même si l'écoute a été interrompue en route.
-    releaseHeadsetMic(getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+    // Filet : son remis en mode normal (écouteurs rendus à la musique).
+    NovaAudio.reset(this)
     NovaDuck.set(this, false)
     super.onDestroy()
   }
@@ -132,8 +134,8 @@ class NovaTalkService : Service() {
     if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
       throw IllegalStateException("micro non autorisé")
     }
-    val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    val headset = useHeadsetMic(audio)
+    // Micro du téléphone, jamais celui des écouteurs Bluetooth : le prendre fait passer les AirPods en mode
+    // « appel », et un Pixel les y laissait parfois après coup (musique muette dans les oreilles, Spotify jouant).
     var rec: AudioRecord? = null
     val frame = RATE / 10                              // 100 ms
     val pcm = ByteArrayOutputStream()
@@ -141,7 +143,7 @@ class NovaTalkService : Service() {
     val watch = SilenceWatch()
     try {
       val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-      val source = if (headset) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION
+      val source = MediaRecorder.AudioSource.VOICE_RECOGNITION
       @Suppress("MissingPermission")
       rec = AudioRecord(source, RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, frame * 4))
       rec.startRecording()
@@ -171,23 +173,7 @@ class NovaTalkService : Service() {
         runCatching { it.stop() }
         it.release()
       }
-      // Écouteurs rendus à la musique quoi qu'il arrive (erreur, « Terminer », appli fermée) : sinon ils restaient en
-      // mode « appel », musique muette dans les oreilles.
-      if (headset) releaseHeadsetMic(audio)
     }
-  }
-
-  private fun releaseHeadsetMic(audio: AudioManager) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) runCatching { audio.clearCommunicationDevice() }
-  }
-
-  /** Micro des écouteurs Bluetooth (téléphone dans la poche, vent) : vrai s'il est pris pour cette écoute. */
-  private fun useHeadsetMic(audio: AudioManager): Boolean {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
-    val device = audio.availableCommunicationDevices.firstOrNull {
-      it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-    } ?: return false
-    return runCatching { audio.setCommunicationDevice(device) }.getOrDefault(false)
   }
 
   // ------------------------------------------------------------------ Nova
@@ -324,6 +310,8 @@ class NovaTalkService : Service() {
   }
 
   companion object {
+    /** Une conversation menée par l'appli est en cours : NovaAudio ne touche pas au son. */
+    @Volatile var active = false
     const val ACTION_STOP = "com.nova.studio.TALK_STOP"
     private const val CHANNEL = "nova-talk"
     private const val NOTIFICATION_ID = 0x7A1C

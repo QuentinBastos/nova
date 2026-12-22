@@ -17,6 +17,8 @@
 //!   éteint compris, avec ses commandes sur l'écran verrouillé et les écouteurs ; ailleurs, la page le joue.
 //! - `/__nova_shell__/talk` (Android) : conversation vocale menée par l'appli (NovaTalkService.kt), qui continue
 //!   écran verrouillé ; réponse `ok` faux si le micro n'est pas autorisé (la page la mène alors elle-même).
+//! - `/__nova_shell__/audio-reset` (Android) : la page a rendu le micro ; écouteurs sortis du mode « appel », où la
+//!   vue web les laissait parfois (musique muette dans les oreilles, NovaAudio.kt).
 //! - `/__nova_shell__/duck?on=1|0` (Android) : baisse la musique (Spotify…) pendant la conversation vocale, puis la
 //!   remet (NovaDuck.kt).
 //!
@@ -92,6 +94,8 @@ pub fn identity_script(platform: &str) -> String {
         "duck": cfg!(target_os = "android"),
         // Android : conversation vocale menée par l'appli, écran verrouillé compris (action « talk »).
         "talk": cfg!(target_os = "android"),
+        // Android : la page signale qu'elle a rendu le micro (action « audio-reset »).
+        "audio_reset": cfg!(target_os = "android"),
         "key": key(),
     });
     format!("window.__novaShell = Object.freeze({info});")
@@ -144,6 +148,8 @@ pub enum Action {
     },
     /// Conversation vocale menée par l'appli (Android), écran verrouillé compris.
     Talk,
+    /// La page a rendu le micro : son remis hors du mode « appel » (Android).
+    AudioReset,
     /// Musique des autres applis baissée (`on`) ou remise, pendant la conversation vocale.
     Duck {
         on: bool,
@@ -306,6 +312,7 @@ fn parse_with_key(url: &Url, expected: &str) -> Option<Action> {
             Some(Action::Push { no_fcm })
         }
         "talk" => Some(Action::Talk),
+        "audio-reset" => Some(Action::AudioReset),
         "duck" => match url
             .query_pairs()
             .find(|(k, _)| k == "on")
@@ -424,6 +431,7 @@ pub fn run(app: &AppHandle, server: &Url, action: Action) {
                 reply(&app, "notify", shown, "");
             }
             Action::Duck { on } => crate::push::duck(&app, on),
+            Action::AudioReset => crate::push::audio_reset(&app),
             Action::Talk => {
                 let ok = crate::push::talk(&app);
                 reply(&app, "talk", ok, "");
@@ -775,6 +783,10 @@ mod tests {
             Some(Action::Talk)
         );
         assert_eq!(parse(&url("https://nova.ts.net:8430/__nova_shell__/talk")), None);
+        assert_eq!(
+            parse(&url("https://nova.ts.net:8430/__nova_shell__/audio-reset?k=cle")),
+            Some(Action::AudioReset)
+        );
         assert_eq!(duck("&on=0"), Some(Action::Duck { on: false }));
         for bad in ["", "&on=oui", "&on=2"] {
             assert_eq!(duck(bad), None, "{bad}");

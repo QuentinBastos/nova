@@ -405,7 +405,7 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
 - **Conversation vocale** (écouteurs) : « Parler à Nova » (tuile et raccourci de l'appli Android, appui long sur le
   bouton des écouteurs) : le message part quand tu te tais, la réponse, courte, est lue à voix haute (Kokoro sur la
   machine maison), puis Nova écoute de nouveau ; la musique (Spotify…) est baissée tout du long. Dans l'appli
-  Android, c'est l'appli qui la mène (bip, micro des écouteurs si possible, notification « Terminer ») : elle marche
+  Android, c'est l'appli qui la mène (bip, micro du téléphone, notification « Terminer ») : elle marche
   écran verrouillé, téléphone dans la poche, et un nouvel appui long l'arrête ; écran verrouillé, seulement avec des
   écouteurs branchés. Au bip (et dès que des écouteurs se connectent au téléphone), Nova charge ses modèles d'avance :
   le premier tour n'attend plus que le modèle remonte sur la carte graphique. Voir [l'appli native](native_app/README.md).

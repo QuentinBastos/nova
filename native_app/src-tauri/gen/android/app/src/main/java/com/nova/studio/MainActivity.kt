@@ -49,6 +49,8 @@ class MainActivity : TauriActivity() {
   override fun onPause() {
     super.onPause()
     android.webkit.CookieManager.getInstance().flush()
+    // Micro de la page rendu, écouteurs sortis du mode « appel » : la musique d'une autre appli revient (NovaAudio).
+    NovaAudio.reset(this)
   }
 
   // Notification touchée ou partage, appli déjà ouverte : la page est ouverte au retour au premier plan

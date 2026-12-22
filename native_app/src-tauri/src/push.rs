@@ -98,6 +98,18 @@ pub fn play_flash(app: &AppHandle, id: &str, subtitle: &str) -> bool {
         == Some(true)
 }
 
+/// La page a rendu le micro : écouteurs sortis du mode « appel » (NovaAudio.kt).
+#[cfg(target_os = "android")]
+pub fn audio_reset(app: &AppHandle) {
+    let _ = app
+        .state::<Push>()
+        .0
+        .run_mobile_plugin::<serde_json::Value>("audioReset", serde_json::json!({}));
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn audio_reset(_app: &AppHandle) {}
+
 /// Conversation vocale menée par l'appli (NovaTalkService.kt) : vrai si elle a démarré (micro autorisé).
 #[cfg(target_os = "android")]
 pub fn talk(app: &AppHandle) -> bool {
