@@ -66,6 +66,14 @@ def _cuda_probe() -> bool:
     return done.returncode == 0
 
 
+# Voix locale absente (installée par l'option --voice des installateurs) : messages des routes de transcription et
+# de synthèse.
+STT_MISSING = ("Whisper non installé : relance l'installation avec la voix (scripts/install.sh --voice, ou "
+               "install.ps1 -Voice sous Windows)")
+TTS_MISSING = ("Kokoro non installé : relance l'installation avec la voix (scripts/install.sh --voice, ou "
+               "install.ps1 -Voice sous Windows)")
+
+
 def stt_device(requested: str, compute_type: str) -> tuple[str, str]:
     """(périphérique, type de calcul) de Whisper.
 

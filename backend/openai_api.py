@@ -30,7 +30,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from . import devices, updater
 from .ollama_api import VIRTUAL_MODELS, _mode_for, device_of, read_json, remember_shown, resolve_conversation
 from .spoken import MODE_NAMES, MODE_SWITCH, NO, approves, plain
-from .voice import suffix_for
+from .voice import STT_MISSING, suffix_for
 
 if TYPE_CHECKING:
     from .agent import Agent, ConfirmBroker
@@ -83,7 +83,7 @@ def build_router(agent: Agent, broker: ConfirmBroker, router: Router, voice: Voi
     async def transcriptions(file: UploadFile = File(...), model: str = Form("whisper-1"),
                              response_format: str = Form("json"), language: str | None = Form(None)) -> Any:
         if not voice.availability()["stt"]:
-            raise HTTPException(503, "faster-whisper non installé")
+            raise HTTPException(503, STT_MISSING)
         data = await file.read()
         started = time.perf_counter()
         text = await voice.transcribe(data, suffix_for(file.content_type, file.filename))

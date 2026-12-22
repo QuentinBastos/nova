@@ -111,3 +111,33 @@ def test_le_readme_dit_les_limites_d_envoi_et_les_reglages_inconnus():
     assert notes.MAX_IMPORT == 2 * 1024 * mb and "2 Go pour un enregistrement importé" in README
     assert "Réglage inconnu dans\nconfig.local.yaml" in README or "Réglage inconnu dans config.local.yaml" in README
 
+
+
+def test_le_depannage_dit_comment_mieux_comprendre_la_voix():
+    """Voix mal comprise : le Dépannage nomme le réglage du modèle Whisper et le micro écouté par l'appli Android."""
+    row = next(line for line in README.splitlines() if line.startswith("| Nova comprend mal ce que tu dis"))
+    assert "`voice.stt_model: large-v3-turbo`" in row and "micro du téléphone" in row
+    config = (ROOT / "config.yaml").read_text(encoding="utf-8")
+    assert "large-v3-turbo" in config.split("\nvoice:", 1)[1].split("\n\n", 1)[0]
+
+
+def test_sans_la_voix_les_routes_disent_comment_l_installer(monkeypatch):
+    """Installé sans --voice : dictée, synthèse et transcription OpenAI répondent 503 en nommant l'option de
+    l'installateur, pas une commande uv à part (qu'une mise à jour défaisait)."""
+    from starlette.testclient import TestClient
+
+    from backend import main
+
+    monkeypatch.setattr(main.voice, "availability", lambda: {"stt": False, "tts": False})
+    client = TestClient(main.app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420",
+                        headers={"X-Nova": "1"})
+    answers = [client.post("/api/voice/stt", files={"audio": ("a.wav", b"x", "audio/wav")}),
+               client.post("/api/voice/tts", json={"text": "bonjour"})]
+    for r in answers:
+        assert r.status_code == 503 and "install.sh --voice" in r.json()["detail"], r.text
+    from backend import openai_api
+    assert openai_api.STT_MISSING == main.STT_MISSING
+    studio = (ROOT / "livekit_app" / "components" / "studio")
+    for name in ("DictateButton.tsx", "notes/NotesView.tsx"):
+        assert "installateur avec --voice" in (studio / name).read_text(encoding="utf-8"), name
+    assert "uv sync --extra voice" not in (studio / "notes" / "NotesView.tsx").read_text(encoding="utf-8")

@@ -2677,7 +2677,7 @@ function NotesViewInner({
               if (stt) setRecordDialog(true);
               else
                 toast.error(
-                  'La transcription n’est pas installée sur la machine maison (uv sync --extra voice).'
+                  'La transcription n’est pas installée sur la machine maison (installateur avec --voice).'
                 );
             }}
           />

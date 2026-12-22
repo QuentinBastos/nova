@@ -409,7 +409,8 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
     `note.json`), de simples fichiers Markdown que tu peux ouvrir ailleurs, cherchables par Nova dans le chat
     (« qu'a dit le prof sur la Rubisco ? ») et sauvegardés chaque nuit ; l'audio reste à part dans
     `~/.nova/notes-audio/`, la corbeille dans `~/.nova/notes-trash/` (hors de la mémoire).
-- **Dictée** : le bouton micro du chat transcrit ta voix sur la machine maison (Whisper, rien ne part ailleurs).
+- **Dictée** : le bouton micro du chat transcrit ta voix sur la machine maison (Whisper, rien ne part ailleurs ;
+  voix locale requise : `--voice` à l'installation, ou `-Voice` sous Windows, comme la conversation vocale).
 - **Conversation vocale** (écouteurs) : « Parler à Nova » (bouton Nova de la barre du bas, tuile et raccourci de
   l'appli Android, appui long sur le bouton des écouteurs quand ils l'envoient au téléphone : pas les AirPods sur
   Android, où il règle la réduction de bruit) : le message part quand tu te tais, la réponse, courte, est lue à voix haute (Kokoro sur la
@@ -621,6 +622,7 @@ car la commande `e` de GNU sed lance un programme (sauf l'affichage de lignes pa
 | Le port 8430 ou 8420 est déjà pris | Arrête l'autre programme (`lsof -i :8430` sur Mac et Linux, `netstat -ano` sous Windows). Les ports sont fixes dans les installateurs : en changer demande `server.port` et `server.ui_url` dans `config.local.yaml`, et `NOVA_BACKEND_URL` au moment de construire l'interface (`pnpm build`) |
 | L'installateur s'arrête sur une erreur de téléchargement (`dns error`, `Request failed`) | Connexion à Internet (GitHub, PyPI, npm) ; relance la même commande, il reprend où il en était |
 | Musique muette dans les écouteurs alors que Spotify joue (AirPods restés en mode « appel ») | Mets à jour l'appli Nova Studio : elle n'utilise plus le micro des écouteurs, seulement celui du téléphone, et rend l'audio en quittant. Sinon, déconnecte puis reconnecte les écouteurs |
+| Nova comprend mal ce que tu dis (dictée, conversation vocale) | Elle transcrit avec Whisper `small` (`voice.stt_model`), rapide mais moins juste dans le bruit. Avec un GPU (NVIDIA ou Mac Apple Silicon), `voice.stt_model: large-v3-turbo` dans `config.local.yaml` comprend bien mieux, pour environ une demi-seconde de plus par phrase (celui des notes vocales). Dans l'appli Android, Nova écoute par le micro du téléphone, pas celui des écouteurs : garde-le près de toi plutôt qu'au fond d'une poche |
 | La première réponse vocale met ~20 s | Le PC à GPU dormait ou son modèle était déchargé : Nova le réveille au bip ; les réponses suivantes sont rapides. Machines > PC à GPU montre son état |
 | Un réglage de `config.local.yaml` n'a aucun effet | Le journal du backend, au démarrage : « Réglage inconnu dans config.local.yaml » nomme la clé mal écrite ; les clés valides sont celles de `config.yaml` |
 | « Fichier trop gros (plus de N Mo) » | Limites d'envoi : 50 Mo pour un fichier partagé, 20 Mo pour une photo de note, 200 Mo pour une pièce de ticket, 100 Mo pour une transcription, 2 Go pour un enregistrement importé, 64 Mo pour tout le reste |

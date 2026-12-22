@@ -67,7 +67,7 @@ from .openai_api import VOICE_IDLE_S, voice_live
 from .openai_api import build_router as build_openai_router
 from .router import Mode, Router
 from .spoken import MODE_NAMES
-from .voice import Voice, suffix_for
+from .voice import STT_MISSING, TTS_MISSING, Voice, suffix_for
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s : %(message)s")
 log = logging.getLogger("nova")
@@ -2767,7 +2767,7 @@ async def screenshot(filename: str) -> FileResponse:
 @app.post("/api/voice/stt")
 async def stt(audio: UploadFile = File(...)) -> dict[str, Any]:
     if not voice.availability()["stt"]:
-        raise HTTPException(503, "faster-whisper non installé (uv sync --extra voice)")
+        raise HTTPException(503, STT_MISSING)
     data = await audio.read()
     if not data:
         raise HTTPException(400, "Audio vide")
@@ -2777,8 +2777,7 @@ async def stt(audio: UploadFile = File(...)) -> dict[str, Any]:
 @app.post("/api/voice/tts")
 async def tts(body: TtsBody) -> Response:
     if not voice.availability()["tts"]:
-        raise HTTPException(503, "kokoro-onnx ou ses modèles absents (scripts/install.sh --voice, "
-                                 "ou scripts/install_mac.sh sur Mac)")
+        raise HTTPException(503, TTS_MISSING)
     return Response(await voice.synthesize(body.text), media_type="audio/wav")
 
 

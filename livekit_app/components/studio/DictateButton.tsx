@@ -168,7 +168,9 @@ export function DictateButton({
       form.append('audio', blob, `dictee.${ext}`);
       const r = await fetch('/backend/api/voice/stt', { method: 'POST', body: form });
       if (r.status === 503)
-        throw new Error('la transcription n’est pas installée sur la machine maison');
+        throw new Error(
+          'la transcription n’est pas installée sur la machine maison (installateur avec --voice)'
+        );
       if (!r.ok) throw new Error(`erreur ${r.status}`);
       const text = String(((await r.json()) as { text?: string }).text ?? '').trim();
       if (unmounted.current) return; // plus de champ où écrire : rien n'attend d'être envoyé
