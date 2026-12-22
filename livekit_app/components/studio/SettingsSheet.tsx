@@ -3,8 +3,17 @@
 // Réglages : ce que la machine maison sait faire sur son système (et pourquoi une fonction est
 // désactivée), les appareils appairés, le guide de l'IA locale, et l'assistant de configuration.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Minus, RotateCcw, X } from 'lucide-react';
-import { SectionHeader, cx, openLayer } from './ui';
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  type LucideIcon,
+  Minus,
+  Monitor,
+  RotateCcw,
+  X,
+} from 'lucide-react';
+import { cx, openLayer } from './ui';
 
 export interface Capability {
   available: boolean;
@@ -99,18 +108,37 @@ export function SystemSection({ info }: { info: SystemInfo }) {
   );
 }
 
+/** Page des Réglages : une ligne de la liste (icône sur pastille de couleur, comme iOS), et ce qu'elle ouvre. */
+export type SettingsPage = {
+  id: string;
+  label: string;
+  icon: LucideIcon;
+  /** Couleur de la pastille (classe Tailwind, ex. bg-sys-blue). */
+  tint: string;
+  render: React.ReactNode;
+};
+
+/**
+ * Réglages façon iOS : une courte liste de rubriques groupées ; chacune s'ouvre seule, avec « ‹ Réglages » pour
+ * revenir. `groups` : les rubriques par groupe ; « Cette machine » et « Relancer l'assistant » s'ajoutent à la fin.
+ * `page` : la rubrique ouverte (null : la liste), réglée de l'extérieur pour les liens (?settings=maintenance).
+ */
 export function SettingsSheet({
   open,
   onClose,
-  children,
+  groups,
+  page,
+  onPage,
 }: {
   open: boolean;
   onClose: () => void;
-  /** Sections ajoutées par les autres parties (appareils, IA locale). */
-  children?: React.ReactNode;
+  groups: SettingsPage[][];
+  page: string | null;
+  onPage: (id: string | null) => void;
 }) {
   const { info, error } = useSystemInfo(open);
   const closeRef = useRef<HTMLButtonElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -131,8 +159,30 @@ export function SettingsSheet({
       prev?.focus?.();
     };
   }, [open, onClose]);
+  // Nouvelle page : en haut.
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: 0 });
+  }, [page]);
 
   if (!open) return null;
+
+  const system: SettingsPage = {
+    id: 'system',
+    label: info ? `Cette machine · ${info.os_label}` : 'Cette machine',
+    icon: Monitor,
+    tint: 'bg-sys-gray',
+    render: info ? (
+      <section>
+        <SystemSection info={info} />
+      </section>
+    ) : (
+      <p className="cell rounded-card text-label-2 text-subhead px-4 py-3.5">
+        {error ? `Machine maison injoignable : ${error}` : 'Lecture…'}
+      </p>
+    ),
+  };
+  const all = [...groups.flat(), system];
+  const current = page ? all.find((p) => p.id === page) : undefined;
 
   return (
     <div
@@ -143,64 +193,99 @@ export function SettingsSheet({
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
-        className="glass-thick flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-[28px] lg:rounded-[28px]"
+        className="glass-thick flex max-h-[92dvh] min-h-[50dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-[28px] lg:max-h-[80dvh] lg:rounded-[28px]"
       >
-        <div className="flex items-center gap-3 px-5 pt-4 pb-3">
-          <h2 id="settings-title" className="text-label text-title3 flex-1 font-bold">
-            Réglages
+        <div className="relative flex h-12 shrink-0 items-center px-3">
+          {current ? (
+            <button
+              type="button"
+              onClick={() => onPage(null)}
+              className="text-sys-blue text-body hit-44 relative z-10 flex items-center gap-0.5 pr-2"
+            >
+              <ChevronLeft className="h-5 w-5" />
+              Réglages
+            </button>
+          ) : null}
+          <h2
+            id="settings-title"
+            className="text-label text-headline pointer-events-none absolute inset-x-0 truncate px-24 text-center font-semibold"
+          >
+            {current ? current.label : 'Réglages'}
           </h2>
           <button
             ref={closeRef}
             type="button"
             onClick={onClose}
             aria-label="Fermer les réglages"
-            className="bg-fill-2 text-label-2 hit-44 relative flex h-8 w-8 items-center justify-center rounded-full"
+            className="bg-fill-2 text-label-2 hit-44 relative z-10 ml-auto flex h-7 w-7 items-center justify-center rounded-full"
           >
-            <X className="h-4 w-4" />
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
-        <div className="space-y-6 overflow-y-auto px-4 pb-[max(env(safe-area-inset-bottom),20px)]">
-          {children}
-
-          <section aria-labelledby="settings-system">
-            <SectionHeader>
-              <span
-                id="settings-system"
-                className="text-label-2 text-footnote font-semibold uppercase"
-              >
-                Cette machine{info ? ` · ${info.os_label}` : ''}
-              </span>
-            </SectionHeader>
-            {info ? (
-              <SystemSection info={info} />
-            ) : (
-              <p className="cell rounded-card text-label-2 text-subhead px-4 py-3.5">
-                {error ? `Machine maison injoignable : ${error}` : 'Lecture…'}
-              </p>
-            )}
-          </section>
-
-          <section aria-labelledby="settings-config">
-            <SectionHeader>
-              <span
-                id="settings-config"
-                className="text-label-2 text-footnote font-semibold uppercase"
-              >
-                Configuration
-              </span>
-            </SectionHeader>
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                window.dispatchEvent(new Event('nova:reconfigure'));
-              }}
-              className="cell cell-press rounded-card text-label text-body lg:text-subhead flex min-h-11 w-full items-center gap-3 px-4 py-3 text-left"
-            >
-              <RotateCcw className="text-sys-blue h-4 w-4" />
-              <span className="flex-1">Relancer l’assistant de configuration</span>
-            </button>
-          </section>
+        <div
+          ref={scrollRef}
+          className="overflow-y-auto px-4 pt-1 pb-[max(env(safe-area-inset-bottom),20px)]"
+        >
+          {current ? (
+            <div className="settings-page space-y-6">{current.render}</div>
+          ) : (
+            <div className="space-y-5">
+              {[...groups, [system]].map((group, gi) => (
+                <ul key={gi} className="cell rounded-card overflow-hidden">
+                  {group.map((p, i) => {
+                    const Icon = p.icon;
+                    return (
+                      <li key={p.id} className="relative">
+                        {i > 0 && (
+                          <span
+                            aria-hidden
+                            className="bg-separator absolute top-0 right-0 left-[52px] h-px"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onPage(p.id)}
+                          className="cell-press flex h-11 w-full items-center gap-3 px-3 text-left"
+                        >
+                          <span
+                            className={cx(
+                              'flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-white',
+                              p.tint
+                            )}
+                          >
+                            <Icon className="h-4 w-4" />
+                          </span>
+                          <span className="text-label text-body lg:text-subhead min-w-0 flex-1 truncate">
+                            {p.label}
+                          </span>
+                          <ChevronRight className="text-label-4 h-4 w-4 shrink-0" />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ))}
+              <ul className="cell rounded-card overflow-hidden">
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      window.dispatchEvent(new Event('nova:reconfigure'));
+                    }}
+                    className="cell-press flex h-11 w-full items-center gap-3 px-3 text-left"
+                  >
+                    <span className="bg-sys-blue flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-white">
+                      <RotateCcw className="h-4 w-4" />
+                    </span>
+                    <span className="text-sys-blue text-body lg:text-subhead flex-1">
+                      Relancer l’assistant de configuration
+                    </span>
+                  </button>
+                </li>
+              </ul>
+            </div>
+          )}
         </div>
       </div>
     </div>

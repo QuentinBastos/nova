@@ -226,7 +226,7 @@ export function SectionHeader({
   className?: string;
 }) {
   return (
-    <div className={cx('mb-1.5 flex items-center gap-2 px-3', className)}>
+    <div data-section-header className={cx('mb-1.5 flex items-center gap-2 px-3', className)}>
       <h3 className="text-label-2 text-[12px] font-semibold">{children}</h3>
       {aside && <span className="ml-auto">{aside}</span>}
     </div>

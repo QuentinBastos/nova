@@ -408,3 +408,8 @@
     padding-bottom: calc(7rem + 68px);
   }
 }
+
+/* Réglages façon iOS : une rubrique ouverte porte déjà son titre en haut ; l'en-tête de sa section est masqué. */
+.settings-page > section > [data-section-header]:first-child {
+  display: none;
+}

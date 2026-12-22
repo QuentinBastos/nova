@@ -10,8 +10,10 @@ import {
   useState,
 } from 'react';
 import {
+  AppWindow,
   ArrowUp,
   AudioLines,
+  Bell,
   Check,
   ChevronDown,
   ChevronRight,
@@ -34,6 +36,7 @@ import {
   Music2,
   NotebookPen,
   PanelRight,
+  Plug,
   Route,
   Search,
   Server,
@@ -41,11 +44,13 @@ import {
   Shield,
   ShieldAlert,
   ShieldOff,
+  Smartphone,
   Square,
   SquarePen,
   Sun,
   Trash2,
   TrendingUp,
+  Wrench,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -288,7 +293,12 @@ export function NovaStudio() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+  // Rubrique ouverte dans les Réglages (null : la liste) ; refermés, ils rouvrent sur la liste.
+  const [settingsPage, setSettingsPage] = useState<string | null>(null);
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    setSettingsPage(null);
+  }, []);
   // Nouveautés trouvées par la vérification horaire du backend (sans git fetch ici) : pastille sur Réglages,
   // relue toutes les 10 min et à la fermeture des Réglages (après une mise à jour, elle disparaît).
   const [updateCount, setUpdateCount] = useState(0);
@@ -624,31 +634,10 @@ export function NovaStudio() {
       if (params.get('settings')) {
         setOpenTicket(null); // une fiche ouverte passerait devant les Réglages
         setSettingsOpen(true);
-        // Retour de Spotify après la connexion : la section Spotify, qui dit si le compte est relié.
-        if (params.get('settings') === 'spotify') {
-          for (const delay of [400, 1500]) {
-            window.setTimeout(
-              () =>
-                document
-                  .getElementById('settings-spotify-anchor')
-                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
-              delay
-            );
-          }
-        }
-        if (params.get('settings') === 'maintenance') {
-          // Deux fois : les sections du dessus (appareils, notifications) arrivent après leur chargement et
-          // repoussent Entretien vers le bas.
-          for (const delay of [400, 1500]) {
-            window.setTimeout(
-              () =>
-                document
-                  .getElementById('settings-maint')
-                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
-              delay
-            );
-          }
-        }
+        // Lien vers une rubrique (?settings=maintenance : « Mise à jour disponible » ; ?settings=spotify : retour de
+        // la connexion à Spotify) : elle s'ouvre directement ; sinon la liste.
+        const wanted = params.get('settings');
+        setSettingsPage(wanted === 'maintenance' || wanted === 'spotify' ? wanted : null);
       }
       // Notification « Notes prêtes » : la note s'ouvre dans la vue Notes.
       // La vue d'abord : la page s'inscrit ensuite dans l'entrée d'historique de la vue Notes (adresse gardée).
@@ -3258,13 +3247,13 @@ export function NovaStudio() {
 
         {/* Mini-lecteur Spotify : au-dessus de la barre d'onglets (téléphone), en bas à droite (ordinateur). */}
         {spotifyLinked && view !== 'chat' && view !== 'music' && (
-          <div className="fixed inset-x-3 bottom-[calc(max(env(safe-area-inset-bottom),12px)+70px)] z-20 lg:right-6 lg:bottom-6 lg:left-auto lg:w-[360px]">
+          <div className="fixed inset-x-4 bottom-[calc(max(env(safe-area-inset-bottom),10px)+62px)] z-20 lg:right-6 lg:bottom-6 lg:left-auto lg:w-[360px]">
             <MiniPlayer enabled onOpen={() => setView('music')} onShown={setMiniShown} />
           </div>
         )}
         {/* Barre d'onglets flottante (téléphone) */}
         <nav
-          className="glass fixed inset-x-3 bottom-[max(env(safe-area-inset-bottom),12px)] z-20 flex h-[62px] items-center gap-1 rounded-full px-1.5 lg:hidden"
+          className="glass fixed inset-x-4 bottom-[max(env(safe-area-inset-bottom),10px)] z-20 flex h-[54px] items-center rounded-full px-1 lg:hidden"
           aria-label="Navigation"
         >
           {NAV.map(({ id, label, icon: Icon, badge }, i) => {
@@ -3286,24 +3275,28 @@ export function NovaStudio() {
                       else openFromUrl('/?new=chat&voice=1');
                     }}
                     className={cx(
-                      'mx-0.5 flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-full text-white shadow-[0_6px_20px_-6px_rgb(10_132_255/0.7)] transition-transform active:scale-95',
+                      'mx-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white transition-transform active:scale-90',
                       talk === 'listening' ? 'bg-sys-red motion-safe:animate-pulse' : 'bg-sys-blue'
                     )}
                   >
-                    <Mic className="h-6 w-6" />
+                    <Mic className="h-[18px] w-[18px]" strokeWidth={2.25} />
                   </button>
                 )}
                 <button
                   onClick={() => setView(id)}
                   aria-current={active ? 'page' : undefined}
                   className={cx(
-                    'relative flex h-[50px] flex-1 flex-col items-center justify-center gap-0.5 rounded-full text-[11px] font-semibold transition-colors',
-                    active ? 'glass-selected text-label' : 'text-label-2'
+                    'relative flex h-[46px] min-w-0 flex-1 flex-col items-center justify-center gap-[3px] text-[10px] font-medium tracking-tight transition-colors',
+                    active ? 'text-sys-blue' : 'text-label-2'
                   )}
                 >
-                  <Icon className={cx('h-6 w-6', active && 'text-sys-blue')} />
-                  <span>{label}</span>
-                  {badge && <span className="absolute top-0.5 left-1/2 ml-2">{badge}</span>}
+                  <Icon className="h-[22px] w-[22px]" strokeWidth={active ? 2.25 : 1.75} />
+                  <span className="max-w-full truncate">{label}</span>
+                  {badge && (
+                    <span className="absolute top-0 left-1/2 ml-1.5 origin-left scale-[0.85]">
+                      {badge}
+                    </span>
+                  )}
                 </button>
               </Fragment>
             );
@@ -3349,15 +3342,69 @@ export function NovaStudio() {
           }}
         />
       )}
-      <SettingsSheet open={settingsOpen} onClose={closeSettings}>
-        <DevicesSection open={settingsOpen} />
-        <NotifySection open={settingsOpen} />
-        <SpotifySection open={settingsOpen} />
-        <MaintenanceSection open={settingsOpen} />
-        <ConnectorsSection open={settingsOpen} />
-        <NativeAppSection open={settingsOpen} />
-        <AiGuideSection open={settingsOpen} />
-      </SettingsSheet>
+      <SettingsSheet
+        open={settingsOpen}
+        onClose={closeSettings}
+        page={settingsPage}
+        onPage={setSettingsPage}
+        groups={[
+          [
+            {
+              id: 'devices',
+              label: 'Appareils',
+              icon: Smartphone,
+              tint: 'bg-sys-blue',
+              render: <DevicesSection open />,
+            },
+            {
+              id: 'notify',
+              label: 'Notifications',
+              icon: Bell,
+              tint: 'bg-sys-red',
+              render: <NotifySection open />,
+            },
+            {
+              id: 'spotify',
+              label: 'Spotify',
+              icon: Music2,
+              tint: 'bg-sys-green',
+              render: <SpotifySection open />,
+            },
+          ],
+          [
+            {
+              id: 'native',
+              label: 'Appli Nova Studio',
+              icon: AppWindow,
+              tint: 'bg-sys-indigo',
+              render: <NativeAppSection open />,
+            },
+            {
+              id: 'mcp',
+              label: 'Connecteurs',
+              icon: Plug,
+              tint: 'bg-sys-orange',
+              render: <ConnectorsSection open />,
+            },
+            {
+              id: 'ai',
+              label: 'IA locale',
+              icon: Cpu,
+              tint: 'bg-sys-purple',
+              render: <AiGuideSection open />,
+            },
+          ],
+          [
+            {
+              id: 'maintenance',
+              label: 'Entretien et mises à jour',
+              icon: Wrench,
+              tint: 'bg-sys-gray',
+              render: <MaintenanceSection open />,
+            },
+          ],
+        ]}
+      />
       {/* Nova Studio (appli native) : propose sa mise à jour dès qu'il y en a une. */}
       {askDesktopSleep && desk && (
         <DesktopSleepDialog
