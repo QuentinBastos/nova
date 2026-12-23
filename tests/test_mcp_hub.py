@@ -396,6 +396,16 @@ BW_SERVER = textwrap.dedent('''
         """Liste les identifiants."""
         return '["apple-id", "autre"]'
 
+    @m.tool()
+    def unlock() -> str:
+        """Déverrouille le coffre."""
+        return '{"status": "unlocked"}'
+
+    @m.tool()
+    def lock() -> str:
+        """Verrouille le coffre."""
+        return '{"status": "locked"}'
+
     m.run()
 ''')
 
@@ -533,3 +543,43 @@ def test_coffre_bitwarden_verrouille_dit_au_modele_au_lieu_de_bloquer(tmp_path, 
     monkeypatch.delenv("LOCKED")
     res = _run(call_list(_hub(tmp_path, monkeypatch, BW_SERVER, yaml)))
     assert "apple-id" in res                                    # déverrouillé : l'appel passe normalement
+
+
+def test_coffre_detecte_et_outil_appelable_hors_modele(tmp_path, monkeypatch):
+    """Un serveur qui expose status + unlock + lock est marqué « coffre » ; call_tool l'invoque sans le modèle
+    (bouton « Déverrouiller » des Réglages)."""
+    real_which = hub_mod.shutil.which
+    monkeypatch.setattr(hub_mod.shutil, "which",
+                        lambda cmd, *a, **k: "/usr/bin/bw" if cmd == "bw" else real_which(cmd, *a, **k))
+    hub = _hub(tmp_path, monkeypatch, BW_SERVER, """
+        servers:
+          coffre:
+            command: {PY}
+            args: [{SCRIPT}]
+            requires_cmd: bw
+            targets: [local]
+            expose: [status, list, unlock, lock]
+    """)
+
+    async def go():
+        await hub.start()
+        try:
+            return hub.status("coffre")["vault"], await hub.call_tool("coffre", "unlock")
+        finally:
+            await hub.stop()
+
+    is_vault, unlocked = _run(go())
+    assert is_vault is True
+    assert "unlocked" in unlocked
+
+
+def test_serveur_ordinaire_n_est_pas_un_coffre(config):
+    async def go():
+        hub = McpHub()
+        await hub.start()
+        try:
+            return hub.status("essai")["vault"]
+        finally:
+            await hub.stop()
+
+    assert _run(go()) is False

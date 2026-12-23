@@ -488,6 +488,14 @@ def _dead(exc: BaseException) -> bool:
     return "connection closed" in str(exc).lower()
 
 
+def _is_vault(name: str, tools: list[str]) -> bool:
+    """Coffre déverrouillable (Bitwarden…) : le serveur expose status, unlock et lock. Les Réglages montrent alors
+    son état et un bouton « Déverrouiller »."""
+    pref = _tool_name(name, "")
+    shorts = {t[len(pref):] for t in tools if t.startswith(pref)}
+    return {"status", "unlock", "lock"} <= shorts
+
+
 def _tool_name(prefix: str, tool: str) -> str:
     """Nom montré au modèle : lettres, chiffres, _ et -, 64 caractères au plus (règle des API d'outils)."""
     full = re.sub(r"[^A-Za-z0-9_-]", "_", f"{prefix}_{tool}")
@@ -708,7 +716,14 @@ class McpHub:
         missing = self._missing.get(name) or []
         return {"name": name, "targets": sdef.targets, "local": local, "state": state, "detail": detail,
                 "tools": tools, "missing": missing, "enabled": name not in off,
-                "restarts": worker.restarts if worker else 0}
+                "vault": _is_vault(name, tools), "restarts": worker.restarts if worker else 0}
+
+    async def call_tool(self, server: str, tool: str, args: dict[str, Any] | None = None) -> str:
+        """Appelle un outil d'un serveur (hors modèle) : déverrouiller un coffre depuis les Réglages, p. ex."""
+        spec = self.specs.get(_tool_name(server, tool))
+        if spec is None:
+            raise KeyError(f"{server}·{tool}")
+        return await spec.func(**(args or {}))
 
     def listing(self) -> list[dict[str, Any]]:
         return [self.status(n) for n in sorted({*self._defs, *self._ignored})]

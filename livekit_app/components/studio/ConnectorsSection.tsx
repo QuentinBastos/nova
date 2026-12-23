@@ -20,6 +20,14 @@ type McpServer = {
   tools: string[];
   missing?: string[];
   enabled: boolean;
+  /** Coffre déverrouillable (Bitwarden) : le serveur expose status, unlock et lock. */
+  vault?: boolean;
+};
+
+const VAULT: Record<string, { text: string; tone: 'ok' | 'warn' | 'dim' }> = {
+  unlocked: { text: 'Déverrouillé', tone: 'ok' },
+  locked: { text: 'Verrouillé', tone: 'warn' },
+  unauthenticated: { text: 'Non connecté', tone: 'dim' },
 };
 
 const TARGETS: Record<string, string> = { local: 'IA locale', claude: 'Claude', gemini: 'Gemini' };
@@ -72,6 +80,22 @@ export function ConnectorsSection({ open }: { open: boolean }) {
   const [tick, setTick] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [shown, setShown] = useState<string | null>(null);
+  // État de chaque coffre (Bitwarden) : verrouillé / déverrouillé, lu par son outil « status ».
+  const [vault, setVault] = useState<Record<string, string>>({});
+
+  const refreshVault = useCallback(async (name: string) => {
+    try {
+      const r = await fetch(`/backend/api/mcp/${encodeURIComponent(name)}/vault`, {
+        cache: 'no-store',
+      });
+      if (r.ok) {
+        const { status } = (await r.json()) as { status: string };
+        setVault((v) => ({ ...v, [name]: status }));
+      }
+    } catch {
+      /* lecture d'état : sans gravité */
+    }
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -81,12 +105,13 @@ export function ConnectorsSection({ open }: { open: boolean }) {
       setServers(data.servers);
       setConfigError(data.error ?? '');
       setError(null);
+      for (const s of data.servers) if (s.vault && s.state === 'ready') void refreshVault(s.name);
     } catch (e) {
       setError(errorText(e));
     } finally {
       setTick((t) => t + 1);
     }
-  }, []);
+  }, [refreshVault]);
   useEffect(() => {
     if (open) void load();
   }, [open, load]);
@@ -129,6 +154,35 @@ export function ConnectorsSection({ open }: { open: boolean }) {
       else if (one.state === 'error') toast.error(`${s.name} ne démarre pas : ${one.detail}`);
     });
 
+  // Déverrouillage demandé : la pop-up masquée (mot de passe maître) s'ouvre ailleurs dans le Studio ; on relit
+  // l'état du coffre jusqu'à ce qu'il soit déverrouillé (~1 min), sans bloquer la section.
+  const pollVault = useCallback((name: string) => {
+    let tries = 0;
+    const tick = async () => {
+      const r = await fetch(`/backend/api/mcp/${encodeURIComponent(name)}/vault`, {
+        cache: 'no-store',
+      }).catch(() => null);
+      const st = r && r.ok ? ((await r.json()).status as string) : undefined;
+      if (st) setVault((v) => ({ ...v, [name]: st }));
+      if (st !== 'unlocked' && ++tries < 40) window.setTimeout(() => void tick(), 1500);
+    };
+    window.setTimeout(() => void tick(), 1200);
+  }, []);
+
+  const unlockVault = (s: McpServer) =>
+    act(`${s.name}:vault`, async () => {
+      await post(`/${encodeURIComponent(s.name)}/vault`, { action: 'unlock' });
+      pollVault(s.name);
+    });
+
+  const lockVault = (s: McpServer) =>
+    act(`${s.name}:vault`, async () => {
+      const r = await post<{ status: string }>(`/${encodeURIComponent(s.name)}/vault`, {
+        action: 'lock',
+      });
+      setVault((v) => ({ ...v, [s.name]: r.status }));
+    });
+
   const reload = () =>
     act('*', async () => {
       const r = await post<{ servers: McpServer[] }>('/reload');
@@ -159,6 +213,9 @@ export function ConnectorsSection({ open }: { open: boolean }) {
         ) : (
           servers.map((s) => {
             const st = stateText(s);
+            const vs = vault[s.name];
+            const vinfo = VAULT[vs ?? ''] ?? { text: vs ? '…' : 'Lecture…', tone: 'dim' as const };
+            const unlocked = vs === 'unlocked';
             const canToggle = s.local && s.state !== 'ignored';
             const canRestart = s.local && s.enabled && s.state !== 'ignored';
             const expanded = shown === s.name && s.tools.length > 0;
@@ -222,6 +279,32 @@ export function ConnectorsSection({ open }: { open: boolean }) {
                     />
                   )}
                 </div>
+                {s.vault && s.state === 'ready' && (
+                  <div className="mt-2 flex items-center gap-3 pl-7">
+                    <span
+                      className={cx(
+                        'text-footnote',
+                        vinfo.tone === 'ok' && 'text-sys-green',
+                        vinfo.tone === 'warn' && 'text-sys-orange',
+                        vinfo.tone === 'dim' && 'text-label-2'
+                      )}
+                    >
+                      Coffre : {vinfo.text}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void (unlocked ? lockVault(s) : unlockVault(s))}
+                      disabled={busy !== null || vs === undefined}
+                      className="text-sys-blue hit-44 text-footnote relative font-medium disabled:opacity-50"
+                    >
+                      {busy === `${s.name}:vault`
+                        ? '…'
+                        : unlocked
+                          ? 'Verrouiller'
+                          : 'Déverrouiller'}
+                    </button>
+                  </div>
+                )}
                 {expanded && (
                   <div className="mt-1 pl-7">
                     <p className="text-label-2 text-footnote">

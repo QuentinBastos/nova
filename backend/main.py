@@ -1352,6 +1352,62 @@ async def mcp_enabled(name: str, body: McpEnabledBody, request: Request) -> dict
         raise HTTPException(400, f"mcp.yaml illisible : {exc}") from exc
 
 
+# ---- Coffre (Bitwarden) : état et déverrouillage depuis les Réglages, sans passer par le modèle.
+class VaultBody(BaseModel):
+    action: Literal["unlock", "lock"]
+
+
+# Déverrouillages en cours, par serveur : l'outil « unlock » attend la saisie du mot de passe (pop-up masquée du
+# Studio), on ne bloque donc pas la requête — et on n'ouvre pas deux pop-up pour le même coffre.
+_VAULT_UNLOCKS: dict[str, asyncio.Task[Any]] = {}
+
+
+def _vault_server(name: str) -> None:
+    try:
+        st = mcp_hub.status(name)
+    except KeyError as exc:
+        raise HTTPException(404, "Connecteur inconnu") from exc
+    if not st.get("vault"):
+        raise HTTPException(404, "Ce connecteur n'est pas un coffre déverrouillable")
+
+
+async def _vault_state(name: str) -> str:
+    """locked | unlocked | unauthenticated | unknown, d'après l'outil « status » du serveur."""
+    try:
+        raw = await mcp_hub.call_tool(name, "status")
+    except KeyError:
+        return "unknown"
+    try:
+        data = json.loads(raw)
+        return str(data.get("status") or "unknown") if isinstance(data, dict) else "unknown"
+    except ValueError:
+        return "unknown"
+
+
+@app.get("/api/mcp/{name}/vault")
+async def mcp_vault(name: str, request: Request) -> dict[str, str]:
+    _mcp_guard(request)
+    _vault_server(name)
+    return {"status": await _vault_state(name)}
+
+
+@app.post("/api/mcp/{name}/vault")
+async def mcp_vault_set(name: str, body: VaultBody, request: Request) -> dict[str, Any]:
+    _mcp_guard(request)
+    _vault_server(name)
+    if body.action == "lock":
+        await mcp_hub.call_tool(name, "lock")
+        return {"status": await _vault_state(name)}
+    # unlock : déclenche la saisie du mot de passe maître (pop-up masquée). En tâche de fond : la requête n'attend
+    # pas que tu tapes. Une pop-up déjà ouverte pour ce coffre suffit.
+    running = _VAULT_UNLOCKS.get(name)
+    if running is None or running.done():
+        task = asyncio.create_task(mcp_hub.call_tool(name, "unlock"))
+        _VAULT_UNLOCKS[name] = task
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    return {"started": True}
+
+
 @app.get("/api/hardware")
 async def get_hardware(refresh: bool = False) -> dict[str, Any]:
     """Guide « IA locale » : RAM, carte graphique, Ollama et modèle conseillé."""
