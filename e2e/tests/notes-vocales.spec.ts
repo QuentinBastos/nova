@@ -363,6 +363,93 @@ test.describe("micro simulé, réseau lent", () => {
     expect(ordre.filter((x) => x.startsWith("morceau")).length).toBeGreaterThan(
       0,
     );
+    // La note quitte l'enregistrement (rien ne reste « en cours » pour les tests suivants).
+    await expect
+      .poll(async () => {
+        const list = await (await page.request.get(`${API}/notes`)).json();
+        return list.notes.find((n: Note) => n.title === title)?.step;
+      })
+      .not.toBe("recording");
+  });
+});
+
+test.describe("micro simulé, Nova en erreur", () => {
+  test("Nova refuse les derniers morceaux depuis 2 min : la transcription part avec ce qui est arrivé, et le dit", async ({
+    page,
+  }) => {
+    await page.clock.install();
+    await page.route(`**${API}/notes`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const res = await route.fetch();
+      await route.fulfill({
+        response: res,
+        json: { ...(await res.json()), stt: true },
+      });
+    });
+    let panne = false;
+    let fin = 0;
+    let recus = 0;
+    await page.route(`**${API}/notes/*/audio?seq=*`, async (route) => {
+      if (panne)
+        return route.fulfill({ status: 500, json: { detail: "Disque plein" } });
+      recus += 1;
+      await route.continue({ postData: COURT });
+    });
+    await page.route(`**${API}/notes/*/finish`, async (route) => {
+      fin += 1;
+      await route.continue();
+    });
+
+    const titre = unique("Cours disque plein");
+    await page.goto("/?view=notes");
+    await page
+      .getByRole("button", { name: "Nouvelle", exact: true })
+      .first()
+      .click();
+    await page
+      .getByRole("menuitem", { name: /Enregistrer un cours ou une réunion/ })
+      .click();
+    const dialog = page.getByRole("dialog");
+    await dialog
+      .getByPlaceholder("Ex. Cours de biologie : la photosynthèse")
+      .fill(titre);
+    await dialog.getByRole("button", { name: "Enregistrer au micro" }).click();
+    await expect(page.getByRole("status")).toContainText(
+      "Enregistrement en cours",
+    );
+    // Un premier morceau arrive (toutes les 30 s), puis Nova tombe en panne.
+    await expect(async () => {
+      await page.clock.runFor(5_000);
+      expect(recus).toBeGreaterThan(0);
+    }).toPass({ timeout: 20_000 });
+    panne = true;
+    await page.getByRole("button", { name: "Terminer et transcrire" }).click();
+    await expect(page.getByRole("status")).toContainText(
+      "garde la page ouverte",
+    );
+    // Une minute d'erreurs (un redémarrage de Nova, par exemple) : on attend encore.
+    for (let i = 0; i < 12; i++) {
+      await page.clock.runFor(5_000);
+      await page.waitForTimeout(30);
+    }
+    expect(fin).toBe(0);
+    // Puis Nova en erreur depuis ~2 min : la transcription part avec ce qui est arrivé, et un message le dit.
+    let vu = false;
+    for (let i = 0; i < 80 && !(fin && vu); i++) {
+      await page.clock.runFor(2_000);
+      await page.waitForTimeout(30);
+      if (await toast(page, /Fin de l'enregistrement non reçue/).count())
+        vu = true;
+    }
+    expect(fin).toBe(1);
+    expect(vu).toBe(true);
+    // La note quitte l'enregistrement (rien ne reste « en cours » pour les tests suivants).
+    await expect
+      .poll(async () => {
+        const list = await (await page.request.get(`${API}/notes`)).json();
+        return list.notes.find((n: Note) => n.title === titre)?.step;
+      })
+      .not.toBe("recording");
   });
 });
 

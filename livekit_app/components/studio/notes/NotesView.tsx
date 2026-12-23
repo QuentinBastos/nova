@@ -246,6 +246,8 @@ function Recorder({
   const queue = useRef<Upload[]>([]);
   const seq = useRef(0);
   const sending = useRef(false);
+  // Échecs de suite où Nova répond mais refuse d'enregistrer (5xx : disque plein…) : l'attente de fin a une borne.
+  const serverFails = useRef(0);
   const stopped = useRef(false);
   const startedAt = useRef(0);
   const pausedFor = useRef(0);
@@ -268,6 +270,7 @@ function Recorder({
         const next = queue.current[0];
         try {
           await call(`/notes/${noteId}/audio?seq=${next.seq}`, { method: 'POST', body: next.blob });
+          serverFails.current = 0;
           queue.current.shift();
           setPending(queue.current.length);
         } catch (e) {
@@ -283,6 +286,9 @@ function Recorder({
             stream.current?.getTracks().forEach((t) => t.stop());
             break;
           }
+          // Réseau coupé : l'attente n'a pas de borne. Nova qui répond en erreur : comptée (redémarrage : brève).
+          const status = (e as { status?: number } | null)?.status ?? 0;
+          serverFails.current = status >= 500 ? serverFails.current + 1 : 0;
           await new Promise((r) => setTimeout(r, 4000));
         }
       }
@@ -425,10 +431,17 @@ function Recorder({
     stream.current?.getTracks().forEach((t) => t.stop());
     // Les derniers morceaux partent avant de lancer la transcription, aussi longtemps qu'il le faut (réseau lent ou
     // coupé : l'envoi se retente) : lancée avant, la transcription refermerait l'enregistrement et la fin du cours,
-    // refusée ensuite par Nova, serait perdue. Un refus de Nova (pump) vide la file et arrête l'attente.
-    while (queue.current.length) {
+    // refusée ensuite par Nova, serait perdue. Un refus de Nova (pump) vide la file et arrête l'attente ; Nova qui
+    // répond en erreur depuis ~2 min (30 essais) aussi : la transcription part avec ce qui est arrivé, et le dit.
+    while (queue.current.length && serverFails.current < 30) {
       void pump();
       await new Promise((res) => setTimeout(res, 500));
+    }
+    if (queue.current.length) {
+      const n = queue.current.length;
+      toast.error(
+        `Fin de l'enregistrement non reçue par Nova (${n} morceau${n > 1 ? 'x' : ''}) : la transcription part avec ce qui est arrivé`
+      );
     }
     try {
       await call(`/notes/${noteId}/finish`, { method: 'POST' });
