@@ -16,7 +16,7 @@ from backend import ai_sessions
 from backend.agent_events import GeminiStreamAdapter, feed
 from backend.config import expand, settings
 from backend.events import current_permission_mode, report_progress
-from mcp_servers.claude_delegate import _RUNNING, _save_running, _stop_tree
+from mcp_servers.claude_delegate import _RUNNING, _save_running, _stop_tree, read_lines
 from mcp_servers.registry import build_fastmcp, tool
 
 GROUP = "gemini"
@@ -138,8 +138,7 @@ async def run_gemini(
 
     async def consume() -> None:
         nonlocal found_session, used_model, final_result
-        assert proc.stdout is not None
-        async for raw in proc.stdout:
+        async for raw in read_lines(proc, settings.gemini.timeout_s):
             line = raw.decode("utf-8", errors="replace").strip()
             if not line:
                 continue
@@ -185,11 +184,11 @@ async def run_gemini(
                 final_result = data
 
     try:
-        await asyncio.wait_for(consume(), settings.gemini.timeout_s)
+        await consume()
         await proc.wait()
     except TimeoutError:
         await _stop_tree(proc)
-        return {"ok": False, "error": f"Gemini CLI a dépassé {settings.gemini.timeout_s} s", "working_dir": str(cwd)}
+        return {"ok": False, "error": f"Gemini CLI ne donne plus signe de vie depuis {settings.gemini.timeout_s} s", "working_dir": str(cwd)}
     except asyncio.CancelledError:
         await asyncio.shield(_stop_tree(proc))
         raise

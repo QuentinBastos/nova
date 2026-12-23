@@ -77,7 +77,7 @@ router:
 claude:
   binary: claude
   default_project: "~"           # dossier où Claude travaille par défaut (tes projets de code)
-  timeout_s: 1800
+  timeout_s: 7200                 # silence maximal, pas la durée de la tâche
   permission_mode: acceptEdits    # écrit des fichiers sans demander ; les autres commandes attendent ta validation
   # Commandes lancées sans validation (hors mode Demander, où seules git status et ls le restent) :
   allowed_tools: ["Bash(git status:*)", "Bash(ls:*)", "Bash(npm test:*)", "Bash(npm run:*)", "Bash(make:*)"]
@@ -88,7 +88,7 @@ gemini:
   enabled: false                  # Gemini CLI fermé aux comptes Google perso : veille et marketing vont à Claude
   binary: gemini
   default_project: ~/NovaMemory
-  timeout_s: 900
+  timeout_s: 7200                 # silence maximal, pas la durée de la tâche
   approval_mode: auto_edit        # default | auto_edit | yolo | plan ; Sans limite passe en yolo ; en Demander, la délégation est validée
   model: ""                       # vide = modèle par défaut du compte Google
   include_directories: []
@@ -97,14 +97,14 @@ codex:
   enabled: true                   # Codex CLI d'OpenAI, proposé dès que la commande « codex » est installée
   binary: codex
   default_project: ~/NovaMemory
-  timeout_s: 1800
+  timeout_s: 7200                 # silence maximal, pas la durée de la tâche
   model: ""                       # vide = modèle par défaut du compte
 
 antigravity:
   enabled: true                   # Antigravity CLI de Google (commande « agy »), proposé dès qu'elle est installée
   binary: agy
   default_project: ~/NovaMemory
-  timeout_s: 1800
+  timeout_s: 7200                 # silence maximal, pas la durée de la tâche
   model: ""                       # vide = modèle par défaut du compte Google
 
 # Bitwarden, navigateur, mémoire partagée : voir mcp.yaml (serveurs MCP communs à Nova, Claude et Gemini).
@@ -138,7 +138,7 @@ voice:
   flash_python: ~/.nova/tts-mlx/bin/python
 
 agent:
-  max_steps: 12
+  max_steps: 200                  # étapes d'outils par demande (IA locale) avant un bilan et une pause ; 0 = sans plafond
   history_messages: 30
   rag_auto_inject: true
   rag_min_score: 0.55
@@ -147,8 +147,9 @@ agent:
 security:
   permission_mode: auto           # ask | auto | unrestricted (Demander / Auto / Sans limite)
   confirm_critical_external: true # même en Sans limite : confirme envoi de mail, publication, suppression
-  confirm_timeout_s: 120
-  shell_timeout_s: 60
+  confirm_timeout_s: 43200        # une demande d'accord attend ta réponse (12 h), avec un rappel en notification
+  question_timeout_s: 120         # question d'une IA de code : au-delà, elle la pose dans sa réponse
+  shell_timeout_s: 7200           # garde-fou d'une commande qui ne finit jamais (2 h)
   shell_max_output: 20000
 
 # Options Ollama par modèle (clé = début du nom du modèle).

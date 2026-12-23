@@ -294,7 +294,7 @@ class _Worker:
                                 crashed = True
                                 raise ConnectionError("serveur arrêté entre deux appels") from exc
                         try:
-                            res = await session.call_tool(name, args, read_timeout_seconds=settings.security.confirm_timeout_s + 60)
+                            res = await session.call_tool(name, args, read_timeout_seconds=INPUT_TIMEOUT_S + 60)
                             fut.set_result(_render(res))
                         except Exception as exc:  # noqa: BLE001 - rendu au modèle
                             if not fut.done():
@@ -379,7 +379,7 @@ class _Worker:
 
             await self._queue.put((tool, args, current_conversation.get(), fut))
             # Filet : même si le serveur se tait sans mourir, l'appel finit par rendre une erreur.
-            limit = settings.security.confirm_timeout_s + 180
+            limit = INPUT_TIMEOUT_S + 180
             try:
                 result = await asyncio.wait_for(asyncio.shield(fut), limit)
             except TimeoutError:
@@ -401,6 +401,9 @@ class _Worker:
 
 _RETRY = "\x00rejouer"     # l'appel n'est pas parti (serveur mort entre deux appels) : rejoué sur le suivant
 _IDLE_CHECK_S = 30
+# Saisie demandée par un serveur (mot de passe) : 10 min. L'appel en cours attend un peu plus, sans suivre les 12 h
+# d'une demande d'accord : un serveur muet figerait le tour.
+INPUT_TIMEOUT_S = 600
 START_TIMEOUT_S = 90.0
 
 

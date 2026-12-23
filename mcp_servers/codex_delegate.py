@@ -17,7 +17,7 @@ from typing import Any
 
 from backend import ai_sessions
 from backend.config import expand, settings
-from mcp_servers.claude_delegate import _RUNNING, _save_running, _stop_tree
+from mcp_servers.claude_delegate import _RUNNING, _save_running, _stop_tree, read_lines
 
 OnEvent = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -94,8 +94,7 @@ async def run_codex(working_dir: str, task: str, *, session_id: str | None = Non
 
     async def consume() -> None:
         nonlocal found_session, usage
-        assert proc.stdout is not None
-        async for raw in proc.stdout:
+        async for raw in read_lines(proc, settings.codex.timeout_s):
             line = raw.decode("utf-8", errors="replace").strip()
             if not line.startswith("{"):
                 continue
@@ -124,11 +123,11 @@ async def run_codex(working_dir: str, task: str, *, session_id: str | None = Non
                 errors.append(str(text))
 
     try:
-        await asyncio.wait_for(consume(), settings.codex.timeout_s)
+        await consume()
         await proc.wait()
     except TimeoutError:
         await _stop_tree(proc)
-        return {"ok": False, "error": f"Codex a dépassé {settings.codex.timeout_s} s", "session_id": found_session}
+        return {"ok": False, "error": f"Codex ne donne plus signe de vie depuis {settings.codex.timeout_s} s", "session_id": found_session}
     except asyncio.CancelledError:
         await asyncio.shield(_stop_tree(proc))
         raise

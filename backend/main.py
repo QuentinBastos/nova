@@ -191,6 +191,27 @@ async def _auto_sleep() -> None:
 router.sleep_callback = _auto_sleep
 
 
+CONFIRM_REMINDER_S = 60
+
+
+async def _remind_confirm(event: dict[str, Any]) -> None:
+    """Demande d'accord sans réponse au bout d'une minute : rappelée en notification. Elle attend, encore faut-il
+    savoir qu'elle est là."""
+    if event.get("type") != "confirm_request":
+        return
+
+    async def later() -> None:
+        await asyncio.sleep(CONFIRM_REMINDER_S)
+        if any(r["id"] == event["id"] for r in broker.pending_requests()):
+            cid = event.get("conversation_id")
+            await alerts.notify_now("Nova attend ton accord", str(event.get("reason") or event.get("tool") or "")[:140],
+                                    f"/?c={cid}" if cid else "/", f"conv-{cid}" if cid else "nova-confirm")
+
+    task = asyncio.create_task(later())
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     # IMPORTANT : aucun préchauffage automatique d'Ollama au démarrage pour économiser la RAM.
@@ -207,6 +228,7 @@ async def lifespan(_: FastAPI):
     except Exception:  # noqa: BLE001 - un jeton local en moins ne doit pas empêcher le démarrage
         log.exception("jeton des outils locaux")
     mcp_hub.ask_input = broker.ask_input
+    broker.listeners.append(_remind_confirm)
     oskit.desktop_sink = desktop_notify.deliver   # notifications du Mac par Nova.app (icône planète)
     sharing.cleanup()   # fichiers partagés de plus de 24 h (aussi toutes les heures, reminders_forever)
     tasks = [
@@ -233,6 +255,7 @@ async def lifespan(_: FastAPI):
     for task in tasks:
         task.cancel()
     broker.deny_all()
+    broker.listeners.remove(_remind_confirm)
     await mcp_hub.stop()
     await llm.close()
     try:
@@ -1462,10 +1485,10 @@ async def chat_sse(body: ChatBody, request: Request) -> StreamingResponse:
 
     task = asyncio.create_task(run())
     _runs[cid] = task
-    # Une session lancée depuis un ticket (Claude Code, souvent de longues minutes), suites
-    # comprises, survit à la connexion qui l'a lancée : écran du téléphone éteint, passage en 4G,
-    # onglet rechargé. On la suit par la fiche du ticket ; seul « Arrêter » (/api/chat/{cid}/stop) la coupe.
-    detached = ticket_bound
+    # Un tour survit à la connexion qui l'a lancé : écran du téléphone éteint, passage en 4G, onglet rechargé. Une
+    # longue tâche va au bout, seul « Arrêter » (/api/chat/{cid}/stop) la coupe. Sauf à la voix : couper la parole à
+    # Nova ferme le flux, et la phrase suivante doit trouver la conversation libre.
+    detached = ticket_bound or not body.spoken
     _tasks.add(task)
     task.add_done_callback(_forget_run)
 

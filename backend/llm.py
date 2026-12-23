@@ -38,6 +38,14 @@ def _options(engine: Engine) -> dict[str, Any]:
 class EngineError(Exception):
     """Le moteur ne répond pas (connexion, délai, coupure en cours de flux)."""
 
+    stalled = False   # le moteur était joignable, puis s'est tu ou s'est coupé : relancer l'étape a un sens
+
+
+class EngineStalled(EngineError):
+    """Moteur joignable mais muet au-delà du délai, ou coupé en pleine réponse."""
+
+    stalled = True
+
 
 class ModelMissingError(EngineError):
     """Le modèle demandé n'est pas installé sur ce nœud."""
@@ -202,7 +210,7 @@ async def _stream_once(
                 except StopAsyncIteration:
                     return
                 except TimeoutError as exc:
-                    raise EngineError(f"{engine.label} ne répond plus (délai dépassé)") from exc
+                    raise EngineStalled(f"{engine.label} ne répond plus (délai dépassé)") from exc
                 if not line.strip():
                     continue
                 try:
@@ -225,7 +233,8 @@ async def _stream_once(
                     eval_duration_ns=int(data.get("eval_duration") or 0),
                 )
     except (httpx.TransportError, httpx.TimeoutException) as exc:
-        raise EngineError(f"{engine.label} injoignable ({type(exc).__name__})") from exc
+        kind = EngineError if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)) else EngineStalled
+        raise kind(f"{engine.label} injoignable ({type(exc).__name__})") from exc
 
 
 @contextlib.asynccontextmanager
@@ -236,7 +245,7 @@ async def _within(stream: Any, seconds: float, label: str) -> AsyncIterator[http
     try:
         resp = await asyncio.wait_for(stream.__aenter__(), seconds)
     except TimeoutError as exc:
-        raise EngineError(f"{label} ne répond pas (pas de réponse en {int(seconds)} s)") from exc
+        raise EngineStalled(f"{label} ne répond pas (pas de réponse en {int(seconds)} s)") from exc
     try:
         yield resp
     finally:

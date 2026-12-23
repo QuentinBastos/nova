@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import fnmatch
 import glob
+import itertools
 import json
 import logging
 import re
@@ -35,9 +36,9 @@ from mcp_servers.registry import call as call_tool
 
 from . import agent_events, ai_sessions, awaiting, llm, oskit, work
 from .config import Settings, expand, settings
-from .events import Sender, current_conversation, current_permission_mode, progress_sink
+from .events import Sender, current_conversation, current_permission_mode, progress_sink, waiting_for_user
 from .llm import EngineError
-from .mcp_hub import _CRITICAL, _READ, McpToolSpec, mcp_hub
+from .mcp_hub import _CRITICAL, _READ, INPUT_TIMEOUT_S, McpToolSpec, mcp_hub
 from .memory import MemoryStore
 from .router import Mode, Router
 from .spoken import plain
@@ -79,7 +80,8 @@ class ConfirmBroker:
 
     async def ask(self, tool: str, args: dict[str, Any], reason: str, risk: str = "write_local",
                   fields: list[dict[str, Any]] | None = None, conversation_id: str | None = None,
-                  destructive: bool = False) -> ConfirmDecision:
+                  destructive: bool = False, timeout_s: float | None = None) -> ConfirmDecision:
+        timeout_s = timeout_s or self.timeout_s
         cid = uuid.uuid4().hex[:10]
         conversation_id = conversation_id or current_conversation.get()
         fut: asyncio.Future[ConfirmDecision] = asyncio.get_running_loop().create_future()
@@ -91,19 +93,21 @@ class ConfirmBroker:
             "args": args,
             "reason": reason,
             "risk": risk,
-            "timeout_s": self.timeout_s,
+            "timeout_s": timeout_s,
             "conversation_id": conversation_id,
             # Perte de données : à valider dans le Studio, jamais d'un « oui » dit à la voix (openai_api).
             **({"destructive": True} if destructive else {}),
             **({"fields": fields} if fields else {}),
         }
         self._requests[cid] = (request, time.monotonic())
-        await self._emit(request)
+        waiting_for_user[conversation_id] += 1
         try:
-            return await asyncio.wait_for(fut, self.timeout_s)
+            await self._emit(request)
+            return await asyncio.wait_for(fut, timeout_s)
         except TimeoutError:
             return ConfirmDecision(False, False)
         finally:
+            waiting_for_user[conversation_id] -= 1
             self._pending.pop(cid, None)
             self._requests.pop(cid, None)
             await self._emit({"type": "confirm_resolved", "id": cid})
@@ -116,7 +120,8 @@ class ConfirmBroker:
             for name, prop in (schema.get("properties") or {}).items()
         ]
         dec = await self.ask(f"{server} · saisie", {}, message or f"{server} demande une saisie", risk="secret",
-                             fields=fields or [{"name": "value", "label": "Valeur", "secret": True}])
+                             fields=fields or [{"name": "value", "label": "Valeur", "secret": True}],
+                             timeout_s=min(INPUT_TIMEOUT_S, self.timeout_s))
         return dec.values if dec.approved else None
 
     def resolve(self, cid: str, approved: bool, always_session: bool = False,
@@ -131,13 +136,13 @@ class ConfirmBroker:
         """Demandes encore ouvertes, avec le temps qui leur reste (état initial d'un client)."""
         now = time.monotonic()
         return [
-            {**req, "timeout_s": max(1, round(self.timeout_s - (now - at)))}
+            {**req, "timeout_s": max(1, round(req["timeout_s"] - (now - at)))}
             for req, at in self._requests.values()
         ]
 
     def deny_conversation(self, conversation_id: str) -> int:
         """Tour arrêté ou conversation supprimée : ses demandes encore ouvertes sont refusées (sinon elles restaient
-        affichées 2 min sur tous les appareils, et « Valider » répondait « ok » sans que rien ne se passe)."""
+        affichées sur tous les appareils, et « Valider » répondait « ok » sans que rien ne se passe)."""
         n = 0
         for cid, (req, _at) in list(self._requests.items()):
             fut = self._pending.get(cid)
@@ -497,6 +502,95 @@ def trim_history(history: list[dict[str, Any]], budget_tokens: int) -> list[dict
     return list(reversed(kept))
 
 
+# Résultat d'une commande déjà passée, quand la place manque : son début (code de sortie, premières lignes) suffit.
+_OLD_RESULT_CHARS = 300
+_CUT = "\n[… coupé, faute de place …]\n"
+_DROPPED = ("Tes premières commandes pour cette demande ne sont plus affichées, faute de place : elles ont bien été "
+            "exécutées, ne les relance pas sans raison.")
+
+
+def _message_tokens(msg: dict[str, Any]) -> int:
+    calls = msg.get("tool_calls")
+    return _approx_tokens(msg.get("content") or "") + (len(json.dumps(calls, ensure_ascii=False)) // 3 if calls else 0)
+
+
+def fit_tool_context(messages: list[dict[str, Any]], budget: int) -> None:
+    """Fait tenir une longue suite de commandes dans le contexte du modèle (modifie `messages`). Sans cela, Ollama
+    coupe lui-même le début : la consigne et la question partaient les premières. Dans l'ordre : résultats de la
+    dernière étape limités à la moitié de la place, anciens résultats raccourcis, puis anciens messages de la
+    conversation et premières commandes retirés. La consigne, la question et la dernière étape restent toujours."""
+    def total() -> int:
+        return sum(map(_message_tokens, messages))
+
+    if total() <= budget:
+        return
+    # Un peu plus que nécessaire : le début reste ensuite identique plusieurs étapes, donc en cache chez Ollama.
+    target = budget * 4 // 5
+    question = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
+    steps = [i for i, m in enumerate(messages) if i > question and m.get("tool_calls")]
+    if not steps:
+        return
+    recent = [m for m in messages[steps[-1]:] if m.get("role") == "tool"]
+    if recent and sum(map(_message_tokens, recent)) > budget // 2:
+        share = max(budget * 3 // 2 // len(recent), _OLD_RESULT_CHARS)
+        for msg in recent:
+            if len(msg["content"]) > share:
+                half = share // 2
+                msg["content"] = msg["content"][:half] + _CUT + msg["content"][-half:]
+    size = total()
+    for msg in messages[steps[0]:steps[-1]]:
+        if size <= target:
+            return
+        if msg.get("role") == "tool" and len(msg["content"]) > _OLD_RESULT_CHARS + len(_CUT):
+            before = _message_tokens(msg)
+            msg["content"] = msg["content"][:_OLD_RESULT_CHARS] + _CUT
+            size += _message_tokens(msg) - before
+    drop: set[int] = set()
+    for i, msg in enumerate(messages[:max(question, 0)]):
+        if size <= target:
+            break
+        if msg.get("role") in {"user", "assistant"}:
+            drop.add(i)
+            size -= _message_tokens(msg)
+    dropped_steps = False
+    for start, end in itertools.pairwise(steps):
+        if size <= target:
+            break
+        drop.update(range(start, end))   # l'appel part avec ses résultats, jamais l'un sans l'autre
+        size -= sum(map(_message_tokens, messages[start:end]))
+        dropped_steps = True
+    note = [{"role": "system", "content": _DROPPED}] \
+        if dropped_steps and not any(m.get("content") == _DROPPED for m in messages) else []
+    messages[:] = [m for i, m in enumerate(messages[:question + 1]) if i not in drop] + note + \
+        [m for i, m in enumerate(messages[question + 1:], question + 1) if i not in drop]
+
+
+# Même commande et même résultat plusieurs fois de suite : le modèle tourne en rond. Il est prévenu, puis arrêté.
+_REPEAT_WARN = 3
+_REPEAT_STOP = 8
+# Étape relancée quand le moteur se tait ou s'arrête : un modèle local s'emballe parfois (il écrit sans fin un appel
+# d'outil, qu'Ollama n'envoie qu'une fois fini). Couper et reprendre l'étape suffit presque toujours.
+_ENGINE_RETRIES = 2
+_SECONDS = re.compile(r'"seconds":\s*[\d.]+')
+
+
+async def _memory_hint() -> str:
+    """Mémoire presque pleine : le dire avec les applications en cause (l'IA locale devient très lente). Rien n'est
+    fermé sans que tu le demandes."""
+    from . import apps_memory
+
+    try:
+        data = await asyncio.wait_for(apps_memory.usage(), 15)
+        swap, total = data.get("swap_gb") or 0, data.get("total_gb") or 0
+        if not total or swap < total / 4:
+            return ""
+        apps = [f"{a['name']} ({str(a['gb']).replace('.', ',')} Go)" for a in data["apps"] if not a["protected"]][:3]
+    except Exception:  # noqa: BLE001 - simple conseil : jamais une raison d'échouer
+        return ""
+    return ("\n\nLa mémoire de la machine est presque pleine, ce qui ralentit beaucoup l'IA locale."
+            + (f" Les plus gourmands : {', '.join(apps)}. Dis-moi lesquels fermer." if apps else ""))
+
+
 # ====================================================================== agent
 # Moteur d'une réponse (colonne engine des messages) -> IA de code, pour lui renvoyer la réponse à sa question.
 _AI_OF_ENGINE = {"Claude Code": "claude", "Codex": "codex", "Antigravity": "antigravity", "Gemini CLI": "gemini"}
@@ -709,14 +803,18 @@ class Agent:
         if kind in {"start", "engine"}:
             await self._set_activity(cid, {"engine": engine, "label": f"{engine or 'Nova'} réfléchit", "stage": "thinking"})
         elif kind == "fallback":
-            await self._set_activity(cid, {"engine": ev.get("to", ""), "label": f"Bascule vers {ev.get('to', '')}"})
+            to = ev.get("to", "")
+            label = f"{to} reprend l'étape" if to and ev.get("from") == to else f"Bascule vers {to}"
+            await self._set_activity(cid, {"engine": to, "label": label})
         elif kind == "tool":
             state = ev.get("state")
             if state in {"pending", "running"}:
                 await self._set_activity(cid, {"label": _tool_label(ev.get("name", ""), ev.get("args") or {}), "stage": "tool"})
             elif state == "progress" and ev.get("text"):
-                who = ai_sessions.NAMES.get(str(ev.get("name") or ""), "Claude")
-                await self._set_activity(cid, {"label": f"{who} : {ev['text'][:120]}", "stage": "tool"})
+                # run_shell n'est pas une IA de code : sa progression s'affiche sans nom devant.
+                who = "" if ev.get("name") == "run_shell" else ai_sessions.NAMES.get(str(ev.get("name") or ""), "Claude")
+                await self._set_activity(cid, {"label": f"{who} : {ev['text'][:120]}" if who else ev["text"][:120],
+                                               "stage": "tool"})
             elif state in {"done", "denied"}:
                 await self._set_activity(cid, {"label": f"{engine or 'Nova'} prépare la réponse", "stage": "thinking"})
         elif kind == "token" and self.activity.get(cid, {}).get("stage") != "writing":
@@ -1100,7 +1198,7 @@ class Agent:
         await self._question_signal(event)
         await self._set_activity(cid, {"label": "Claude Code attend ta réponse", "stage": "tool"})
         try:
-            answers = await asyncio.wait_for(future, self.s.security.confirm_timeout_s)
+            answers = await asyncio.wait_for(future, self.s.security.question_timeout_s)
         except TimeoutError:
             answers = None
         finally:
@@ -1382,34 +1480,69 @@ class Agent:
         content, tps = "", None
         full = ""  # texte affiché aux étapes précédentes (avant les appels d'outils) : enregistré avec la réponse
         await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": first.label, "model": first.model})
+        # Place des messages : le contexte du plus petit moteur, moins les outils et 2048 tokens pour la réponse.
+        budget = max(smallest_ctx - len(json.dumps(tools, ensure_ascii=False)) // 3 - 2048, smallest_ctx // 3)
+        step, limit = 0, self.s.agent.max_steps
+        last_step, repeats, ran = "", 0, 0
+        closing = ""  # raison de l'arrêt : la dernière étape se fait alors sans outils, pour un vrai bilan
 
         token = progress_sink.set(lambda ev: send({**ev, "message_id": msg_id}))
         try:
-            for _step in range(self.s.agent.max_steps):
-                content, tool_calls, tps = "", [], None
-                try:
-                    async for ev in self.router.stream(route, messages, tools):
-                        if ev.kind == "fallback":
-                            await send({
-                                "type": "fallback", "message_id": msg_id,
-                                "from": ev.previous.label if ev.previous else "",
-                                "to": ev.engine.label if ev.engine else "", "reason": ev.reason,
-                            })
-                            # Le moteur suivant reprend l'étape de zéro : les appels d'outils du moteur tombé
-                            # en route ne sont ni exécutés ni gardés (ils s'ajouteraient aux siens).
-                            content, tool_calls, tps = "", [], None
-                        elif ev.kind == "engine":
-                            engine = ev.engine
-                            await send({"type": "engine", "message_id": msg_id, "engine": engine.label, "model": engine.model})
-                        elif ev.kind == "chunk" and ev.chunk:
-                            if ev.chunk.content:
-                                content += ev.chunk.content
-                                await send({"type": "token", "message_id": msg_id, "text": ev.chunk.content})
-                            tool_calls.extend(ev.chunk.tool_calls)
-                            if ev.chunk.done:
-                                tps = ev.chunk.tokens_per_s
-                except EngineError as exc:
-                    msg = f"Aucun moteur n'a pu répondre : {exc}"
+            while True:
+                step += 1
+                if not closing and limit > 0 and step > limit:
+                    closing = f"(Pause après {limit} étapes d'outils : écris « continue » pour que je reprenne.)"
+                if closing:
+                    messages.append({"role": "system", "content": (
+                        "Tu n'as plus d'outils pour cette demande. Réponds maintenant : ce qui est fait, ce que tu as "
+                        "trouvé, et ce qui reste à faire.")})
+                attempt = 0
+                failure: EngineError | None = None
+                while True:
+                    content, tool_calls, tps = "", [], None
+                    try:
+                        # Nouvel essai : deux fois plus de patience, pour une étape vraiment longue.
+                        async for ev in self.router.stream(route, messages, [] if closing else tools,
+                                                           **({"patience": 2.0} if attempt else {})):
+                            if ev.kind == "fallback":
+                                await send({
+                                    "type": "fallback", "message_id": msg_id,
+                                    "from": ev.previous.label if ev.previous else "",
+                                    "to": ev.engine.label if ev.engine else "", "reason": ev.reason,
+                                })
+                                # Le moteur suivant reprend l'étape de zéro : les appels d'outils du moteur tombé
+                                # en route ne sont ni exécutés ni gardés (ils s'ajouteraient aux siens).
+                                content, tool_calls, tps = "", [], None
+                            elif ev.kind == "engine":
+                                engine = ev.engine
+                                await send({"type": "engine", "message_id": msg_id, "engine": engine.label, "model": engine.model})
+                            elif ev.kind == "chunk" and ev.chunk:
+                                if ev.chunk.content:
+                                    content += ev.chunk.content
+                                    await send({"type": "token", "message_id": msg_id, "text": ev.chunk.content})
+                                tool_calls.extend(ev.chunk.tool_calls)
+                                if ev.chunk.done:
+                                    tps = ev.chunk.tokens_per_s
+                    except EngineError as exc:
+                        attempt += 1
+                        # Moteur injoignable avant toute commande : dit tout de suite, il est sans doute éteint.
+                        if attempt > _ENGINE_RETRIES or not (exc.stalled or ran):
+                            failure = exc
+                            break
+                        if not exc.stalled:
+                            await asyncio.sleep(5 * attempt)   # Ollama planté : le temps qu'il redémarre
+                        label = engine.label if engine else first.label
+                        await send({"type": "fallback", "message_id": msg_id, "from": label, "to": label,
+                                    "reason": f"{exc} : étape relancée ({attempt}/{_ENGINE_RETRIES})"})
+                        continue
+                    break
+                if failure is not None:
+                    msg = f"Aucun moteur n'a pu répondre : {failure}"
+                    if ran:
+                        msg += (f"\n\nCe qui est déjà fait ({ran} commande{'s' if ran > 1 else ''}) reste fait : écris "
+                                "« continue » pour que je reprenne.")
+                    if failure.stalled and any(e.key == "mac" for e in route.engines):
+                        msg += await _memory_hint()
                     await send({"type": "token", "message_id": msg_id, "text": ("\n\n" if content else "") + msg})
                     await finish(full + content + ("\n\n" if content else "") + msg, "Erreur")
                     return
@@ -1417,22 +1550,35 @@ class Agent:
                 if engine is not None:
                     route.engines = [engine, *[e for e in route.engines if e.key != engine.key]]
 
-                if not tool_calls:
+                if closing:
+                    note = ("\n\n" if content.strip() else "") + closing
+                    await send({"type": "token", "message_id": msg_id, "text": note})
+                    content += note
+                if closing or not tool_calls:
                     await finish(full + content, engine.label if engine else "?", engine.model if engine else "", tps)
                     return
 
                 messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
+                results: list[str] = []
                 for call in tool_calls:
                     fn = call.get("function") or {}
                     result = await self._execute_tool(fn.get("name", ""), fn.get("arguments") or {}, tool_ctx, msg_id, send)
                     messages.append({"role": "tool", "tool_name": fn.get("name", ""), "content": result})
+                    ran += 1
+                    results.append(_SECONDS.sub("", result))   # la durée change à chaque fois
+                this_step = json.dumps([[c.get("function") for c in tool_calls], results], ensure_ascii=False)
+                repeats = repeats + 1 if this_step == last_step else 1
+                last_step = this_step
+                if repeats >= _REPEAT_STOP:
+                    closing = "(Arrêt : la même commande donnait toujours le même résultat.)"
+                elif repeats == _REPEAT_WARN:
+                    messages.append({"role": "system", "content": (
+                        f"Tu viens de lancer {repeats} fois la même commande, avec le même résultat : change "
+                        "d'approche, ou réponds avec ce que tu sais.")})
+                fit_tool_context(messages, budget)
                 if content:
                     full += content + "\n\n"
                     await send({"type": "token", "message_id": msg_id, "text": "\n\n"})
-
-            note = "\n\n(Arrêt : trop d'étapes d'outils pour une seule demande.)"
-            await send({"type": "token", "message_id": msg_id, "text": note})
-            await finish(full.rstrip("\n") + note, engine.label if engine else "?", engine.model if engine else "", tps)
         finally:
             progress_sink.reset(token)
 

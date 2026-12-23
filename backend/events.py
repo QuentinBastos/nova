@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -25,6 +26,9 @@ current_conversation: contextvars.ContextVar[str | None] = contextvars.ContextVa
 # (serveur MCP autonome) : None, l'outil garde son réglage de la configuration.
 current_permission_mode: contextvars.ContextVar[str | None] = contextvars.ContextVar("current_permission_mode",
                                                                                      default=None)
+
+# Demandes d'accord ouvertes, par conversation : une IA de code qui attend ta réponse se tait, elle n'est pas en panne.
+waiting_for_user: Counter[str | None] = Counter()
 
 
 async def report_progress(event: dict[str, Any]) -> None:

@@ -18,6 +18,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from backend.config import expand, settings
+from backend.events import report_progress
 from backend.memory import get_store
 from mcp_servers.registry import build_fastmcp, tool
 
@@ -264,7 +265,8 @@ READ_ONLY_COMMANDS = {
 # de Nova n'interdit que l'écriture, pas le réseau. Validées en Auto, pour run_shell comme pour le Bash de Claude.
 NETWORK_ASK = {"ping", "dig", "host", "nslookup", "tailscale", "printenv"}
 READ_ONLY_SUBCOMMANDS = {
-    "git": {"status", "log", "diff", "show", "branch", "remote", "rev-parse", "ls-files", "blame", "describe", "tag"},
+    "git": {"status", "log", "diff", "show", "branch", "remote", "rev-parse", "ls-files", "blame", "describe", "tag",
+            "grep"},
     # Sans « outdated » : il peut mettre Homebrew à jour avant de répondre.
     "brew": {"list", "info", "search", "config", "doctor", "--version"},
     "ollama": {"list", "ps", "show", "--version", "-v"},
@@ -298,6 +300,52 @@ SUBSTITUTION = re.compile(r"\$\(\(([^()]*)\)\)|\$\(([^()]*)\)|`([^`]*)`|[<>=]\((
 SAFE_REDIRECT = re.compile(r"(?:\d?>\s*/dev/null|2>&1)(?=$|[\s;|&)])")
 # Programme donné par son chemin : seulement depuis les dossiers du système (« /tmp/x/ls » n'est pas ls).
 _SYSTEM_BIN = {"/bin", "/usr/bin", "/sbin", "/usr/sbin"}
+
+
+def _mask_quoted(command: str) -> str | None:
+    """La commande, même longueur, où ce qui est entre guillemets ou échappé est remplacé par « x » : un « | », un
+    « ; » ou un « > » qui y figure est du texte (« grep -E 'mot|secret' », « rg '=>' »). None dès que la lecture
+    n'est pas certaine (guillemet ouvert en fin de ligne, commentaire, « ${…} ») : l'appelant découpe alors sans tenir
+    compte des guillemets, ce qui fait valider la commande."""
+    out: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(command):
+        c = command[i]
+        if c == "\n" and quote:
+            return None
+        if quote != "'" and command.startswith("${", i):
+            return None
+        if quote == "'":
+            quote = "" if c == "'" else quote
+            out.append(c if c == "'" else "x")
+        elif c == "\\":
+            if i + 1 >= len(command) or command[i + 1] == "\n":
+                return None
+            out.append("xx")
+            i += 1
+        elif quote == '"':
+            quote = "" if c == '"' else quote
+            out.append(c if c == '"' else "x")
+        elif c == "#" and (i == 0 or command[i - 1] in " \t\n;|&<>()"):
+            return None
+        else:
+            quote = c if c in "'\"" else ""
+            out.append(c)
+        i += 1
+    return None if quote else "".join(out)
+
+
+def _segments(command: str) -> list[str]:
+    """Commandes d'une ligne, séparées par ; | & ou un retour à la ligne hors guillemets."""
+    masked = _mask_quoted(command)
+    if masked is None:
+        return SEGMENT_SPLIT.split(command)
+    parts, start = [], 0
+    for m in SEGMENT_SPLIT.finditer(masked):
+        parts.append(command[start:m.start()])
+        start = m.end()
+    return [*parts, command[start:]]
 
 
 def _long_opt(arg: str, *names: str) -> bool:
@@ -650,9 +698,9 @@ def classify_shell(command: str, sandboxed: bool | None = None, cd_followed: boo
     if re.search(r"\$\{?~", command):
         # ${~var} : le contenu de la variable devient un motif de glob, qualificatifs compris.
         return "Expansion de motif (${~…}) : commande dangereuse"
-    if re.search(r">", SAFE_REDIRECT.sub("", command)):
+    if ">" in SAFE_REDIRECT.sub("", _mask_quoted(command) or command):
         return "Redirection vers un fichier"
-    for segment in SEGMENT_SPLIT.split(command):
+    for segment in _segments(command):
         segment = segment.strip()
         if not segment:
             continue
@@ -691,6 +739,8 @@ def classify_shell(command: str, sandboxed: bool | None = None, cd_followed: boo
                 return f"git {tokens[1]} avec ces arguments modifie le dépôt"
             if any(_flag_matches(t, DANGEROUS_FLAGS["git"]) for t in tokens[2:]):
                 return "Option dangereuse pour git"
+            if tokens[1] == "grep" and any(_short_opt(t, "O") or _long_opt(t, "--open-files-in-pager") for t in tokens[2:]):
+                return "Option dangereuse pour git grep (-O lance un programme)"
             continue
         if prog == "env" and all(t.startswith("-") or re.match(r"^\w+=", t) for t in tokens[1:]):
             return "« env » montre les variables d'environnement : validation"   # « env rm -rf x » : plus bas
@@ -744,7 +794,7 @@ _GIT_RUNS_CODE = re.compile(
 def _git_dir_args(command: str, cwd: Path) -> list[Path]:
     """Dossiers où tournent les commandes git de la ligne : le dossier de travail, ou celui de « git -C … »."""
     dirs: list[Path] = []
-    for segment in SEGMENT_SPLIT.split(command):
+    for segment in _segments(command):
         try:
             tokens = shlex.split(segment)
         except ValueError:
@@ -785,15 +835,36 @@ def git_repo_risk(command: str, cwd: str = "~") -> str | None:
     return None
 
 
+# « cd dossier && … » en tête, dossier écrit en toutes lettres : la forme que les modèles écrivent le plus.
+_LEADING_CD = re.compile(r"""\s*cd\s+(?:'([^'\n]+)'|"([^"$`\\\n]+)"|([\w./~@+][\w./@+-]*))\s*&&\s*(?=\S)""")
+
+
+def _follow_cd(command: str, cwd: str) -> tuple[str, str]:
+    """(suite de la commande, dossier où elle tourne) quand elle commence par un cd vers un dossier qui existe ;
+    sinon la commande telle quelle, que son cd fait valider."""
+    from backend import oskit
+
+    m = _LEADING_CD.match(command)
+    if m is None or oskit.IS_WIN or os.environ.get("CDPATH"):
+        return command, cwd
+    target = m.group(1) or m.group(2) or os.path.expanduser(m.group(3))
+    if target.startswith("-") or (m.group(3) is None and target.startswith("~")):
+        return command, cwd
+    folder = expand(cwd) / target
+    return (command[m.end():], str(folder.resolve())) if folder.is_dir() else (command, cwd)
+
+
 def _shell_reason(args: dict[str, Any]) -> str | None:
-    command = args.get("command", "")
-    return classify_shell(command) or git_repo_risk(command, args.get("cwd", "~"))
+    command, cwd = _follow_cd(args.get("command", ""), args.get("cwd") or "~")
+    return classify_shell(command) or git_repo_risk(command, cwd)
 
 
 @tool(group=GROUP, risk="write_local", confirm=lambda args, _ctx: _shell_reason(args))
 async def run_shell(
     command: Annotated[str, Field(description="Commande zsh à exécuter")],
     cwd: Annotated[str, Field(description="Dossier de travail")] = "~",
+    max_seconds: Annotated[int, Field(ge=0, description="Durée maximale, seulement pour une commande qui ne finit "
+                                      "jamais seule (serveur, tail -f) ; 0 : la laisser finir")] = 0,
 ) -> dict[str, Any]:
     """Exécute une commande shell sur la machine maison (zsh ou bash, PowerShell sous Windows). Lecture seule :
     bac à sable sans écriture disque quand le système en a un (macOS, Linux avec bubblewrap) ; toute commande qui
@@ -827,17 +898,31 @@ async def run_shell(
             del tail[:-limit * 4]
         await proc.wait()
 
+    async def still_running() -> None:
+        # Longue commande : le chat montre qu'elle avance, au lieu d'avoir l'air figé.
+        while True:
+            await asyncio.sleep(30)
+            spent = int(time.perf_counter() - started)
+            await report_progress({"type": "tool", "name": "run_shell", "state": "progress",
+                                   "text": f"Commande en cours depuis {spent // 60} min {spent % 60:02d} s"})
+
+    delay = min(max_seconds or settings.security.shell_timeout_s, settings.security.shell_timeout_s)
+    ticker = asyncio.create_task(still_running())
     try:
-        await asyncio.wait_for(read_all(), settings.security.shell_timeout_s)
+        await asyncio.wait_for(read_all(), delay)
     except TimeoutError:
         _kill_tree(proc)
         await proc.wait()
-        return {"error": f"Délai de {settings.security.shell_timeout_s} s dépassé", "command": command}
+        # Ce qu'elle a déjà écrit n'est pas perdu.
+        return {"error": f"Arrêtée après {delay} s", "command": command,
+                "output": tail.decode("utf-8", errors="replace")[-limit:]}
     except asyncio.CancelledError:
         # Tour arrêté (« Arrêter », conversation supprimée, mise à jour) : la commande s'arrête avec lui, au
         # lieu de continuer seule, sans délai, à écrire où elle voulait.
         _kill_tree(proc)
         raise
+    finally:
+        ticker.cancel()
     text = tail.decode("utf-8", errors="replace")
     return {"exit_code": proc.returncode, "sandboxed": sandboxed, "output": text[-limit:],
             "truncated": total > len(tail) or len(text) > limit, "seconds": round(time.perf_counter() - started, 2)}

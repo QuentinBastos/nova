@@ -1013,7 +1013,9 @@ export function NovaStudio() {
                   : m
               )
             );
-            toast.warning(`Bascule ${ev.from} → ${ev.to}`);
+            toast.warning(
+              ev.from === ev.to ? `${ev.to} : nouvel essai` : `Bascule ${ev.from} → ${ev.to}`
+            );
           } else if (ev.type === 'token') {
             shown += String(ev.text ?? '');
             setMessages((prev) =>

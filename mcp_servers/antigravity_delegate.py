@@ -19,7 +19,7 @@ from typing import Any
 
 from backend import ai_sessions
 from backend.config import expand, settings
-from mcp_servers.claude_delegate import _RUNNING, _save_running, _stop_tree
+from mcp_servers.claude_delegate import _RUNNING, _save_running, _stop_tree, read_lines
 
 OnEvent = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -115,8 +115,7 @@ async def run_antigravity(working_dir: str, task: str, *, session_id: str | None
 
     async def consume() -> None:
         nonlocal found_session, result
-        assert proc.stdout is not None
-        async for raw in proc.stdout:
+        async for raw in read_lines(proc, settings.antigravity.timeout_s):
             line = raw.decode("utf-8", errors="replace").strip()
             if not line.startswith("{"):
                 continue
@@ -147,14 +146,14 @@ async def run_antigravity(working_dir: str, task: str, *, session_id: str | None
                 errors.append(str(data.get("error") or data.get("message") or line)[:500])
 
     try:
-        await asyncio.wait_for(consume(), settings.antigravity.timeout_s)
+        await consume()
         try:
             await asyncio.wait_for(proc.wait(), EXIT_GRACE_S)
         except TimeoutError:
             await _stop_tree(proc)
     except TimeoutError:
         await _stop_tree(proc)
-        return {"ok": False, "error": f"Antigravity a dépassé {settings.antigravity.timeout_s} s",
+        return {"ok": False, "error": f"Antigravity ne donne plus signe de vie depuis {settings.antigravity.timeout_s} s",
                 "session_id": found_session}
     except asyncio.CancelledError:
         await asyncio.shield(_stop_tree(proc))

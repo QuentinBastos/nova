@@ -396,14 +396,14 @@ def test_cd_reste_une_raison_pour_run_shell(macos):
 
 
 @pytest.mark.parametrize("cmd", ["sed -n 1,5p src/main.py", "sed -n '10,$p' a b", "sed -n 5p a", "sed -n 1,+3p a",
-                                 "git log | sed -n 1,5p"])
+                                 "git log | sed -n 1,5p", "sed -n '1,5p;20,30p' a"])
 def test_sed_qui_affiche_des_lignes_libre(macos, cmd):
     assert classify_shell(cmd, sandboxed=False) is None, cmd
 
 
 @pytest.mark.parametrize("cmd", ["sed -n 1,5w x a", "sed 1,5p a", "sed -n -i 1p a", "sed -n 1e a",
                                  "sed -n '1,5p;w x' a", "sed -n '/x/p' a", "sed -n -f script a", "sed -n -e 1p a",
-                                 "sed -n '1p;1e id' a", "sed -n '1,5p;20,30p' a"])
+                                 "sed -n '1p;1e id' a"])
 def test_sed_autre_reste_valide(macos, cmd):
     assert classify_shell(cmd, sandboxed=False) is not None, cmd
 

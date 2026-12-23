@@ -14,7 +14,7 @@ import shutil
 import signal
 import subprocess
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -23,7 +23,7 @@ from pydantic import Field
 from backend import ai_sessions
 from backend.agent_events import ClaudeStreamAdapter, feed
 from backend.config import expand, settings
-from backend.events import current_permission_mode, report_progress
+from backend.events import current_conversation, current_permission_mode, report_progress, waiting_for_user
 from mcp_servers.registry import build_fastmcp, tool
 
 GROUP = "claude"
@@ -147,6 +147,27 @@ async def _stop_tree(proc: asyncio.subprocess.Process, grace_s: float = 3.0) -> 
     finally:
         _RUNNING.discard(proc.pid)
         _save_running()
+
+
+async def read_lines(proc: asyncio.subprocess.Process, silence_s: float) -> AsyncIterator[bytes]:
+    """Lignes de la sortie d'une IA de code. TimeoutError après `silence_s` sans aucune ligne : une IA qui enchaîne
+    les commandes n'est jamais coupée parce que sa tâche est longue, seulement si elle ne donne plus signe de vie."""
+    assert proc.stdout is not None
+    conversation = current_conversation.get()
+    deadline = time.monotonic() + silence_s
+    while True:
+        try:
+            raw = await asyncio.wait_for(proc.stdout.readline(), max(0.01, min(15, deadline - time.monotonic())))
+        except TimeoutError:
+            if waiting_for_user[conversation] > 0:
+                deadline = time.monotonic() + silence_s   # elle attend ton accord : ce silence ne compte pas
+            elif time.monotonic() >= deadline:
+                raise
+            continue
+        if not raw:
+            return
+        yield raw
+        deadline = time.monotonic() + silence_s
 
 
 def _claude_binary() -> str:
@@ -286,8 +307,6 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
     from backend.oskit import tool_path
 
     env["PATH"] = tool_path(env.get("PATH"))
-    from backend.events import current_conversation
-
     # Le pont de permission (lancé par Claude, il hérite de cet environnement) dit de quelle conversation vient
     # chaque demande de validation.
     if (conv := current_conversation.get()):
@@ -310,6 +329,12 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
     # Laisse le temps de répondre à une demande de validation dans le Studio.
     env.setdefault("MCP_TOOL_TIMEOUT", str((settings.security.confirm_timeout_s + 30) * 1000))
 
+    # Claude Code coupe sinon ses propres commandes au bout de 2 min (10 au plus) : tests, audits et compilations
+    # longs vont au bout, un peu avant le silence maximal.
+    longest = max(settings.claude.timeout_s - 300, 60)
+    env.setdefault("BASH_DEFAULT_TIMEOUT_MS", str(min(longest, 1800) * 1000))
+    env.setdefault("BASH_MAX_TIMEOUT_MS", str(longest * 1000))
+
     started = time.perf_counter()
     proc = await asyncio.create_subprocess_exec(*argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -325,8 +350,7 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
 
     async def consume() -> None:
         nonlocal final, resets_at
-        assert proc.stdout is not None
-        async for raw in proc.stdout:
+        async for raw in read_lines(proc, settings.claude.timeout_s):
             line = raw.decode("utf-8", errors="replace").strip()
             if not line:
                 continue
@@ -359,11 +383,11 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
                         await on_event({"kind": "text", "text": block["text"].strip()[:300]})
 
     try:
-        await asyncio.wait_for(consume(), settings.claude.timeout_s)
+        await consume()
         await proc.wait()
     except TimeoutError:
         await _stop_tree(proc)
-        return {"ok": False, "error": f"Claude Code a dépassé {settings.claude.timeout_s} s", "project_path": str(cwd)}
+        return {"ok": False, "error": f"Claude Code ne donne plus signe de vie depuis {settings.claude.timeout_s} s", "project_path": str(cwd)}
     except asyncio.CancelledError:
         await asyncio.shield(_stop_tree(proc))
         raise

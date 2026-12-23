@@ -194,8 +194,13 @@ export function ChatThread({
                 {msg.fallback && (
                   <div className="text-footnote text-label-2 bg-fill-3 rounded-[12px] px-3 py-2">
                     <p>
-                      Réponse reprise par <span className="text-label">{msg.fallback.to}</span>
-                      {msg.fallback.from ? ` : ${msg.fallback.from} n’a pas pu finir` : ''}
+                      {msg.fallback.from === msg.fallback.to
+                        ? 'Étape relancée sur '
+                        : 'Réponse reprise par '}
+                      <span className="text-label">{msg.fallback.to}</span>
+                      {msg.fallback.from && msg.fallback.from !== msg.fallback.to
+                        ? ` : ${msg.fallback.from} n’a pas pu finir`
+                        : ''}
                       {msg.fallback.reason ? ` (${msg.fallback.reason})` : ''}.
                     </p>
                     {msg.fallback.partial.trim() && (

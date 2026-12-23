@@ -136,7 +136,7 @@ class RouterCfg(BaseModel):
 class ClaudeCfg(BaseModel):
     binary: str = "claude"
     default_project: str = "~"
-    timeout_s: int = 1800
+    timeout_s: int = 7200   # silence maximal, pas la durée de la tâche
     permission_mode: str = "acceptEdits"
     allowed_tools: list[str] = Field(default_factory=list)
     model: str = ""
@@ -150,7 +150,7 @@ class GeminiCfg(BaseModel):
     enabled: bool = False
     binary: str = "gemini"
     default_project: str = "~/NovaMemory"
-    timeout_s: int = 900
+    timeout_s: int = 7200
     approval_mode: str = "auto_edit"   # default | auto_edit | yolo | plan
     model: str = ""
     include_directories: list[str] = Field(default_factory=list)
@@ -162,7 +162,7 @@ class CodexCfg(BaseModel):
     enabled: bool = True
     binary: str = "codex"
     default_project: str = "~/NovaMemory"
-    timeout_s: int = 1800
+    timeout_s: int = 7200
     model: str = ""
 
 
@@ -171,7 +171,7 @@ class AntigravityCfg(BaseModel):
     enabled: bool = True
     binary: str = "agy"
     default_project: str = "~/NovaMemory"
-    timeout_s: int = 1800
+    timeout_s: int = 7200
     model: str = ""
 
 
@@ -204,7 +204,9 @@ class NotesCfg(BaseModel):
 
 
 class AgentCfg(BaseModel):
-    max_steps: int = 12
+    # Garde-fou d'une demande au modèle local, pas une limite de travail : au-delà, Nova fait le bilan et propose de
+    # continuer. 0 = aucun plafond.
+    max_steps: int = 200
     history_messages: int = 30
     rag_auto_inject: bool = True
     rag_min_score: float = 0.55
@@ -224,8 +226,12 @@ class AgentCfg(BaseModel):
 class SecurityCfg(BaseModel):
     permission_mode: str = "auto"          # ask | auto | unrestricted
     confirm_critical_external: bool = True  # même en sans-limite, confirme envoi mail / post / rm destructif
-    confirm_timeout_s: int = 120
-    shell_timeout_s: int = 60
+    # Une demande d'accord attend ta réponse (12 h) au lieu d'être refusée si tu n'es pas devant l'écran ; une
+    # notification la rappelle. Question d'une IA de code : au-delà, elle la pose dans sa réponse et finit son tour.
+    confirm_timeout_s: int = 43200
+    question_timeout_s: int = 120
+    # Garde-fou d'une commande qui ne finit jamais (2 h) : une longue commande va au bout, « Arrêter » la coupe.
+    shell_timeout_s: int = 7200
     shell_max_output: int = 20000
     # Appairage : l'API et le flux exigent le jeton d'un appareil appairé (code à 6 chiffres).
     device_pairing: bool = True

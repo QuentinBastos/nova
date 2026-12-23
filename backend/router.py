@@ -468,7 +468,9 @@ class Router:
         route: Route,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
+        patience: float = 1,
     ) -> AsyncIterator[StreamEvent]:
+        """`patience` multiplie les délais (étape relancée)."""
         last_error: Exception | None = None
         previous: Engine | None = None
         for engine in route.engines:
@@ -477,6 +479,9 @@ class Router:
             yield StreamEvent("engine", engine=engine)
             started = time.perf_counter()
             desktop = engine.key == "desktop"
+            # Les délais courts servent à basculer vite. Sans autre moteur, couper n'avance à rien : une longue lecture
+            # ou un long appel d'outil (qu'Ollama n'envoie qu'une fois fini) a le temps d'aboutir.
+            wait = patience * (3 if engine is route.engines[-1] else 1)
             if desktop:
                 self._desktop_begin()
             # Le PC est rendu « libre » quoi qu'il arrive : fin normale, bascule, tour annulé
@@ -486,8 +491,8 @@ class Router:
             try:
                 async for chunk in llm.stream_chat(
                     engine, messages, tools,
-                    first_token_timeout_s=self.s.router.first_token_timeout_s,
-                    idle_timeout_s=self.s.router.stream_idle_timeout_s,
+                    first_token_timeout_s=self.s.router.first_token_timeout_s * wait,
+                    idle_timeout_s=self.s.router.stream_idle_timeout_s * wait,
                 ):
                     yield StreamEvent("chunk", engine=engine, chunk=chunk)
                 finished = time.perf_counter() - started
@@ -502,7 +507,9 @@ class Router:
                 if desktop:
                     self._desktop_end(finished or 0)
             previous = engine
-        raise EngineError(str(last_error) if last_error else "Aucun moteur disponible (allume Ollama Mac ou choisis Claude/Gemini)")
+        error = EngineError(str(last_error) if last_error else "Aucun moteur disponible (allume Ollama Mac ou choisis Claude/Gemini)")
+        error.stalled = bool(getattr(last_error, "stalled", False))
+        raise error
 
     @property
     def desktop_busy(self) -> bool:

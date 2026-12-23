@@ -622,6 +622,7 @@ car la commande `e` de GNU sed lance un programme (sauf l'affichage de lignes pa
 | La page ne s'ouvre pas sur le téléphone, ou « Nova injoignable » | Tailscale connecté des deux côtés ? `tailscale serve status` sur la machine maison ; HTTPS activé dans la console Tailscale |
 | « Hors connexion » dans le Studio | Le backend est arrêté : voir « Services » ci-dessous et le journal `backend.log` |
 | L'IA locale ne répond pas | `ollama list` ; modèle trop gros pour la mémoire (Réglages > IA locale et cloud) ; sur Mac avec 16 Go, quitte Docker Desktop |
+| Une tâche attend sans avancer | Une demande d'accord est ouverte dans le Studio : elle attend ta réponse 12 h (`security.confirm_timeout_s`), avec un rappel en notification après 1 min. Une commande peut durer 2 h (`security.shell_timeout_s`) ; « Arrêter » coupe le tour, fermer l'écran ne l'arrête pas (sauf un échange à la voix) |
 | Tickets vides ou « GitHub injoignable » | `gh auth status`, sinon `gh auth login` ; le dépôt doit être lisible par ce compte |
 | Pas de notification sur le téléphone | Adresse en HTTPS (Tailscale) ; appli installée ; iPhone : iOS 16.4+ ; Todo > Notifs activé |
 | Notifications sur un appareil qu'on ne veut plus | `.venv/bin/python -m backend.devices push` liste les abonnements, `push-off N` coupe le N-ième (ou retire l'appareil dans Réglages > Appareils) |
