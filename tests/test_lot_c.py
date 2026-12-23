@@ -468,13 +468,20 @@ def test_separateur_unicode_dans_une_etape_et_corps_windows(monkeypatch):
     assert body["v"] == original.replace("- [ ] Écrire", "- [x] Écrire")
 
 
-def _gh_lent(monkeypatch, listed):
+def _gh_lent(monkeypatch, listed, label_first=False):
     calls: list[str] = []
+    state = {"label": label_first}
+    monkeypatch.setattr(work, "_LATE_WAIT_S", 0)
 
     async def fake_gh(*args, stdin=None):
         calls.append(" ".join(args[:2]))
         if args[:2] == ("issue", "create"):
+            if state["label"]:
+                state["label"] = False
+                raise RuntimeError("could not add label: 'plan' not found")
             raise work.GhTimeout("gh : délai dépassé (GitHub ne répond pas)")
+        if args[:2] == ("label", "create"):
+            return ""
         if args[:2] == ("issue", "list"):
             return work.json.dumps(listed)
         raise AssertionError(args)
@@ -486,20 +493,52 @@ def _gh_lent(monkeypatch, listed):
     return calls
 
 
-def test_ticket_cree_malgre_le_delai_rendu_sans_doublon(monkeypatch):
-    """gh tué au bout de 30 s alors que GitHub avait créé le ticket : il est rendu (avec un mot), pas une erreur qui
-    ferait recréer un doublon."""
+def _maintenant():
     from datetime import UTC, datetime
 
-    now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
-    calls = _gh_lent(monkeypatch, [{"number": 41, "title": "Ancien", "createdAt": "2020-01-01T00:00:00Z"},
-                                   {"number": 42, "title": "Corriger le menu", "createdAt": now}])
-    out = asyncio.run(work.ticket_create("Corriger le menu"))
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def test_ticket_cree_malgre_le_delai_rendu_sans_doublon(monkeypatch):
+    """gh tué au bout de 30 s alors que GitHub avait créé le ticket : il est rendu (avec un mot), pas une erreur qui
+    ferait recréer un doublon. Même titre mais autre texte, ou trop ancien : pas lui ; deux pareils : le plus ancien."""
+    now = _maintenant()
+    calls = _gh_lent(monkeypatch, [
+        {"number": 44, "title": "Corriger le menu", "body": "Le menu déborde", "createdAt": now},
+        {"number": 43, "title": "Corriger le menu", "body": "autre chose", "createdAt": now},
+        {"number": 42, "title": "Corriger le menu", "body": "Le menu déborde", "createdAt": now},
+        {"number": 41, "title": "Corriger le menu", "body": "Le menu déborde", "createdAt": "2020-01-01T00:00:00Z"}])
+    out = asyncio.run(work.ticket_create("Corriger le menu", "Le menu déborde"))
     assert out["number"] == 42 and "en retard" in out["warning"]
     assert calls.count("issue create") == 1
 
 
 def test_ticket_introuvable_apres_le_delai_dit_de_verifier(monkeypatch):
-    _gh_lent(monkeypatch, [{"number": 7, "title": "Corriger le menu", "createdAt": "2020-01-01T00:00:00Z"}])
+    calls = _gh_lent(monkeypatch, [{"number": 7, "title": "Corriger le menu", "body": "",
+                                    "createdAt": "2020-01-01T00:00:00Z"}])
     with pytest.raises(work.GhTimeout, match="regarde le tableau"):
         asyncio.run(work.ticket_create("Corriger le menu"))
+    assert calls.count("issue list") == work._LATE_TRIES
+
+
+def test_ticket_en_retard_rattache_a_son_parent(monkeypatch):
+    _gh_lent(monkeypatch, [{"number": 42, "title": "Sous-tâche", "body": "", "createdAt": _maintenant()}])
+    linked: list[tuple] = []
+
+    async def node_ids(*n):
+        return None
+
+    async def link(number, other, kind):
+        linked.append((number, other, kind))
+        return {"number": number}
+    monkeypatch.setattr(work, "_node_ids", node_ids)
+    monkeypatch.setattr(work, "ticket_link", link)
+    out = asyncio.run(work.ticket_create("Sous-tâche", parent=7))
+    assert linked == [(42, 7, "parent")] and "en retard" in out["warning"]
+
+
+def test_delai_apres_creation_d_une_etiquette_rattrape(monkeypatch):
+    calls = _gh_lent(monkeypatch, [{"number": 9, "title": "Plan", "body": "", "createdAt": _maintenant()}],
+                     label_first=True)
+    out = asyncio.run(work.ticket_create("Plan", labels=["plan"]))
+    assert out["number"] == 9 and calls.count("issue create") == 2

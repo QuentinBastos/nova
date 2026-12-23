@@ -1729,57 +1729,76 @@ async def ticket_create(title: str, body: str = "", steps: list[str] | None = No
     for lbl in labels or []:
         args += ["--label", lbl]
     started = time.time()
+    warning = ""
     try:
-        out = await _run_gh(*args, stdin=text or " ")
+        try:
+            out = await _run_gh(*args, stdin=text or " ")
+        except GhTimeout:
+            raise
+        except RuntimeError as exc:
+            # Étiquette absente du dépôt (« plan » n'existe pas par défaut sur GitHub) : gh refuse AVANT de créer le
+            # ticket. On la crée (sans --force : une étiquette du même nom n'est jamais repeinte), puis on réessaie.
+            missing = _MISSING_LABEL.findall(str(exc))
+            if not missing:
+                raise
+            for name in missing:
+                with contextlib.suppress(RuntimeError):   # créée entre-temps ailleurs : rien à faire
+                    await _run_gh("label", "create", name, "-R", REPO, "--color", "BFD4F2",
+                                  "--description", "Étiquette (Nova)")
+            out = await _run_gh(*args, stdin=text or " ")
+        url = out.strip().splitlines()[-1]
+        number = int(url.rstrip("/").rsplit("/", 1)[-1])
     except GhTimeout:
-        # GitHub a pu créer le ticket sans que la réponse arrive : le rendre plutôt qu'une erreur, qui ferait
-        # recréer un doublon au nouvel essai.
-        late = await _created_meanwhile(title, started)
+        # GitHub a pu créer le ticket sans que la réponse arrive : le rendre (parent compris) plutôt qu'une erreur,
+        # qui ferait recréer un doublon au nouvel essai.
+        late = await _created_meanwhile(title, text, started)
         if late is None:
             raise GhTimeout("GitHub ne répond pas : le ticket a peut-être été créé quand même, regarde le tableau "
                             "avant de recommencer") from None
-        out = await ticket_reread(late)
-        out["warning"] = f"GitHub a répondu en retard : le ticket #{late} est bien créé"
-        return out
-    except RuntimeError as exc:
-        # Étiquette absente du dépôt (« plan » n'existe pas par défaut sur GitHub) : gh refuse AVANT de créer le
-        # ticket. On la crée (sans --force : une étiquette du même nom n'est jamais repeinte), puis on réessaie.
-        missing = _MISSING_LABEL.findall(str(exc))
-        if not missing:
-            raise
-        for name in missing:
-            with contextlib.suppress(RuntimeError):   # créée entre-temps ailleurs : rien à faire
-                await _run_gh("label", "create", name, "-R", REPO, "--color", "BFD4F2",
-                              "--description", "Étiquette (Nova)")
-        out = await _run_gh(*args, stdin=text or " ")
-    url = out.strip().splitlines()[-1]
-    number = int(url.rstrip("/").rsplit("/", 1)[-1])
+        number, warning = late, f"GitHub a répondu en retard : le ticket #{late} est bien créé"
     if parent:
         try:
-            return await ticket_link(number, int(parent), "parent")
+            out = await ticket_link(number, int(parent), "parent")
         except (RuntimeError, ValueError) as exc:
             # Le ticket existe : on le rend (pas d'erreur, qui ferait recréer un doublon), avec ce qui a manqué.
             out = await ticket_reread(number)
-            out["warning"] = f"Ticket #{number} créé, mais pas rattaché au parent #{parent} : {exc}"
+            out["warning"] = " ; ".join(filter(None, [
+                warning, f"Ticket #{number} créé, mais pas rattaché au parent #{parent} : {exc}"]))
             return out
-    return await ticket_reread(number)
+    else:
+        out = await ticket_reread(number)
+    if warning:
+        out["warning"] = " ; ".join(filter(None, [warning, out.get("warning")]))
+    return out
 
 
-async def _created_meanwhile(title: str, since: float) -> int | None:
-    """Ticket au titre exact créé depuis `since` (une minute de marge pour l'horloge de GitHub), ou None."""
-    try:
-        raw = await _run_gh("issue", "list", "-R", REPO, "--state", "all", "--limit", "10", "--search",
-                            f"{title} in:title", "--json", "number,title,createdAt")
-        rows = json.loads(raw or "[]")
-    except (RuntimeError, ValueError):
-        return None
-    for r in rows:
+_LATE_TRIES, _LATE_WAIT_S = 3, 3.0
+
+
+async def _created_meanwhile(title: str, text: str, since: float) -> int | None:
+    """Ticket créé par cette demande malgré le délai : même titre et même texte, créé depuis `since` (une minute de
+    marge pour l'horloge de GitHub) ; le plus ancien s'il y en a plusieurs. Lu dans la liste des derniers créés (pas
+    par la recherche de GitHub, en retard justement quand GitHub est lent), en quelques essais espacés."""
+    for attempt in range(_LATE_TRIES):
+        if attempt:
+            await asyncio.sleep(_LATE_WAIT_S)
         try:
-            at = datetime.fromisoformat(str(r.get("createdAt", "")).replace("Z", "+00:00")).timestamp()
-        except ValueError:
+            raw = await _run_gh("issue", "list", "-R", REPO, "--state", "all", "--limit", "20",
+                                "--json", "number,title,createdAt,body")
+            rows = json.loads(raw or "[]")
+        except (RuntimeError, ValueError):
             continue
-        if str(r.get("title", "")).strip() == title and at >= since - 60:
-            return int(r["number"])
+        found = []
+        for r in rows:
+            try:
+                at = datetime.fromisoformat(str(r.get("createdAt", "")).replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                continue
+            if str(r.get("title", "")).strip() == title and str(r.get("body") or "").strip() == text.strip() \
+                    and at >= since - 60:
+                found.append(int(r["number"]))
+        if found:
+            return min(found)
     return None
 
 
