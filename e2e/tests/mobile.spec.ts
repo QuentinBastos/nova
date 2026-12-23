@@ -260,3 +260,17 @@ test("Réglages au téléphone : séparateurs en retrait, comme iOS", async ({
     expect(sep, rubrique).toEqual({ left: retrait, bord: "0px" });
   }
 });
+
+test("Réglages au téléphone : « Réduire la transparence » rend la feuille opaque", async ({
+  page,
+}) => {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-transparency", value: "reduce" }],
+  });
+  await page.goto("/?settings=1");
+  const fond = await page
+    .getByRole("dialog")
+    .evaluate((d) => getComputedStyle(d).backgroundColor);
+  expect(fond).toBe("rgb(8, 8, 10)");
+});

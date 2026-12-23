@@ -1,5 +1,6 @@
 """Jours fériés de France métropolitaine : « En semaine seulement » (flash, résumé du matin) et les tâches répétées
-les jours ouvrés les sautent. Même règle côté Studio : livekit_app/components/studio/work/feries.ts."""
+les jours ouvrés les sautent. Même règle côté Studio : livekit_app/components/studio/work/when.ts (easter,
+isWorkingDay)."""
 
 from __future__ import annotations
 

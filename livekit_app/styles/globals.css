@@ -433,6 +433,12 @@
 .settings-sheet.glass-thick {
   background: rgb(8 8 10 / 0.92);
 }
+@media (prefers-reduced-transparency: reduce) {
+  /* « Réduire la transparence » : opaque, comme le reste du verre (règle plus haut, moins précise que celle-ci). */
+  .settings-sheet.glass-thick {
+    background: rgb(8 8 10);
+  }
+}
 
 /* Réglages façon iOS : une rubrique ouverte porte déjà son titre en haut ; le titre de sa section est masqué. Ses
    boutons restent (« Relire » d'IA locale et d'Entretien) ; sans bouton, l'en-tête entier disparaît. */
