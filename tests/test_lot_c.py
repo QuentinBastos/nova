@@ -443,3 +443,26 @@ def test_messages_du_pc_portent_son_nom(monkeypatch, tmp_path):
     power, _ = _desktop(monkeypatch, tmp_path, enabled=False)
     assert asyncio.run(power.sleep())["error"] == "Tour de jeu non configuré"
     assert asyncio.run(power.warmup())["error"] == "Tour de jeu hors ligne"
+
+
+def test_separateur_unicode_dans_une_etape_et_corps_windows(monkeypatch):
+    """U+2028 (séparateur de ligne, collé depuis un traitement de texte) dans une étape, corps en CRLF : l'étape reste
+    une, et cocher une étape ne réécrit rien d'autre du corps."""
+    original = "Contexte\u2028suite\r\n\r\n## Étapes\r\n- [ ] Lire le cahier\u2028des charges\r\n- [ ] Écrire\x0cle code\r\n"
+    body = {"v": original}
+
+    async def fake_gh(*args, stdin=None):
+        if args[:2] == ("issue", "view"):
+            return work.json.dumps({"number": 7, "body": body["v"], "labels": [], "state": "OPEN"})
+        if args[:2] == ("issue", "edit"):
+            body["v"] = stdin
+            return ""
+        raise AssertionError(args)
+
+    async def fake_get(number):
+        return {"number": number}
+    monkeypatch.setattr(work, "_run_gh", fake_gh)
+    monkeypatch.setattr(work, "ticket_get", fake_get)
+    assert [s["text"] for s in work.parse_steps(original)] == ["Lire le cahier\u2028des charges", "Écrire\x0cle code"]
+    asyncio.run(work.ticket_step(7, 1, text="Écrire\x0cle code"))
+    assert body["v"] == original.replace("- [ ] Écrire", "- [x] Écrire")

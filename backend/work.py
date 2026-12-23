@@ -928,6 +928,14 @@ _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 _FENCE_CLOSE = re.compile(r"^\s*(`{3,}|~{3,})\s*$")
 
 
+def _body_lines(body: str | None) -> list[str]:
+    """Lignes du corps d'un ticket, coupées au seul retour à la ligne, comme GitHub et le Studio. str.splitlines()
+    coupe aussi à U+2028, U+0085, \\x0b, \\x0c… : une étape qui en contient se coupait en deux, et cocher une étape
+    réécrivait tout le corps avec de vrais retours à la place. Le \\r d'un corps écrit sous Windows reste en fin de
+    ligne (réécrit tel quel)."""
+    return (body or "").split("\n")
+
+
 def _step_lines(lines: list[str]) -> list[tuple[int, re.Match[str]]]:
     """(numéro de ligne, case) des étapes du corps, hors blocs de code : une case citée dans un exemple n'est pas
     une étape, et ne doit décaler ni la lecture ni la case cochée. Bloc fermé comme en CommonMark : ligne du même
@@ -951,7 +959,7 @@ def _step_lines(lines: list[str]) -> list[tuple[int, re.Match[str]]]:
 
 def parse_steps(body: str) -> list[dict[str, Any]]:
     return [{"index": k, "text": m.group(4).strip(), "done": m.group(2) != " "}
-            for k, (_, m) in enumerate(_step_lines((body or "").splitlines()))]
+            for k, (_, m) in enumerate(_step_lines(_body_lines(body)))]
 
 
 def _status(issue: dict[str, Any]) -> str:
@@ -1823,7 +1831,7 @@ async def ticket_step(number: int, step: int | str, done: bool = True, text: str
     seul fait foi."""
     async with _body_lock(number):
         issue = await _issue(number)
-        lines = (issue.get("body") or "").splitlines()
+        lines = _body_lines(issue.get("body"))
         found = _step_lines(lines)
         by_index = isinstance(step, int) or bool(re.fullmatch(r"\d+", str(step).strip(), re.ASCII))
         target = None
