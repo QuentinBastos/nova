@@ -466,3 +466,40 @@ def test_separateur_unicode_dans_une_etape_et_corps_windows(monkeypatch):
     assert [s["text"] for s in work.parse_steps(original)] == ["Lire le cahier\u2028des charges", "Écrire\x0cle code"]
     asyncio.run(work.ticket_step(7, 1, text="Écrire\x0cle code"))
     assert body["v"] == original.replace("- [ ] Écrire", "- [x] Écrire")
+
+
+def _gh_lent(monkeypatch, listed):
+    calls: list[str] = []
+
+    async def fake_gh(*args, stdin=None):
+        calls.append(" ".join(args[:2]))
+        if args[:2] == ("issue", "create"):
+            raise work.GhTimeout("gh : délai dépassé (GitHub ne répond pas)")
+        if args[:2] == ("issue", "list"):
+            return work.json.dumps(listed)
+        raise AssertionError(args)
+
+    async def fake_reread(number):
+        return {"number": number}
+    monkeypatch.setattr(work, "_run_gh", fake_gh)
+    monkeypatch.setattr(work, "ticket_reread", fake_reread)
+    return calls
+
+
+def test_ticket_cree_malgre_le_delai_rendu_sans_doublon(monkeypatch):
+    """gh tué au bout de 30 s alors que GitHub avait créé le ticket : il est rendu (avec un mot), pas une erreur qui
+    ferait recréer un doublon."""
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    calls = _gh_lent(monkeypatch, [{"number": 41, "title": "Ancien", "createdAt": "2020-01-01T00:00:00Z"},
+                                   {"number": 42, "title": "Corriger le menu", "createdAt": now}])
+    out = asyncio.run(work.ticket_create("Corriger le menu"))
+    assert out["number"] == 42 and "en retard" in out["warning"]
+    assert calls.count("issue create") == 1
+
+
+def test_ticket_introuvable_apres_le_delai_dit_de_verifier(monkeypatch):
+    _gh_lent(monkeypatch, [{"number": 7, "title": "Corriger le menu", "createdAt": "2020-01-01T00:00:00Z"}])
+    with pytest.raises(work.GhTimeout, match="regarde le tableau"):
+        asyncio.run(work.ticket_create("Corriger le menu"))

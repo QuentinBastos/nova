@@ -886,6 +886,10 @@ class TicketNotFound(RuntimeError):
 _NOT_FOUND = re.compile(r"could not resolve to an? (?:issue|issueorpullrequest)|\bnot_found\b", re.I)
 
 
+class GhTimeout(RuntimeError):
+    """gh tué au bout du délai : GitHub a pu faire la demande quand même (ticket créé, réponse jamais arrivée)."""
+
+
 class TicketsDisabled(RuntimeError):
     """Aucun dépôt de tickets configuré (work.github_repo vide) : les vues Tickets se masquent."""
 
@@ -912,7 +916,7 @@ async def _run_gh(*args: str, stdin: str | None = None, json_ok: bool = False) -
         # renvoie une erreur que les routes savent traduire.
         proc.kill()
         await proc.wait()
-        raise RuntimeError("gh : délai dépassé (GitHub ne répond pas)") from None
+        raise GhTimeout("gh : délai dépassé (GitHub ne répond pas)") from None
     if proc.returncode != 0:
         if json_ok:
             try:
@@ -1669,8 +1673,19 @@ async def ticket_create(title: str, body: str = "", steps: list[str] | None = No
     args = ["issue", "create", "-R", REPO, "--title", title, "--body-file", "-"]
     for lbl in labels or []:
         args += ["--label", lbl]
+    started = time.time()
     try:
         out = await _run_gh(*args, stdin=text or " ")
+    except GhTimeout:
+        # GitHub a pu créer le ticket sans que la réponse arrive : le rendre plutôt qu'une erreur, qui ferait
+        # recréer un doublon au nouvel essai.
+        late = await _created_meanwhile(title, started)
+        if late is None:
+            raise GhTimeout("GitHub ne répond pas : le ticket a peut-être été créé quand même, regarde le tableau "
+                            "avant de recommencer") from None
+        out = await ticket_reread(late)
+        out["warning"] = f"GitHub a répondu en retard : le ticket #{late} est bien créé"
+        return out
     except RuntimeError as exc:
         # Étiquette absente du dépôt (« plan » n'existe pas par défaut sur GitHub) : gh refuse AVANT de créer le
         # ticket. On la crée (sans --force : une étiquette du même nom n'est jamais repeinte), puis on réessaie.
@@ -1693,6 +1708,24 @@ async def ticket_create(title: str, body: str = "", steps: list[str] | None = No
             out["warning"] = f"Ticket #{number} créé, mais pas rattaché au parent #{parent} : {exc}"
             return out
     return await ticket_reread(number)
+
+
+async def _created_meanwhile(title: str, since: float) -> int | None:
+    """Ticket au titre exact créé depuis `since` (une minute de marge pour l'horloge de GitHub), ou None."""
+    try:
+        raw = await _run_gh("issue", "list", "-R", REPO, "--state", "all", "--limit", "10", "--search",
+                            f"{title} in:title", "--json", "number,title,createdAt")
+        rows = json.loads(raw or "[]")
+    except (RuntimeError, ValueError):
+        return None
+    for r in rows:
+        try:
+            at = datetime.fromisoformat(str(r.get("createdAt", "")).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        if str(r.get("title", "")).strip() == title and at >= since - 60:
+            return int(r["number"])
+    return None
 
 
 async def _write_body(number: int, body: str) -> None:
