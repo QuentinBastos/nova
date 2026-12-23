@@ -194,12 +194,25 @@ test("interrupteur au téléphone : la taille d'iOS (51 × 31)", async ({
 test("Réglages au téléphone : les titres de rubrique se lisent en entier", async ({
   page,
 }) => {
+  // Nom de système long, comme sous Linux (« Debian GNU/Linux 12 (bookworm) ») : le titre de la page reste « Cette machine ».
+  await page.route("**/backend/api/system", async (route) => {
+    const response = await route.fetch();
+    const json = {
+      ...(await response.json()),
+      os_label: "Debian GNU/Linux 12 (bookworm)",
+    };
+    await route.fulfill({ response, json });
+  });
   for (const rubrique of ["Entretien et mises à jour", "Cette machine"]) {
     await page.goto("/?settings=1");
     const dialog = page.getByRole("dialog");
-    await dialog
-      .getByRole("button", { name: new RegExp(`^${rubrique}`) })
-      .click();
+    const bouton = dialog.getByRole("button", {
+      name: new RegExp(`^${rubrique}`),
+    });
+    // La rubrique du système attend la lecture de la machine (le libellé porte alors le nom du système).
+    if (rubrique === "Cette machine")
+      await expect(bouton).toContainText("Debian");
+    await bouton.click();
     const coupe = await dialog
       .locator("#settings-title")
       .evaluate((h) => h.scrollWidth > h.clientWidth + 1);
@@ -244,9 +257,12 @@ test("Réglages au téléphone : séparateurs en retrait, comme iOS", async ({
   ]) {
     await page.goto("/?settings=1");
     const dialog = page.getByRole("dialog");
-    await dialog
-      .getByRole("button", { name: new RegExp(`^${rubrique}`) })
-      .click();
+    const bouton = dialog.getByRole("button", {
+      name: new RegExp(`^${rubrique}`),
+    });
+    // La rubrique du système attend la lecture de la machine (« Cette machine · macOS… »), sinon elle montre « Lecture… ».
+    if (rubrique === "Cette machine") await expect(bouton).toContainText("·");
+    await bouton.click();
     const sep = await dialog
       .locator(".cell")
       .first()

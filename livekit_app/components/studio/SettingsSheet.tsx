@@ -113,6 +113,8 @@ export function SystemSection({ info }: { info: SystemInfo }) {
 export type SettingsPage = {
   id: string;
   label: string;
+  /** Titre de la page ouverte, s'il est plus court que le libellé de la liste (comme iOS). */
+  title?: string;
   icon: LucideIcon;
   /** Couleur de la pastille (classe Tailwind, ex. bg-sys-blue). */
   tint: string;
@@ -173,6 +175,7 @@ export function SettingsSheet({
   const system: SettingsPage = {
     id: 'system',
     label: info ? `Cette machine · ${info.os_label}` : 'Cette machine',
+    title: 'Cette machine',
     icon: Monitor,
     tint: 'bg-sys-gray',
     render: info ? (
@@ -218,7 +221,7 @@ export function SettingsSheet({
             id="settings-title"
             className="text-label text-headline pointer-events-none absolute inset-x-0 truncate px-14 text-center font-semibold sm:px-[7.5rem]"
           >
-            {current ? current.label : 'Réglages'}
+            {current ? (current.title ?? current.label) : 'Réglages'}
           </h2>
           <button
             ref={closeRef}
