@@ -385,6 +385,39 @@ def test_revue_compte_chaque_fois_meme_apres_le_rappel_suivant(monkeypatch):
         work.todo_delete(serie["id"])
 
 
+def test_revue_garde_les_fois_d_une_serie_arretee(monkeypatch):
+    """Coché lundi et mardi, puis « Fait, et ne plus répéter » mercredi : 3 dans la revue (avant : 1, les fois
+    d'avant disparaissaient quand la tâche était finie)."""
+    clock = {"t": 4_100_000_000.0}
+    monkeypatch.setattr(work.time, "time", lambda: clock["t"])
+    serie = work.todo_add(title="Série arrêtée de la revue", remind_at="2099-02-05T09:00", recur="jour")
+    try:
+        before = work.week_review(now=clock["t"] + 3 * 86400)["done"]
+        for _ in range(2):
+            work.todo_update(serie["id"], done=True)
+            clock["t"] += 86400
+        work.todo_update(serie["id"], done=True, recur="")       # fini pour de bon
+        assert work.week_review(now=clock["t"] + 86400)["done"] == before + 3
+    finally:
+        work.todo_delete(serie["id"])
+
+
+def test_journal_des_fois_repris_une_seule_fois():
+    """Mise à jour : à la création de todo_recur_log, la dernière fois cochée connue (recur_done_at) y entre, une
+    seule fois, même si la base est rouverte aussitôt."""
+    serie = work.todo_add(title="Série reprise du journal", remind_at="2099-03-05T09:00", recur="jour")
+    try:
+        with work._db() as con:
+            con.execute("DROP TABLE todo_recur_log")
+            con.execute("UPDATE todo SET recur_done_at = 4200000000 WHERE id = ?", (serie["id"],))
+        for _ in range(2):
+            with work._db() as con:
+                rows = con.execute("SELECT at FROM todo_recur_log WHERE todo_id = ?", (serie["id"],)).fetchall()
+        assert [r["at"] for r in rows] == [4200000000]
+    finally:
+        work.todo_delete(serie["id"])
+
+
 def test_releve_android_sans_rappels_perimes():
     """Appli sans Firebase (relève toutes les 15 min) : les rappels d'une tâche faite, supprimée ou déjà cochée
     ailleurs depuis ne sont plus montrés en retard."""

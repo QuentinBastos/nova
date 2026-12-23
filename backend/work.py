@@ -131,8 +131,11 @@ def _db() -> sqlite3.Connection:
     con.execute("CREATE TABLE IF NOT EXISTS todo_recur_log (todo_id INTEGER NOT NULL, at REAL NOT NULL)")
     con.execute("CREATE INDEX IF NOT EXISTS todo_recur_log_at ON todo_recur_log (at)")
     if new_log:
+        # Une seule fois, même si deux premières connexions se croisent, et validé aussitôt (la table, elle, l'est
+        # déjà) : une erreur plus loin ne doit pas laisser une table vide qui ne serait plus jamais remplie.
         con.execute("INSERT INTO todo_recur_log (todo_id, at) SELECT id, recur_done_at FROM todo"
-                    " WHERE recur_done_at IS NOT NULL")
+                    " WHERE recur_done_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM todo_recur_log)")
+        con.commit()
     # Rappels sans instant (base d'avant remind_ts, ligne écrite à la main) : calculé depuis l'heure locale.
     # Illisible : marqué (instant -1, déjà donné) pour n'être ni relu à chaque connexion ni envoyé.
     missing = con.execute("SELECT id, remind_at FROM todo WHERE remind_at != '' AND remind_ts IS NULL").fetchall()
@@ -613,11 +616,12 @@ def week_review(now: float | None = None) -> dict[str, Any]:
     since = now - 7 * 86400
     with _db() as con:
         # Chaque fois cochée d'une tâche répétée compte (« Médicament » coché six jours : 6), lue dans
-        # todo_recur_log ; une tâche supprimée sort du compte avec elle.
+        # todo_recur_log ; une tâche supprimée sort du compte avec elle. Arrêtée ensuite (« Fait, et ne plus
+        # répéter »), ses fois d'avant comptent toujours, en plus de sa fin.
         done = con.execute(
             "SELECT id, title, done_at AS at FROM todo WHERE done_at >= ?"
             " UNION ALL SELECT t.id, t.title, l.at FROM todo_recur_log l JOIN todo t ON t.id = l.todo_id"
-            " WHERE l.at >= ? AND t.done_at IS NULL ORDER BY at DESC",
+            " WHERE l.at >= ? ORDER BY at DESC",
             (since, since)).fetchall()
         added = con.execute("SELECT count(*) FROM todo WHERE created_at >= ?", (since,)).fetchone()[0]
     rows = todo_list()
