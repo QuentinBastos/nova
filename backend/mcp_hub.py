@@ -55,6 +55,7 @@ class ServerDef:
     risk: dict[str, RiskLevel] = field(default_factory=dict)
     trust: bool = False
     requires: str = ""
+    requires_cmd: str = ""   # commande externe appelée par le serveur (ex. « bw ») : sert au traitement du verrouillage
 
 
 def _subst(value: str) -> str:
@@ -128,6 +129,7 @@ def load_servers(ignored: dict[str, tuple[list[str], str]] | None = None) -> dic
             expose=cfg.get("expose"),
             risk=dict(cfg.get("risk") or {}),
             trust=bool(cfg.get("trust", False)),
+            requires_cmd=str(cfg.get("requires_cmd") or ""),
         )
     return out
 
@@ -228,6 +230,8 @@ class _Worker:
         # Conversation de l'appel en cours : une saisie demandée par le serveur (mot de passe) lui est rattachée,
         # et « Arrêter » ou la suppression de la conversation la refusent.
         self._conversation: str | None = None
+        self._awaiting_input = 0  # saisies en cours (mot de passe maître…) : ce silence-là ne doit pas couper l'appel
+        self._beat = 0.0          # dernier signe de vie de l'appel en cours (progression) : garde-fou de silence
         self._ready: asyncio.Future[None] | None = None
         self._task: asyncio.Task[None] | None = None
         self.error = ""          # dernière cause d'arrêt, vide quand il tourne
@@ -245,9 +249,11 @@ class _Worker:
 
         # Le rappel tourne dans la tâche de lecture de la session, pas dans celle du tour de chat.
         token = current_conversation.set(self._conversation)
+        self._awaiting_input += 1   # l'appel attend ta saisie : le garde-fou de silence ne doit pas le couper
         try:
             values = await self.ask_input(self.sdef.name, getattr(params, "message", "") or "", schema)
         finally:
+            self._awaiting_input -= 1
             current_conversation.reset(token)
         if values is None:
             return types.ElicitResult(action="decline")
@@ -293,15 +299,62 @@ class _Worker:
                                     self._queue = asyncio.Queue()
                                 crashed = True
                                 raise ConnectionError("serveur arrêté entre deux appels") from exc
+                        # Coffre Bitwarden verrouillé : « list » et « get » resteraient bloqués sans jamais rendre
+                        # d'erreur (la CLI attend le mot de passe maître). L'outil « status » du serveur, lui, répond
+                        # vite et connaît la session : on lui demande d'abord, et le modèle comprend tout de suite.
+                        if self.sdef.requires_cmd == "bw" and name in {"list", "get"}:
+                            try:
+                                st = await session.call_tool("status", {}, read_timeout_seconds=10)
+                                locked = '"unlocked"' not in _render(st).lower()
+                            except Exception:  # noqa: BLE001 - au moindre doute, l'appel normal (protégé) se fait
+                                locked = False
+                            if locked:
+                                fut.set_result(json.dumps({"error": BW_LOCKED}, ensure_ascii=False))
+                                self._used = time.monotonic()
+                                current = None
+                                continue
+
+                        self._beat = time.monotonic()
+
+                        async def _bump(*_a: Any) -> None:
+                            self._beat = time.monotonic()   # le serveur donne des nouvelles (progression) : pas figé
+
+                        call = asyncio.create_task(
+                            session.call_tool(name, args, read_timeout_seconds=INPUT_TIMEOUT_S + 60,
+                                              progress_callback=_bump))
+                        # Un appel abandonné (serveur figé) ne sera plus lu : sa fin, quand la fermeture du serveur la
+                        # provoque, ne doit pas laisser d'« exception never retrieved ».
+                        call.add_done_callback(lambda t: t.cancelled() or t.exception())
                         try:
-                            res = await session.call_tool(name, args, read_timeout_seconds=INPUT_TIMEOUT_S + 60)
-                            fut.set_result(_render(res))
+                            while True:
+                                done, _ = await asyncio.wait({call}, timeout=min(5.0, TOOL_SILENCE_S))
+                                if call in done:
+                                    fut.set_result(_render(call.result()))
+                                    break
+                                if self._awaiting_input > 0:
+                                    self._beat = time.monotonic()   # attend ta saisie (mot de passe) : ne compte pas
+                                elif time.monotonic() - self._beat >= TOOL_SILENCE_S:
+                                    # Muet trop longtemps (outil figé, comme « bw » sur un coffre verrouillé) : on
+                                    # relance le serveur, ce qui tue aussi ses sous-processus bloqués (groupe), au lieu
+                                    # de laisser le tour gelé des minutes. On n'attend pas la fin de l'appel annulé :
+                                    # le serveur figé n'acquitterait jamais l'annulation ; sa fermeture, juste après,
+                                    # l'achève.
+                                    call.cancel()
+                                    fut.set_result(json.dumps(
+                                        {"error": f"{name} : pas de réponse en {int(TOOL_SILENCE_S)} s, serveur relancé "
+                                                  "(outil probablement bloqué). Ne réessaie pas en boucle."},
+                                        ensure_ascii=False))
+                                    if self._task is me:
+                                        self._task = None
+                                        self._queue = asyncio.Queue()
+                                    crashed = True
+                                    raise ConnectionError(f"{name} figé, serveur relancé")
                         except Exception as exc:  # noqa: BLE001 - rendu au modèle
                             if not fut.done():
                                 fut.set_result(json.dumps({"error": _reason(exc)}, ensure_ascii=False))
-                            if _dead(exc):
-                                # Processus mort : on sort, le prochain appel le relance (sinon chaque appel
-                                # suivant échouait jusqu'au redémarrage de Nova). Les appels qui arrivent
+                            if crashed or _dead(exc):
+                                # Processus mort ou relancé : on sort, le prochain appel le relance (sinon chaque
+                                # appel suivant échouait jusqu'au redémarrage de Nova). Les appels qui arrivent
                                 # pendant la fermeture vont déjà au serveur suivant.
                                 if self._task is me:
                                     self._task = None
@@ -405,6 +458,13 @@ _IDLE_CHECK_S = 30
 # d'une demande d'accord : un serveur muet figerait le tour.
 INPUT_TIMEOUT_S = 600
 START_TIMEOUT_S = 90.0
+# Un outil muet aussi longtemps (sans progression ni saisie en cours) est tenu pour figé : le serveur est relancé
+# (ce qui tue ses sous-processus bloqués), au lieu de geler le tour pendant des minutes.
+TOOL_SILENCE_S = 90.0
+# Rendu au modèle quand « list »/« get » tombe sur un coffre Bitwarden verrouillé : pour qu'il comprenne, et arrête.
+BW_LOCKED = ("Coffre Bitwarden verrouillé (ou session fermée) : impossible de lire les identifiants. Dis à "
+             "l'utilisateur de le déverrouiller dans l'app Bitwarden, ou continue sans ces identifiants. "
+             "Ne réessaie pas en boucle.")
 
 
 def _reason(exc: BaseException) -> str:

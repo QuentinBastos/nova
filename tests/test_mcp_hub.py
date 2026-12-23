@@ -3,9 +3,11 @@ démarrage en parallèle, état de chaque serveur, relance après une panne, all
 
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -330,3 +332,204 @@ def test_fichier_local_jamais_versionne():
     root = Path(__file__).resolve().parent.parent
     out = subprocess.run(["git", "check-ignore", "-q", "mcp.local.yaml"], cwd=root)
     assert out.returncode == 0
+
+
+# ================================================================ outil figé, saisie, progression, coffre verrouillé
+# Un serveur d'essai avec un outil qui se bloque (et lance un sous-processus), un qui donne des nouvelles, un qui
+# demande une saisie : le garde-fou de silence (TOOL_SILENCE_S) doit couper le premier sans couper les autres.
+HANG_SERVER = textwrap.dedent('''
+    import asyncio, os, subprocess, time
+    from pydantic import BaseModel
+    from mcp.server.mcpserver import MCPServer, Context
+
+    m = MCPServer("essai")
+
+    @m.tool()
+    def echo(text: str) -> str:
+        """Renvoie le texte."""
+        return f"écho : {text}"
+
+    @m.tool()
+    def hang() -> str:
+        """Se bloque pour toujours (appel synchrone, comme « bw » verrouillé), après avoir lancé un sous-processus."""
+        child = subprocess.Popen(["sleep", "300"])
+        with open(os.environ["CHILD_PID"], "w") as f:
+            f.write(str(child.pid))
+        time.sleep(300)
+        return "jamais"
+
+    @m.tool()
+    async def work(ctx: Context) -> str:
+        """Travaille un moment en donnant régulièrement des nouvelles."""
+        for i in range(12):
+            await asyncio.sleep(0.1)
+            await ctx.report_progress(i, 12)
+        return "fini"
+
+    class Pw(BaseModel):
+        pw: str
+
+    @m.tool()
+    async def ask(ctx: Context) -> str:
+        """Demande une saisie (mot de passe) puis répond."""
+        await ctx.elicit("mot de passe ?", Pw)
+        return "repondu"
+
+    m.run()
+''')
+
+# Faux serveur Bitwarden : « status » répond vite (verrouillé ou non), « list » se bloquerait si on l'appelait
+# verrouillé (ici il répond, mais le court-circuit doit l'empêcher d'être appelé).
+BW_SERVER = textwrap.dedent('''
+    import os
+    from mcp.server.mcpserver import MCPServer
+
+    m = MCPServer("coffre")
+
+    @m.tool()
+    def status() -> str:
+        """État du coffre."""
+        return '{"status": "%s"}' % ("locked" if os.environ.get("LOCKED") else "unlocked")
+
+    @m.tool()
+    def list(search: str = "") -> str:
+        """Liste les identifiants."""
+        return '["apple-id", "autre"]'
+
+    m.run()
+''')
+
+
+def _hub(tmp_path, monkeypatch, script_text, servers_yaml):
+    script = tmp_path / "srv.py"
+    script.write_text(script_text, encoding="utf-8")
+    yaml_file = tmp_path / "mcp.yaml"
+    yaml_file.write_text(textwrap.dedent(servers_yaml).replace("{SCRIPT}", json.dumps(str(script)))
+                         .replace("{PY}", json.dumps(sys.executable)), encoding="utf-8")
+    monkeypatch.setattr(hub_mod, "CONFIG_FILE", yaml_file)
+    from backend.memory import get_store
+
+    get_store().kv_set(hub_mod.DISABLED_KEY, [])
+    return McpHub()
+
+
+def test_outil_fige_relance_le_serveur_et_tue_ses_sous_processus(tmp_path, monkeypatch):
+    monkeypatch.setattr(hub_mod, "TOOL_SILENCE_S", 0.5)
+    pidfile = tmp_path / "child.pid"
+    monkeypatch.setenv("CHILD_PID", str(pidfile))
+    hub = _hub(tmp_path, monkeypatch, HANG_SERVER, """
+        servers:
+          essai:
+            command: {PY}
+            args: [{SCRIPT}]
+            targets: [local]
+            expose: [echo, hang]
+    """)
+
+    def alive(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    async def go():
+        await hub.start()
+        try:
+            t0 = time.monotonic()
+            res = await hub.specs["essai_hang"].func()
+            dt = time.monotonic() - t0
+            # La fermeture du serveur figé (SIGKILL au groupe) tue son sous-processus ; on la laisse se faire dans la
+            # boucle vivante (sinon le zombie n'est récolté qu'à la fermeture de la boucle du test).
+            child = int(pidfile.read_text())
+            for _ in range(100):
+                if not alive(child):
+                    break
+                await asyncio.sleep(0.1)
+            after = await hub.specs["essai_echo"].func(text="ok")   # relancé tout seul au prochain appel
+            return res, dt, after, alive(child)
+        finally:
+            await hub.stop()
+
+    res, dt, after, child_alive = _run(go())
+    assert "error" in json.loads(res) and dt < 10          # rendu vite, le tour n'est pas gelé des minutes
+    assert after == "écho : ok"                            # serveur relancé tout seul
+    assert not child_alive                                 # sous-processus bloqué tué avec le groupe du serveur
+
+
+def test_progression_empeche_la_coupure(tmp_path, monkeypatch):
+    monkeypatch.setattr(hub_mod, "TOOL_SILENCE_S", 0.3)   # l'outil met 1,2 s, mais donne des nouvelles sans cesse
+    hub = _hub(tmp_path, monkeypatch, HANG_SERVER, """
+        servers:
+          essai:
+            command: {PY}
+            args: [{SCRIPT}]
+            targets: [local]
+            expose: [work]
+    """)
+
+    async def go():
+        await hub.start()
+        try:
+            return await hub.specs["essai_work"].func()
+        finally:
+            await hub.stop()
+
+    assert "fini" in _run(go())
+
+
+def test_saisie_en_cours_n_est_pas_coupee(tmp_path, monkeypatch):
+    monkeypatch.setattr(hub_mod, "TOOL_SILENCE_S", 0.3)
+    hub = _hub(tmp_path, monkeypatch, HANG_SERVER, """
+        servers:
+          essai:
+            command: {PY}
+            args: [{SCRIPT}]
+            targets: [local]
+            expose: [ask]
+    """)
+
+    async def slow_input(_server, _message, _schema):
+        await asyncio.sleep(1.0)   # tu mets 1 s à taper (bien plus que le silence toléré) : l'appel ne doit pas sauter
+        return {"pw": "secret"}
+
+    hub.ask_input = slow_input
+
+    async def go():
+        await hub.start()
+        try:
+            return await hub.specs["essai_ask"].func()
+        finally:
+            await hub.stop()
+
+    assert "repondu" in _run(go())
+
+
+def test_coffre_bitwarden_verrouille_dit_au_modele_au_lieu_de_bloquer(tmp_path, monkeypatch):
+    real_which = hub_mod.shutil.which
+    monkeypatch.setattr(hub_mod.shutil, "which",
+                        lambda cmd, *a, **k: "/usr/bin/bw" if cmd == "bw" else real_which(cmd, *a, **k))
+    yaml = """
+        servers:
+          coffre:
+            command: {PY}
+            args: [{SCRIPT}]
+            requires_cmd: bw
+            targets: [local]
+            expose: [status, list]
+    """
+
+    async def call_list(hub):
+        await hub.start()
+        try:
+            return await hub.specs["coffre_list"].func(search="apple")
+        finally:
+            await hub.stop()
+
+    monkeypatch.setenv("LOCKED", "1")
+    res = _run(call_list(_hub(tmp_path, monkeypatch, BW_SERVER, yaml)))
+    assert "verrouillé" in json.loads(res)["error"].lower()   # le modèle comprend, au lieu d'attendre dans le vide
+
+    monkeypatch.delenv("LOCKED")
+    res = _run(call_list(_hub(tmp_path, monkeypatch, BW_SERVER, yaml)))
+    assert "apple-id" in res                                    # déverrouillé : l'appel passe normalement
