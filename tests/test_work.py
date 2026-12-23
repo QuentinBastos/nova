@@ -33,6 +33,21 @@ def test_journal_des_actions(monkeypatch):
     assert work.last_activity_map()[42]["external"] is True
 
 
+def test_debut_de_serie_passe_par_l_api():
+    """Le Studio envoie le début de série (« le 31 de chaque mois » tapé en avril) : la fois suivante tombe le 31."""
+    from starlette.testclient import TestClient
+
+    from backend.main import app
+
+    client = TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420")
+    t = client.post("/api/todos", json={"title": "Loyer par l'API", "remind_at": "2099-04-30T09:00", "recur": "mois",
+                                         "recur_anchor": "2099-03-31T09:00"}).json()
+    try:
+        assert work.todo_update(t["id"], done=True)["remind_at"] == "2099-05-31T09:00"
+    finally:
+        work.todo_delete(t["id"])
+
+
 def test_ajout_hors_connexion_cree_une_seule_tache():
     """Nova Studio renvoie un ajout fait hors connexion dont la réponse s'est perdue : la même tâche, pas un doublon."""
     from starlette.testclient import TestClient

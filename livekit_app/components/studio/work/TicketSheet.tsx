@@ -899,6 +899,7 @@ export function TicketSheet({
           remind_at: remAt || found?.remindAt || '',
           remind_ts: found ? whenInstant(found) : null,
           recur,
+          recur_anchor: found?.recurAnchor ?? '',
           ticket: number,
           project: profileNow().ticket_project,
         }),

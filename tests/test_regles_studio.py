@@ -94,6 +94,38 @@ console.log(JSON.stringify({
 
 
 @pytest.mark.skipif(not NODE, reason="Node requis")
+def test_debut_de_serie_mensuelle_garde_le_31(tmp_path):
+    """« le 31 de chaque mois » tapé en avril : premier rappel le 30 avril, série du 31 mars (envoyée au backend,
+    qui repart du 31). Tapé le 30 avril après 9 h : 31 mai, pas 30 mai. « chaque mois » tapé un 31 après 9 h :
+    30 du mois suivant, série de ce 31. Un rappel ordinaire n'a pas de début de série à part."""
+    shutil.copy(WORK_UI / "when.ts", tmp_path / "when.ts")
+    (tmp_path / "essai.mts").write_text("""
+import { parseWhen } from './when.ts';
+const p = (t, n) => { const r = parseWhen(t, new Date(n)); return [r.remindAt, r.recurAnchor ?? null]; };
+console.log(JSON.stringify([
+  p('loyer le 31 de chaque mois', '2027-04-12T10:00'),
+  p('loyer le 31 de chaque mois', '2027-04-30T10:00'),
+  p('relevé chaque mois', '2027-03-31T10:00'),
+  p('sport tous les lundis', '2027-04-12T10:00'),
+  p('loyer le 15 de chaque mois', '2027-04-12T10:00'),
+]));
+""", encoding="utf-8")
+    p = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60,
+                       env={**os.environ, "TZ": "Europe/Paris"})
+    if p.returncode and "strip-types" in p.stderr:
+        pytest.skip("Node trop ancien pour --experimental-strip-types")
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout.strip().splitlines()[-1]) == [
+        ["2027-04-30T09:00", "2027-03-31T09:00"],
+        ["2027-05-31T09:00", "2027-03-31T09:00"],
+        ["2027-04-30T09:00", "2027-03-31T09:00"],
+        ["2027-04-19T09:00", "2027-04-12T09:00"],
+        ["2027-04-15T09:00", None],
+    ]
+
+
+@pytest.mark.skipif(not NODE, reason="Node requis")
 def test_le_29_02_sans_annee_comme_le_29_fevrier(tmp_path):
     """« le 29/02 » sans année : la prochaine année bissextile, comme « le 29 février » (avant : rien, et la date
     restait dans le titre). Les autres dates en chiffres ne changent pas."""

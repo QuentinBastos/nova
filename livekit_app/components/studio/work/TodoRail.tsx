@@ -261,6 +261,7 @@ export function TodoRail({
     const remindTs = when ? null : whenInstant(detected);
     // « tous les lundis 9h » : la répétition vient de la phrase (le sélecteur manuel n'en a pas).
     const recur = when ? '' : (detected?.recur ?? '');
+    const recurAnchor = when ? '' : (detected?.recurAnchor ?? '');
     // Le titre perd l'expression de date ; s'il ne restait qu'elle, on garde la saisie telle quelle.
     const title = (detected && !when && stripWhen(raw, detected.match)) || raw;
     const pickedWhen = when;
@@ -281,6 +282,7 @@ export function TodoRail({
           remind_ts: remindTs,
           note: pickedPage?.id ?? '',
           recur,
+          recur_anchor: recurAnchor,
           client_id: clientId,
         }),
       });
@@ -300,6 +302,7 @@ export function TodoRail({
           remind_ts: remindTs,
           note: pickedPage?.id ?? '',
           recur,
+          recur_anchor: recurAnchor,
         });
         setPending(pendingTodos());
         toast('Hors connexion : la tâche sera ajoutée dès que Nova répond');

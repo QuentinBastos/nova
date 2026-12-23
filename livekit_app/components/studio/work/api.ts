@@ -224,6 +224,7 @@ export type PendingTodo = {
   remind_ts?: number | null;
   note?: string;
   recur?: string;
+  recur_anchor?: string;
 };
 
 export function pendingTodos(): PendingTodo[] {

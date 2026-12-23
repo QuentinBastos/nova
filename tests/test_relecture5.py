@@ -418,6 +418,23 @@ def test_journal_des_fois_repris_une_seule_fois():
         work.todo_delete(serie["id"])
 
 
+def test_debut_de_serie_donne_par_le_studio():
+    """« le 31 de chaque mois » tapé en avril : premier rappel le 30 avril, début de série le 31 mars. Les fois
+    suivantes repartent du 31 (31 mai), au lieu de rester au 30. Un début de série incohérent (après le premier
+    rappel) est ignoré."""
+    t = work.todo_add(title="Loyer de la série", remind_at="2099-04-30T09:00", recur="mois",
+                      recur_anchor="2099-03-31T09:00")
+    bad = work.todo_add(title="Série au début faux", remind_at="2099-04-30T09:00", recur="mois",
+                        recur_anchor="2099-05-31T09:00")
+    try:
+        nxt = work.todo_update(t["id"], done=True)
+        assert nxt["remind_at"] == "2099-05-31T09:00"
+        assert work.todo_update(bad["id"], done=True)["remind_at"] == "2099-05-30T09:00"
+    finally:
+        work.todo_delete(t["id"])
+        work.todo_delete(bad["id"])
+
+
 def test_releve_android_sans_rappels_perimes():
     """Appli sans Firebase (relève toutes les 15 min) : les rappels d'une tâche faite, supprimée ou déjà cochée
     ailleurs depuis ne sont plus montrés en retard."""

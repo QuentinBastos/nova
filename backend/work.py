@@ -439,7 +439,8 @@ def _shift_due(due: str, old: str, new: str) -> str:
 
 def todo_add(title: str, notes: str = "", project: str = "perso", priority: str = "normale", due: str = "",
              remind_at: str = "", ticket: int | None = None, client_id: str = "", note: str | None = None,
-             conversation: str | None = None, remind_ts: float | None = None, recur: str = "") -> dict[str, Any]:
+             conversation: str | None = None, remind_ts: float | None = None, recur: str = "",
+             recur_anchor: str = "") -> dict[str, Any]:
     """Ajoute une tâche. Avec `client_id` (changement fait hors connexion dans Nova Studio), l'ajout ne se fait
     qu'une fois : renvoyé après une réponse perdue, il rend la tâche déjà créée au lieu d'un doublon.
     Une donnée mal écrite (titre vide ou trop long, priorité inconnue, date illisible) lève ValueError."""
@@ -451,6 +452,17 @@ def todo_add(title: str, notes: str = "", project: str = "perso", priority: str 
     if recur and not remind:
         raise ValueError("Une tâche répétée a besoin d'un rappel (sa première date)")
     anchor = remind if recur else ""
+    if recur and recur_anchor:
+        # Début de la série quand le premier rappel a été raboté ou avancé par le Studio (« le 31 de chaque mois »
+        # tapé en avril : premier rappel le 30 avril, série du 31 mars) : les fois suivantes repartent du 31.
+        # Accepté s'il est lisible, pas après le premier rappel, et au plus un an avant.
+        try:
+            start = datetime.fromisoformat(recur_anchor[:16])
+            first_wall = datetime.fromisoformat(remind)
+        except ValueError:
+            start = first_wall = None
+        if start and first_wall and first_wall - timedelta(days=366) <= start <= first_wall:
+            anchor = start.strftime("%Y-%m-%dT%H:%M")
     if recur and rts is not None and rts < time.time() - 60:
         # Ajout fait hors connexion et envoyé plus tard : la première fois est passée, on part de la suivante
         # (l'échéance avec elle : sinon la tâche serait en retard dès son ajout, et pour toute la série).

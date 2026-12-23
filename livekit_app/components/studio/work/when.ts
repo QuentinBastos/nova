@@ -3,7 +3,15 @@
 // et le texte reconnu, tel qu'il est écrit dans le titre, pour pouvoir l'en retirer.
 
 /** `inMs` : rappel relatif (« dans 30 min »), son délai depuis `now` ; l'instant exact s'en tire (whenInstant). */
-export type WhenMatch = { remindAt: string; match: string; inMs?: number; recur?: Recur };
+export type WhenMatch = {
+  remindAt: string;
+  match: string;
+  inMs?: number;
+  recur?: Recur;
+  /** Début de la série quand le premier rappel en diffère (« le 31 de chaque mois » tapé en avril : 30 avril,
+   *  série du 31 mars) : le backend en repart, pour que les fois suivantes retombent le 31. */
+  recurAnchor?: string;
+};
 /** Rappel répété (« tous les lundis », « chaque mois ») : la tâche cochée repart au suivant (backend/work.py). */
 export type Recur = 'jour' | 'ouvres' | 'semaine' | 'mois' | 'an';
 export const RECUR_LABELS: Record<Recur, string> = {
@@ -18,7 +26,15 @@ type Hm = [number, number];
 type Span = { start: number; end: number };
 /** Un jour (sans heure ou avec une heure par défaut) ou un instant complet (« dans 2 h »). */
 /** `generic` : répétition sans jour à elle (« chaque mois », « tous les ans ») : le jour peut suivre (« le 5 »). */
-type DayHit = Span & { kind: 'day'; date: Date; time: Hm | null; recur?: Recur; generic?: boolean };
+/** `monthDay` : jour du mois demandé (« le 31 de chaque mois »), que `date` a pu raboter (30 avril). */
+type DayHit = Span & {
+  kind: 'day';
+  date: Date;
+  time: Hm | null;
+  recur?: Recur;
+  generic?: boolean;
+  monthDay?: number;
+};
 type AtHit = Span & { kind: 'at'; at: Date };
 /** `bare` : « 2h », « 14 h » sans « à » ni minutes, qui peut être une durée (« 2h de parking »). */
 type TimeHit = Span & { kind: 'time'; time: Hm; bare?: boolean };
@@ -146,9 +162,13 @@ function stepRecur(d: Date, recur: Recur): Date {
   if (recur === 'jour') return at(addDays(d, 1), hm);
   if (recur === 'ouvres') return at(nextWeekday(addDays(d, 1)), hm);
   if (recur === 'semaine') return at(addDays(d, 7), hm);
-  const months = recur === 'mois' ? 1 : 12;
-  const y = d.getFullYear() + Math.floor((d.getMonth() + months) / 12);
-  const m = (d.getMonth() + months) % 12;
+  return addMonths(d, recur === 'mois' ? 1 : 12);
+}
+
+/** `n` mois plus tard, le jour raboté au dernier du mois (31 janvier + 1 : 28 ou 29 février). */
+function addMonths(d: Date, n: number): Date {
+  const y = d.getFullYear() + Math.floor((d.getMonth() + n) / 12);
+  const m = (((d.getMonth() + n) % 12) + 12) % 12;
   const last = new Date(y, m + 1, 0).getDate();
   return new Date(y, m, Math.min(d.getDate(), last), d.getHours(), d.getMinutes());
 }
@@ -201,7 +221,7 @@ const RULES: Rule[] = [
         const last = new Date(ref.getFullYear(), ref.getMonth() + 1, 0).getDate();
         const date = new Date(ref.getFullYear(), ref.getMonth(), Math.min(d, last));
         if (date >= startOfDay(now))
-          return { ...span, kind: 'day', date, time: null, recur: 'mois' };
+          return { ...span, kind: 'day', date, time: null, recur: 'mois', monthDay: d };
       }
       return null;
     },
@@ -517,15 +537,41 @@ export function parseWhen(text: string, now: Date = new Date()): WhenMatch | nul
         (day !== undefined && day.kind === 'day' && day.start < h.start && touches(day, h)))
   );
   const recur = day?.kind === 'day' ? day.recur : undefined;
-  const out = (d: Date, s: Span): WhenMatch => ({
+  const out = (d: Date, s: Span, first?: Date): WhenMatch => ({
     remindAt: toLocalIso(d),
     match: text.slice(s.start, s.end).trim(),
     ...(recur ? { recur } : {}),
+    ...(recur && first && toLocalIso(first) !== toLocalIso(d)
+      ? { recurAnchor: toLocalIso(first) }
+      : {}),
   });
-  // Rappel répété dont l'heure est passée aujourd'hui : la fois suivante, pas l'heure pile d'après.
-  const later = (d: Date): Date => {
+  // Début de la série : le jour demandé, même si ce mois-ci n'en a pas (« le 31 » en avril : le 31 mars).
+  const seriesStart = (d: Date): Date => {
+    const want = day?.kind === 'day' ? day.monthDay : undefined;
+    if (!want || d.getDate() >= want) return d;
+    for (let k = 1; k <= 12; k++) {
+      const x: Date = new Date(
+        d.getFullYear(),
+        d.getMonth() - k,
+        want,
+        d.getHours(),
+        d.getMinutes()
+      );
+      if (x.getDate() === want) return x;
+    }
+    return d;
+  };
+  // Rappel répété dont l'heure est passée aujourd'hui : la fois suivante, pas l'heure pile d'après. Comptée
+  // depuis le début de la série, comme le backend : « chaque mois » un 31 retombe le 31 après un mois court.
+  const later = (d: Date, first: Date): Date => {
     if (!recur)
       return new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours() + 1);
+    if (recur === 'mois' || recur === 'an') {
+      const step = recur === 'mois' ? 1 : 12;
+      let x: Date = d;
+      for (let k = 1; x <= now && k < 400; k++) x = addMonths(first, k * step);
+      return x;
+    }
     let x = d;
     while (x <= now) x = stepRecur(x, recur);
     return x;
@@ -542,17 +588,19 @@ export function parseWhen(text: string, now: Date = new Date()): WhenMatch | nul
     // « ce soir à 9h », « cet après-midi à 3h » : le moment dit l'après-midi ou le soir (21 h, 15 h).
     if (!night && day.time && day.time[0] >= 14 && h >= 1 && h < 12) h += 12;
     let d = at(night ? addDays(day.date, 1) : day.date, [h, mn]);
+    const first = seriesStart(d);
     // Heure déjà passée aujourd'hui (« ce soir à 18h » dit à 19 h) : l'heure pile suivante, jamais un rappel
     // dans le passé qui partirait aussitôt et mettrait la tâche en retard dès sa création.
-    if (d <= now) d = later(d);
-    return out(d, { start: a.start, end: b.end });
+    if (d <= now) d = later(d, first);
+    return out(d, { start: a.start, end: b.end }, first);
   }
   if (day) {
     // Jour sans heure dite (9 h, ou l'heure du moment : « ce matin » à 9 h) : aujourd'hui, une fois cette heure
     // passée, le rappel partirait aussitôt. Il tombe alors à l'heure pile suivante (« aujourd'hui » à 15 h 20 : 16 h).
     let d = at(day.date, day.time ?? DEFAULT_TIME);
-    if (d <= now) d = later(d);
-    return out(d, day);
+    const first = seriesStart(d);
+    if (d <= now) d = later(d, first);
+    return out(d, day, first);
   }
   if (time) {
     let d = at(now, time.time);

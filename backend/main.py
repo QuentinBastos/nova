@@ -2841,6 +2841,8 @@ class TodoBody(BaseModel):
     snooze_minutes: int | None = Field(default=None, gt=0, le=7 * 24 * 60)
     # Rappel répété : jour, ouvres, semaine, mois, an (vide = une fois). Cochée, la tâche repart au suivant.
     recur: str | None = Field(default=None, max_length=10)
+    # Début de la série répétée, s'il diffère du premier rappel (« le 31 de chaque mois » tapé en avril).
+    recur_anchor: str | None = Field(default=None, max_length=25)
     # Bouton d'une notification (service worker, appli Android) : sans effet si elle parle d'une fois déjà passée.
     from_notification: bool | None = None
     # Ajout fait hors connexion dans Nova Studio : son identifiant, pour ne le créer qu'une fois (work.todo_add).
@@ -3021,7 +3023,7 @@ async def add_todo(body: TodoBody) -> dict[str, Any]:
     try:
         item = work.todo_add(body.title or "", body.notes or "", body.project or "perso", body.priority or "normale",
                              body.due or "", remind_at, body.ticket, body.client_id or "", body.note,
-                             body.conversation, remind_ts, body.recur or "")
+                             body.conversation, remind_ts, body.recur or "", body.recur_anchor or "")
     except ValueError as exc:
         raise _work_error(exc) from exc
     await _work_changed("todo")
