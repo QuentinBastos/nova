@@ -115,8 +115,11 @@ async def agenda_today(now: datetime | None = None) -> list[dict[str, str]] | No
     if spec is None:
         return None
     now = now or datetime.now()
-    start = now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone()
-    end = start + timedelta(days=1)
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    start = midnight.astimezone()
+    # Le jour d'après sur l'heure murale, puis le fuseau : le jour du changement d'heure dure 23 ou 25 heures, et
+    # « start + 24 h » s'arrêtait à 23 h le dernier dimanche d'octobre.
+    end = (midnight + timedelta(days=1)).astimezone()
     try:
         raw = await spec.func(startDate=start.isoformat(), endDate=end.isoformat(), maxResults=50)
         events = json.loads(raw) if isinstance(raw, str) else raw
