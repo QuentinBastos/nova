@@ -120,3 +120,45 @@ def test_sans_telephone_la_banniere_de_la_machine_suffit(monkeypatch):
     monkeypatch.setattr(push, "active_count", lambda: 0)
     _sent, marked = _run(monkeypatch, [RAPPEL], fail={"push"})
     assert marked == [7]
+
+
+def test_rappel_reporte_apres_un_essai_rate_repart_sur_tous_les_canaux(monkeypatch):
+    """Essai raté (téléphone injoignable, bannière affichée), puis rappel reporté : il quitte la file. Revenu à sa
+    nouvelle heure, il repart sur tous les canaux, essais remis à zéro (avant : push seul, et un « machine » périmé
+    pouvait le faire marquer livré sans rien envoyer)."""
+    calls: list[str] = []
+    marked: list[int] = []
+    rounds = iter([[RAPPEL], [], [dict(RAPPEL, remind_at="2026-01-05T10:00", remind_ts=2.0)]])
+
+    async def machine(*_a, **_k):
+        calls.append("machine")
+        return True
+
+    async def studio(*_a, **_k):
+        calls.append("Studio")
+
+    async def phone(*_a, **_k):
+        calls.append("push")
+        return 0 if calls.count("push") == 1 else 1
+
+    monkeypatch.setattr(oskit, "notify", machine)
+    monkeypatch.setattr(main, "_broadcast_all", studio)
+    monkeypatch.setattr(push, "send_all", phone)
+    monkeypatch.setattr(push, "active_count", lambda: 1)
+    monkeypatch.setattr(work, "todo_pending_reminders", lambda: next(rounds))
+    monkeypatch.setattr(work, "attention_count", lambda: 0)
+    monkeypatch.setattr(work, "todo_mark_reminded", lambda tid, *_a: marked.append(tid) or True)
+    main._reminder_tries.clear()
+    main._reminder_channels.clear()
+    left = {"n": 3}
+
+    async def sleep(_s):
+        left["n"] -= 1
+        if left["n"] <= 0:
+            raise _Stop
+
+    monkeypatch.setattr(main.asyncio, "sleep", sleep)
+    with pytest.raises(_Stop):
+        asyncio.run(main.reminders_forever())
+    assert calls.count("machine") == 2 and calls.count("Studio") == 2   # 9 h, puis 10 h : tous les canaux
+    assert marked == [7]

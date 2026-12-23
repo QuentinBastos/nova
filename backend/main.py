@@ -2888,7 +2888,14 @@ async def reminders_forever() -> None:
             cleaned = time.monotonic()
             await asyncio.to_thread(sharing.cleanup)
         try:
-            for t in await asyncio.to_thread(work.todo_pending_reminders):
+            pending = await asyncio.to_thread(work.todo_pending_reminders)
+            # Un rappel retenté qui a quitté la file (reporté, tâche répétée cochée, supprimé) repart à zéro quand il
+            # revient : ni ses canaux « déjà réussis » ni ses essais ne valent pour sa nouvelle heure.
+            due_ids = {t["id"] for t in pending}
+            for stale in (set(_reminder_channels) | set(_reminder_tries)) - due_ids:
+                _reminder_channels.pop(stale, None)
+                _reminder_tries.pop(stale, None)
+            for t in pending:
                 # Chaque rappel et chaque canal à part : une notification de la machine qui échoue ne doit
                 # priver ni le téléphone de ce rappel, ni les rappels suivants de la même minute. Au nouvel essai,
                 # seuls les canaux pas encore réussis repartent (pas une bannière de plus sur la machine).
