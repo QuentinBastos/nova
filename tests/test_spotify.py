@@ -32,6 +32,7 @@ class FakeSpotify:
                                              "artists": [{"name": "ZUTOMAYO"}]}]},
                        "albums": {"items": []}, "playlists": {"items": [None]}}
         self.state = None
+        self.restricted = False
         self.verifier_ok = None
         self.tokens = 0
 
@@ -59,6 +60,9 @@ class FakeSpotify:
         if url.path == "/v1/search":
             return httpx.Response(200, json=self.search)
         if url.path.startswith("/v1/me/player"):
+            if self.restricted:   # réponse réelle de Spotify à une pause déjà faite
+                return httpx.Response(403, json={"error": {"status": 403, "reason": "UNKNOWN",
+                                                           "message": "Player command failed: Restriction violated"}})
             return httpx.Response(204)
         return httpx.Response(404, json={"error": {"status": 404, "message": "inconnu"}})
 
@@ -150,6 +154,25 @@ def test_commandes(fake):
     assert fake.calls[-1][2] == {"volume_percent": "100"}
     assert asyncio.run(spotify.control("next"))["said"] == "Morceau suivant"
     assert asyncio.run(spotify.control("now_playing"))["said"] == "Rien ne joue sur Spotify en ce moment"
+
+
+@pytest.mark.parametrize("action,playing", [("pause", False), ("resume", True)])
+def test_commande_deja_faite_ailleurs(fake, action, playing):
+    """Pause faite sur le téléphone, puis Pause touchée dans Nova : Spotify refuse, mais c'est bien en pause."""
+    _link(fake)
+    fake.restricted, fake.state = True, {"is_playing": playing}
+    assert asyncio.run(spotify.studio_control(action))["ok"] is True
+    fake.state = {"is_playing": not playing}   # vrai refus : dit, et en français
+    with pytest.raises(spotify.SpotifyError, match="n'accepte pas cette commande"):
+        asyncio.run(spotify.studio_control(action))
+
+
+def test_refus_de_spotify_dit_en_francais(fake):
+    _link(fake)
+    fake.restricted = True
+    with pytest.raises(spotify.SpotifyError) as exc:
+        asyncio.run(spotify.control("next"))
+    assert "Restriction" not in str(exc.value) and "n'accepte pas" in str(exc.value)
 
 
 def test_outil_sans_compte_relie(fake):

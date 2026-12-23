@@ -130,7 +130,15 @@ export function useSpotifyPlayer(active: boolean, every = POLL_MS) {
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void reload();
     }, every);
-    return () => window.clearInterval(timer);
+    // De retour sur Nova : la musique a pu être mise en pause ailleurs, le bouton ne doit pas dater.
+    const back = () => {
+      if (document.visibilityState === 'visible') void reload();
+    };
+    document.addEventListener('visibilitychange', back);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', back);
+    };
   }, [active, every, reload]);
   return { state, error, reload, setState };
 }

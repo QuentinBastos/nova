@@ -47,6 +47,10 @@ class SpotifyError(RuntimeError):
     """Message lisible, rendu tel quel au modèle et au Studio."""
 
 
+class SpotifyRestricted(SpotifyError):
+    """Commande que Spotify refuse dans l'état actuel (« Restriction violated ») : pause déjà faite, publicité…"""
+
+
 def setup(memory: Any) -> None:
     global _memory
     _memory = memory
@@ -192,8 +196,20 @@ async def _api(method: str, path: str, params: dict[str, Any] | None = None,
             raise SpotifyError("Spotify Premium est nécessaire pour piloter la lecture")
         if reason == "NO_ACTIVE_DEVICE" or resp.status_code == 404:
             raise SpotifyError("Aucun appareil Spotify ouvert : ouvre Spotify sur ton téléphone, puis redemande")
+        if resp.status_code == 403 and "restriction" in str(message).lower():
+            raise SpotifyRestricted("Spotify n'accepte pas cette commande pour ce qui joue en ce moment")
         raise SpotifyError(f"Spotify : {message or resp.status_code}")
     return data
+
+
+async def _set_playing(on: bool, params: dict[str, Any] | None = None) -> None:
+    """Lecture ou pause. Déjà dans cet état (pause faite sur le téléphone, écran de Nova pas encore relu), Spotify
+    refuse la commande : ce qui est demandé est pourtant fait, ce n'est pas une erreur."""
+    try:
+        await _api("PUT", f"/me/player/{'play' if on else 'pause'}", params=params)
+    except SpotifyRestricted:
+        if bool((await _api("GET", "/me/player")).get("is_playing")) != on:
+            raise
 
 
 # ---------------------------------------------------------------- lecture
@@ -243,7 +259,7 @@ def pick(results: dict[str, Any], query: str, kind: str) -> tuple[str, str]:
 async def play(query: str, kind: str = "auto") -> dict[str, Any]:
     query = " ".join(query.split())[:200]
     if not query:
-        await _api("PUT", "/me/player/play", params={"device_id": (await _device())["id"]})
+        await _set_playing(True, {"device_id": (await _device())["id"]})
         return {"ok": True, "said": "Lecture reprise"}
     # Sans « market=from_token » : il demande l'accès au profil privé (user-read-private), refusé (403) sinon.
     found = await _api("GET", "/search", params={"q": query, "type": "artist,track,album,playlist", "limit": 3})
@@ -256,7 +272,7 @@ async def play(query: str, kind: str = "auto") -> dict[str, Any]:
 
 async def control(action: str, volume: int | None = None) -> dict[str, Any]:
     if action == "pause":
-        await _api("PUT", "/me/player/pause")
+        await _set_playing(False)
         return {"ok": True, "said": "Musique en pause"}
     if action == "next":
         await _api("POST", "/me/player/next")
@@ -371,7 +387,7 @@ async def studio_control(action: str, *, volume: int | None = None, position_ms:
                          state: bool | None = None, device_id: str | None = None) -> dict[str, Any]:
     """Boutons de la vue Musique : en plus de control(), reprise, aléatoire, position, changement d'appareil."""
     if action == "resume":
-        await _api("PUT", "/me/player/play")
+        await _set_playing(True)
     elif action == "shuffle":
         await _api("PUT", "/me/player/shuffle", params={"state": "true" if state else "false"})
     elif action == "seek":
