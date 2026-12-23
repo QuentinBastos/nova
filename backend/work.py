@@ -108,6 +108,17 @@ def session_ticket(meta: dict[str, Any]) -> int | None:
 # ---------------------------------------------------------------- todo
 
 
+def _add_column(con: sqlite3.Connection, table: str, name: str, ddl: str) -> None:
+    """Colonne ajoutée à une base d'avant. Deux ouvertures en même temps sur une base neuve (premier démarrage :
+    backend et serveur MCP nova-work, ou deux requêtes) voient toutes deux la colonne manquer : celle qui arrive
+    en second la trouve déjà là, ce n'est pas une erreur."""
+    try:
+        con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+    except sqlite3.OperationalError as exc:
+        if "duplicate column" not in str(exc).lower():
+            raise
+
+
 def _db() -> sqlite3.Connection:
     path = settings.data_path / "tasks.db"
     con = sqlite3.connect(path)
@@ -149,7 +160,7 @@ def _db() -> sqlite3.Connection:
         ("recur_prev", "TEXT"),
     ):
         if name not in cols:
-            con.execute(f"ALTER TABLE todo ADD COLUMN {name} {ddl}")
+            _add_column(con, "todo", name, ddl)
     # Heure du rappel changée sans son instant (ancien processus nova-work encore lancé, modification à la main) :
     # l'instant est effacé, puis recalculé ci-dessous, au lieu de garder l'ancien (le rappel partirait à l'ancienne
     # heure, ou aussitôt).
@@ -1195,7 +1206,7 @@ def _activity_db() -> sqlite3.Connection:
     con.execute("CREATE INDEX IF NOT EXISTS ticket_activity_t ON ticket_activity(ticket, at)")
     # Dépôt du ticket : le journal d'avant (sans dépôt) est rattaché une fois au dépôt actuel.
     if "repo" not in {r[1] for r in con.execute("PRAGMA table_info(ticket_activity)")}:
-        con.execute("ALTER TABLE ticket_activity ADD COLUMN repo TEXT NOT NULL DEFAULT ''")
+        _add_column(con, "ticket_activity", "repo", "TEXT NOT NULL DEFAULT ''")
     con.execute("CREATE INDEX IF NOT EXISTS ticket_activity_r ON ticket_activity(repo, ticket, at)")
 
     def assign() -> None:

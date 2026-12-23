@@ -123,10 +123,19 @@ class MemoryStore:
         self._db.executescript(SCHEMA)
         # Récit d'une IA de code gardé avec sa réponse (backend/agent_events.py), ajouté aux bases existantes.
         if "agent" not in {r["name"] for r in self._db.execute("PRAGMA table_info(messages)")}:
-            self._db.execute("ALTER TABLE messages ADD COLUMN agent TEXT")
+            self._add_column("messages", "agent TEXT")
         # Texte normalisé (sans casse ni accents) de chaque chunk, pour la recherche par mots-clés.
         if "norm" not in {r["name"] for r in self._db.execute("PRAGMA table_info(chunks)")}:
-            self._db.execute("ALTER TABLE chunks ADD COLUMN norm TEXT")
+            self._add_column("chunks", "norm TEXT")
+
+    def _add_column(self, table: str, ddl: str) -> None:
+        """Colonne ajoutée à une base d'avant. Le backend et le serveur MCP nova-memory ouvrent la base en même
+        temps après une mise à jour : celui qui arrive en second la trouve déjà là, ce n'est pas une erreur."""
+        try:
+            self._db.execute(f"ALTER TABLE {table} ADD COLUMN {ddl}")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc).lower():
+                raise
 
     def restore_from(self, src: Path, progress: Any = None) -> None:
         """Remplace le contenu de la base ouverte par celui de `src` (Réglages > Entretien > Restaurer), par
