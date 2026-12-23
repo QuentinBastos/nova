@@ -588,7 +588,9 @@ export function parseWhen(text: string, now: Date = new Date()): WhenMatch | nul
     // « ce soir à 9h », « cet après-midi à 3h » : le moment dit l'après-midi ou le soir (21 h, 15 h).
     if (!night && day.time && day.time[0] >= 14 && h >= 1 && h < 12) h += 12;
     let d = at(night ? addDays(day.date, 1) : day.date, [h, mn]);
-    const first = seriesStart(d);
+    // « à minuit » : le rappel passe au lendemain du jour dit ; un début de série calculé sur ce lendemain (le 1er)
+    // serait faux (« le 31 de chaque mois à minuit » : série du 31 mai pour un rappel le 1er juin). Pas de début à part.
+    const first = night ? d : seriesStart(d);
     // Heure déjà passée aujourd'hui (« ce soir à 18h » dit à 19 h) : l'heure pile suivante, jamais un rappel
     // dans le passé qui partirait aussitôt et mettrait la tâche en retard dès sa création.
     if (d <= now) d = later(d, first);

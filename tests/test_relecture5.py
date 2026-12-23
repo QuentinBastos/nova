@@ -435,6 +435,26 @@ def test_debut_de_serie_donne_par_le_studio():
         work.todo_delete(bad["id"])
 
 
+def test_debut_de_serie_garde_au_rappel_renvoye_et_a_l_heure_du_rappel():
+    """Relecture à froid : le même rappel renvoyé tel quel (un outil qui renvoie toute la tâche) ne fait pas
+    perdre le début de série ; une ancre sans heure prend celle du rappel (pas minuit)."""
+    t = work.todo_add(title="Loyer renvoyé", remind_at="2099-04-30T09:00", recur="mois",
+                      recur_anchor="2099-03-31T09:00")
+    nue = work.todo_add(title="Loyer sans heure", remind_at="2099-04-30T09:00", recur="mois",
+                        recur_anchor="2099-03-31")
+    try:
+        same = work.todo_update(t["id"], title="Loyer renvoyé !", remind_at="2099-04-30T09:00")
+        assert same["series_start"] == "2099-03-31T09:00"
+        assert work.todo_update(t["id"], done=True)["remind_at"] == "2099-05-31T09:00"
+        assert nue["series_start"] == "2099-03-31T09:00"
+        assert work.todo_update(nue["id"], done=True)["remind_at"] == "2099-05-31T09:00"
+        moved = work.todo_update(t["id"], remind_at="2099-06-10T09:00")   # nouvelle date : la série en repart
+        assert moved["series_start"] == ""
+    finally:
+        work.todo_delete(t["id"])
+        work.todo_delete(nue["id"])
+
+
 def test_releve_android_sans_rappels_perimes():
     """Appli sans Firebase (relève toutes les 15 min) : les rappels d'une tâche faite, supprimée ou déjà cochée
     ailleurs depuis ne sont plus montrés en retard."""

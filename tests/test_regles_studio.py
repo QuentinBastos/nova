@@ -108,6 +108,7 @@ console.log(JSON.stringify([
   p('relevé chaque mois', '2027-03-31T10:00'),
   p('sport tous les lundis', '2027-04-12T10:00'),
   p('loyer le 15 de chaque mois', '2027-04-12T10:00'),
+  p('loyer le 31 de chaque mois à minuit', '2027-05-05T10:00'),
 ]));
 """, encoding="utf-8")
     p = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
@@ -122,6 +123,7 @@ console.log(JSON.stringify([
         ["2027-04-30T09:00", "2027-03-31T09:00"],
         ["2027-04-19T09:00", "2027-04-12T09:00"],
         ["2027-04-15T09:00", None],
+        ["2027-06-01T00:00", None],   # « à minuit » : rappel le lendemain du 31, pas de début de série à part
     ]
 
 

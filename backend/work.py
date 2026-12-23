@@ -460,9 +460,11 @@ def todo_add(title: str, notes: str = "", project: str = "perso", priority: str 
         # Début de la série quand le premier rappel a été raboté ou avancé par le Studio (« le 31 de chaque mois »
         # tapé en avril : premier rappel le 30 avril, série du 31 mars) : les fois suivantes repartent du 31.
         # Accepté s'il est lisible, pas après le premier rappel, et au plus un an avant.
+        # Ancre sans heure (« 2099-03-31 ») : l'heure du premier rappel, pas minuit.
         try:
-            start = datetime.fromisoformat(recur_anchor[:16])
             first_wall = datetime.fromisoformat(remind)
+            start = datetime.fromisoformat(recur_anchor[:16]) if "T" in recur_anchor else \
+                datetime.combine(date.fromisoformat(recur_anchor[:10]), first_wall.time())
         except ValueError:
             start = first_wall = None
         if start and first_wall and first_wall - timedelta(days=366) <= start <= first_wall:
@@ -547,8 +549,11 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
             if not keep_anchor and fields.get("recur") is None:
                 # Nouvelle date choisie : la série répétée repart d'elle, et « Annuler » ne vaut plus. (Répétition
                 # changée dans le même appel : c'est elle qui pose le début, une colonne n'a qu'une valeur par UPDATE.)
-                sets.append("recur_anchor = CASE WHEN recur != '' THEN ? ELSE recur_anchor END, recur_prev = NULL")
-                args.append(pair[0])
+                # Même rappel renvoyé tel quel (un outil qui renvoie toute la tâche) : la série garde son début (« le 31 »
+                # tapé en avril, rappel le 30 : la suite reste au 31) et « Annuler ».
+                sets.append("recur_anchor = CASE WHEN recur != '' AND remind_at IS NOT ? THEN ? ELSE recur_anchor END, "
+                            "recur_prev = CASE WHEN remind_at IS NOT ? THEN NULL ELSE recur_prev END")
+                args.extend([pair[0], pair[0], pair[0]])
         elif k == "ticket":
             sets.append("ticket = ?, ticket_repo = ?")
             n = _norm_ticket(v)
