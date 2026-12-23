@@ -31,7 +31,7 @@ import { profileNow, ticketPrompt } from '../profile';
 import { ticketRehypePlugins } from '../safeMarkdown';
 import { GlassMenu, MenuItem, SectionHeader, cx } from '../ui';
 import { LabelChip, Progress } from './Board';
-import { ClaudeSessionList, useClaudeSessions } from './ClaudeSessions';
+import { ClaudeSessionList, useClaudeSessions, useElsewhereSessions } from './ClaudeSessions';
 import { PullRequestList } from './PullRequests';
 import { agentActionLabel, agentState, ago } from './agent';
 import {
@@ -358,6 +358,8 @@ export function TicketSheet({
     });
   }, [t]);
   const sessions = useClaudeSessions(number, live, loadedOnce);
+  // Jamais mêlées aux précédentes : elles ne décident pas du bouton du bas (autre dépôt, autre ticket).
+  const elsewhere = useElsewhereSessions(number, loadedOnce);
   // Qui travaille sur ce ticket : décide du bouton du bas (suivre, voir l'activité, reprendre, confier).
   const lastSession = sessions[0];
   const agent = agentState(
@@ -1941,6 +1943,19 @@ export function TicketSheet({
                     sessions={sessions}
                     live={live}
                     onStop={onStopSession}
+                    onOpen={(cid) =>
+                      requestClose(() => leaveHistoryThen(() => onOpenConversation(cid)))
+                    }
+                  />
+                </Section>
+              )}
+
+              {elsewhere.length > 0 && onOpenConversation && (
+                <Section title="Autres dépôts">
+                  <ClaudeSessionList
+                    sessions={elsewhere}
+                    live={[]}
+                    showRepo
                     onOpen={(cid) =>
                       requestClose(() => leaveHistoryThen(() => onOpenConversation(cid)))
                     }

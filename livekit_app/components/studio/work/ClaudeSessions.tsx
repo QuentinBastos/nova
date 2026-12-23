@@ -22,6 +22,8 @@ export type ClaudeSession = {
   state: 'running' | 'done' | 'awaiting' | 'failed' | 'cancelled' | 'interrupted';
   label: string | null;
   excerpt: string | null;
+  /** Dépôt du ticket au moment où la session est partie (« propriétaire/dépôt »). */
+  repo?: string | null;
 };
 
 const STATE: Record<Exclude<ClaudeSession['state'], 'running'>, { label: string; tone: string }> = {
@@ -93,17 +95,39 @@ export function useClaudeSessions(
   return sessions;
 }
 
+/** Sessions du ticket du même numéro dans un autre dépôt (réglage changé depuis) : rubrique « Autres dépôts ». */
+export function useElsewhereSessions(number: number, loaded = true): ClaudeSession[] {
+  const [sessions, setSessions] = useState<ClaudeSession[]>([]);
+  useEffect(() => {
+    let gone = false;
+    setSessions([]);
+    void fetch(`/backend/api/tickets/${number}/sessions?elsewhere=true`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((list: ClaudeSession[] | null) => {
+        if (!gone && Array.isArray(list)) setSessions(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      gone = true;
+    };
+  }, [number, loaded]);
+  return sessions;
+}
+
 export function ClaudeSessionList({
   sessions,
   live,
   onOpen,
   onStop,
+  showRepo = false,
 }: {
   sessions: ClaudeSession[];
   live: Activity[];
   onOpen: (cid: string) => void;
   /** Arrête une session en cours (seul moyen une fois la connexion qui l'a lancée perdue). */
   onStop?: (cid: string) => void;
+  /** Dit le dépôt de chaque session (rubrique « Autres dépôts »). */
+  showRepo?: boolean;
 }) {
   const [now, setNow] = useState(() => Date.now());
   const running = live.length > 0;
@@ -119,7 +143,8 @@ export function ClaudeSessionList({
         const act = live.find((a) => a.conversation_id === s.conversation_id);
         const isRunning = Boolean(act) || s.state === 'running';
         const meta = isRunning ? null : STATE[s.state as keyof typeof STATE];
-        const detail = isRunning ? (act?.label ?? s.label) : s.excerpt;
+        const said = isRunning ? (act?.label ?? s.label) : s.excerpt;
+        const detail = showRepo && s.repo ? [s.repo, said].filter(Boolean).join(' · ') : said;
         const status = isRunning
           ? `En cours, ${since(act?.since ?? s.started_at, now)}`
           : `${meta?.label} ${when(s.ended_at ?? s.started_at)}`;

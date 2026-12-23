@@ -161,3 +161,20 @@ def test_restauration_rattache_les_sessions_de_la_copie(nova, monkeypatch):
     main.memory.set_meta(cid, ticket=6)
     work.sessions_restored(main.memory)
     assert main.memory.get_meta(cid)["ticket_repo"] == "moi/nova"
+
+
+def test_rubrique_autres_depots(nova, monkeypatch):
+    main, _calls, made = nova
+
+    def ailleurs(n):
+        return [(s["conversation_id"], s["repo"]) for s in
+                _client().get(f"/api/tickets/{n}/sessions?elsewhere=true").json()]
+    ancienne = _confier(main, made, ticket=12)
+    assert ailleurs(12) == []
+    monkeypatch.setattr(work, "REPO", "autre/depot")
+    nouvelle = _confier(main, made, ticket=12)
+    # Jamais mêlées : la fiche garde les siennes, l'ancienne est à part, avec son dépôt.
+    assert _sessions(12) == [nouvelle] and ailleurs(12) == [(ancienne, "moi/nova")]
+    assert ailleurs(13) == []
+    monkeypatch.setattr(work, "REPO", "")
+    assert ailleurs(12) == []

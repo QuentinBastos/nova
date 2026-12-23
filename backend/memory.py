@@ -330,14 +330,19 @@ class MemoryStore:
                 "WHERE json_extract(meta, '$.ticket') IS NOT NULL AND json_extract(meta, '$.ticket_repo') IS NULL",
                 (repo,))
 
-    def conversations_for_ticket(self, number: int, limit: int = 10, repo: str = "") -> list[dict[str, Any]]:
+    def conversations_for_ticket(self, number: int, limit: int = 10, repo: str = "",
+                                 elsewhere: bool = False) -> list[dict[str, Any]]:
         """Conversations lancées par « Confier à Claude » sur ce ticket, la plus récente d'abord. Avec `repo`
         (« propriétaire/dépôt ») : seulement celles de ce dépôt (le n° 12 d'un autre dépôt est un autre ticket) ;
-        une session sans dépôt noté compte pour lui."""
+        une session sans dépôt noté compte pour lui. `elsewhere` : l'inverse, celles du même numéro notées dans un
+        autre dépôt que `repo`."""
+        where = ("json_extract(meta, '$.ticket_repo') IS NOT NULL AND ? != '' "
+                 "AND lower(json_extract(meta, '$.ticket_repo')) != lower(?)") if elsewhere else (
+                 "(? = '' OR json_extract(meta, '$.ticket_repo') IS NULL "
+                 "OR lower(json_extract(meta, '$.ticket_repo')) = lower(?))")
         rows = self._q(
             "SELECT id, title, created_at, updated_at, meta FROM conversations "
-            "WHERE json_extract(meta, '$.ticket') = ? AND (? = '' OR json_extract(meta, '$.ticket_repo') IS NULL "
-            "OR lower(json_extract(meta, '$.ticket_repo')) = lower(?)) ORDER BY created_at DESC LIMIT ?",
+            f"WHERE json_extract(meta, '$.ticket') = ? AND {where} ORDER BY created_at DESC LIMIT ?",
             (number, repo, repo, limit),
         )
         out = []

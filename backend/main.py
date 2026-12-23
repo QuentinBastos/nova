@@ -3151,10 +3151,11 @@ async def get_ticket(number: int) -> dict[str, Any]:
 
 
 @app.get("/api/tickets/{number}/sessions")
-async def ticket_sessions(number: int) -> list[dict[str, Any]]:
-    """Sessions « Confier à Claude » de ce ticket, avec leur état en direct (fiche du ticket)."""
+async def ticket_sessions(number: int, elsewhere: bool = False) -> list[dict[str, Any]]:
+    """Sessions « Confier à Claude » de ce ticket, avec leur état en direct (fiche du ticket). `elsewhere` : celles
+    du ticket du même numéro dans un autre dépôt (réglage changé depuis), rubrique « Autres dépôts »."""
     out = []
-    for c in memory.conversations_for_ticket(number, repo=work.ticket_sessions_repo(memory)):
+    for c in memory.conversations_for_ticket(number, repo=work.ticket_sessions_repo(memory), elsewhere=elsewhere):
         meta = c["meta"]
         live = agent.activity.get(c["id"])
         state = meta.get("ticket_state") or "done"
@@ -3171,6 +3172,7 @@ async def ticket_sessions(number: int) -> list[dict[str, Any]]:
             "state": state,
             "label": live.get("label") if live else None,
             "excerpt": reply[:280] if reply else None,
+            "repo": meta.get("ticket_repo"),
         })
     return out
 
