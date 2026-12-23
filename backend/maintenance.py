@@ -118,7 +118,15 @@ def mirror_backup(folder: str, path: str) -> dict[str, Any]:
     dest_root = mirror_root(check_mirror(path))
     dest_root.mkdir(exist_ok=True)
     tmp, final, old = dest_root / f".{folder}.tmp", dest_root / folder, dest_root / f".{folder}.old"
-    shutil.rmtree(tmp, ignore_errors=True)
+    # Restes d'une copie ratée un autre jour (disque plein, NAS coupé) : jamais repris, ils gardaient leur place.
+    for p in dest_root.iterdir():
+        if p.is_dir() and not p.is_symlink() and p.name.startswith(".") and p.name.endswith(".tmp") \
+                and _DAY.fullmatch(p.name[1:-4]):
+            shutil.rmtree(p, ignore_errors=True)
+    # Place faite avant de copier : sur un disque plein, la copie du jour ratait à chaque fois, et le tri des
+    # anciennes (après une copie réussie) ne venait jamais. Les KEEP − 1 plus récentes restent, plus celle du jour.
+    for p in _mirror_days(dest_root, but=folder)[KEEP - 1:]:
+        shutil.rmtree(p, ignore_errors=True)
     # symlinks=True : un lien est recopié comme lien, jamais suivi (son contenu peut être n'importe quel fichier).
     shutil.copytree(src, tmp, symlinks=True, ignore=lambda _d, names: [n for n in names if n in _MIRROR_SKIP])
     (tmp / _MIRROR_MARK).write_text("Copie d'une sauvegarde de Nova\n", encoding="utf-8")
@@ -129,11 +137,15 @@ def mirror_backup(folder: str, path: str) -> dict[str, Any]:
     tmp.rename(final)
     shutil.rmtree(old, ignore_errors=True)
     _adopt_old_copies(dest_root)
-    days = sorted((p for p in dest_root.iterdir() if p.is_dir() and not p.is_symlink() and _DAY.fullmatch(p.name)
-                   and (p / _MIRROR_MARK).is_file()), reverse=True)
-    for p in days[KEEP:]:
+    for p in _mirror_days(dest_root)[KEEP:]:
         shutil.rmtree(p, ignore_errors=True)
     return {"day": folder, "path": str(final)}
+
+
+def _mirror_days(dest_root: Path, but: str = "") -> list[Path]:
+    """Copies datées faites par Nova (marquées) dans le dossier miroir, de la plus récente à la plus ancienne."""
+    return sorted((p for p in dest_root.iterdir() if p.is_dir() and not p.is_symlink() and _DAY.fullmatch(p.name)
+                   and p.name != but and (p / _MIRROR_MARK).is_file()), reverse=True)
 
 
 def _adopt_old_copies(dest_root: Path) -> None:
@@ -487,7 +499,13 @@ def restore(day: str, parts: list[str], memory: Any = None) -> dict[str, Any]:
             # Copie de sécurité à part (jamais à la place de la sauvegarde du jour, qui peut être celle qu'on
             # restaure, ou servir à une autre restauration ensuite).
             with _BACKUP_LOCK:
-                safety = _backup_now(f"{datetime.now():%Y-%m-%d}-avant-restauration-{datetime.now():%H%M%S}")
+                # Deux restaurations dans la même seconde (ou dans l'heure répétée du passage à l'heure d'hiver) :
+                # la seconde n'écrase pas la première copie, qui garde l'état d'origine.
+                name = base = f"{datetime.now():%Y-%m-%d}-avant-restauration-{datetime.now():%H%M%S}"
+                n = 2
+                while (backups_dir() / name).exists():
+                    name, n = f"{base}-{n}", n + 1
+                safety = _backup_now(name)
             restored: list[str] = []
             try:
                 notes_count = _restore_parts(wanted, staged, memory, restored)

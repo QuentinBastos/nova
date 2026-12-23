@@ -279,3 +279,36 @@ def test_anciennes_copies_adoptees_et_videes_du_jeton(isolated, tmp_path):
     maintenance._adopt_old_copies(disque / maintenance.MIRROR_FOLDER)
     assert (vieille / ".copie-nova").is_file() and not (vieille / "config.local.yaml").exists()
     assert not (etranger / ".copie-nova").exists() and (etranger / "photo.jpg").exists()
+
+
+def test_miroir_nettoie_une_copie_ratee_et_fait_place_avant_de_copier(isolated):
+    """Relecture de la nuit : une copie interrompue un autre jour restait pour toujours, et un miroir plein ne
+    s'élaguait jamais (le tri ne venait qu'après une copie réussie)."""
+    disque = isolated / "disque"
+    disque.mkdir()
+    racine = disque / maintenance.MIRROR_FOLDER
+    racine.mkdir()
+    (racine / ".2020-01-01.tmp").mkdir()
+    (racine / ".2020-01-01.tmp" / "morceau").write_text("x", encoding="utf-8")
+    for i in range(1, 9):
+        d = racine / f"2020-02-0{i}"
+        d.mkdir()
+        (d / maintenance._MIRROR_MARK).write_text("Copie d'une sauvegarde de Nova\n", encoding="utf-8")
+    seen = []
+    real_copy = maintenance.shutil.copytree
+
+    def copy(src, dst, **kw):
+        seen.append(sorted(p.name for p in racine.iterdir()))
+        return real_copy(src, dst, **kw)
+
+    made = maintenance._backup_now()
+    maintenance.shutil.copytree = copy
+    try:
+        maintenance.mirror_backup(made["day"], str(disque))
+    finally:
+        maintenance.shutil.copytree = real_copy
+    # Avant la copie : plus de reste, et place faite (6 anciennes + celle du jour = 7).
+    assert ".2020-01-01.tmp" not in seen[0]
+    assert len([n for n in seen[0] if n.startswith("2020-02")]) == maintenance.KEEP - 1
+    days = sorted(p.name for p in racine.iterdir() if not p.name.startswith("."))
+    assert len(days) == maintenance.KEEP and made["day"] in days

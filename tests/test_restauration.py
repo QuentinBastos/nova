@@ -136,6 +136,31 @@ def test_une_seule_partie(donnees):
         store.close()
 
 
+def test_deux_restaurations_dans_la_meme_seconde_gardent_deux_copies(donnees, monkeypatch):
+    """Relecture de la nuit : la copie de sécurité était nommée à la seconde ; une seconde restauration dans la même
+    seconde (ou dans l'heure répétée du passage à l'heure d'hiver) écrasait la première, et l'état d'origine."""
+    from datetime import datetime as real
+
+    class Figee(real):
+        @classmethod
+        def now(cls, tz=None):
+            return real(2026, 10, 25, 2, 30, 0)
+
+    store = MemoryStore(donnees / "nova.sqlite3", settings.memory_path, "http://127.0.0.1:1", "x")
+    try:
+        _add_todo("ancienne")
+        _old_backup(store)
+        _add_todo("origine")
+        monkeypatch.setattr(maintenance, "datetime", Figee)
+        first = maintenance.restore("2020-01-01", ["todo"], store)
+        second = maintenance.restore("2020-01-01", ["todo"], store)
+        assert first["safety_day"] != second["safety_day"]
+        with closing(sqlite3.connect(maintenance.backups_dir() / first["safety_day"] / "tasks.db")) as con:
+            assert "origine" in {r[0] for r in con.execute("SELECT title FROM todo")}
+    finally:
+        store.close()
+
+
 def test_restaurer_la_sauvegarde_du_jour_meme(donnees):
     """La copie de sécurité remplace la sauvegarde du jour : celle qu'on restaure est lue avant."""
     _add_todo("du matin")
