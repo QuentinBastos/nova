@@ -186,6 +186,7 @@ def backup_now(memory: Any = None) -> dict[str, Any]:
     with _RESTORE_LOCK, _BACKUP_LOCK:
         try:
             result = _backup_now()
+            _drop_orphan_audio()
         except Exception as exc:
             if memory is not None:
                 memory.kv_set(ERROR_KEY, {"error": f"{type(exc).__name__}: {exc}"[:300], "at": time.time()})
@@ -194,6 +195,33 @@ def backup_now(memory: Any = None) -> dict[str, Any]:
         memory.kv_set(ERROR_KEY, None)
     mirror_after_backup(result, memory)
     return result
+
+
+def _drop_orphan_audio() -> None:
+    """Audio d'enregistrement (gardé hors des sauvegardes) d'une note qui n'existe plus nulle part : ni dans les
+    notes, ni à la corbeille, ni dans une sauvegarde gardée (une restauration a pu la faire disparaître). Effacé
+    seulement quand plus aucune sauvegarde ne peut la ramener : défaire la restauration redonne ses notes avec
+    leur audio. Un échec n'empêche pas la sauvegarde."""
+    from . import notes
+
+    base = notes.audio_root()
+    # Dossier des notes absent (déplacé, disque pas monté) : tout l'audio paraîtrait orphelin ; rien n'est effacé.
+    if not base.is_dir() or not notes.root().is_dir():
+        return
+    known: set[str] = set()
+    for folder in [notes.root(), notes.trash_root()] + [
+            backups_dir() / b for b in os.listdir(backups_dir()) if not b.startswith(".")]:
+        for sub in ("", *_NOTES_DIRS):
+            d = folder / sub if sub else folder
+            if d.is_dir() and (sub or folder in (notes.root(), notes.trash_root())):
+                known.update(x.name for x in d.iterdir())
+    for d in base.iterdir():
+        if d.is_dir() and d.name not in known:
+            try:
+                shutil.rmtree(d)
+                log.info("audio sans note effacé : %s", d.name)
+            except OSError:
+                log.exception("audio sans note : %s", d.name)
 
 
 def _prune_debris(root: Path, day: str) -> None:

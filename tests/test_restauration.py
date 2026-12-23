@@ -329,3 +329,28 @@ def test_sauvegarde_pendant_une_restauration_attend_sa_fin(donnees, monkeypatch)
             assert [r[0] for r in con.execute("SELECT title FROM todo ORDER BY id")] == ["ancienne"]
     finally:
         store.close()
+
+
+def test_audio_sans_note_efface_quand_plus_rien_ne_peut_la_ramener(donnees):
+    """Audio d'enregistrement (jamais dans les sauvegardes) d'une note disparue par une restauration : gardé tant
+    qu'une sauvegarde peut ramener la note (défaire la restauration), effacé ensuite."""
+    store = MemoryStore(donnees / "nova.sqlite3", settings.memory_path, "http://127.0.0.1:1", "x")
+    try:
+        for name in ("vivante", "corbeille", "sauvee", "perdue"):
+            (notes.audio_root() / name).mkdir(parents=True)
+            (notes.audio_root() / name / "chunk-00000.part").write_bytes(b"x")
+        _note("vivante", "ici")
+        (notes.trash_root() / "corbeille").mkdir(parents=True)
+        old = maintenance.backups_dir() / "2020-01-01" / "Prises de notes" / "sauvee"
+        old.mkdir(parents=True)
+        maintenance.backup_now()
+        assert sorted(p.name for p in notes.audio_root().iterdir()) == ["corbeille", "sauvee", "vivante"]
+    finally:
+        store.close()
+
+
+def test_audio_garde_si_le_dossier_des_notes_manque(donnees):
+    (notes.audio_root() / "cours").mkdir(parents=True)
+    assert not notes.root().exists()
+    maintenance._drop_orphan_audio()
+    assert (notes.audio_root() / "cours").is_dir()
