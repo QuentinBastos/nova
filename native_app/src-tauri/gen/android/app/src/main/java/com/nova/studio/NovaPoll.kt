@@ -92,6 +92,8 @@ class NovaPollWorker(context: Context, params: WorkerParameters) : Worker(contex
     // Plusieurs messages d'un coup (téléphone resté sans réseau) : une seule sonnerie, pour le premier.
     messages.forEachIndexed { i, m -> NovaPush.show(context, if (i == 0) m else m.put("silent", true)) }
     NovaPush.setLastPolled(context, last)
+    // Flash annoncé par cette relève : téléchargé tout de suite (le dernier, s'il y en a plusieurs).
+    messages.mapNotNull { NovaFlash.idFromUrl(it.optString("url")) }.lastOrNull()?.let { NovaFlashFiles.fetch(context, it) }
     return Result.success()
   }
 }

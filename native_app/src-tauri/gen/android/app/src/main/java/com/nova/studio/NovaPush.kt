@@ -249,6 +249,10 @@ object NovaPush {
       builder.addAction(0, "Reporter 1 h",
         NovaActionReceiver.intent(context, "snooze", todo, notifTag, id, title, url, id * 2 + 1))
     }
+    // Flash info : « Écouter » le lance sans ouvrir l'appli, même écran verrouillé (FlashService).
+    NovaFlash.idFromUrl(url)?.let { flash ->
+      builder.addAction(0, "Écouter", FlashService.listenIntent(context, flash, tag.ifEmpty { null }, id))
+    }
     // Une IA attend ta réponse : « Répondre » directement dans la notification (NovaActionReceiver).
     val conversation = message.optString("reply", "")
     if (conversation.isNotEmpty()) {
@@ -357,6 +361,8 @@ class NovaMessagingService : FirebaseMessagingService() {
       return
     }
     NovaPush.show(this, message)
+    // Après l'affichage (l'annonce n'attend pas le téléchargement) ; onMessageReceived a son propre fil.
+    NovaFlash.idFromUrl(message.optString("url"))?.let { NovaFlashFiles.fetch(this, it) }
   }
 
   override fun onNewToken(token: String) {

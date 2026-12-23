@@ -171,6 +171,9 @@ ses notifications elle-même (voir plus bas).
   Nova toutes les 15 minutes environ (le minimum d'Android), par Tailscale, sans rien faire passer par Google.
   Elles attendent 12 heures au plus (30 par appareil). Réglages > Nova Studio dit quel mode est actif et pourquoi.
 - **Rappels** : boutons « Fait » et « Reporter 1 h », comme dans la PWA, sans ouvrir l'appli.
+- **Flash info** : « Écouter » le lance sans ouvrir l'appli (`FlashService.kt`), commandes de lecture comprises. Il
+  se télécharge dès que sa notification arrive (`NovaFlashFiles.kt`, nouvel essai quand le réseau revient, les deux
+  derniers gardés) : il s'écoute ensuite sans réseau. S'il ne peut pas être lu, une notification le dit.
 - **Une IA attend ta réponse** : « Répondre » dans la notification, sans ouvrir l'appli. La réponse repart vers
   l'IA qui a posé la question ; la notification dit si elle est partie, ou pourquoi elle ne l'est pas (Nova en
   pleine mise à jour, par exemple : réessaie ensuite, la réponse est rappelée avec « Répondre »).
