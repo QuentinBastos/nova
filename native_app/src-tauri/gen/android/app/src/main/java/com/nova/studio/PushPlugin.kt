@@ -31,6 +31,12 @@ class DuckArgs {
 }
 
 @InvokeArg
+class DictateArgs {
+  var op: String = ""
+  var id: String = ""
+}
+
+@InvokeArg
 class FlashArgs {
   var id: String = ""
   var subtitle: String = ""
@@ -54,6 +60,7 @@ class RegisterArgs {
 class PushPlugin(private val activity: Activity) : Plugin(activity) {
   override fun load(webView: android.webkit.WebView) {
     NovaShare.webView = java.lang.ref.WeakReference(webView)
+    NovaDictate.prepare(activity.applicationContext)
   }
 
   @Command
@@ -224,6 +231,24 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
   fun duck(invoke: Invoke) {
     NovaDuck.set(activity, invoke.parseArgs(DuckArgs::class.java).on)
     invoke.resolve()
+  }
+
+  /** Dictée du chat par le téléphone (NovaDictate.kt) ; `ok` faux : la page dicte elle-même, comme avant. */
+  @Command
+  fun dictate(invoke: Invoke) {
+    val args = invoke.parseArgs(DictateArgs::class.java)
+    fun answer(ok: Boolean) = invoke.resolve(JSObject().apply { put("ok", ok) })
+    when (args.op) {
+      "start" -> NovaDictate.start(activity, args.id, NovaShare.webView) { ok -> answer(ok) }
+      "stop" -> {
+        NovaDictate.stop(args.id)
+        answer(true)
+      }
+      else -> {
+        NovaDictate.cancel(args.id)
+        answer(true)
+      }
+    }
   }
 
   /** Flash info parlé joué par l'appli (FlashService.kt) : continue écran éteint, commandes comme une musique. */

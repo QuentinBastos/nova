@@ -44,6 +44,11 @@ class MainActivity : TauriActivity() {
     webView.settings.mediaPlaybackRequiresUserGesture = false
   }
 
+  override fun onResume() {
+    super.onResume()
+    NovaDictate.foreground()
+  }
+
   // Le cookie d'appairage est écrit sur le disque plus tard par la vue web : l'appli tuée juste après l'appairage
   // le perdait (nouveau code demandé, rappels refusés en 401). Écrit à chaque passage en arrière-plan.
   override fun onPause() {
@@ -51,6 +56,7 @@ class MainActivity : TauriActivity() {
     android.webkit.CookieManager.getInstance().flush()
     // Micro de la page rendu, écouteurs sortis du mode « appel » : la musique d'une autre appli revient (NovaAudio).
     NovaAudio.reset(this)
+    NovaDictate.background()
   }
 
   // Notification touchée ou partage, appli déjà ouverte : la page est ouverte au retour au premier plan

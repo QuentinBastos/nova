@@ -21,6 +21,9 @@
 //!   vue web les laissait parfois (musique muette dans les oreilles, NovaAudio.kt).
 //! - `/__nova_shell__/duck?on=1|0` (Android) : baisse la musique (Spotify…) pendant la conversation vocale, puis la
 //!   remet (NovaDuck.kt).
+//! - `/__nova_shell__/dictate?op=start|stop|cancel&id=…` (Android) : dictée du chat par le téléphone (NovaDictate.kt),
+//!   texte rendu au fur et à mesure (« dictate-text ») puis relu (« dictate-end ») ; réponse `ok` faux s'il ne sait
+//!   pas (la page dicte alors elle-même).
 //!
 //! L'appli répond à la page par un évènement `nova-shell` (window), et dit qui elle est à chaque page par
 //! `window.__novaShell` = {version, build, platform}.
@@ -96,6 +99,8 @@ pub fn identity_script(platform: &str) -> String {
         "talk": cfg!(target_os = "android"),
         // Android : la page signale qu'elle a rendu le micro (action « audio-reset »).
         "audio_reset": cfg!(target_os = "android"),
+        // Android : dictée du chat par la reconnaissance vocale du téléphone (action « dictate »).
+        "dictate": cfg!(target_os = "android"),
         "key": key(),
     });
     format!("window.__novaShell = Object.freeze({info});")
@@ -150,6 +155,11 @@ pub enum Action {
     Talk,
     /// La page a rendu le micro : son remis hors du mode « appel » (Android).
     AudioReset,
+    /// Dictée du chat par le téléphone (Android). `op` : start, stop ou cancel.
+    Dictate {
+        op: String,
+        id: String,
+    },
     /// Musique des autres applis baissée (`on`) ou remise, pendant la conversation vocale.
     Duck {
         on: bool,
@@ -312,6 +322,12 @@ fn parse_with_key(url: &Url, expected: &str) -> Option<Action> {
             Some(Action::Push { no_fcm })
         }
         "talk" => Some(Action::Talk),
+        "dictate" => {
+            let get = |k: &str| url.query_pairs().find(|(key, _)| key == k).map(|(_, v)| v.into_owned());
+            let (op, id) = (get("op")?, get("id")?);
+            let id_ok = (8..=40).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric());
+            (matches!(op.as_str(), "start" | "stop" | "cancel") && id_ok).then_some(Action::Dictate { op, id })
+        }
         "audio-reset" => Some(Action::AudioReset),
         "duck" => match url
             .query_pairs()
@@ -432,6 +448,13 @@ pub fn run(app: &AppHandle, server: &Url, action: Action) {
             }
             Action::Duck { on } => crate::push::duck(&app, on),
             Action::AudioReset => crate::push::audio_reset(&app),
+            Action::Dictate { op, id } => {
+                // La suite (texte, fin) arrive à la page directement de NovaDictate.kt.
+                let ok = crate::push::dictate(&app, &op, &id);
+                if op == "start" {
+                    reply_with(&app, "dictate", ok, "", Some(serde_json::json!({ "id": id })));
+                }
+            }
             Action::Talk => {
                 let ok = crate::push::talk(&app);
                 reply(&app, "talk", ok, "");
@@ -772,6 +795,33 @@ mod tests {
         assert_eq!(push("&fcm=1&why=mismatch"), Some(Action::Push { no_fcm: None }));
         assert_eq!(parse(&url("https://nova.ts.net:8430/?view=today")), None);
         assert_eq!(parse(&url("https://nova.ts.net:8430/__nova_shell__/rm?k=cle")), None);
+    }
+
+    #[test]
+    fn dictee_demarree_arretee_ou_jetee() {
+        let ask = |q: &str| {
+            parse(&url(&format!(
+                "https://nova.ts.net:8430/__nova_shell__/dictate?k=cle{q}"
+            )))
+        };
+        for op in ["start", "stop", "cancel"] {
+            assert_eq!(
+                ask(&format!("&op={op}&id=0123456789abcdef")),
+                Some(Action::Dictate {
+                    op: op.into(),
+                    id: "0123456789abcdef".into()
+                })
+            );
+        }
+        for bad in [
+            "",
+            "&op=start",
+            "&op=listen&id=0123456789abcdef",
+            "&op=start&id=court",
+            "&op=start&id=0123456789%22%29%3B",
+        ] {
+            assert_eq!(ask(bad), None, "{bad}");
+        }
     }
 
     #[test]

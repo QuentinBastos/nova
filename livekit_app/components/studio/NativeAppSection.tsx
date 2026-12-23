@@ -66,6 +66,8 @@ type Shell = {
   talk?: boolean;
   /** Android : la page signale qu'elle a rendu le micro (adresse « audio-reset »). */
   audio_reset?: boolean;
+  /** Android : le téléphone écrit la dictée du chat lui-même (adresse « dictate », phoneDictation.ts). */
+  dictate?: boolean;
 };
 
 /** L'appli qui affiche cette page (posé par Nova Studio, src/update.rs), sinon null (navigateur, PWA). */
@@ -248,6 +250,14 @@ export function shellDuck(on: boolean): void {
   const shell = novaShell();
   if (!shell?.duck || !shell.key) return;
   shellGo(`/__nova_shell__/duck?k=${encodeURIComponent(shell.key)}&on=${on ? 1 : 0}`);
+}
+
+/** Dictée du chat par le téléphone (phoneDictation.ts). Faux si l'appli ne sait pas (ancienne version, autre système). */
+export function shellDictate(op: 'start' | 'stop' | 'cancel', id: string): boolean {
+  const shell = novaShell();
+  if (!shell?.dictate || !shell.key) return false;
+  shellGo(`/__nova_shell__/dictate?k=${encodeURIComponent(shell.key)}&op=${op}&id=${id}`);
+  return true;
 }
 
 /** Flash info parlé joué par l'appli Android (FlashService.kt) : continue écran éteint, avec ses commandes sur

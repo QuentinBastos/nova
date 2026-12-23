@@ -3,6 +3,7 @@
 // Dictée dans le chat : un appui démarre l'enregistrement, un second l'arrête ; Whisper (sur la machine
 // maison, /api/voice/stt) écrit le texte, ajouté au champ pour relecture avant envoi. Pendant qu'on parle, le texte
 // s'écrit déjà (live.ts) ; à la fin, l'enregistrement entier est relu une fois, plus juste, et le remplace.
+// Appli Android : si le téléphone sait, c'est lui qui ouvre le micro et écrit en direct (phoneDictation.ts).
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, Mic, Square } from 'lucide-react';
 import { toast } from 'sonner';
@@ -10,6 +11,7 @@ import { shellAudioReset, shellDuck } from './NativeAppSection';
 import { errorText, httpMessage } from './http';
 import { type LiveReply, LiveText, nextTry } from './live';
 import { openMic } from './mic';
+import { type PhoneDictation, type PhoneEnd, startPhoneDictation } from './phoneDictation';
 import { STEP_MS, SilenceWatch, rmsOf } from './silence';
 import { cx } from './ui';
 
@@ -99,6 +101,8 @@ export function DictateButton({
   const [state, setState] = useState<'idle' | 'recording' | 'transcribing'>('idle');
   const [seconds, setSeconds] = useState(0);
   const rec = useRef<MediaRecorder | null>(null);
+  // Dictée menée par le téléphone, à la place de l'enregistrement de la page.
+  const phone = useRef<PhoneDictation | null>(null);
   const chunks = useRef<Blob[]>([]);
   const timer = useRef<number | null>(null);
   // Demande du micro en cours : un second appui (ou le démarrage sans appui) n'en lance pas une autre.
@@ -147,6 +151,8 @@ export function DictateButton({
         if (r.state !== 'inactive') r.stop();
         r.stream.getTracks().forEach((t) => t.stop());
       }
+      phone.current?.cancel();
+      phone.current = null;
       endLive();
       unduck();
       setDictating(false);
@@ -223,6 +229,10 @@ export function DictateButton({
     if (timer.current) window.clearInterval(timer.current);
     timer.current = null;
     stopListening();
+    if (phone.current) {
+      setState('transcribing');
+      phone.current.stop();
+    }
     if (rec.current && rec.current.state !== 'inactive') rec.current.stop();
   };
 
@@ -251,6 +261,54 @@ export function DictateButton({
     void ctx.resume().catch(() => undefined);
   };
 
+  /** Texte relu : il remplace celui écrit en direct. Vide : rien n'a été dit. */
+  const settle = (text: string) => {
+    if (text) {
+      onTextRef.current(text, true);
+      // Pas encore envoyé, dès maintenant : la dictée se dit finie (effet ci-dessus) avant que NovaStudio
+      // voie le champ rempli, et une relance qui attendait partirait entre les deux.
+      setUnsentMessage(true);
+      return;
+    }
+    onLiveRef.current?.(null);
+    if (handsFreeRef.current) onNothingRef.current?.();
+    else toast('Rien entendu');
+  };
+
+  /** Relecture ratée : le texte écrit en direct reste, la dictée n'est pas à refaire. */
+  const settleUnread = (heard: string, why: string) => {
+    if (heard && !handsFreeRef.current) {
+      onTextRef.current(heard, false);
+      setUnsentMessage(true);
+      toast.error(`Dictée pas relue (${why}) : vérifie le texte écrit en direct`);
+    } else {
+      onLiveRef.current?.(null);
+      toast.error(`Dictée impossible : ${why}`);
+    }
+  };
+
+  const phoneEnded = (e: PhoneEnd) => {
+    phone.current = null;
+    if (timer.current) window.clearInterval(timer.current);
+    timer.current = null;
+    if (unmounted.current) return;
+    if (e.cancelled) onLiveRef.current?.(null);
+    else if (e.sure) settle(e.text);
+    else settleUnread(e.text, e.error);
+    setState('idle');
+  };
+
+  const countSeconds = () => {
+    setSeconds(0);
+    setState('recording');
+    timer.current = window.setInterval(() => {
+      setSeconds((s) => {
+        if (s + 1 >= (handsFreeRef.current ? 45 : MAX_S)) stop();
+        return s + 1;
+      });
+    }, 1000);
+  };
+
   const transcribe = async (blob: Blob, heard: string) => {
     setState('transcribing');
     try {
@@ -262,38 +320,39 @@ export function DictateButton({
       if (!r.ok) throw new Error(httpMessage(r.status));
       const text = String(((await r.json()) as { text?: string }).text ?? '').trim();
       if (unmounted.current) return; // plus de champ où écrire : rien n'attend d'être envoyé
-      if (text) {
-        onTextRef.current(text, true);
-        // Pas encore envoyé, dès maintenant : la dictée se dit finie (effet ci-dessus) avant que NovaStudio
-        // voie le champ rempli, et une relance qui attendait partirait entre les deux.
-        setUnsentMessage(true);
-      } else {
-        onLiveRef.current?.(null);
-        if (handsFreeRef.current) onNothingRef.current?.();
-        else toast('Rien entendu');
-      }
+      settle(text);
     } catch (e) {
       if (unmounted.current) return;
-      if (heard && !handsFreeRef.current) {
-        // Le texte écrit en direct reste : la dictée n'est pas à refaire.
-        onTextRef.current(heard, false);
-        setUnsentMessage(true);
-        toast.error(`Dictée pas relue (${errorText(e)}) : vérifie le texte écrit en direct`);
-      } else {
-        onLiveRef.current?.(null);
-        toast.error(`Dictée impossible : ${errorText(e)}`);
-      }
+      settleUnread(heard, errorText(e));
     } finally {
       setState('idle');
     }
   };
 
   const start = async () => {
-    if (starting.current || (rec.current && rec.current.state !== 'inactive')) return;
+    if (starting.current || phone.current || (rec.current && rec.current.state !== 'inactive'))
+      return;
     starting.current = true;
     try {
+      if (!handsFreeRef.current) {
+        const p = await startPhoneDictation({
+          text: (t) => onLiveRef.current?.(t),
+          end: phoneEnded,
+        });
+        if (p && unmounted.current) {
+          p.cancel();
+          return;
+        }
+        if (p) {
+          phone.current = p;
+          countSeconds();
+          return;
+        }
+        // Autre appli ouverte entre-temps : pas de micro derrière.
+        if (unmounted.current || document.visibilityState === 'hidden') return;
+      }
       const stream = await openMic();
-      if (unmounted.current) {
+      if (unmounted.current || document.visibilityState === 'hidden') {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
@@ -335,14 +394,7 @@ export function DictateButton({
         shellDuck(true);
       }
       goLive(r);
-      setSeconds(0);
-      setState('recording');
-      timer.current = window.setInterval(() => {
-        setSeconds((s) => {
-          if (s + 1 >= (handsFreeRef.current ? 45 : MAX_S)) stop();
-          return s + 1;
-        });
-      }, 1000);
+      countSeconds();
     } catch {
       if (unmounted.current) return;
       toast.error('Micro refusé ou indisponible (autorise-le dans le navigateur)');
@@ -361,7 +413,10 @@ export function DictateButton({
   });
   useEffect(() => {
     const hidden = () => {
-      if (document.visibilityState === 'hidden' && rec.current?.state === 'recording')
+      if (
+        document.visibilityState === 'hidden' &&
+        (phone.current || rec.current?.state === 'recording')
+      )
         stopRef.current();
     };
     document.addEventListener('visibilitychange', hidden);
@@ -376,13 +431,17 @@ export function DictateButton({
   useEffect(() => {
     if (!autoStart) return;
     onAutoStart?.();
-    if (supported && rec.current?.state !== 'recording') void startRef.current();
+    if (supported && !phone.current && rec.current?.state !== 'recording') void startRef.current();
   }, [autoStart, onAutoStart, supported]);
 
   // « Terminer » la conversation vocale : l'enregistrement en cours part à la poubelle, sans rien envoyer.
   const firstCancel = useRef(cancelKey);
   useEffect(() => {
     if (cancelKey === firstCancel.current) return;
+    if (phone.current) {
+      phone.current.cancel();
+      phoneEnded({ text: '', sure: false, error: '', cancelled: true });
+    }
     if (rec.current && rec.current.state !== 'inactive') {
       handsFreeRef.current = false; // pas de « rien entendu » : c'est toi qui arrêtes
       discard.current = true;

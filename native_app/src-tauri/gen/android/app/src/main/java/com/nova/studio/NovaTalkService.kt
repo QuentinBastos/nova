@@ -20,7 +20,6 @@ import android.media.MediaRecorder
 import android.media.ToneGenerator
 import android.os.Build
 import android.os.IBinder
-import android.webkit.CookieManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -28,7 +27,6 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -59,6 +57,7 @@ class NovaTalkService : Service() {
     ServiceCompat.startForeground(this, NOTIFICATION_ID, notification("Nova t'écoute…"), type)
     running = true
     active = true
+    NovaDictate.yield()                                 // une dictée en cours rend le micro
     worker = Thread({ loop() }, "nova-talk").also { it.start() }
     return START_NOT_STICKY
   }
@@ -178,18 +177,7 @@ class NovaTalkService : Service() {
 
   // ------------------------------------------------------------------ Nova
 
-  private fun server(): String = NovaPush.server(this)?.let { NovaPush.withSlash(it) }
-    ?: throw IllegalStateException("adresse de Nova inconnue")
-
-  private fun open(path: String, timeoutMs: Int): HttpURLConnection {
-    val server = server()
-    val c = URL(server + path).openConnection() as HttpURLConnection
-    c.connectTimeout = 15000
-    c.readTimeout = timeoutMs
-    c.setRequestProperty("X-Nova", "1")
-    CookieManager.getInstance().getCookie(server)?.let { c.setRequestProperty("Cookie", it) }
-    return c
-  }
+  private fun open(path: String, timeoutMs: Int): HttpURLConnection = NovaVoice.open(this, path, timeoutMs)
 
   private fun warm() {
     val c = open("backend/api/voice/preload", 15000)
@@ -201,24 +189,7 @@ class NovaTalkService : Service() {
     c.disconnect()
   }
 
-  private fun transcribe(pcm: ByteArray): String {
-    val boundary = "nova" + System.nanoTime()
-    val c = open("backend/api/voice/stt", 60000)
-    c.requestMethod = "POST"
-    c.doOutput = true
-    c.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-    c.outputStream.use { out ->
-      out.write("--$boundary\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"parole.wav\"\r\n".toByteArray())
-      out.write("Content-Type: audio/wav\r\n\r\n".toByteArray())
-      out.write(Wav.encode(pcm, RATE))
-      out.write("\r\n--$boundary--\r\n".toByteArray())
-    }
-    val code = c.responseCode
-    val body = (if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
-    c.disconnect()
-    if (code != 200) throw IllegalStateException("transcription : $code")
-    return JSONObject(body).optString("text").trim()
-  }
+  private fun transcribe(pcm: ByteArray): String = NovaVoice.transcribe(this, pcm)
 
   private fun ask(text: String, conversation: String?): ReplyStream {
     val c = open("backend/api/chat", 300000)
@@ -315,7 +286,7 @@ class NovaTalkService : Service() {
     const val ACTION_STOP = "com.nova.studio.TALK_STOP"
     private const val CHANNEL = "nova-talk"
     private const val NOTIFICATION_ID = 0x7A1C
-    private const val RATE = 16000
+    private const val RATE = NovaVoice.RATE
     private const val MAX_LISTEN_MS = 45000L
 
     fun ensureChannel(context: Context) {

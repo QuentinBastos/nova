@@ -412,8 +412,13 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
     `note.json`), de simples fichiers Markdown que tu peux ouvrir ailleurs, cherchables par Nova dans le chat
     (« qu'a dit le prof sur la Rubisco ? ») et sauvegardés chaque nuit ; l'audio reste à part dans
     `~/.nova/notes-audio/`, la corbeille dans `~/.nova/notes-trash/` (hors de la mémoire).
-- **Dictée** : le bouton micro du chat transcrit ta voix sur la machine maison, et le texte s'écrit dans le champ pendant que tu parles (Whisper, rien ne part ailleurs ;
-  voix locale requise : `--voice` à l'installation, ou `-Voice` sous Windows, comme la conversation vocale).
+- **Dictée** : le bouton micro du chat transcrit ta voix sur la machine maison, et le texte s'écrit dans le champ
+  pendant que tu parles (Whisper, rien ne part ailleurs ; voix locale requise : `--voice` à l'installation, ou
+  `-Voice` sous Windows, comme la conversation vocale). Dans l'appli Android, si le téléphone sait reconnaître le
+  français (Android 12 et plus, modèle de Google ; le meilleur sur les Pixel 10 et téléphones comparables), c'est lui
+  qui écrit en direct, presque mot à mot ; la machine maison relit l'enregistrement à la fin, et si elle est
+  injoignable, le texte du téléphone reste. La voix et le texte ne vont pas chez Google ; sa bibliothèque lui envoie
+  des mesures d'usage (vitesse, erreurs, taille).
 - **Conversation vocale** (écouteurs) : « Parler à Nova » (bouton Nova de la barre du bas, tuile et raccourci de
   l'appli Android, appui long sur le bouton des écouteurs quand ils l'envoient au téléphone : pas les AirPods sur
   Android, où il règle la réduction de bruit) : le message part quand tu te tais, la réponse, courte, est lue à voix haute (Kokoro sur la

@@ -126,6 +126,22 @@ pub fn talk(_app: &AppHandle) -> bool {
     false
 }
 
+/// Dictée du chat par le téléphone (NovaDictate.kt), `op` : start, stop ou cancel. Vrai si elle a démarré.
+#[cfg(target_os = "android")]
+pub fn dictate(app: &AppHandle, op: &str, id: &str) -> bool {
+    app.state::<Push>()
+        .0
+        .run_mobile_plugin::<serde_json::Value>("dictate", serde_json::json!({ "op": op, "id": id }))
+        .ok()
+        .and_then(|r| r.get("ok").and_then(|v| v.as_bool()))
+        == Some(true)
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn dictate(_app: &AppHandle, _op: &str, _id: &str) -> bool {
+    false
+}
+
 /// Musique des autres applis baissée ou remise (NovaDuck.kt).
 #[cfg(target_os = "android")]
 pub fn duck(app: &AppHandle, on: bool) {
