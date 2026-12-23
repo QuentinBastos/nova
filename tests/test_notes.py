@@ -428,12 +428,15 @@ def test_dupliquer(page):
     notes.add_photo(a["id"], PNG, None)
     notes.set_props(a["id"], favorite=True)
     copy = notes.duplicate(a["id"])
+    again = notes.duplicate(a["id"])   # dupliquée deux fois : pas deux pages au même titre
     try:
+        assert again["title"] == "Modèle de réunion (copie 2)"
         assert copy["title"] == "Modèle de réunion (copie)" and not copy["favorite"]
         assert notes.detail(copy["id"])["markdown"] == "## Ordre du jour\n- "
         assert (notes.root() / copy["id"] / "images" / "001.png").is_file()
     finally:
         _wipe(copy["id"])
+        _wipe(again["id"])
 
 
 def test_api_pages(native, page):

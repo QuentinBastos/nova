@@ -155,6 +155,10 @@ def test_titre_partiel_ambigu_refuse(page):
         notes.find("réunion")
     assert notes.find("lundi")["id"] == a["id"]           # partiel mais unique : accepté
     assert notes.find("Réunion lundi")["id"] == a["id"]   # titre exact
+    page("Réunion lundi")                                 # même titre exact deux fois : refusé aussi
+    with pytest.raises(ValueError, match="Plusieurs pages"):
+        notes.find("Réunion lundi")
+    assert notes.find(a["id"])["id"] == a["id"]           # l'identifiant reste sans ambiguïté
 
 
 def test_conversation_au_nom_inattendu_sans_lien(cleanup_todos, monkeypatch):

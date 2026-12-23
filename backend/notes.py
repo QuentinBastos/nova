@@ -507,8 +507,8 @@ def titles() -> dict[str, dict[str, str]]:
 
 
 def find(ref: str) -> dict[str, Any] | None:
-    """Page désignée par son identifiant ou par son titre (sans accents ni majuscules ; le plus récent l'emporte),
-    pour l'IA qui parle de « la page Anglais »."""
+    """Page désignée par son identifiant ou par son titre (sans accents ni majuscules), pour l'IA qui parle de « la
+    page Anglais ». Plusieurs pages possibles (titre en double, ou partiel et ambigu) : refusé, jamais au hasard."""
     ref = (ref or "").strip()
     if not ref:
         return None
@@ -517,6 +517,10 @@ def find(ref: str) -> dict[str, Any] | None:
     want = _fold(ref)[0].strip()
     metas = [m for _d, m in _metas()]
     found = [m for m in metas if _fold(m.get("title") or "")[0].strip() == want]
+    if len(found) > 1:
+        # Deux pages au même titre (« Anglais » deux fois) : pas de choix au hasard, même pour un titre exact.
+        names = ", ".join(f"« {m.get('title')} » ({m['id']})" for m in found[:8])
+        raise ValueError(f"Plusieurs pages s'appellent « {ref} » : {names}. Donne l'identifiant de la bonne.")
     if not found:
         # Titre partiel : accepté seulement s'il ne désigne qu'une page (l'IA n'écrit jamais dans une page au hasard).
         found = [m for m in metas if want and want in _fold(m.get("title") or "")[0]]
@@ -700,7 +704,12 @@ def duplicate(note_id: str) -> dict[str, Any]:
     if meta["step"] in ("recording", "queued", "transcribing", "writing"):
         raise ValueError("Note en cours : attends la fin pour la dupliquer")
     # « (copie) » reste visible même avec un titre au plus long : jamais deux pages au même titre par ce biais.
-    title = (_clean_title(meta["title"])[: TITLE_MAX - 8].rstrip() + " (copie)").strip()
+    title = (_clean_title(meta["title"])[: TITLE_MAX - 11].rstrip() + " (copie)").strip()
+    # Dupliquée deux fois : « (copie 2) », pas deux pages au même titre.
+    taken = {_fold(m.get("title") or "")[0].strip() for _d, m in _metas()}
+    base, n = title[: -len(")")], 2
+    while _fold(title)[0].strip() in taken:
+        title, n = f"{base} {n})", n + 1
     new_id = f"{datetime.now():%Y%m%d-%H%M}-{_slug(title)}-{secrets.token_hex(3)}"
     src, dst = _dir(note_id), root() / new_id
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns("*.tmp"))
