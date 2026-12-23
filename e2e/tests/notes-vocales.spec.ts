@@ -45,10 +45,12 @@ async function note(req: APIRequestContext, id: string): Promise<Note> {
 
 /** Attend la fin du traitement (« done » ou « error ») et rend la note. */
 async function settled(req: APIRequestContext, id: string): Promise<Note> {
+  // La note vue terminée est rendue telle quelle : la relire ensuite pourrait tomber sur une relance déjà partie.
+  let last: Note | null = null;
   await expect
-    .poll(async () => (await note(req, id)).step, { timeout: 30_000 })
+    .poll(async () => (last = await note(req, id)).step, { timeout: 30_000 })
     .toMatch(/^(done|error)$/);
-  return note(req, id);
+  return last!;
 }
 
 /** La transcription est-elle installée sur ce Nova (extra « voice » : faster-whisper et PyAV) ? */
@@ -203,7 +205,11 @@ test("enregistrement interrompu : « Transcrire ce qui a été reçu », erreur,
   const box = errorBox(page);
   await expect(box).toBeVisible();
   if (stt) await expect(box).toContainText("Enregistrement vide ou illisible");
-  await box.getByRole("button", { name: "Réessayer" }).click();
+  // La relance arrivée à Nova avant d'attendre la fin : sinon l'erreur d'avant passerait pour la nouvelle.
+  await Promise.all([
+    page.waitForResponse((r) => r.url().includes(`/notes/${n.id}/retry`)),
+    box.getByRole("button", { name: "Réessayer" }).click(),
+  ]);
   await expect(box).toBeVisible();
   expectTooShort(await settled(req, n.id), stt);
   // Sans transcription ni notes, le bouton Supprimer est dans l'encadré d'erreur.
@@ -366,10 +372,18 @@ test.describe("micro simulé, réseau lent", () => {
     // La note quitte l'enregistrement (rien ne reste « en cours » pour les tests suivants).
     await expect
       .poll(async () => {
-        const list = await (await page.request.get(`${API}/notes`)).json();
-        return list.notes.find((n: Note) => n.title === title)?.step;
+        // Lecture refaite au besoin (réponse parfois libérée pendant le sondage).
+        try {
+          const r = await page.request.get(`${API}/notes`);
+          const list = JSON.parse(await r.text());
+          return list.notes.find((n: Note) => n.title === title)?.step;
+        } catch {
+          return "?";
+        }
       })
       .not.toBe("recording");
+    // Routes détachées avant la fin : une interception en cours ne lit pas une réponse déjà libérée.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 });
 
@@ -446,10 +460,18 @@ test.describe("micro simulé, Nova en erreur", () => {
     // La note quitte l'enregistrement (rien ne reste « en cours » pour les tests suivants).
     await expect
       .poll(async () => {
-        const list = await (await page.request.get(`${API}/notes`)).json();
-        return list.notes.find((n: Note) => n.title === titre)?.step;
+        // Lecture refaite au besoin (réponse parfois libérée pendant le sondage).
+        try {
+          const r = await page.request.get(`${API}/notes`);
+          const list = JSON.parse(await r.text());
+          return list.notes.find((n: Note) => n.title === titre)?.step;
+        } catch {
+          return "?";
+        }
       })
       .not.toBe("recording");
+    // Routes détachées avant la fin : une interception en cours ne lit pas une réponse déjà libérée.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 });
 
