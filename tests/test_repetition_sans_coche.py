@@ -168,3 +168,35 @@ def test_vieille_ligne_sans_debut_de_serie_garde_le_31(paris, todo_vide, monkeyp
     assert _sonne(monkeypatch, _local(2026, 2, 28, 9, 0, 10)) == ["2026-02-28T09:00"]
     assert _sonne(monkeypatch, _local(2026, 3, 28, 9, 0, 10)) == []
     assert _sonne(monkeypatch, _local(2026, 3, 31, 9, 0, 10)) == ["2026-03-31T09:00"]
+
+
+# ---------------------------------------------------------------- « en retard » d'une tâche répétée
+@pytest.mark.parametrize(("now", "recur", "remind", "due", "attendu"), [
+    ((2026, 12, 23, 14, 0), "jour", "2026-12-23T09:00", "", "aujourdhui"),             # a sonné ce matin : encore du jour
+    ((2026, 12, 23, 14, 0), "jour", "2026-12-23T09:00", "2026-12-23", "aujourdhui"),
+    ((2026, 12, 24, 8, 0), "jour", "2026-12-23T09:00", "", "retard"),                  # le lendemain, avant la suivante
+    ((2026, 12, 23, 14, 0), "semaine", "2026-12-21T09:00", "", "retard"),              # lundi oubliée, on est mercredi
+    ((2026, 12, 23, 14, 0), "", "2026-12-23T09:00", "", "retard"),                     # une seule fois : comme avant
+    ((2026, 12, 23, 8, 0), "jour", "2026-12-23T09:00", "", "aujourdhui"),
+])
+def test_retard_d_une_tache_repetee_a_partir_du_lendemain(paris, tmp_path, now, recur, remind, due, attendu):
+    """Même réponse dans le backend (todo_bucket) et dans le Studio (rules.ts)."""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    t = {"done": False, "due": due, "remind_at": remind, "recur": recur,
+         "remind_ts": datetime.fromisoformat(remind).timestamp()}
+    assert work.todo_bucket(t, datetime(*now)) == attendu
+    if not (node := shutil.which("node")):
+        pytest.skip("node absent")
+    src = Path(__file__).resolve().parent.parent / "livekit_app" / "components" / "studio" / "work" / "rules.ts"
+    (tmp_path / "rules.ts").write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+    wall = datetime(*now).strftime("%Y-%m-%dT%H:%M")
+    (tmp_path / "t.mjs").write_text(
+        'import { todoBucketAt } from "./rules.ts";\n'
+        f"console.log(todoBucketAt({json.dumps(t)}, {json.dumps(wall)}, {_local(*now)}));", encoding="utf-8")
+    out = subprocess.run([node, "--experimental-strip-types", "--no-warnings", str(tmp_path / "t.mjs")],
+                         capture_output=True, text=True, timeout=30)
+    assert out.stdout.strip() == attendu, out.stderr

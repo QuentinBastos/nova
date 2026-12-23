@@ -413,6 +413,7 @@ export function shellSnapshot(
     due: string;
     remind_at: string;
     remind_ts?: number | null;
+    recur?: string | null;
     done: boolean;
   }[],
   now: string

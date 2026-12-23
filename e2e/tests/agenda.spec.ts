@@ -54,3 +54,29 @@ test("l’agenda garde l’heure de la série quand une fois est reportée", asy
   expect(await rows.count()).toBeGreaterThanOrEqual(3);
   for (const i of [1, 2]) await expect(rows.nth(i)).toContainText("18h00");
 });
+
+test("l’agenda montre les prochaines fois d’une tâche répétée en retard", async ({
+  page,
+}) => {
+  await page.goto("/?view=todo");
+  const title = unique("Poubelles");
+  const r = await page.request.post("/backend/api/todos", {
+    data: { title, remind_at: `${isoDay(1)}T09:00`, recur: "semaine" },
+  });
+  expect(r.ok()).toBeTruthy();
+  // Sonnée avant-hier et jamais cochée : en retard, et elle sonnera de nouveau la semaine prochaine.
+  const late = await page.request.patch(
+    `/backend/api/todos/${(await r.json()).id}`,
+    { data: { remind_at: `${isoDay(-2)}T09:00` } },
+  );
+  expect(late.ok()).toBeTruthy();
+  await page.reload();
+  await page.getByRole("radio", { name: "Agenda" }).click();
+  await expect(
+    page
+      .getByRole("region", { name: "En retard" })
+      .getByRole("button", { name: new RegExp(title) }),
+  ).toBeVisible();
+  const rows = page.getByRole("button", { name: new RegExp(title) });
+  expect(await rows.count()).toBeGreaterThanOrEqual(2);
+});

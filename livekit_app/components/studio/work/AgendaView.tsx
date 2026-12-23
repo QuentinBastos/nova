@@ -78,21 +78,23 @@ export function agendaEntries(todos: Todo[], now: Date, days = AGENDA_DAYS) {
   };
   for (const t of todos) {
     if (t.done) continue;
-    if (todoBucket(t) === 'retard') {
+    const recur = (t.recur || '') as Recur | '';
+    const isLate = todoBucket(t) === 'retard';
+    if (isLate) {
       late.push(t);
-      continue;
+      // Une tâche répétée sonnera de nouveau même si on ne la coche pas : ses prochaines fois restent montrées.
+      if (!recur || !t.remind_at) continue;
     }
     const base = parseLocal(t.remind_at || t.due);
     if (!base) continue;
     const timed = Boolean(t.remind_at);
-    const recur = (t.recur || '') as Recur | '';
     if (!recur || !t.remind_at) {
       if (base >= start && base < end) add({ todo: t, at: base, timed, repeat: false });
       continue;
     }
     // Le rappel actuel, puis les fois suivantes de la série, comptées depuis son début : un rappel reporté
     // (9 h repoussé à 10 h) ne décale pas les autres jours, comme côté backend.
-    if (base >= start && base < end) add({ todo: t, at: base, timed, repeat: false });
+    if (!isLate && base >= start && base < end) add({ todo: t, at: base, timed, repeat: false });
     const series = (t.series_start && parseLocal(t.series_start)) || base;
     const k0 = firstNear(series, base, recur);
     for (let k = k0; k < k0 + 400; k++) {

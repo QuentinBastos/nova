@@ -4,7 +4,13 @@
 
 export type TodoBucket = 'retard' | 'aujourdhui' | 'bientot' | 'plustard' | 'fait';
 /** `remind_ts` : instant du rappel (secondes depuis 1970) donné par le backend ; remind_at n'est que l'heure murale. */
-type TodoDates = { due: string; remind_at: string; remind_ts?: number | null; done: boolean };
+type TodoDates = {
+  due: string;
+  remind_at: string;
+  remind_ts?: number | null;
+  done: boolean;
+  recur?: string | null;
+};
 
 /** Quand une tâche « tombe » (affichage, tri) : son rappel s'il y en a un, sinon son échéance. */
 export function todoWhen(t: { due: string; remind_at: string }): string {
@@ -37,7 +43,7 @@ function whenKey(t: { due: string; remind_at: string; remind_ts?: number | null 
 
 /**
  * Où tombe une tâche, à `now` (AAAA-MM-JJTHH:MM, heure du Mac). En retard : échéance passée, ou, sans
- * échéance, rappel passé. Un rappel du jour (passé ou non) range la tâche dans « aujourd'hui », même si son
+ * échéance, rappel passé (d'une tâche répétée : passé depuis un autre jour). Un rappel du jour (passé ou non) range la tâche dans « aujourd'hui », même si son
  * échéance est plus loin ; un rappel d'un jour passé ne compte plus quand il y a une échéance à venir.
  * « Rappel passé » compare des instants quand on les a (`remind_ts` et `nowTs`, secondes) : au changement d'heure
  * d'automne, le 02:15 du second passage n'est pas en retard au premier 02:45. Sinon, les heures murales.
@@ -48,8 +54,11 @@ export function todoBucketAt(t: TodoDates, now: string, nowTs?: number): TodoBuc
   const due = (t.due || '').slice(0, 10);
   const rem = t.remind_at || '';
   const remPassed = t.remind_ts != null && nowTs !== undefined ? t.remind_ts <= nowTs : rem <= now;
-  if (due ? due < today : rem !== '' && remPassed) return 'retard';
   const remDay = rem.slice(0, 10);
+  // Tâche répétée qui a sonné aujourd'hui : encore du jour ; elle ne tarde qu'à partir du lendemain, jusqu'à sa fois
+  // suivante, où elle sonne de nouveau.
+  const rangToday = Boolean(t.recur) && remDay === today;
+  if (due ? due < today : rem !== '' && remPassed && !rangToday) return 'retard';
   if (due === today || remDay === today) return 'aujourdhui';
   const days = [due, remDay].filter((d) => d && d > today).sort();
   if (!days.length) return 'plustard';

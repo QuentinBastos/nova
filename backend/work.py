@@ -826,7 +826,8 @@ def todo_mark_reminded(todo_id: int, remind_at: str, remind_ts: float | None = N
 
 def todo_bucket(t: dict[str, Any], now: datetime | None = None) -> str:
     """Où tombe une tâche : retard, aujourdhui, bientot (7 jours), plustard ou fait. Même règle que le Studio
-    (livekit_app/components/studio/work/rules.ts) : en retard = échéance passée, ou, sans échéance, rappel passé.
+    (livekit_app/components/studio/work/rules.ts) : en retard = échéance passée, ou, sans échéance, rappel passé
+    (d'une tâche répétée : passé depuis un autre jour).
     Un rappel du jour (passé ou non) range la tâche dans « aujourd'hui », même si son échéance est plus loin.
     « Rappel passé » compare des instants (remind_ts) ; les jours restent ceux de l'heure murale locale.
     `now` : heure locale de la machine sans fuseau, ou instant avec fuseau."""
@@ -839,9 +840,12 @@ def todo_bucket(t: dict[str, Any], now: datetime | None = None) -> str:
     today = now.strftime("%Y-%m-%d")
     due, rem = (t.get("due") or "")[:10], t.get("remind_at") or ""
     rem_ts = _remind_instant(t) if rem else None
-    if (due < today) if due else (rem_ts is not None and rem_ts <= now_ts):
-        return "retard"
     rem_day = rem[:10]
+    # Tâche répétée qui a sonné aujourd'hui : encore du jour, elle ne tarde qu'à partir du lendemain (et jusqu'à sa
+    # fois suivante, où elle sonne de nouveau : _roll_recurring).
+    rang_today = bool(t.get("recur")) and rem_day == today
+    if (due < today) if due else (rem_ts is not None and rem_ts <= now_ts and not rang_today):
+        return "retard"
     if today in (due, rem_day):
         return "aujourdhui"
     days = [d for d in (due, rem_day) if d and d > today]
