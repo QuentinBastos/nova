@@ -62,18 +62,25 @@ def save_settings(agents: bool | None = None, morning_time: str | None = None,
     return get_settings()
 
 
-async def _notify(title: str, body: str, url: str, tag: str, reply: str | None = None) -> bool:
+async def _notify(title: str, body: str, url: str, tag: str, reply: str | None = None,
+                  skip: frozenset[str] | set[str] = frozenset(), done: set[str] | None = None) -> bool:
     """Téléphone (push) et machine maison ; un canal qui échoue n'empêche pas l'autre. `reply` : conversation qui
     attend ta réponse (l'appli Android propose d'y répondre depuis la notification). Vrai si elle est arrivée : sur un
-    téléphone, ou sur la machine quand il n'y a aucun téléphone (sa bannière seule, Wi-Fi coupé, ne suffit pas)."""
+    téléphone, ou sur la machine quand il n'y a aucun téléphone (sa bannière seule, Wi-Fi coupé, ne suffit pas).
+    Nouvel essai : `skip` saute les canaux déjà réussis (pas de seconde bannière), `done` reçoit ceux qui réussissent."""
     got: dict[str, Any] = {}
-    for name, send in (("push", push.send_all(title, body, url=url, tag=tag, reply=reply)),
-                       ("machine", oskit.notify(title, body, url=url))):
+    for name, make in (("push", lambda: push.send_all(title, body, url=url, tag=tag, reply=reply)),
+                       ("machine", lambda: oskit.notify(title, body, url=url))):
+        if name in skip:
+            continue
         try:
-            got[name] = await asyncio.wait_for(send, 20)
+            got[name] = await asyncio.wait_for(make(), 20)
         except Exception:  # noqa: BLE001
             log.exception("alerte %s", tag)
-    return bool(got.get("push")) or (bool(got.get("machine")) and push.active_count() == 0)
+    if done is not None:
+        done.update(name for name, ok in got.items() if ok)
+    machine = "machine" in skip or bool(got.get("machine"))
+    return bool(got.get("push")) or (machine and push.active_count() == 0)
 
 
 async def note_ready(note_id: str, title: str, ok: bool, error: str = "") -> None:
@@ -227,6 +234,8 @@ FLASH_DELIVERED = "flash_delivered"
 
 # Attente du flash par le résumé du matin : 36 × 10 s, six minutes au plus (Voxtral prépare en 2 à 3 min).
 FLASH_WAIT_ROUNDS = 36
+# Canaux du résumé du matin déjà réussis aujourd'hui (jour → {"machine", "push"}), pour ses nouveaux essais.
+_morning_done: dict[str, set[str]] = {}
 
 
 def _flash_pending(now: datetime) -> bool:
@@ -253,15 +262,24 @@ async def send_morning_unless_flash() -> dict[str, str] | bool | None:
     Faux s'il n'est arrivé nulle part : la boucle le retente au lieu de le marquer envoyé.
     Flash du jour dû mais pas encore parti (sa préparation dure de 30 s à 3 min ; rattrapage au réveil du Mac, ou
     mêmes heures) : on l'attend d'abord, sinon les deux notifications partaient."""
-    for _ in range(FLASH_WAIT_ROUNDS):
-        if not _flash_pending(datetime.now()):
-            break
-        await asyncio.sleep(10)
-    if _memory and _memory.kv_get(FLASH_DELIVERED) == datetime.now().strftime("%Y-%m-%d"):
+    # Décidé une fois : si sa fenêtre d'une heure se ferme pendant sa préparation, on l'attend quand même.
+    if _flash_pending(datetime.now()):
+        for _ in range(FLASH_WAIT_ROUNDS):
+            today = datetime.now().strftime("%Y-%m-%d")
+            if not _memory or today in (_memory.kv_get("flash_sent"), _memory.kv_get(FLASH_DELIVERED)):
+                break
+            await asyncio.sleep(10)
+    today = datetime.now().strftime("%Y-%m-%d")
+    if _memory and _memory.kv_get(FLASH_DELIVERED) == today:
         log.info("Résumé du matin non envoyé : le flash info du jour est parti")
         return None
     summary = await morning_summary()
-    if await _notify(summary["title"], summary["body"], "/?view=today", "morning") is False:
+    # Canaux déjà réussis ce matin (essai précédent : bannière affichée, téléphone injoignable) : sautés.
+    done = _morning_done.setdefault(today, set())
+    for day in [d for d in _morning_done if d != today]:
+        del _morning_done[day]
+    if await _notify(summary["title"], summary["body"], "/?view=today", "morning", skip=set(done),
+                     done=done) is False:
         log.warning("Résumé du matin arrivé sur aucun appareil : nouvel essai")
         return False
     return summary

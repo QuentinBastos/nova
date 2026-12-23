@@ -176,7 +176,7 @@ def test_sans_voix_pas_de_flash(sources):
 def test_notification_ouvre_le_flash(sources, monkeypatch):
     sent = []
 
-    async def fake(title, body, url, tag, reply=None):
+    async def fake(title, body, url, tag, reply=None, **_k):
         sent.append((title, body, url, tag))
 
     monkeypatch.setattr(alerts, "_notify", fake)
@@ -448,7 +448,7 @@ def test_une_seule_notification_le_matin(sources, monkeypatch):
     # Le flash du jour parti, le résumé du matin programmé ne repart pas ; « Essayer maintenant » le donne toujours.
     sent = []
 
-    async def fake(title, body, url, tag, reply=None):
+    async def fake(title, body, url, tag, reply=None, **_k):
         sent.append(tag)
 
     async def summary():
@@ -546,3 +546,50 @@ def test_le_resume_attend_le_flash_en_preparation(sources, monkeypatch):
         assert asyncio.run(alerts.send_morning_unless_flash()) == {"title": "Bonjour", "body": "rien"}
         assert waits == [] and sent == [1]
     main.memory.kv_set("flash_time", "")
+
+
+def test_resume_retente_sans_seconde_banniere_et_flash_attendu_hors_fenetre(sources, monkeypatch):
+    """Résumé retenté (téléphone injoignable au premier essai) : la bannière de la machine ne repart pas ; et un
+    flash dû au début de l'attente est attendu même si sa fenêtre d'une heure se ferme pendant sa préparation."""
+    from backend import oskit, push
+
+    alerts.setup(main.memory)
+    alerts._morning_done.clear()
+    main.memory.kv_set("flash_time", "")
+    main.memory.kv_set(alerts.FLASH_DELIVERED, "")
+    calls = []
+    phones = iter([0, 1])
+
+    async def machine(*_a, **_k):
+        calls.append("machine")
+        return True
+
+    async def phone(*_a, **_k):
+        calls.append("push")
+        return next(phones)
+
+    async def summary():
+        return {"title": "Bonjour", "body": "rien"}
+
+    monkeypatch.setattr(oskit, "notify", machine)
+    monkeypatch.setattr(push, "send_all", phone)
+    monkeypatch.setattr(push, "active_count", lambda: 1)
+    monkeypatch.setattr(alerts, "morning_summary", summary)
+    assert asyncio.run(alerts.send_morning_unless_flash()) is False      # téléphone injoignable
+    assert asyncio.run(alerts.send_morning_unless_flash()) == {"title": "Bonjour", "body": "rien"}
+    assert calls == ["push", "machine", "push"]                           # une seule bannière
+
+    # Flash dû au départ, fenêtre fermée pendant l'attente : on l'attend quand même, puis le résumé se tait.
+    pending = iter([True])
+    monkeypatch.setattr(alerts, "_flash_pending", lambda _now: next(pending, False))
+    rounds = []
+
+    async def wait(_s):
+        rounds.append(1)
+        if len(rounds) == 2:
+            main.memory.kv_set(alerts.FLASH_DELIVERED, time.strftime("%Y-%m-%d"))
+
+    monkeypatch.setattr(alerts.asyncio, "sleep", wait)
+    assert asyncio.run(alerts.send_morning_unless_flash()) is None
+    assert len(rounds) == 2
+    main.memory.kv_set(alerts.FLASH_DELIVERED, "")
