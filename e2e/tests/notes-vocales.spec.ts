@@ -482,3 +482,12 @@ test.describe("import raté", () => {
     expect(list.notes.filter((n: Note) => n.title === title)).toHaveLength(0);
   });
 });
+
+test("Notes hors connexion : une phrase en français, pas « Failed to fetch »", async ({
+  page,
+}) => {
+  await page.route("**/backend/api/notes**", (route) => route.abort("failed"));
+  await page.goto("/?view=notes");
+  await expect(page.getByText(/Nova injoignable/).first()).toBeVisible();
+  await expect(page.getByText(/Failed to fetch|Load failed/)).toHaveCount(0);
+});

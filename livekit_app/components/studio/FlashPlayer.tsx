@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pause, Play, X } from 'lucide-react';
 import { shellPlayFlash } from './NativeAppSection';
-import { httpMessage } from './http';
+import { errorText, httpMessage } from './http';
 import { cx } from './ui';
 
 /** `fresh` : un bulletin tout neuf (« Actualiser ») ; sinon celui du jour s'il existe, lu tout de suite. */
@@ -158,7 +158,7 @@ export function FlashPlayer({
         await audio.play().catch(() => undefined);
       } catch (e) {
         if (cancelled) return;
-        setError(e instanceof Error ? e.message : 'Nova est injoignable');
+        setError(errorText(e, true));
         setPhase('error');
       }
     })();

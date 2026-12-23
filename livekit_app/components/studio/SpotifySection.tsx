@@ -5,7 +5,7 @@
 // ensuite le Spotify ouvert sur son téléphone : lancer, pause, suivant, volume.
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { httpMessage } from './http';
+import { errorText, httpMessage } from './http';
 import { SectionHeader } from './ui';
 
 type Status = { client_id: string; linked: boolean; account: string; callback: string };
@@ -66,7 +66,7 @@ export function SpotifySection({ open }: { open: boolean }) {
       }
       return true;
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Nova est injoignable');
+      toast.error(errorText(e, true));
       return false;
     } finally {
       setBusy(false);

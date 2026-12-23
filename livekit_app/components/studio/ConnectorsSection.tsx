@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ChevronDown, FileCog, Loader2, Plug, RotateCw } from 'lucide-react';
 import { toast } from 'sonner';
-import { httpMessage } from './http';
+import { errorText, httpMessage } from './http';
 import { SectionHeader, Switch, cx } from './ui';
 
 type McpState = 'ready' | 'starting' | 'idle' | 'error' | 'off' | 'ignored' | 'elsewhere';
@@ -82,7 +82,7 @@ export function ConnectorsSection({ open }: { open: boolean }) {
       setConfigError(data.error ?? '');
       setError(null);
     } catch (e) {
-      setError((e as Error).message);
+      setError(errorText(e));
     } finally {
       setTick((t) => t + 1);
     }
@@ -106,7 +106,7 @@ export function ConnectorsSection({ open }: { open: boolean }) {
     try {
       await run();
     } catch (e) {
-      toast.error((e as Error).message);
+      toast.error(errorText(e, true));
     } finally {
       setBusy(null);
     }

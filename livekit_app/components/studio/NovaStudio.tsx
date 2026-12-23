@@ -47,6 +47,7 @@ import { SpotifySection } from './SpotifySection';
 import { TabBar } from './TabBar';
 import { UpdateBanner, UpdateDialog, refreshUpdate, useUpdateWatch } from './UpdateFlow';
 import { type QuestionEvent, agentEventsOf, answerAsMessage, applyAgentEvent } from './agentEvents';
+import { httpMessage } from './http';
 import { NotesView, requestNoteOpen } from './notes/NotesView';
 import { noteIdFromHref, pageHref } from './notes/mdEdit';
 import { checkBuild } from './offline';
@@ -933,12 +934,7 @@ export function NovaStudio() {
         void refreshUpdate();
         throw new Error('Nova se met à jour et redémarre dans quelques minutes');
       }
-      if (!resp.ok || !resp.body)
-        throw new Error(
-          resp.status >= 500
-            ? `erreur du serveur (${resp.status})`
-            : `refus du serveur (${resp.status})`
-        );
+      if (!resp.ok || !resp.body) throw new Error(httpMessage(resp.status));
 
       // Message reçu par Nova : une coupure à partir d'ici n'est plus « message non envoyé » (le réessayer en
       // ferait un doublon), seulement une réponse interrompue, relue quand elle finit.

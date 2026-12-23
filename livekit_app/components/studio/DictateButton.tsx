@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Loader2, Mic, Square } from 'lucide-react';
 import { toast } from 'sonner';
 import { shellAudioReset } from './NativeAppSection';
-import { httpMessage } from './http';
+import { errorText, httpMessage } from './http';
 import { STEP_MS, SilenceWatch, rmsOf } from './silence';
 import { cx } from './ui';
 
@@ -183,7 +183,7 @@ export function DictateButton({
       } else if (handsFreeRef.current) onNothingRef.current?.();
       else toast('Rien entendu');
     } catch (e) {
-      toast.error(`Dictée impossible : ${(e as Error).message}`);
+      toast.error(`Dictée impossible : ${errorText(e)}`);
     } finally {
       setState('idle');
     }

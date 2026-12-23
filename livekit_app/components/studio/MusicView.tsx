@@ -20,7 +20,7 @@ import {
   Speaker,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { httpMessage } from './http';
+import { errorText, httpMessage } from './http';
 import { IconButton, SectionHeader, cx } from './ui';
 import { PageHeader } from './work/Workspace';
 
@@ -76,7 +76,7 @@ export async function spotifyControl(body: Record<string, unknown>): Promise<boo
     await api('control', body);
     return true;
   } catch (e) {
-    toast.error(e instanceof Error ? e.message : 'Spotify ne répond pas');
+    toast.error(errorText(e, true));
     return false;
   }
 }
@@ -235,7 +235,7 @@ export function MusicView({
     const timer = window.setTimeout(() => {
       api<Results>(`search?q=${encodeURIComponent(q)}`)
         .then((r) => seq === searchSeq.current && setResults(r))
-        .catch((e) => toast.error(e instanceof Error ? e.message : 'Recherche impossible'));
+        .catch((e) => toast.error(`Recherche impossible : ${errorText(e)}`));
     }, 350);
     return () => window.clearTimeout(timer);
   }, [query]);
@@ -245,7 +245,7 @@ export function MusicView({
       await api('play', { uri });
       window.setTimeout(() => void reload(), 700);
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Spotify ne répond pas');
+      toast.error(errorText(e, true));
     }
   };
   const control = async (body: Record<string, unknown>, optimistic?: Partial<PlayerState>) => {

@@ -22,3 +22,20 @@ export function httpMessage(status: number, capital = false): string {
   const out = `${text} (${status})`;
   return capital ? out.charAt(0).toUpperCase() + out.slice(1) : out;
 }
+
+/** Message montrable d'une erreur attrapée. Réseau coupé ou machine maison en veille (« Failed to fetch » sur
+ *  Chrome, « Load failed » sur Safari, « NetworkError… » sur Firefox), délai dépassé, réponse qui n'est pas du JSON
+ *  (page d'un relais) : une phrase en français. Un message déjà écrit par Nova ou par le Studio reste tel quel. */
+export function errorText(e: unknown, capital = false): string {
+  const err = e as { name?: string; message?: string } | null;
+  const text =
+    (e instanceof TypeError && /fetch|load failed|network/i.test(err?.message ?? '')) ||
+    err?.name === 'TimeoutError'
+      ? 'Nova injoignable, vérifie la connexion à la machine maison'
+      : err?.name === 'AbortError'
+        ? 'demande interrompue'
+        : e instanceof SyntaxError
+          ? 'réponse illisible de Nova'
+          : err?.message || 'erreur inattendue';
+  return capital ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+}

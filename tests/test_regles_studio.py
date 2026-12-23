@@ -128,6 +128,38 @@ console.log(JSON.stringify([
 
 
 @pytest.mark.skipif(not NODE, reason="Node requis")
+def test_erreur_reseau_dite_en_francais(tmp_path):
+    """Réseau coupé (« Failed to fetch », « Load failed », « NetworkError… »), délai dépassé, réponse pas en JSON :
+    une phrase en français. Un vrai bug (TypeError d'un autre genre) ou un message de Nova restent tels quels."""
+    shutil.copy(WORK_UI.parent / "http.ts", tmp_path / "http.ts")
+    (tmp_path / "essai.mts").write_text("""
+import { errorText } from './http.ts';
+const named = (name) => Object.assign(new Error('The operation was aborted.'), { name });
+console.log(JSON.stringify([
+  errorText(new TypeError('Failed to fetch')),
+  errorText(new TypeError('Load failed'), true),
+  errorText(new TypeError('NetworkError when attempting to fetch resource.')),
+  errorText(named('TimeoutError')),
+  errorText(named('AbortError')),
+  errorText(new SyntaxError('Unexpected token < in JSON')),
+  errorText(new TypeError('x is undefined')),
+  errorText(new Error('Note introuvable')),
+  errorText(null, true),
+]));
+""", encoding="utf-8")
+    p = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if p.returncode and "strip-types" in p.stderr:
+        pytest.skip("Node trop ancien pour --experimental-strip-types")
+    assert p.returncode == 0, p.stderr
+    off = "Nova injoignable, vérifie la connexion à la machine maison"
+    assert json.loads(p.stdout.strip().splitlines()[-1]) == [
+        off, off, off, off, "demande interrompue", "réponse illisible de Nova", "x is undefined",
+        "Note introuvable", "Erreur inattendue",
+    ]
+
+
+@pytest.mark.skipif(not NODE, reason="Node requis")
 def test_le_29_02_sans_annee_comme_le_29_fevrier(tmp_path):
     """« le 29/02 » sans année : la prochaine année bissextile, comme « le 29 février » (avant : rien, et la date
     restait dans le titre). Les autres dates en chiffres ne changent pas."""

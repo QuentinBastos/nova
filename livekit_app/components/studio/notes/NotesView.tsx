@@ -37,7 +37,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Streamdown } from 'streamdown';
-import { httpMessage } from '../http';
+import { errorText, httpMessage } from '../http';
 import { notesRehypePlugins } from '../safeMarkdown';
 import {
   GlassMenu,
@@ -117,14 +117,21 @@ const CHUNK_MS = 30_000;
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const isJson = typeof init?.body === 'string';
-  const r = await fetch(API + path, {
-    ...init,
-    headers: {
-      ...NOVA,
-      ...(isJson ? { 'Content-Type': 'application/json' } : {}),
-      ...init?.headers,
-    },
-  });
+  let r: Response;
+  try {
+    r = await fetch(API + path, {
+      ...init,
+      headers: {
+        ...NOVA,
+        ...(isJson ? { 'Content-Type': 'application/json' } : {}),
+        ...init?.headers,
+      },
+    });
+  } catch (e) {
+    // Réseau coupé : une phrase, pas « Failed to fetch » ou « Load failed » (sans code : pas un refus de Nova,
+    // l'enregistrement en cours garde ses morceaux pour les renvoyer).
+    throw new Error(errorText(e));
+  }
   if (!r.ok) {
     let detail = '';
     try {
@@ -350,7 +357,11 @@ function Recorder({
         setError(
           (e as Error).name === 'NotAllowedError'
             ? 'Micro refusé : autorise-le pour ce site dans le navigateur'
-            : `Micro indisponible (${(e as Error).message})`
+            : (e as Error).name === 'NotFoundError'
+              ? 'Aucun micro trouvé sur cet appareil'
+              : (e as Error).name === 'NotReadableError'
+                ? 'Micro occupé par une autre application'
+                : `Micro indisponible (${errorText(e)})`
         );
       }
     })();

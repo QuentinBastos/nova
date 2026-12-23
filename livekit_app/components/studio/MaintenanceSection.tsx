@@ -26,7 +26,7 @@ import {
   useUpdateFlow,
   waitingText,
 } from './UpdateFlow';
-import { httpMessage } from './http';
+import { errorText, httpMessage } from './http';
 import { ModalDialog, SectionHeader, cx } from './ui';
 
 type Health = {
@@ -568,7 +568,7 @@ function MirrorRow({
       else toast.success('Dossier enregistré : la dernière sauvegarde y est copiée');
       onChanged();
     } catch (e) {
-      toast.error((e as Error).message);
+      toast.error(errorText(e, true));
     } finally {
       setBusy(false);
     }

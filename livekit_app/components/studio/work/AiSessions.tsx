@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { httpMessage } from '../http';
+import { errorText, httpMessage } from '../http';
 import { IconButton, cx } from '../ui';
 import { PageHeader } from './Workspace';
 
@@ -120,7 +120,7 @@ function useBusy() {
     try {
       await fn();
     } catch (e) {
-      toast.error((e as Error).message);
+      toast.error(errorText(e, true));
     } finally {
       setBusy(null);
     }

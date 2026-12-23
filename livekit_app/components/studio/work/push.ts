@@ -2,6 +2,7 @@
 // Exige un contexte sécurisé : https://<machine>.ts.net:8430 sur le téléphone, ou localhost sur la machine maison.
 import { useCallback, useEffect, useState } from 'react';
 import { androidModel } from '../PairScreen';
+import { httpMessage } from '../http';
 import { API } from './api';
 
 export type PushState = 'unsupported' | 'denied' | 'off' | 'on' | 'busy';
@@ -105,7 +106,7 @@ export function usePushNotifications() {
       const permission = await Notification.requestPermission();
       if (permission !== 'granted') return setState(permission === 'denied' ? 'denied' : 'off');
       const reg = await registerNovaWorker();
-      if (!reg) throw new Error('service worker absent');
+      if (!reg) throw new Error('ce navigateur ne permet pas les notifications de Nova');
       await navigator.serviceWorker.ready;
       // Nova coupée : un message clair, pas « Unexpected token… is not valid JSON ».
       const keyResp = await fetch(`${API}/push/key`).catch(() => null);
@@ -128,7 +129,9 @@ export function usePushNotifications() {
         // dirait « Notifs activées » sans qu'aucun rappel n'arrive.
         if (!existing) await sub.unsubscribe().catch(() => false);
         throw new Error(
-          r ? `Nova a refusé l'abonnement (${r.status})` : 'Nova ne répond pas, réessaie plus tard'
+          r
+            ? `Nova a refusé l'abonnement : ${httpMessage(r.status)}`
+            : 'Nova ne répond pas, réessaie plus tard'
         );
       }
       writeFlag(ATTACHED_KEY, sub.endpoint);

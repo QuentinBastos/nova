@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { errorText } from '../http';
 import { TAILSCALE_ANDROID, canOpenTailscale } from '../offline';
 import { useProfile } from '../profile';
 import { GlassMenu, IconButton, MenuItem, Segmented, cx } from '../ui';
@@ -501,7 +502,15 @@ function PushToggle() {
               toast.success('Les rappels arriveront sur cet appareil');
             }
           } catch (e) {
-            toast.error(`Activation impossible : ${(e as Error).message}`);
+            // Refus du service de notifications du navigateur (DOMException en anglais : « Registration
+            // failed - push service error », Brave ou navigateur sans les services Google) : dit en français.
+            toast.error(
+              `Activation impossible : ${
+                e instanceof DOMException
+                  ? 'le navigateur n’a pas pu s’abonner aux notifications'
+                  : errorText(e)
+              }`
+            );
           }
         }}
         title={
