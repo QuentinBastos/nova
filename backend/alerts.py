@@ -225,10 +225,38 @@ def _night_activity() -> str:
 FLASH_DELIVERED = "flash_delivered"
 
 
+# Attente du flash par le résumé du matin : 36 × 10 s, six minutes au plus (Voxtral prépare en 2 à 3 min).
+FLASH_WAIT_ROUNDS = 36
+
+
+def _flash_pending(now: datetime) -> bool:
+    """Le flash du jour doit partir avant le résumé : réglé, voix installée, dans sa fenêtre d'envoi (ce jour-là
+    s'il n'est pas sauté), et ni parti ni abandonné aujourd'hui."""
+    conf = get_settings()
+    at = conf.get("flash_time") or ""
+    if not at or not conf.get("flash_voice") or not _memory:
+        return False
+    if weekend_off(bool(conf.get("flash_weekdays")), now):
+        return False
+    today = now.strftime("%Y-%m-%d")
+    if _memory.kv_get("flash_sent") == today or _memory.kv_get(FLASH_DELIVERED) == today:
+        return False
+    hh, mm = (int(x) for x in at.split(":"))
+    target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    # Dans sa fenêtre de rattrapage (une heure, comme _daily_forever) : passée, il ne partira plus ce jour-là.
+    return target <= now < target + timedelta(hours=1)
+
+
 async def send_morning_unless_flash() -> dict[str, str] | bool | None:
     """Résumé du matin programmé : sauté si le flash du jour est déjà parti, qui redit déjà la météo, l'agenda et les
     rappels (une seule notification le matin). « Essayer maintenant » passe par send_morning, sans ce filtre.
-    Faux s'il n'est arrivé nulle part : la boucle le retente au lieu de le marquer envoyé."""
+    Faux s'il n'est arrivé nulle part : la boucle le retente au lieu de le marquer envoyé.
+    Flash du jour dû mais pas encore parti (sa préparation dure de 30 s à 3 min ; rattrapage au réveil du Mac, ou
+    mêmes heures) : on l'attend d'abord, sinon les deux notifications partaient."""
+    for _ in range(FLASH_WAIT_ROUNDS):
+        if not _flash_pending(datetime.now()):
+            break
+        await asyncio.sleep(10)
     if _memory and _memory.kv_get(FLASH_DELIVERED) == datetime.now().strftime("%Y-%m-%d"):
         log.info("Résumé du matin non envoyé : le flash info du jour est parti")
         return None

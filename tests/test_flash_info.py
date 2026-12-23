@@ -6,7 +6,7 @@ import json
 import shutil
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import numpy as np
 import pytest
@@ -508,3 +508,41 @@ def test_resume_du_matin_arrive_nulle_part_retente(sources, monkeypatch):
     asyncio.run(alerts.send_flash())
     assert main.memory.kv_get(alerts.FLASH_DELIVERED) == ""   # le résumé garde sa chance
     main.memory.kv_set("morning_time", "")
+
+
+def test_le_resume_attend_le_flash_en_preparation(sources, monkeypatch):
+    """Flash et résumé dans la même minute (ou rattrapés ensemble au réveil) : le résumé attend que le flash parte,
+    puis se tait ; un flash hors de sa fenêtre (heure passée depuis plus d'une heure) ne le fait pas attendre."""
+    alerts.setup(main.memory)
+    today = time.strftime("%Y-%m-%d")
+    main.memory.kv_set("flash_time", time.strftime("%H:%M"))
+    main.memory.kv_set("flash_sent", "")
+    main.memory.kv_set(alerts.FLASH_DELIVERED, "")
+    waits = []
+    sent = []
+
+    async def flash_part_pendant_l_attente(_s):
+        waits.append(1)
+        main.memory.kv_set(alerts.FLASH_DELIVERED, today)   # la boucle du flash finit pendant ce temps
+
+    async def notify(*_a, **_k):
+        sent.append(1)
+        return True
+
+    async def summary():
+        return {"title": "Bonjour", "body": "rien"}
+
+    monkeypatch.setattr(alerts.asyncio, "sleep", flash_part_pendant_l_attente)
+    monkeypatch.setattr(alerts, "_notify", notify)
+    monkeypatch.setattr(alerts, "morning_summary", summary)
+    assert asyncio.run(alerts.send_morning_unless_flash()) is None    # sauté : le flash est arrivé
+    assert waits == [1] and sent == []
+    # Flash réglé il y a deux heures, jamais parti : sa fenêtre est passée, le résumé part sans attendre.
+    main.memory.kv_set(alerts.FLASH_DELIVERED, "")
+    earlier = datetime.now() - timedelta(hours=2)
+    main.memory.kv_set("flash_time", earlier.strftime("%H:%M"))
+    waits.clear()
+    if earlier.date() == datetime.now().date():
+        assert asyncio.run(alerts.send_morning_unless_flash()) == {"title": "Bonjour", "body": "rien"}
+        assert waits == [] and sent == [1]
+    main.memory.kv_set("flash_time", "")
