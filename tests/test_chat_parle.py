@@ -28,3 +28,28 @@ def test_reponse_parlee_transmise_a_l_agent(monkeypatch):
         cid = next(line for line in r.text.splitlines() if "conversation_id" in line)
         main.memory.delete_conversation(cid.split('"conversation_id": "')[1].split('"')[0])
     assert seen == [("Quel temps fait-il ?", True), ("Et demain ?", False)]
+
+
+def test_sans_mode_le_backend_garde_celui_choisi(monkeypatch):
+    """L'appli Android (conversation vocale) et le Studio avant son premier état envoient le message sans mode : le
+    backend prend celui choisi (ici Privé), jamais « auto » par défaut, qui pourrait partir vers le cloud. Un mode
+    inconnu suit la même règle ; un mode donné est respecté."""
+    from backend.router import Mode
+
+    seen = []
+
+    async def handle(text, cid, mode, send, history=None, spoken=False, ticket=None):
+        seen.append(mode)
+        await send({"type": "done"})
+        return cid
+
+    monkeypatch.setattr(main.agent, "handle", handle)
+    monkeypatch.setattr(main.router, "mode", Mode.PRIVE)
+    client = _client()
+    for body in ({"text": "Sans mode", "spoken": True}, {"text": "Mode inconnu", "mode": "turbo"},
+                 {"text": "Mode donné", "mode": "mac_only"}):
+        r = client.post("/api/chat", json=body)
+        assert r.status_code == 200
+        cid = next(line for line in r.text.splitlines() if "conversation_id" in line)
+        main.memory.delete_conversation(cid.split('"conversation_id": "')[1].split('"')[0])
+    assert seen == [Mode.PRIVE, Mode.PRIVE, Mode.MAC_ONLY]
