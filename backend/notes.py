@@ -694,6 +694,7 @@ def set_props(note_id: str, *, favorite: bool | None = None, icon: str | None = 
     if move:
         read(note_id)
         changes["parent"] = _check_parent(parent, moving=note_id)
+        changes["orphan_of"] = None   # rangée à la main : elle ne repart plus sous son ancienne parente
     return _update(note_id, **changes)
 
 
@@ -834,10 +835,21 @@ def restore(note_id: str) -> dict[str, Any]:
         meta.pop("trashed", None)
         meta.pop("trashed_with", None)
         if i == note_id and meta.get("parent") and not (root() / meta["parent"] / "note.json").is_file():
+            # Parente encore à la corbeille (ou effacée) : à la racine en attendant ; si la parente revient, elle
+            # reprend sa sous-page (orphan_of), tant qu'on ne l'a pas rangée ailleurs entre-temps.
+            meta["orphan_of"] = meta["parent"]
             meta["parent"] = None
+        elif i == note_id and not meta.get("parent") and meta.get("orphan_of") and \
+                (root() / meta["orphan_of"] / "note.json").is_file():
+            meta["parent"] = meta.pop("orphan_of")   # parente revenue pendant que celle-ci était à la corbeille
         _write_json(root() / i / "note.json", meta)
         if meta["step"] == "queued":   # supprimée en attente de traitement : elle reprend sa place dans la file
             _enqueue(i)
+    back = set(ids)
+    for d, m in _metas():
+        if m.get("orphan_of") in back and not m.get("parent"):
+            m["parent"] = m.pop("orphan_of")
+            _write_json(d / "note.json", m)
     return read(note_id)
 
 

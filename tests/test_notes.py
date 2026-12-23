@@ -650,3 +650,29 @@ def test_conflit_entre_deux_appareils(page, native):
     # « Garder ma version » : envoi sans version, il passe.
     assert native.patch(f"/api/notes/{nid}", json={"markdown": "Mac"}).status_code == 200
     assert notes.detail(nid)["markdown"] == "Mac"
+
+
+def test_sous_page_restauree_avant_sa_parente_y_retourne(page):
+    a = page("Projet")
+    b = page("Réunion 1", parent=a["id"])
+    notes.delete(b["id"])
+    notes.delete(a["id"])
+    assert notes.restore(b["id"])["parent"] is None          # parente encore à la corbeille : à la racine
+    notes.restore(a["id"])
+    assert notes.read(b["id"])["parent"] == a["id"]           # la parente revenue reprend sa sous-page
+    # Rangée à la main entre-temps : elle reste où on l'a mise.
+    c = page("Annexe", parent=a["id"])
+    notes.delete(c["id"])
+    notes.delete(a["id"])
+    notes.restore(c["id"])
+    notes.set_props(c["id"], parent=None, move=True)
+    notes.restore(a["id"])
+    assert notes.read(c["id"])["parent"] is None
+    # Remise à la corbeille avant le retour de sa parente : elle la retrouve à sa propre restauration.
+    d = page("Notes", parent=a["id"])
+    notes.delete(d["id"])
+    notes.delete(a["id"])
+    notes.restore(d["id"])
+    notes.delete(d["id"])
+    notes.restore(a["id"])
+    assert notes.restore(d["id"])["parent"] == a["id"]
