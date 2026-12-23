@@ -366,6 +366,25 @@ def test_revue_de_la_semaine_compte_les_fois_des_taches_repetees():
         work.todo_delete(serie["id"])
 
 
+def test_revue_compte_chaque_fois_meme_apres_le_rappel_suivant(monkeypatch):
+    """« Médicament » coché lundi, puis mardi : 2 dans la revue, même si le rappel du lendemain est parti entre-temps
+    (il remettait recur_done_at à vide : la revue comptait 0). « Annuler » retire la dernière fois."""
+    clock = {"t": 4_000_000_000.0}
+    monkeypatch.setattr(work.time, "time", lambda: clock["t"])
+    serie = work.todo_add(title="Médicament de la revue", remind_at="2099-01-05T09:00", recur="jour")
+    try:
+        before = work.week_review(now=clock["t"] + 3 * 86400)["done"]
+        row = work.todo_update(serie["id"], done=True)           # lundi
+        work.todo_mark_reminded(serie["id"], row["remind_at"], row.get("remind_ts"))   # rappel de mardi parti
+        clock["t"] += 86400
+        work.todo_update(serie["id"], done=True)                 # mardi
+        assert work.week_review(now=clock["t"] + 86400)["done"] == before + 2
+        work.todo_update(serie["id"], done=False)                # « Annuler » mardi
+        assert work.week_review(now=clock["t"] + 86400)["done"] == before + 1
+    finally:
+        work.todo_delete(serie["id"])
+
+
 def test_releve_android_sans_rappels_perimes():
     """Appli sans Firebase (relève toutes les 15 min) : les rappels d'une tâche faite, supprimée ou déjà cochée
     ailleurs depuis ne sont plus montrés en retard."""

@@ -125,6 +125,14 @@ def _db() -> sqlite3.Connection:
     # Index partiel : la recherche des rappels sans instant, faite à chaque connexion, ne relit pas toute la table.
     con.execute("CREATE INDEX IF NOT EXISTS todo_remind_missing ON todo (id)"
                 " WHERE remind_at != '' AND remind_ts IS NULL")
+    # Chaque fois cochée d'une tâche répétée (elle repart au lieu d'être faite) : la revue de la semaine les compte.
+    # recur_done_at n'y suffisait pas, remis à vide au rappel suivant. Table neuve : les fois déjà connues y entrent.
+    new_log = con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'todo_recur_log'").fetchone() is None
+    con.execute("CREATE TABLE IF NOT EXISTS todo_recur_log (todo_id INTEGER NOT NULL, at REAL NOT NULL)")
+    con.execute("CREATE INDEX IF NOT EXISTS todo_recur_log_at ON todo_recur_log (at)")
+    if new_log:
+        con.execute("INSERT INTO todo_recur_log (todo_id, at) SELECT id, recur_done_at FROM todo"
+                    " WHERE recur_done_at IS NOT NULL")
     # Rappels sans instant (base d'avant remind_ts, ligne écrite à la main) : calculé depuis l'heure locale.
     # Illisible : marqué (instant -1, déjà donné) pour n'être ni relu à chaque connexion ni envoyé.
     missing = con.execute("SELECT id, remind_at FROM todo WHERE remind_at != '' AND remind_ts IS NULL").fetchall()
@@ -585,6 +593,7 @@ def _recur_done(todo_id: int, done: bool) -> dict[str, Any] | None:
                                "reminded": row["reminded"], "due": row["due"]})
             con.execute("UPDATE todo SET remind_at = ?, remind_ts = ?, reminded = 0, due = ?, recur_done_at = ?,"
                         " recur_prev = ?, updated_at = ? WHERE id = ?", (wall, ts, due, now, prev, now, todo_id))
+            con.execute("INSERT INTO todo_recur_log (todo_id, at) VALUES (?, ?)", (todo_id, now))
         else:
             if not row["recur_prev"]:
                 return None
@@ -592,6 +601,8 @@ def _recur_done(todo_id: int, done: bool) -> dict[str, Any] | None:
             con.execute("UPDATE todo SET remind_at = ?, remind_ts = ?, reminded = ?, due = ?, recur_done_at = NULL,"
                         " recur_prev = NULL, updated_at = ? WHERE id = ?",
                         (prev["remind_at"], prev["remind_ts"], prev["reminded"], prev["due"], now, todo_id))
+            con.execute("DELETE FROM todo_recur_log WHERE rowid ="
+                        " (SELECT MAX(rowid) FROM todo_recur_log WHERE todo_id = ?)", (todo_id,))
         return _row(con.execute("SELECT * FROM todo WHERE id = ?", (todo_id,)).fetchone())
 
 
@@ -601,16 +612,19 @@ def week_review(now: float | None = None) -> dict[str, Any]:
     now = now or time.time()
     since = now - 7 * 86400
     with _db() as con:
+        # Chaque fois cochée d'une tâche répétée compte (« Médicament » coché six jours : 6), lue dans
+        # todo_recur_log ; une tâche supprimée sort du compte avec elle.
         done = con.execute(
-            "SELECT id, title, COALESCE(done_at, recur_done_at) AS at FROM todo"
-            " WHERE (done_at >= ?) OR (done_at IS NULL AND recur_done_at >= ?) ORDER BY at DESC",
+            "SELECT id, title, done_at AS at FROM todo WHERE done_at >= ?"
+            " UNION ALL SELECT t.id, t.title, l.at FROM todo_recur_log l JOIN todo t ON t.id = l.todo_id"
+            " WHERE l.at >= ? AND t.done_at IS NULL ORDER BY at DESC",
             (since, since)).fetchall()
         added = con.execute("SELECT count(*) FROM todo WHERE created_at >= ?", (since,)).fetchone()[0]
     rows = todo_list()
     buckets = [todo_bucket(t) for t in rows]
     return {
         "done": len(done),
-        "done_titles": [r["title"] for r in done[:6]],
+        "done_titles": list(dict.fromkeys(r["title"] for r in done))[:6],
         "added": added,
         "late": buckets.count("retard"),
         "coming": buckets.count("aujourdhui") + buckets.count("bientot"),
