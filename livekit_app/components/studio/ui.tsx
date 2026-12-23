@@ -227,7 +227,15 @@ export function SectionHeader({
   className?: string;
 }) {
   return (
-    <div data-section-header className={cx('mb-1.5 flex items-center gap-2 px-4', className)}>
+    <div
+      data-section-header
+      className={cx(
+        'mb-1.5 flex items-center gap-2',
+        // Retrait du contenu des cellules ; une marge donnée par l'appelant le remplace (pas d'ordre CSS à deviner).
+        /(^|\s)px-/.test(className ?? '') ? null : 'px-4',
+        className
+      )}
+    >
       <h3 className="text-label-2 text-[12px] font-semibold">{children}</h3>
       {aside && <span className="ml-auto">{aside}</span>}
     </div>

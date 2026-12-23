@@ -438,7 +438,8 @@ export function MusicView({
             {/* Appareils */}
             {devices.length > 1 && (
               <section className="space-y-1.5">
-                <SectionHeader>
+                {/* Pastilles hors cellule, depuis le bord : le titre garde son retrait d'avant (12 px). */}
+                <SectionHeader className="px-3">
                   <span className="text-footnote font-semibold">Jouer sur</span>
                 </SectionHeader>
                 <div className="flex flex-wrap gap-2">
