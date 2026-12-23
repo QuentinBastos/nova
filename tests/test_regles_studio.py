@@ -91,3 +91,29 @@ console.log(JSON.stringify({
         "samedi": {"day": "2027-01-09", "offset": 1, "titles": ["marché"]},
         "rien": None,
     }
+
+
+@pytest.mark.skipif(not NODE, reason="Node requis")
+def test_le_29_02_sans_annee_comme_le_29_fevrier(tmp_path):
+    """« le 29/02 » sans année : la prochaine année bissextile, comme « le 29 février » (avant : rien, et la date
+    restait dans le titre). Les autres dates en chiffres ne changent pas."""
+    shutil.copy(WORK_UI / "when.ts", tmp_path / "when.ts")
+    (tmp_path / "essai.mts").write_text("""
+import { parseWhen, stripWhen } from './when.ts';
+const now = new Date(2027, 0, 10, 12, 0);
+const w = (t: string, n = now) => { const r = parseWhen(t, n); return r ? [r.remindAt, stripWhen(t, r.match)] : null; };
+console.log(JSON.stringify([
+  w('Anniversaire de Léa le 29/02'), w('Anniversaire de Léa le 29 février'),
+  w('Rdv le 15/01 à 10h'), w('Rdv le 05/01'), w('Rdv le 12/12/2026'), w('Le 31/02 rien'),
+]));
+""", encoding="utf-8")
+    p = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60,
+                       env={**os.environ, "TZ": "Europe/Paris"})
+    if p.returncode and "strip-types" in p.stderr:
+        pytest.skip("Node trop ancien pour --experimental-strip-types")
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout.strip().splitlines()[-1]) == [
+        ["2028-02-29T09:00", "Anniversaire de Léa"], ["2028-02-29T09:00", "Anniversaire de Léa"],
+        ["2027-01-15T10:00", "Rdv"], ["2028-01-05T09:00", "Rdv"], None, None,
+    ]

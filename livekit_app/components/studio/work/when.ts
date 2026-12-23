@@ -292,15 +292,21 @@ const RULES: Rule[] = [
     hit: (m, now) => {
       const d = Number(m[1]);
       const mo = Number(m[2]) - 1;
-      let y = m[3] ? Number(m[3].length === 2 ? '20' + m[3] : m[3]) : now.getFullYear();
-      let date = validDate(y, mo, d);
+      const span = { start: m.index, end: m.index + m[0].length };
+      if (!m[3]) {
+        // Sans année : la prochaine fois que ce jour existe (« le 29/02 » : la prochaine année bissextile, comme
+        // « le 29 février »). Jamais : pas une date (« le 31/02 »).
+        for (let y = now.getFullYear(); y <= now.getFullYear() + 8; y++) {
+          const date = validDate(y, mo, d);
+          if (date && date >= startOfDay(now)) return { ...span, kind: 'day', date, time: null };
+        }
+        return null;
+      }
+      const date = validDate(Number(m[3].length === 2 ? '20' + m[3] : m[3]), mo, d);
       if (!date) return null;
       // Date passée avec son année (« le 12/12/2025 ») : pas de rappel, plutôt qu'un rappel à l'heure suivante.
-      if (m[3] && date < startOfDay(now))
-        return { start: m.index, end: m.index + m[0].length, kind: 'void' };
-      if (!m[3] && date < startOfDay(now)) date = validDate(++y, mo, d);
-      if (!date) return null;
-      return { start: m.index, end: m.index + m[0].length, kind: 'day', date, time: null };
+      if (date < startOfDay(now)) return { ...span, kind: 'void' };
+      return { ...span, kind: 'day', date, time: null };
     },
   },
   // « le 12 décembre », « le 1er janvier 2027 », « jeudi 7 janvier » (le jour de la semaine ne compte pas : la
