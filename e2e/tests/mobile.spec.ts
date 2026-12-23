@@ -331,3 +331,44 @@ test("séparateurs en retrait dans l’agenda et les raccourcis de la conversati
     left: "60px",
   });
 });
+
+test("séparateurs des listes d’une note en retrait jusqu’au texte, comme sur iOS", async ({
+  page,
+}) => {
+  await page.goto("/?view=notes");
+  const note = await (
+    await page.request.post("/backend/api/notes", {
+      data: { title: unique("Classeur"), source: "texte", markdown: "x" },
+    })
+  ).json();
+  for (const title of ["Chapitre 1", "Chapitre 2"])
+    await page.request.post("/backend/api/notes", {
+      data: { title, source: "texte", parent: note.id, markdown: "x" },
+    });
+  for (const title of ["Relire", "Envoyer"])
+    await page.request.post("/backend/api/todos", {
+      data: { title: unique(title), note: note.id },
+    });
+  await page.goto(`/?note=${note.id}`);
+  await expect(page.getByText("Chapitre 2")).toBeVisible();
+  // Les listes affichées (la conversation, gardée montée derrière, a aussi les siennes).
+  const lists = page
+    .locator(".divide-inset:has(> :nth-child(2))")
+    .filter({ visible: true });
+  await expect(lists).toHaveCount(2);
+  for (const list of await lists.all()) {
+    const { sep, text } = await list.evaluate((l) => {
+      const row = l.children[1] as HTMLElement;
+      const label = [...row.querySelectorAll("button, span")].find(
+        (e) => e.children.length === 0 && e.textContent?.trim(),
+      ) as HTMLElement;
+      return {
+        sep: parseFloat(getComputedStyle(row, "::before").left),
+        text: Math.round(
+          label.getBoundingClientRect().left - l.getBoundingClientRect().left,
+        ),
+      };
+    });
+    expect(sep).toBe(text);
+  }
+});

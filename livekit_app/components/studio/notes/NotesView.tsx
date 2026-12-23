@@ -723,7 +723,7 @@ function PageTasks({ noteId, title }: { noteId: string; title: string }) {
           Tâches{open.length ? ` (${open.length})` : ''}
         </span>
       </SectionHeader>
-      <div className="cell rounded-card divide-separator divide-y overflow-hidden">
+      <div className="cell rounded-card divide-inset overflow-hidden [--sep-inset:50px]">
         {[...open, ...(showDone ? done : [])].map((t) => {
           const when = todoWhenLabel(t).text;
           return (
@@ -2169,7 +2169,7 @@ function PageSheet({
             </span>
           </SectionHeader>
           {children.length > 0 ? (
-            <ul className="cell rounded-card divide-separator divide-y overflow-hidden">
+            <ul className="cell rounded-card divide-inset overflow-hidden [--sep-inset:48px]">
               {children.map((c) => (
                 <li key={c.id}>
                   <button
