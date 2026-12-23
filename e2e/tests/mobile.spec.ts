@@ -388,3 +388,30 @@ test("séparateurs des listes d’une note en retrait jusqu’au texte, comme su
     expect(sep).toBe(text);
   }
 });
+
+test("Tailles d'iOS au téléphone : lignes d'Entretien à 17 px, explications plus petites, « À venir » à 15 px", async ({
+  page,
+}) => {
+  const taille = (l: import("@playwright/test").Locator) =>
+    l.evaluate((e) => getComputedStyle(e).fontSize);
+  await page.goto("/?settings=maintenance");
+  const dialog = page.getByRole("dialog");
+  for (const ligne of [
+    dialog.getByText(/^Version /),
+    dialog.getByText("Studio", { exact: true }),
+    dialog.getByText(/^Disque :/),
+    dialog.getByText("Sauvegarde de nuit", { exact: true }),
+    dialog.getByText("Copie ailleurs", { exact: true }),
+  ])
+    expect(await taille(ligne.first())).toBe("17px");
+  expect(
+    await taille(dialog.getByText(/^Chaque sauvegarde est aussi copiée/)),
+  ).toBe("13px");
+  await page.request.post("/backend/api/todos", {
+    data: { title: unique("Semaine") },
+  });
+  await page.goto("/?view=today");
+  expect(
+    await taille(page.getByText(/^À venir dans les 7 jours/).first()),
+  ).toBe("15px");
+});

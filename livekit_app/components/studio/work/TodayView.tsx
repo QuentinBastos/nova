@@ -596,7 +596,7 @@ function WeekReview({ refresh, onOpen }: { refresh: unknown; onOpen: (n: number)
             {week.done > week.done_titles.length ? '…' : ''}
           </p>
         )}
-        <p className="text-label-2 text-footnote">
+        <p className="text-label-2 text-subhead lg:text-footnote">
           À venir dans les 7 jours : {plural(week.coming, 'tâche', 'tâches')}
           {week.late > 0 && (
             <span className="text-sys-red"> · {plural(week.late, 'en retard', 'en retard')}</span>

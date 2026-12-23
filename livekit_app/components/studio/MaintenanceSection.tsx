@@ -234,7 +234,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
       <div className="cell rounded-card space-y-2 px-4 py-3">
         <div className="flex items-center gap-3">
           <Download className="text-sys-blue h-4 w-4 shrink-0" />
-          <p className="text-label text-subhead min-w-0 flex-1">
+          <p className="text-label text-body lg:text-subhead min-w-0 flex-1">
             Version {health?.version ?? upd?.current ?? '…'}
           </p>
           {!running || running.state !== 'running' ? (
@@ -382,7 +382,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
         <>
           {/* Santé */}
           <ul className="cell rounded-card divide-inset overflow-hidden">
-            <li className="text-subhead flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3">
+            <li className="text-body lg:text-subhead flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3">
               {Object.entries(health.services).map(([k, v]) => (
                 <span key={k} className="flex items-center gap-1.5">
                   <span
@@ -436,7 +436,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
               )}
             </li>
             <li className="text-footnote text-label-2 space-y-0.5 px-4 py-3">
-              <p>
+              <p className="text-label text-body lg:text-subhead">
                 Disque : {nombre(health.disk.free_gb)} Go libres sur {nombre(health.disk.total_gb)}{' '}
                 Go
                 {health.disk.free_gb < 10 && (
@@ -467,7 +467,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
               )}
             />
             <div className="min-w-0 flex-1">
-              <p className="text-label text-subhead">Sauvegarde de nuit</p>
+              <p className="text-label text-body lg:text-subhead">Sauvegarde de nuit</p>
               <p className="text-label-2 text-footnote">
                 {lastBackup
                   ? `Dernière : ${lastBackup.label ?? lastBackup.day} (${mo(lastBackup.size_mb)}, ${health.backups.length} gardée${
@@ -503,7 +503,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
             >
               {health.backups.map((b) => (
                 <li key={b.day} className="flex items-center gap-3 px-4 py-2.5">
-                  <p className="text-label text-subhead min-w-0 flex-1">
+                  <p className="text-label text-body lg:text-subhead min-w-0 flex-1">
                     {b.label ?? b.day}{' '}
                     <span className="text-label-2 text-footnote">
                       {mo(b.size_mb)} · {b.files} fichier{b.files > 1 ? 's' : ''}
@@ -579,7 +579,7 @@ function MirrorRow({
       : '';
   return (
     <div className="cell rounded-card space-y-2 px-4 py-3">
-      <p className="text-label text-subhead">Copie ailleurs</p>
+      <p className="text-label text-body lg:text-subhead">Copie ailleurs</p>
       <p className="text-label-2 text-footnote">
         Chaque sauvegarde est aussi copiée dans ce dossier (disque externe, NAS, dossier synchronisé
         avec un cloud), les 7 dernières gardées. Les jetons et clés restent sur cette machine. La
