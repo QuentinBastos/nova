@@ -13,6 +13,7 @@ import {
   RotateCcw,
   X,
 } from 'lucide-react';
+import { httpMessage } from './http';
 import { cx, openLayer, trapTab } from './ui';
 
 export interface Capability {
@@ -55,7 +56,7 @@ export function useSystemInfo(open: boolean) {
   const load = useCallback(async () => {
     try {
       const r = await fetch('/backend/api/system', { cache: 'no-store' });
-      if (!r.ok) throw new Error(`Erreur ${r.status}`);
+      if (!r.ok) throw new Error(httpMessage(r.status, true));
       setInfo((await r.json()) as SystemInfo);
       setError(null);
     } catch (e) {

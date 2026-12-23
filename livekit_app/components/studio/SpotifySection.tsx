@@ -5,6 +5,7 @@
 // ensuite le Spotify ouvert sur son téléphone : lancer, pause, suivant, volume.
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
+import { httpMessage } from './http';
 import { SectionHeader } from './ui';
 
 type Status = { client_id: string; linked: boolean; account: string; callback: string };
@@ -58,7 +59,7 @@ export function SpotifySection({ open }: { open: boolean }) {
         body: JSON.stringify(body),
       });
       const data = (await r.json().catch(() => null)) as (Status & { detail?: string }) | null;
-      if (!r.ok) throw new Error(data?.detail || `Erreur ${r.status}`);
+      if (!r.ok) throw new Error(data?.detail || httpMessage(r.status, true));
       if (data) {
         setS(data);
         setCid(data.client_id);

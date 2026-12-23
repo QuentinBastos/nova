@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pause, Play, X } from 'lucide-react';
 import { shellPlayFlash } from './NativeAppSection';
+import { httpMessage } from './http';
 import { cx } from './ui';
 
 /** `fresh` : un bulletin tout neuf (« Actualiser ») ; sinon celui du jour s'il existe, lu tout de suite. */
@@ -56,7 +57,7 @@ async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
       .json()
       .then((d: { detail?: string }) => d.detail)
       .catch(() => '');
-    throw new Error(detail || `Erreur ${r.status}`);
+    throw new Error(detail || httpMessage(r.status, true));
   }
   return (await r.json()) as T;
 }

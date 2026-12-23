@@ -114,6 +114,8 @@ console.log(JSON.stringify({
 def test_relais_en_5xx_sans_detail_rend_nova_injoignable(tmp_path):
     src = (STUDIO / "work" / "api.ts").read_text(encoding="utf-8")
     code = _between(src, "export class NovaOfflineError", "export async function call")
+    # Phrase d'un refus sans détail (« Introuvable sur la machine maison (404) ») : http.ts, importé par api.ts.
+    code = (STUDIO / "http.ts").read_text(encoding="utf-8") + code
     harness = """
 const API = '';
 const cas: Record<string, () => Promise<Response>> = {
@@ -141,5 +143,5 @@ console.log(JSON.stringify(res));
     for nom in ("reseau", "next500", "serve502", "serve504"):
         assert out[nom]["offline"], nom
     assert out["github502"] == {"offline": False, "message": "GitHub : quota"}
-    assert out["introuvable404"] == {"offline": False, "message": "404"}
+    assert out["introuvable404"] == {"offline": False, "message": "Introuvable sur la machine maison (404)"}
     assert out["refus400"] == {"offline": False, "message": "Titre manquant"}

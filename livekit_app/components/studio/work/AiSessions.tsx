@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { httpMessage } from '../http';
 import { IconButton, cx } from '../ui';
 import { PageHeader } from './Workspace';
 
@@ -62,7 +63,7 @@ const post = async <T,>(path: string, body: unknown): Promise<T> => {
   });
   if (!r.ok) {
     const detail = await r.json().catch(() => null);
-    throw new Error(detail?.detail || `erreur ${r.status}`);
+    throw new Error(detail?.detail || httpMessage(r.status));
   }
   return r.json();
 };

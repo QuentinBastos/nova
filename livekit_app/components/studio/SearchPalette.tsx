@@ -4,6 +4,7 @@
 // tickets en un seul champ, sans accents ni majuscules. Flèches pour choisir, Entrée pour ouvrir.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Circle, FileText, MessageSquare, Search, Ticket } from 'lucide-react';
+import { httpMessage } from './http';
 import { ModalDialog, cx } from './ui';
 import { shortDate } from './work/api';
 
@@ -55,7 +56,7 @@ export function SearchPalette({
     const timer = window.setTimeout(async () => {
       try {
         const r = await fetch(`/backend/api/search?q=${encodeURIComponent(text)}`);
-        if (!r.ok) throw new Error(`Erreur ${r.status}`);
+        if (!r.ok) throw new Error(httpMessage(r.status, true));
         const body = (await r.json()) as Results;
         if (mine !== seq.current) return; // réponse d'une frappe d'avant
         setRes(body);

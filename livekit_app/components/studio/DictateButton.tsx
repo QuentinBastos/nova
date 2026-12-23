@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Loader2, Mic, Square } from 'lucide-react';
 import { toast } from 'sonner';
 import { shellAudioReset } from './NativeAppSection';
+import { httpMessage } from './http';
 import { STEP_MS, SilenceWatch, rmsOf } from './silence';
 import { cx } from './ui';
 
@@ -171,7 +172,7 @@ export function DictateButton({
         throw new Error(
           'la transcription n’est pas installée sur la machine maison (installateur avec --voice)'
         );
-      if (!r.ok) throw new Error(`erreur ${r.status}`);
+      if (!r.ok) throw new Error(httpMessage(r.status));
       const text = String(((await r.json()) as { text?: string }).text ?? '').trim();
       if (unmounted.current) return; // plus de champ où écrire : rien n'attend d'être envoyé
       if (text) {

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { AgentEvent, AgentTodo, TaskEvent } from './agentEvents';
+import { httpMessage } from './http';
 import type { ChatMessage } from './types';
 import { SectionHeader, cx, openLayer } from './ui';
 import { shortDate } from './work/api';
@@ -78,7 +79,9 @@ function useSessionInfo(cid: string | null, enabled: boolean, running: boolean) 
       try {
         const r = await fetch(api(cid, `session${fresh ? '?fresh=1' : ''}`), { cache: 'no-store' });
         if (!r.ok)
-          throw new Error(r.status === 404 ? 'Conversation introuvable' : `Erreur ${r.status}`);
+          throw new Error(
+            r.status === 404 ? 'Conversation introuvable' : httpMessage(r.status, true)
+          );
         const data = (await r.json()) as SessionInfo;
         if (cidRef.current === cid) {
           setInfo(data);
@@ -287,7 +290,7 @@ function ChangeRow({ cid, file }: { cid: string; file: ChangedFile }) {
       });
       if (!r.ok) {
         const body = (await r.json().catch(() => null)) as { detail?: string } | null;
-        throw new Error(body?.detail || `Erreur ${r.status}`);
+        throw new Error(body?.detail || httpMessage(r.status, true));
       }
       setDiff((await r.json()) as FileDiff);
     } catch (e) {

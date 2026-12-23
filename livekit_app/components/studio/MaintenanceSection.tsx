@@ -26,6 +26,7 @@ import {
   useUpdateFlow,
   waitingText,
 } from './UpdateFlow';
+import { httpMessage } from './http';
 import { ModalDialog, SectionHeader, cx } from './ui';
 
 type Health = {
@@ -560,7 +561,7 @@ function MirrorRow({
         error?: string | null;
         path?: string;
       } | null;
-      if (!r.ok) throw new Error(body?.detail || `Erreur ${r.status}`);
+      if (!r.ok) throw new Error(body?.detail || httpMessage(r.status, true));
       if (!value) toast.success('Copie ailleurs arrêtée');
       else if (body?.error)
         toast.warning(`Dossier enregistré, mais la copie a échoué : ${body.error}`);

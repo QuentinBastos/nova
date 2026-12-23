@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Streamdown } from 'streamdown';
+import { httpMessage } from '../http';
 import { notesRehypePlugins } from '../safeMarkdown';
 import {
   GlassMenu,
@@ -137,7 +138,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
           ? detail
           : r.status >= 500
             ? 'Nova ne répond pas pour l’instant'
-            : `erreur ${r.status}`
+            : httpMessage(r.status)
       ),
       { status: r.status }
     );

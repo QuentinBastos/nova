@@ -6,6 +6,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { BookmarkPlus, FileText, ListPlus, Loader2, MessageSquare, Paperclip } from 'lucide-react';
+import { httpMessage } from './http';
 
 type Shared = { title: string; text: string; url: string; files: string[] };
 type SharedFile = { id: string; name: string; size: number };
@@ -92,7 +93,7 @@ function SharedFiles({ ids, onDone }: { ids: string[]; onDone: (text: string) =>
         });
         if (!r.ok) {
           const detail = ((await r.json().catch(() => null)) as { detail?: string } | null)?.detail;
-          throw new Error(detail ?? `erreur ${r.status}`);
+          throw new Error(detail ?? httpMessage(r.status));
         }
         setFiles((prev) => (prev ?? []).filter((x) => x.id !== f.id));
       }
@@ -209,7 +210,7 @@ export function ShareScreen() {
       });
       if (r.status === 401)
         throw new Error('cet appareil n’est pas appairé : ouvre Nova une fois pour l’appairer');
-      if (!r.ok) throw new Error(`erreur ${r.status}`);
+      if (!r.ok) throw new Error(httpMessage(r.status));
       setDone(then);
     } catch (e) {
       setError(e instanceof TypeError ? 'machine maison injoignable' : (e as Error).message);

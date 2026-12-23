@@ -117,3 +117,33 @@ console.log(JSON.stringify([
         ["2028-02-29T09:00", "Anniversaire de Léa"], ["2028-02-29T09:00", "Anniversaire de Léa"],
         ["2027-01-15T10:00", "Rdv"], ["2028-01-05T09:00", "Rdv"], None, None,
     ]
+
+
+@pytest.mark.skipif(not NODE, reason="Node requis")
+def test_refus_sans_detail_en_francais(tmp_path):
+    """Une réponse refusée sans message du backend : une phrase claire (« Nova ne répond pas »), plus « Erreur 500 »
+    ni un code seul. Le code reste entre parenthèses pour le dépannage."""
+    studio = ROOT / "livekit_app" / "components" / "studio"
+    shutil.copy(studio / "http.ts", tmp_path / "http.ts")
+    (tmp_path / "essai.mts").write_text("""
+import { httpMessage } from './http.ts';
+console.log(JSON.stringify([httpMessage(503), httpMessage(500, true), httpMessage(413), httpMessage(401),
+  httpMessage(418)]));
+""", encoding="utf-8")
+    p = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if p.returncode and "strip-types" in p.stderr:
+        pytest.skip("Node trop ancien pour --experimental-strip-types")
+    assert p.returncode == 0, p.stderr
+    assert json.loads(p.stdout.strip().splitlines()[-1]) == [
+        "Nova ne répond pas (redémarrage en cours ?) (503)",
+        "Nova a rencontré une erreur (voir son journal) (500)",
+        "fichier trop gros (413)",
+        "accès refusé : cet appareil n’est peut-être plus appairé (401)",
+        "réponse inattendue de Nova (418)",
+    ]
+    import re
+    bruts = [f"{f.relative_to(studio)}:{n}" for f in studio.rglob("*.ts*")
+             for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1)
+             if re.search(r"rreur \$\{\w+\.status\}|: `\$\{r\.status\}`", line)]
+    assert bruts == []

@@ -4,6 +4,7 @@
 import { type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { shellSnapshot } from '../NativeAppSection';
+import { httpMessage } from '../http';
 import { profileNow } from '../profile';
 import { macNow } from './clock';
 import {
@@ -198,7 +199,10 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
     if (r.status >= 500 && typeof detail !== 'string') {
       throw new NovaOfflineError('Nova ne répond pas pour l’instant, réessaie dans un moment');
     }
-    throw new HttpError(typeof detail === 'string' ? detail : `${r.status}`, r.status);
+    throw new HttpError(
+      typeof detail === 'string' ? detail : httpMessage(r.status, true),
+      r.status
+    );
   }
   return r;
 }

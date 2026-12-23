@@ -4,6 +4,7 @@
 // un appareil déjà appairé (Réglages > Appareils) ou par `python -m backend.devices code`.
 import { useEffect, useRef, useState } from 'react';
 import { KeyRound, Loader2 } from 'lucide-react';
+import { httpMessage } from './http';
 
 /** Modèle lu dans l'agent utilisateur, ou « Android » quand il n'en dit rien (« K », « Mobile »). */
 export function androidModel(raw: string): string {
@@ -77,7 +78,7 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
             ? body.detail
             : r.status >= 502 && r.status <= 504
               ? 'Nova redémarre : réessaie dans quelques secondes (le code reste valable)'
-              : `Erreur ${r.status}`
+              : httpMessage(r.status, true)
         );
       }
       onPaired();

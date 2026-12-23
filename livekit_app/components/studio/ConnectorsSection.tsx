@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ChevronDown, FileCog, Loader2, Plug, RotateCw } from 'lucide-react';
 import { toast } from 'sonner';
+import { httpMessage } from './http';
 import { SectionHeader, Switch, cx } from './ui';
 
 type McpState = 'ready' | 'starting' | 'idle' | 'error' | 'off' | 'ignored' | 'elsewhere';
@@ -30,7 +31,7 @@ async function post<T>(path: string, body?: unknown): Promise<T> {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = (await r.json().catch(() => ({}))) as T & { detail?: string };
-  if (!r.ok) throw new Error(data.detail || `erreur ${r.status}`);
+  if (!r.ok) throw new Error(data.detail || httpMessage(r.status));
   return data;
 }
 
@@ -75,7 +76,7 @@ export function ConnectorsSection({ open }: { open: boolean }) {
   const load = useCallback(async () => {
     try {
       const r = await fetch('/backend/api/mcp', { cache: 'no-store' });
-      if (!r.ok) throw new Error(`erreur ${r.status}`);
+      if (!r.ok) throw new Error(httpMessage(r.status));
       const data = (await r.json()) as { servers: McpServer[]; error?: string };
       setServers(data.servers);
       setConfigError(data.error ?? '');

@@ -20,6 +20,7 @@ import {
   Speaker,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { httpMessage } from './http';
 import { IconButton, SectionHeader, cx } from './ui';
 import { PageHeader } from './work/Workspace';
 
@@ -64,7 +65,8 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
         }),
   });
   const data = await r.json().catch(() => null);
-  if (!r.ok) throw new Error((data as { detail?: string } | null)?.detail || `Erreur ${r.status}`);
+  if (!r.ok)
+    throw new Error((data as { detail?: string } | null)?.detail || httpMessage(r.status, true));
   return data as T;
 }
 

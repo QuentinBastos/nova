@@ -5,6 +5,7 @@
 // GitHub des tickets (ou pas de tickets), écrit la configuration et attend le redémarrage du backend.
 import { useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Cloud, Cpu, Loader2, Monitor, Sparkles } from 'lucide-react';
+import { httpMessage } from './http';
 import { Segmented, Switch, cx } from './ui';
 
 type AiChoice = 'local' | 'cloud' | 'both';
@@ -189,7 +190,9 @@ export function SetupWizard({
       });
       if (!r.ok) {
         const body = (await r.json().catch(() => null)) as { detail?: unknown } | null;
-        throw new Error(typeof body?.detail === 'string' ? body.detail : `Erreur ${r.status}`);
+        throw new Error(
+          typeof body?.detail === 'string' ? body.detail : httpMessage(r.status, true)
+        );
       }
       setSaving('restarting');
     } catch (e) {
