@@ -1,12 +1,15 @@
 'use client';
 
 // Dictée dans le chat : un appui démarre l'enregistrement, un second l'arrête ; Whisper (sur la machine
-// maison, /api/voice/stt) écrit le texte, ajouté au champ pour relecture avant envoi.
+// maison, /api/voice/stt) écrit le texte, ajouté au champ pour relecture avant envoi. Pendant qu'on parle, le texte
+// s'écrit déjà (live.ts) ; à la fin, l'enregistrement entier est relu une fois, plus juste, et le remplace.
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, Mic, Square } from 'lucide-react';
 import { toast } from 'sonner';
-import { shellAudioReset } from './NativeAppSection';
+import { shellAudioReset, shellDuck } from './NativeAppSection';
 import { errorText, httpMessage } from './http';
+import { type LiveReply, LiveText, nextTry } from './live';
+import { openMic } from './mic';
 import { STEP_MS, SilenceWatch, rmsOf } from './silence';
 import { cx } from './ui';
 
@@ -53,8 +56,19 @@ export function onDictationChange(l: () => void): () => void {
   };
 }
 
+function audioForm(blob: Blob): FormData {
+  const type = blob.type || 'audio/webm';
+  const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
+  const form = new FormData();
+  form.append('audio', blob, `dictee.${ext}`);
+  return form;
+}
+
 export function DictateButton({
   onText,
+  onLive,
+  onBusy,
+  stopKey,
   disabled,
   autoStart,
   onAutoStart,
@@ -62,7 +76,15 @@ export function DictateButton({
   onNothing,
   cancelKey,
 }: {
-  onText: (text: string) => void;
+  /** Texte final de la dictée : il remplace celui écrit en direct. `sure` faux : relecture ratée, c'est le texte
+   *  écrit en direct, à vérifier avant d'envoyer. */
+  onText: (text: string, sure: boolean) => void;
+  /** Texte entendu jusqu'ici, à chaque mise à jour ; null : dictée abandonnée, rien à garder. */
+  onLive?: (text: string | null) => void;
+  /** Dictée en cours (enregistrement ou relecture finale) : le champ ne se modifie pas en même temps. */
+  onBusy?: (busy: boolean) => void;
+  /** Change : la dictée s'arrête et son texte arrive (« Envoyer » pendant qu'on dicte). */
+  stopKey?: number;
   disabled?: boolean;
   /** « Parler à Nova » (/?new=chat&voice=1) : démarre l'enregistrement sans appui, une fois (onAutoStart). */
   autoStart?: boolean;
@@ -88,10 +110,25 @@ export function DictateButton({
   const discard = useRef(false);
   const handsFreeRef = useRef(handsFree);
   const onNothingRef = useRef(onNothing);
+  const onTextRef = useRef(onText);
+  const onLiveRef = useRef(onLive);
+  const onBusyRef = useRef(onBusy);
   useEffect(() => {
     handsFreeRef.current = handsFree;
     onNothingRef.current = onNothing;
+    onTextRef.current = onText;
+    onLiveRef.current = onLive;
+    onBusyRef.current = onBusy;
   });
+  // Texte en direct : essai en cours ou prévu, et dernier texte montré (gardé si la relecture finale échoue).
+  const live = useRef<{ abort: AbortController; timer: number; text: string } | null>(null);
+  // Musique baissée par cette dictée (appli Android), à remettre à la fin.
+  const ducked = useRef(false);
+  const unduck = () => {
+    if (!ducked.current) return;
+    ducked.current = false;
+    shellDuck(false);
+  };
 
   useEffect(() => {
     unmounted.current = false;
@@ -110,10 +147,15 @@ export function DictateButton({
         if (r.state !== 'inactive') r.stop();
         r.stream.getTracks().forEach((t) => t.stop());
       }
+      endLive();
+      unduck();
       setDictating(false);
     };
   }, []);
-  useEffect(() => setDictating(state !== 'idle'), [state]);
+  useEffect(() => {
+    setDictating(state !== 'idle');
+    onBusyRef.current?.(state !== 'idle');
+  }, [state]);
 
   const supported =
     typeof window !== 'undefined' &&
@@ -126,6 +168,55 @@ export function DictateButton({
     if (!l) return;
     window.clearInterval(l.timer);
     void l.ctx.close().catch(() => undefined);
+  };
+
+  /** Fin des essais en direct ; rend le dernier texte montré. */
+  const endLive = (): string => {
+    const l = live.current;
+    live.current = null;
+    if (!l) return '';
+    window.clearTimeout(l.timer);
+    l.abort.abort();
+    return l.text;
+  };
+
+  // Pendant qu'on parle : ce qui est déjà enregistré part à la transcription, et le texte s'écrit au fur et à mesure.
+  const goLive = (r: MediaRecorder) => {
+    if (!onLiveRef.current) return;
+    const mine = { abort: new AbortController(), timer: 0, text: '' };
+    const words = new LiveText();
+    const began = performance.now();
+    let tries = 0;
+    let failures = 0;
+    const attempt = async () => {
+      const sent = performance.now();
+      tries += 1;
+      try {
+        const res = await fetch(`/backend/api/voice/stt?live=true&start=${words.from}`, {
+          method: 'POST',
+          body: audioForm(new Blob(chunks.current, { type: r.mimeType })),
+          signal: mine.abort.signal,
+        });
+        if (!res.ok) throw new Error(httpMessage(res.status));
+        const reply = (await res.json()) as LiveReply;
+        if (live.current !== mine) return;
+        failures = 0;
+        const text = words.take(reply);
+        if (text && text !== mine.text) {
+          mine.text = text;
+          onLiveRef.current?.(text);
+        }
+      } catch {
+        // Un essai raté ne dérange pas : la transcription finale dira ce qui ne va pas.
+        failures += 1;
+      }
+      if (live.current !== mine || failures > 2) return;
+      const now = performance.now();
+      const wait = nextTry(now - sent, now - began, tries);
+      if (wait !== null) mine.timer = window.setTimeout(() => void attempt(), wait);
+    };
+    live.current = mine;
+    mine.timer = window.setTimeout(() => void attempt(), 700);
   };
 
   const stop = () => {
@@ -160,14 +251,10 @@ export function DictateButton({
     void ctx.resume().catch(() => undefined);
   };
 
-  const transcribe = async (blob: Blob) => {
+  const transcribe = async (blob: Blob, heard: string) => {
     setState('transcribing');
     try {
-      const type = blob.type || 'audio/webm';
-      const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
-      const form = new FormData();
-      form.append('audio', blob, `dictee.${ext}`);
-      const r = await fetch('/backend/api/voice/stt', { method: 'POST', body: form });
+      const r = await fetch('/backend/api/voice/stt', { method: 'POST', body: audioForm(blob) });
       if (r.status === 503)
         throw new Error(
           'la transcription n’est pas installée sur la machine maison (installateur avec --voice)'
@@ -176,14 +263,26 @@ export function DictateButton({
       const text = String(((await r.json()) as { text?: string }).text ?? '').trim();
       if (unmounted.current) return; // plus de champ où écrire : rien n'attend d'être envoyé
       if (text) {
-        onText(text);
+        onTextRef.current(text, true);
         // Pas encore envoyé, dès maintenant : la dictée se dit finie (effet ci-dessus) avant que NovaStudio
         // voie le champ rempli, et une relance qui attendait partirait entre les deux.
         setUnsentMessage(true);
-      } else if (handsFreeRef.current) onNothingRef.current?.();
-      else toast('Rien entendu');
+      } else {
+        onLiveRef.current?.(null);
+        if (handsFreeRef.current) onNothingRef.current?.();
+        else toast('Rien entendu');
+      }
     } catch (e) {
-      toast.error(`Dictée impossible : ${errorText(e)}`);
+      if (unmounted.current) return;
+      if (heard && !handsFreeRef.current) {
+        // Le texte écrit en direct reste : la dictée n'est pas à refaire.
+        onTextRef.current(heard, false);
+        setUnsentMessage(true);
+        toast.error(`Dictée pas relue (${errorText(e)}) : vérifie le texte écrit en direct`);
+      } else {
+        onLiveRef.current?.(null);
+        toast.error(`Dictée impossible : ${errorText(e)}`);
+      }
     } finally {
       setState('idle');
     }
@@ -193,7 +292,7 @@ export function DictateButton({
     if (starting.current || (rec.current && rec.current.state !== 'inactive')) return;
     starting.current = true;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await openMic();
       if (unmounted.current) {
         stream.getTracks().forEach((t) => t.stop());
         return;
@@ -201,12 +300,18 @@ export function DictateButton({
       const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg'].find((m) =>
         MediaRecorder.isTypeSupported?.(m)
       );
-      const r = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      // 32 kbit/s : largement assez pour une voix, et léger à renvoyer pour le texte en direct.
+      const r = new MediaRecorder(stream, {
+        ...(mime ? { mimeType: mime } : {}),
+        audioBitsPerSecond: 32000,
+      });
       chunks.current = [];
       r.ondataavailable = (e) => e.data.size > 0 && chunks.current.push(e.data);
       r.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
         stopListening();
+        const heard = endLive();
+        unduck();
         // Appli Android : son remis hors du mode « appel » (écouteurs Bluetooth rendus à la musique).
         window.setTimeout(shellAudioReset, 300);
         const blob = new Blob(chunks.current, { type: r.mimeType });
@@ -215,14 +320,21 @@ export function DictateButton({
           const silent = handsFreeRef.current;
           discard.current = false;
           setState('idle');
+          onLiveRef.current?.(null);
           if (silent) onNothingRef.current?.();
-        } else if (blob.size > 0) void transcribe(blob);
+        } else if (blob.size > 0) void transcribe(blob, heard);
         else setState('idle');
       };
       rec.current = r;
       discard.current = false;
       r.start(250);
       if (handsFreeRef.current) watchSilence(stream);
+      else {
+        // Musique baissée pendant la dictée, comme sous un GPS (la conversation vocale le fait elle-même).
+        ducked.current = true;
+        shellDuck(true);
+      }
+      goLive(r);
       setSeconds(0);
       setState('recording');
       timer.current = window.setInterval(() => {
@@ -277,6 +389,13 @@ export function DictateButton({
       stop();
     }
   }, [cancelKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // « Envoyer » pendant la dictée : elle s'arrête, et son texte final arrive par onText.
+  const firstStop = useRef(stopKey);
+  useEffect(() => {
+    if (stopKey === firstStop.current) return;
+    stopRef.current();
+  }, [stopKey]);
 
   if (!supported) return null;
   const label =

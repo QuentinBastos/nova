@@ -1,10 +1,12 @@
 'use client';
 
 // Zone de saisie du Chat : message, pièces jointes, dictée, choix du cerveau et des permissions.
+import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, ChevronDown, type LucideIcon, Square } from 'lucide-react';
 import { ActivityBar } from './ActivityBar';
 import type { Activity } from './ActivityBar';
 import { DictateButton } from './DictateButton';
+import { join } from './live';
 import type { Profile } from './profile';
 import { MODE_OPTIONS, PERM_OPTIONS } from './studioOptions';
 import type { View } from './studioOptions';
@@ -111,6 +113,40 @@ export function Composer({
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   view: View;
 }) {
+  // Dictée : le texte s'écrit en direct à la suite de ce qui était déjà dans le champ (`before`), puis le texte final
+  // le remplace.
+  const [dictating, setDictating] = useState(false);
+  const [stopKey, setStopKey] = useState(0);
+  const before = useRef<string | null>(null);
+  const write = (heard: string, final: boolean) => {
+    const start = before.current ?? input;
+    before.current = final ? null : start;
+    const text = join(start, heard);
+    setInput(text);
+    return text;
+  };
+  // « Envoyer » pendant la dictée : elle s'arrête, le texte final arrive, puis le message part.
+  const sendAfter = useRef(false);
+  const [toSend, setToSend] = useState<string | null>(null);
+  useEffect(() => {
+    if (toSend === null || input !== toSend) return;
+    setToSend(null);
+    void sendMessage();
+  }, [toSend, input]); // eslint-disable-line react-hooks/exhaustive-deps
+  const send = () => {
+    if (!dictating || talk) {
+      void sendMessage();
+      return;
+    }
+    sendAfter.current = true;
+    setStopKey((k) => k + 1);
+  };
+  // Le champ grandit jusqu'à sa hauteur maximale : ensuite, les derniers mots dictés restent visibles.
+  useEffect(() => {
+    if (dictating && textareaRef.current)
+      textareaRef.current.scrollTop = textareaRef.current.scrollHeight;
+  }, [dictating, input, textareaRef]);
+
   return (
     <div
       className={cx(
@@ -175,6 +211,7 @@ export function Composer({
             aria-label="Message à Nova"
             rows={1}
             value={input}
+            readOnly={dictating}
             onChange={(e) => {
               setInput(e.target.value);
             }}
@@ -188,10 +225,10 @@ export function Composer({
                 !window.matchMedia('(pointer: coarse)').matches
               ) {
                 e.preventDefault();
-                void sendMessage();
+                send();
               }
             }}
-            placeholder="Demande n'importe quoi à Nova…"
+            placeholder={dictating ? 'Je t’écoute…' : "Demande n'importe quoi à Nova…"}
             className="placeholder:text-label-3 max-h-44 w-full resize-none bg-transparent px-3 pt-2 pb-1 text-[16px] outline-none lg:text-[15px]"
           />
           <div className="flex items-center gap-1.5 px-1 pt-1">
@@ -323,13 +360,29 @@ export function Composer({
               handsFree={talk !== null}
               cancelKey={talkCancel}
               onNothing={() => endTalk('Conversation vocale terminée')}
-              onText={(t) => {
+              stopKey={stopKey}
+              onBusy={(busy) => {
+                setDictating(busy);
+                // Rien d'entendu ou dictée ratée : rien ne part.
+                if (!busy) sendAfter.current = false;
+              }}
+              onLive={(t) => {
+                if (t !== null) write(t, false);
+                else if (before.current !== null) {
+                  setInput(before.current);
+                  before.current = null;
+                }
+              }}
+              onText={(t, sure) => {
                 if (talkRef.current) {
+                  if (before.current !== null) setInput(before.current);
+                  before.current = null;
                   void talkTurn(t);
                   return;
                 }
-                setInput((cur) => (cur.trim() ? `${cur.trimEnd()} ${t}` : t));
-                requestAnimationFrame(() => textareaRef.current?.focus());
+                const text = write(t, true);
+                if (sendAfter.current && sure) setToSend(text);
+                else requestAnimationFrame(() => textareaRef.current?.focus());
               }}
             />
             {streamingHere ? (
@@ -350,8 +403,8 @@ export function Composer({
               </button>
             ) : (
               <button
-                onClick={() => void sendMessage()}
-                disabled={!input.trim() || streaming}
+                onClick={send}
+                disabled={(!input.trim() && !dictating) || streaming}
                 className="btn-tint hit-44 relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
                 title={
                   streaming

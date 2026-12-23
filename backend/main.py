@@ -2766,12 +2766,15 @@ async def screenshot(filename: str) -> FileResponse:
 
 
 @app.post("/api/voice/stt")
-async def stt(audio: UploadFile = File(...)) -> dict[str, Any]:
+async def stt(audio: UploadFile = File(...), live: bool = False, start: float = 0) -> dict[str, Any]:
+    """Transcription d'un enregistrement. `live` : dictée en cours, enregistrement pas fini (voice.transcribe_live)."""
     if not voice.availability()["stt"]:
         raise HTTPException(503, STT_MISSING)
     data = await audio.read()
     if not data:
         raise HTTPException(400, "Audio vide")
+    if live:
+        return await voice.transcribe_live(data, start)
     return {"text": await voice.transcribe(data, suffix_for(audio.content_type, audio.filename))}
 
 

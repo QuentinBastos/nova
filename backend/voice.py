@@ -168,17 +168,15 @@ class Voice:
                     Kokoro, str(expand(self.cfg.tts_model_path)), str(expand(self.cfg.tts_voices_path)))
             return self._tts
 
-    async def transcribe(self, audio: bytes, suffix: str = ".webm") -> str:
+    async def _segments(self, samples: Any) -> list[Any]:
+        """Phrases entendues dans `samples` (16 kHz mono), sur le GPU puis, s'il ne sait pas calculer, le processeur."""
         model = await self._stt_model()
         device = self._stt_device
-        # Décodage maison : le décodeur de faster-whisper passe à av.open une option que
-        # les PyAV récents refusent. On lui donne directement le signal 16 kHz mono.
-        samples = await asyncio.to_thread(decode_audio, audio)
 
-        def run(m: Any) -> str:
+        def run(m: Any) -> list[Any]:
             segments, _ = m.transcribe(samples, language=self.cfg.language, beam_size=1,
                                        vad_filter=True, condition_on_previous_text=False)
-            return " ".join(s.text.strip() for s in segments).strip()
+            return list(segments)
 
         try:
             return await asyncio.to_thread(run, model)
@@ -192,6 +190,29 @@ class Voice:
                     forget_whisper(model)
                     await self._stt_on_cpu()
             return await asyncio.to_thread(run, self._stt)
+
+    async def transcribe(self, audio: bytes, suffix: str = ".webm") -> str:
+        # Décodage maison : le décodeur de faster-whisper passe à av.open une option que
+        # les PyAV récents refusent. On lui donne directement le signal 16 kHz mono.
+        samples = await asyncio.to_thread(decode_audio, audio)
+        return " ".join(s.text.strip() for s in await self._segments(samples)).strip()
+
+    async def transcribe_live(self, audio: bytes, start: float = 0) -> dict[str, Any]:
+        """Dictée en cours : ce qui s'entend déjà dans un enregistrement pas fini, à partir de `start` secondes (ce
+        qui précède est déjà écrit). Phrases avec leur fin, comptée depuis le début de l'enregistrement. Un début
+        d'enregistrement pas encore lisible (en-tête seul) ne rend rien : l'essai suivant le lira."""
+        try:
+            samples = await asyncio.to_thread(decode_audio, audio)
+        except Exception as exc:  # noqa: BLE001 - PyAV : une classe d'erreur par format
+            log.debug("dictée en direct pas encore lisible : %s", exc)
+            return {"segments": [], "duration": 0.0}
+        duration = len(samples) / 16000
+        start = min(max(start, 0.0), duration)
+        rest = samples[int(start * 16000):]
+        if len(rest) < 16000 * 0.3:
+            return {"segments": [], "duration": duration}
+        return {"segments": [{"end": round(start + s.end, 2), "text": s.text.strip()}
+                             for s in await self._segments(rest)], "duration": duration}
 
     async def synthesize(self, text: str) -> bytes:
         import soundfile as sf

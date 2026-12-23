@@ -412,7 +412,7 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
     `note.json`), de simples fichiers Markdown que tu peux ouvrir ailleurs, cherchables par Nova dans le chat
     (« qu'a dit le prof sur la Rubisco ? ») et sauvegardés chaque nuit ; l'audio reste à part dans
     `~/.nova/notes-audio/`, la corbeille dans `~/.nova/notes-trash/` (hors de la mémoire).
-- **Dictée** : le bouton micro du chat transcrit ta voix sur la machine maison (Whisper, rien ne part ailleurs ;
+- **Dictée** : le bouton micro du chat transcrit ta voix sur la machine maison, et le texte s'écrit dans le champ pendant que tu parles (Whisper, rien ne part ailleurs ;
   voix locale requise : `--voice` à l'installation, ou `-Voice` sous Windows, comme la conversation vocale).
 - **Conversation vocale** (écouteurs) : « Parler à Nova » (bouton Nova de la barre du bas, tuile et raccourci de
   l'appli Android, appui long sur le bouton des écouteurs quand ils l'envoient au téléphone : pas les AirPods sur
