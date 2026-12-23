@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { addTodo, unique } from "./aide";
+import { addTodo, isoDay, unique } from "./aide";
 
 // Téléphone (412 × 915) : rien ne déborde en largeur, la barre d'onglets mène aux vues, une tâche s'ajoute.
 for (const view of ["today", "todo", "notes", "chat"]) {
@@ -273,4 +273,23 @@ test("Réglages au téléphone : « Réduire la transparence » rend la feuille 
     .getByRole("dialog")
     .evaluate((d) => getComputedStyle(d).backgroundColor);
   expect(fond).toBe("rgb(8, 8, 10)");
+});
+
+test("titres de section au téléphone alignés sur le contenu des cellules, comme sur iOS", async ({
+  page,
+}) => {
+  await page.goto("/?view=today");
+  await page.request.post("/backend/api/todos", {
+    data: { title: unique("Alignement"), due: isoDay(0) },
+  });
+  await page.reload();
+  const header = page.locator("[data-section-header]").first();
+  await expect(header).toBeVisible();
+  const gap = await header.evaluate((h) => {
+    const r = document.createRange();
+    r.selectNodeContents(h.querySelector("h3")!);
+    const cell = (h.nextElementSibling as HTMLElement).getBoundingClientRect();
+    return Math.round(r.getBoundingClientRect().left - cell.left);
+  });
+  expect(gap).toBe(16);
 });

@@ -117,7 +117,7 @@ function Section({
 }) {
   return (
     <section ref={sectionRef} className="mt-7 scroll-mt-4">
-      <SectionHeader aside={aside} className="px-4">
+      <SectionHeader aside={aside}>
         <span className="text-footnote">{title}</span>
       </SectionHeader>
       {children}
