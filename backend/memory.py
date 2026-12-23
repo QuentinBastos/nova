@@ -315,12 +315,21 @@ class MemoryStore:
                     out[sid] = r["id"]
         return out
 
-    def conversations_for_ticket(self, number: int, limit: int = 10) -> list[dict[str, Any]]:
-        """Conversations lancées par « Confier à Claude » sur ce ticket, la plus récente d'abord."""
+    def assign_ticket_repo(self, repo: str) -> None:
+        """Sessions « Confier à Claude » d'avant (sans dépôt noté) : rattachées à `repo`, le dépôt actuel."""
+        self._q("UPDATE conversations SET meta = json_set(meta, '$.ticket_repo', ?) "
+                "WHERE json_extract(meta, '$.ticket') IS NOT NULL AND json_extract(meta, '$.ticket_repo') IS NULL",
+                (repo,))
+
+    def conversations_for_ticket(self, number: int, limit: int = 10, repo: str = "") -> list[dict[str, Any]]:
+        """Conversations lancées par « Confier à Claude » sur ce ticket, la plus récente d'abord. Avec `repo`
+        (« propriétaire/dépôt ») : seulement celles de ce dépôt (le n° 12 d'un autre dépôt est un autre ticket) ;
+        une session sans dépôt noté compte pour lui."""
         rows = self._q(
             "SELECT id, title, created_at, updated_at, meta FROM conversations "
-            "WHERE json_extract(meta, '$.ticket') = ? ORDER BY created_at DESC LIMIT ?",
-            (number, limit),
+            "WHERE json_extract(meta, '$.ticket') = ? AND (? = '' OR json_extract(meta, '$.ticket_repo') IS NULL "
+            "OR lower(json_extract(meta, '$.ticket_repo')) = lower(?)) ORDER BY created_at DESC LIMIT ?",
+            (number, repo, repo, limit),
         )
         out = []
         for r in rows:

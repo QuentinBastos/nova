@@ -1439,7 +1439,7 @@ async def chat_sse(body: ChatBody, request: Request) -> StreamingResponse:
     if running is not None and not running.done():
         raise HTTPException(409, "Un tour est déjà en cours dans cette conversation")
     cid = memory.ensure_conversation(body.conversation_id, text)
-    ticket_bound = body.ticket is not None or isinstance(memory.get_meta(cid).get("ticket"), int)
+    ticket_bound = body.ticket is not None or work.session_ticket(memory.get_meta(cid)) is not None
 
     queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
     queue.put_nowait({"type": "conversation", "conversation_id": cid})
@@ -2408,7 +2408,7 @@ def _launch_turn(text: str, cid: str, mode: Mode, label: str) -> None:
         # Session d'un ticket : alerts.turn_finished a déjà prévenu de la fin du tour (finie, échouée, en attente de
         # ta réponse), sous l'étiquette du ticket ; une seconde notification ferait doublon. Alertes des agents
         # coupées : cette relance-ci prévient quand même.
-        if memory.get_meta(cid).get("ticket") is not None and alerts.get_settings()["agents"]:
+        if work.session_ticket(memory.get_meta(cid)) is not None and alerts.get_settings()["agents"]:
             return
         await alerts.notify_now(f"{_AI_NAMES.get(mode.value, 'Nova')} {state} la session", title, f"/?c={cid}",
                                 f"conv-{cid}")
@@ -3122,7 +3122,7 @@ async def ticket_board(response: Response) -> list[dict[str, Any]]:
 def _last_session(number: int) -> dict[str, Any] | None:
     """Dernière session « Confier à Claude » du ticket (lancée dans l'appli), pour proposer de la reprendre."""
     try:
-        convs = memory.conversations_for_ticket(number, limit=1)
+        convs = memory.conversations_for_ticket(number, limit=1, repo=work.ticket_sessions_repo(memory))
     except Exception:  # noqa: BLE001
         return None
     if not convs:
@@ -3151,7 +3151,7 @@ async def get_ticket(number: int) -> dict[str, Any]:
 async def ticket_sessions(number: int) -> list[dict[str, Any]]:
     """Sessions « Confier à Claude » de ce ticket, avec leur état en direct (fiche du ticket)."""
     out = []
-    for c in memory.conversations_for_ticket(number):
+    for c in memory.conversations_for_ticket(number, repo=work.ticket_sessions_repo(memory)):
         meta = c["meta"]
         live = agent.activity.get(c["id"])
         state = meta.get("ticket_state") or "done"

@@ -539,6 +539,8 @@ def _restore_parts(wanted: list[str], staged: Path, memory: Any, restored: list[
             kept = memory.kv_all()
             memory.restore_from(staged / "nova.sqlite3", progress=_waiting(db.name))
             memory.kv_replace(kept)
+            from . import work
+            work.sessions_restored(memory)
         else:
             _restore_db(staged / "nova.sqlite3", db)
         restored.append("conversations")

@@ -71,6 +71,40 @@ def _migrate_once(kind: str, path: Path, fn: Any) -> None:
     fn()
     _migrated.add(key)
 
+def _valid_repo() -> str:
+    """Dépôt des tickets s'il est valide (« propriétaire/dépôt »), sinon vide."""
+    return REPO.strip() if "/" in REPO.strip() else ""
+
+
+def ticket_sessions_repo(memory: Any) -> str:
+    """Dépôt des sessions « Confier à Claude » à montrer (le dépôt actuel ; vide sans dépôt valide : aucun filtre),
+    après avoir rattaché une fois à lui les sessions d'avant, qui ne notaient que le numéro du ticket : changer
+    ensuite de dépôt ne les mêle pas au ticket du même numéro de l'autre dépôt. Appelé par la fiche du ticket et
+    le tableau seulement (pas à chaque message : un nom de dépôt mal écrit le temps d'un message ne les rattache
+    pas à lui). Un échec (base occupée) est réessayé à l'appel suivant, sans rien bloquer."""
+    try:
+        _migrate_once("sessions", Path("conversations"), lambda: memory.assign_ticket_repo(REPO.strip()))
+    except Exception:  # noqa: BLE001
+        log.exception("sessions de tickets : rattachement au dépôt")
+    return _valid_repo()
+
+
+def sessions_restored(memory: Any) -> None:
+    """Conversations restaurées (Réglages > Entretien) : les sessions de la copie sans dépôt noté sont rattachées au
+    dépôt actuel tout de suite (sinon le dépôt du prochain démarrage, peut-être un autre)."""
+    _migrated.difference_update({k for k in _migrated if k[0].startswith("sessions:")})
+    ticket_sessions_repo(memory)
+
+
+def session_ticket(meta: dict[str, Any]) -> int | None:
+    """Ticket d'une conversation « Confier à Claude », s'il est du dépôt actuel (ou sans dépôt noté) : le n° 12
+    d'un autre dépôt (réglage changé depuis) est un autre ticket, la conversation n'est plus suivie par lui."""
+    ticket, repo = meta.get("ticket"), meta.get("ticket_repo")
+    if not isinstance(ticket, int) or isinstance(ticket, bool):
+        return None
+    return ticket if not _valid_repo() or not repo or same_repo(repo) else None
+
+
 # ---------------------------------------------------------------- todo
 
 

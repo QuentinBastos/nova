@@ -33,7 +33,7 @@ from mcp_servers.claude_delegate import _SHELL_RC_FILES, DATA_RULE
 from mcp_servers.registry import _OVERWRITE_TOOLS, REGISTRY, _is_destructive_shell, parse_args
 from mcp_servers.registry import call as call_tool
 
-from . import agent_events, ai_sessions, awaiting, llm, oskit
+from . import agent_events, ai_sessions, awaiting, llm, oskit, work
 from .config import Settings, expand, settings
 from .events import Sender, current_conversation, current_permission_mode, progress_sink
 from .llm import EngineError
@@ -565,12 +565,14 @@ class Agent:
             mode = Mode(asked)
         # ai_ok : écrit par Claude, Gemini, Codex et Antigravity à la fin de leur tâche (False = échec).
         self.memory.set_meta(cid, ai_ok=None)
-        if ticket is None and isinstance(meta.get("ticket"), int):
-            ticket = meta["ticket"]
+        # Suite d'une session de ticket : reprise seulement si elle est du dépôt actuel. Le n° 12 d'un autre dépôt
+        # (réglage changé depuis) est un autre ticket : la conversation continue sans s'y rattacher.
+        if ticket is None:
+            ticket = work.session_ticket(meta)
         if ticket is not None:
             self.memory.set_meta(
                 cid, ticket=ticket, ticket_started=meta.get("ticket_started") or started, ticket_last=started,
-                ticket_state="running", ticket_ended=None,
+                ticket_state="running", ticket_ended=None, ticket_repo=work._valid_repo() or meta.get("ticket_repo"),
             )
 
         # Réponse en cours d'écriture : gardée si le tour est arrêté avant sa fin (sinon la question restait seule
