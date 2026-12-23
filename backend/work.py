@@ -441,13 +441,45 @@ def _shift_due(due: str, old: str, new: str) -> str:
     return (date.fromisoformat(due[:10]) + timedelta(days=days)).isoformat()
 
 
+def _series_anchor(recur_anchor: str, remind: str) -> str | None:
+    """Début de la série quand le premier rappel a été raboté ou avancé (« le 31 de chaque mois » tapé en avril :
+    premier rappel le 30 avril, série du 31 mars) : les fois suivantes repartent du 31. Accepté s'il est lisible,
+    pas après le premier rappel (`remind`, heure murale), et au plus un an avant ; sans heure (« 2099-03-31 ») :
+    l'heure du premier rappel, pas minuit. None sinon."""
+    recur_anchor = (recur_anchor or "").strip().replace(" ", "T")
+    try:
+        first_wall = datetime.fromisoformat(remind)
+        start = datetime.fromisoformat(recur_anchor[:16]) if "T" in recur_anchor else \
+            datetime.combine(date.fromisoformat(recur_anchor[:10]), first_wall.time())
+    except ValueError:
+        return None
+    if first_wall - timedelta(days=366) <= start <= first_wall:
+        return start.strftime("%Y-%m-%dT%H:%M")
+    return None
+
+
+def _strict_anchor(recur_anchor: str, remind: str, recur: str) -> str:
+    """Début de série donné par un outil de l'agent : refusé (ValueError, message pour l'IA) s'il ne vaut rien."""
+    if not recur or not remind:
+        raise ValueError("Un début de série ne vaut que pour une tâche répétée avec un rappel (recur et remind_at)")
+    anchor = _series_anchor(recur_anchor, remind)
+    # Le premier rappel doit être une fois de la série (31 mars → 30 avril : oui ; mercredi → lundi : non).
+    if anchor is not None and _series_occurrence(remind, recur, anchor) != remind:
+        anchor = None
+    if anchor is None:
+        raise ValueError(f"Début de série refusé : {recur_anchor[:25]} (attendu AAAA-MM-JJ, au plus un an avant le "
+                         f"premier rappel {remind.replace('T', ' ')}, pas après, et une fois de la même série)")
+    return anchor
+
+
 def todo_add(title: str, notes: str = "", project: str = "perso", priority: str = "normale", due: str = "",
              remind_at: str = "", ticket: int | None = None, client_id: str = "", note: str | None = None,
              conversation: str | None = None, remind_ts: float | None = None, recur: str = "",
-             recur_anchor: str = "") -> dict[str, Any]:
+             recur_anchor: str = "", strict_anchor: bool = False) -> dict[str, Any]:
     """Ajoute une tâche. Avec `client_id` (changement fait hors connexion dans Nova Studio), l'ajout ne se fait
     qu'une fois : renvoyé après une réponse perdue, il rend la tâche déjà créée au lieu d'un doublon.
-    Une donnée mal écrite (titre vide ou trop long, priorité inconnue, date illisible) lève ValueError."""
+    Une donnée mal écrite (titre vide ou trop long, priorité inconnue, date illisible) lève ValueError.
+    `strict_anchor` (outils de l'agent) : un début de série hors bornes est refusé au lieu d'être ignoré."""
     title = _norm_title(title)
     notes, project, priority = _norm_notes(notes), _norm_project(project), _norm_priority(priority)
     due, (remind, rts) = _norm_due(due), _remind_pair(remind_at, remind_ts)
@@ -456,19 +488,10 @@ def todo_add(title: str, notes: str = "", project: str = "perso", priority: str 
     if recur and not remind:
         raise ValueError("Une tâche répétée a besoin d'un rappel (sa première date)")
     anchor = remind if recur else ""
-    if recur and recur_anchor:
-        # Début de la série quand le premier rappel a été raboté ou avancé par le Studio (« le 31 de chaque mois »
-        # tapé en avril : premier rappel le 30 avril, série du 31 mars) : les fois suivantes repartent du 31.
-        # Accepté s'il est lisible, pas après le premier rappel, et au plus un an avant.
-        # Ancre sans heure (« 2099-03-31 ») : l'heure du premier rappel, pas minuit.
-        try:
-            first_wall = datetime.fromisoformat(remind)
-            start = datetime.fromisoformat(recur_anchor[:16]) if "T" in recur_anchor else \
-                datetime.combine(date.fromisoformat(recur_anchor[:10]), first_wall.time())
-        except ValueError:
-            start = first_wall = None
-        if start and first_wall and first_wall - timedelta(days=366) <= start <= first_wall:
-            anchor = start.strftime("%Y-%m-%dT%H:%M")
+    if recur_anchor and strict_anchor:
+        anchor = _strict_anchor(recur_anchor, remind, recur)
+    elif recur and recur_anchor:
+        anchor = _series_anchor(recur_anchor, remind) or anchor
     if recur and rts is not None and rts < time.time() - 60:
         # Ajout fait hors connexion et envoyé plus tard : la première fois est passée, on part de la suivante
         # (l'échéance avec elle : sinon la tâche serait en retard dès son ajout, et pour toute la série).
@@ -521,6 +544,8 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
         raise TodoNotFound(f"Tâche {todo_id} introuvable")
     # Report d'une notification : l'heure change pour cette fois, pas le début de la série répétée.
     keep_anchor = bool(fields.pop("keep_anchor", False))
+    # Début de série donné par un outil de l'agent (« le 31 de chaque mois ») : contrôlé comme à l'ajout.
+    recur_anchor = fields.pop("recur_anchor", None)
     # « Fait, et ne plus répéter » (done et recur vide ensemble) : la tâche est faite, pas avancée à la suivante.
     stop_recur = fields.get("recur") is not None and not _norm_recur(fields["recur"])
     if fields.get("done") is not None and not stop_recur and \
@@ -537,6 +562,14 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
     new_wall = _remind_pair(fields["remind_at"], remind_ts)[0] if fields.get("remind_at") is not None else None
     if new_wall == "" and fields.get("recur") is None:
         fields["recur"] = ""   # rappel effacé : une tâche répétée sans rappel n'a plus de suite, elle redevient simple
+    anchor_set: str | None = None
+    if recur_anchor:
+        with _db() as con:
+            cur = con.execute("SELECT recur, remind_at FROM todo WHERE id = ?", (todo_id,)).fetchone()
+        if cur is None:
+            raise TodoNotFound(f"Tâche {todo_id} introuvable")
+        eff_recur = _norm_recur(fields["recur"]) if fields.get("recur") is not None else cur["recur"]
+        anchor_set = _strict_anchor(recur_anchor, new_wall if new_wall is not None else cur["remind_at"], eff_recur)
     for k, v in fields.items():
         if v is None:
             continue
@@ -583,6 +616,10 @@ def todo_update(todo_id: int, **fields: Any) -> dict[str, Any]:
         elif k in _NORM:
             sets.append(f"{k} = ?")
             args.append(_NORM[k](v))
+    if anchor_set is not None:
+        # En dernier : dans un UPDATE, la dernière affectation d'une colonne l'emporte (rappel ou répétition changés).
+        sets.append("recur_anchor = ?, recur_prev = NULL")
+        args.append(anchor_set)
     with _db() as con:
         if sets:
             con.execute(f"UPDATE todo SET {', '.join(sets)}, updated_at = ? WHERE id = ?", (*args, time.time(), todo_id))
@@ -654,6 +691,13 @@ def week_review(now: float | None = None) -> dict[str, Any]:
         "late": buckets.count("retard"),
         "coming": buckets.count("aujourdhui") + buckets.count("bientot"),
     }
+
+
+def todo_get(todo_id: int) -> dict[str, Any] | None:
+    """Une tâche, ou None si elle n'existe pas."""
+    with _db() as con:
+        row = con.execute("SELECT * FROM todo WHERE id = ?", (todo_id,)).fetchone()
+    return _row(row) if row is not None else None
 
 
 def todo_checked_since(todo_id: int, since: float) -> bool:

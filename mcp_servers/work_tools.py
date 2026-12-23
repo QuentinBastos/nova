@@ -109,6 +109,33 @@ def todo_list(
     return work.todo_list(include_done, project, _page_id(page) or "")
 
 
+_ANCHOR_HELP = ("Début de la série répétée, AAAA-MM-JJ, seulement quand le premier rappel a dû être avancé parce que "
+                "le jour voulu n'existe pas ce mois-là : « le 31 de chaque mois » demandé le 15 avril → remind_at "
+                "« 2026-04-30 09:00 », recur « mois », recur_anchor « 2026-03-31 » (les fois suivantes reviennent au 31). "
+                "Une fois de la série, au plus un an avant le premier rappel, jamais après. Vide sinon")
+
+
+def _reminder_for_update(todo_id: int, remind_at: str, recur: str | None) -> str | None:
+    """Rappel à transmettre pour une tâche répétée modifiée par l'agent. Le rappel actuel renvoyé tel quel (un outil
+    qui renvoie toute la tâche) n'est pas transmis : rien ne bouge, même au changement d'heure d'octobre où l'heure
+    se relirait au second passage et sonnerait de nouveau. Un rappel déjà passé est refusé : copie lue avant que la
+    tâche passe d'elle-même à la fois suivante, il la ramènerait en arrière et la ferait sonner deux fois."""
+    import time
+
+    cur = work.todo_get(todo_id)
+    after = cur.get("recur") if cur and recur is None else (recur or "")
+    if not cur or cur.get("done") or not cur.get("recur") or not after:
+        return remind_at
+    wall, ts = work._remind_pair(remind_at)
+    if wall and wall == cur["remind_at"]:
+        return None
+    if wall and ts is not None and ts < time.time() - 60:
+        raise ValueError(f"Rappel {wall.replace('T', ' ')} déjà passé pour une tâche répétée (elle en est au "
+                         f"{cur['remind_at'].replace('T', ' ')}) : donne la prochaine heure à venir (par exemple "
+                         "demain à cette heure) ; done=true seulement si l'utilisateur dit l'avoir faite")
+    return remind_at
+
+
 @tool(group=GROUP, risk="write_local", blocking=True)
 def todo_add(
     title: Annotated[str, Field(description="La tâche, courte et à l'infinitif (« Appeler la banque »)",
@@ -121,13 +148,15 @@ def todo_add(
     ticket: Annotated[int | None, Field(description="Ticket lié, s'il y en a un")] = None,
     page: Annotated[str, Field(description="Page de notes liée (identifiant ou titre, ex. « Anglais » pour un devoir de ce cours), vide si aucune")] = "",
     recur: Annotated[Literal["", "jour", "ouvres", "semaine", "mois", "an"], Field(description="Rappel répété (« tous les lundis » : semaine, avec remind_at au prochain lundi) ; cochée, la tâche repart au suivant. Vide = une fois")] = "",
+    recur_anchor: Annotated[str, Field(description=_ANCHOR_HELP, max_length=25)] = "",
 ) -> dict[str, Any]:
     """Ajoute une tâche à la todo. C'est LE canal des rappels : « pense à… », « relance… le 12 »,
     « vérifie Sentry demain » vont ici avec remind_at, jamais dans un ticket ni dans un message.
     Une tâche qui concerne un cours, une réunion ou un projet noté dans les notes se lie à sa page (page) ;
     la conversation en cours est liée d'office (l'utilisateur la retrouve depuis la tâche)."""
     res = work.todo_add(title, notes, project, priority, due, remind_at, ticket, note=_page_id(page),
-                        conversation=_current_conversation(), recur=recur)
+                        conversation=_current_conversation(), recur=recur,
+                        recur_anchor=recur_anchor.strip(), strict_anchor=bool(recur_anchor.strip()))
     _changed("todo")
     return res
 
@@ -145,10 +174,18 @@ def todo_update(
     ticket: Annotated[int | None, Field(description="Ticket lié (0 pour délier)")] = None,
     page: Annotated[str | None, Field(description="Page de notes liée (identifiant ou titre), chaîne vide pour délier")] = None,
     recur: Annotated[Literal["", "jour", "ouvres", "semaine", "mois", "an"] | None, Field(description="Répétition du rappel, chaîne vide pour l'arrêter")] = None,
+    recur_anchor: Annotated[str | None, Field(description=_ANCHOR_HELP, max_length=25)] = None,
 ) -> dict[str, Any]:
-    """Coche, rouvre ou modifie une tâche de la todo. Cocher une tâche répétée la fait repartir au rappel suivant."""
+    """Coche, rouvre ou modifie une tâche de la todo. Cocher une tâche répétée la fait repartir au rappel suivant.
+    Ne renvoie pas un rappel déjà passé d'une tâche répétée (relis-la avec todo_list : elle passe d'elle-même à la
+    fois suivante quand celle-ci arrive)."""
+    recur_anchor = (recur_anchor or "").strip() or None
+    if recur_anchor and done is not None:
+        raise ValueError("Début de série et coche dans un même appel : donne recur_anchor dans un appel à part")
+    if remind_at and done is not True:
+        remind_at = _reminder_for_update(todo_id, remind_at, recur)
     res = work.todo_update(todo_id, done=done, title=title, notes=notes, priority=priority, due=due, project=project,
-                           remind_at=remind_at, ticket=ticket, recur=recur,
+                           remind_at=remind_at, ticket=ticket, recur=recur, recur_anchor=recur_anchor,
                            note=None if page is None else (_page_id(page) or ""))
     _changed("todo")
     return res
