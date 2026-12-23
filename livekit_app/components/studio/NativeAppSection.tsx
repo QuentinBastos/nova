@@ -14,6 +14,7 @@ import { AppWindow, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { dictationSettled, onDictationChange, unsettled } from './DictateButton';
 import { httpMessage } from './http';
+import { onReopen } from './reopen';
 import { ModalDialog, SectionHeader, cx } from './ui';
 import { type TodoBucket, todoBucketAt, todoNextDay, todoWhen } from './work/rules';
 
@@ -881,9 +882,14 @@ function VoiceGateDialog({ g }: { g: VoiceGate }) {
   );
 }
 
-// « Plus tard » : la fenêtre ne revient pas pour cette version avant le prochain lancement de l'appli.
+// « Plus tard » : la fenêtre ne revient pas pour cette version avant la prochaine ouverture de l'appli. Rouverte
+// après un quart d'heure en arrière-plan, l'appli compte comme lancée : Android la garde en mémoire, la page n'est
+// pas rechargée et « Plus tard » durerait sinon des jours.
 const LATER_KEY = 'nova-shell-update-later';
+const REOPEN_MS = 15 * 60 * 1000;
 const RECHECK_MS = 30 * 60 * 1000;
+// Nova injoignable à l'ouverture (Tailscale qui se réveille) : nouveaux essais rapprochés, puis chaque minute.
+const RETRY_MS = [3000, 10000, 30000, 60000];
 
 /** Fenêtre « Mise à jour de Nova Studio » : au lancement de l'appli, à son retour au premier plan et toutes les
  *  30 minutes, si la machine maison a une version plus récente de l'appli. Rien hors de Nova Studio. */
@@ -899,17 +905,39 @@ export function ShellUpdateDialog() {
 
   useEffect(() => {
     if (!shell) return;
-    const load = async () => {
-      if (document.visibilityState !== 'visible') return;
+    let stopped = false;
+    let retry: number | undefined;
+    const load = async (tries = 0) => {
+      window.clearTimeout(retry);
+      if (stopped || document.visibilityState !== 'visible') return;
       const next = await readManifest();
-      if (next) setM(next);
+      if (stopped) return;
+      if (next) {
+        setM(next);
+        return;
+      }
+      window.clearTimeout(retry);
+      retry = window.setTimeout(
+        () => void load(tries + 1),
+        RETRY_MS[Math.min(tries, RETRY_MS.length - 1)]
+      );
     };
-    void load();
-    const timer = window.setInterval(() => void load(), RECHECK_MS);
-    document.addEventListener('visibilitychange', load);
+    const again = () => void load();
+    again();
+    const timer = window.setInterval(again, RECHECK_MS);
+    document.addEventListener('visibilitychange', again);
+    window.addEventListener('online', again);
+    const stopReopen = onReopen(REOPEN_MS, () => {
+      window.sessionStorage.removeItem(LATER_KEY);
+      setLater(null);
+    });
     return () => {
+      stopped = true;
+      window.clearTimeout(retry);
       window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', load);
+      document.removeEventListener('visibilitychange', again);
+      window.removeEventListener('online', again);
+      stopReopen();
     };
   }, [shell]);
 

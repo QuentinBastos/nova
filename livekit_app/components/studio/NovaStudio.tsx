@@ -52,6 +52,7 @@ import { NotesView, requestNoteOpen } from './notes/NotesView';
 import { noteIdFromHref, pageHref } from './notes/mdEdit';
 import { checkBuild } from './offline';
 import { refreshProfile, useProfile } from './profile';
+import { onReopen } from './reopen';
 import { expectsAnswer, speak, stopSpeaking } from './speak';
 import { installStreamdownFr } from './streamdownFr';
 import {
@@ -704,6 +705,8 @@ export function NovaStudio() {
       if (document.visibilityState === 'visible') resyncActivity();
     };
     document.addEventListener('visibilitychange', onVisible);
+    // Appli rouverte sans que la page se recharge (Android la garde en mémoire) : l'interface a pu changer depuis.
+    const stopReopen = onReopen(60_000, () => void checkBuild());
     const connect = () => {
       retry = undefined;
       es = new EventSource('/backend/api/events');
@@ -748,6 +751,7 @@ export function NovaStudio() {
       clearTimeout(retry);
       clearInterval(poll);
       document.removeEventListener('visibilitychange', onVisible);
+      stopReopen();
       es.close();
     };
   }, [loadConversations, setView]);

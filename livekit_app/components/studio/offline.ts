@@ -25,7 +25,8 @@ function pageScripts(): string[] {
     .map((s) => new URL(s.src).pathname);
 }
 
-/** Nova répond : si la page vient de l'appli gardée et que l'interface a été mise à jour depuis, elle se recharge
+/** Nova répond : si l'interface a été mise à jour depuis que cette page est chargée (appli gardée sur l'appareil, ou
+ *  restée en mémoire et rouverte), elle se recharge
  *  (après un clic si un texte est en cours). Une fois par quart d'heure au plus : jamais en boucle. */
 export async function checkBuild(): Promise<void> {
   if (process.env.NODE_ENV !== 'production') return;
