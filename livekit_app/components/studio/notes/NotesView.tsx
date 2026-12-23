@@ -1444,7 +1444,10 @@ function PageSheet({
           body,
           // Page quittée ou rechargée pendant l'enregistrement : sans keepalive, le navigateur annule la requête
           // et la dernière frappe est perdue. (keepalive : 64 Ko au plus ; au-delà, l'envoi normal.)
-          ...((leavingPage || document.visibilityState === 'hidden') && body.length < 60_000
+          // Mesuré en octets : une page pleine d'emojis ou de caractères chinois dépasse 64 Ko bien avant
+          // 64 000 caractères, et un envoi keepalive trop gros échoue sans rien envoyer.
+          ...((leavingPage || document.visibilityState === 'hidden') &&
+          new TextEncoder().encode(body).length < 60_000
             ? { keepalive: true }
             : {}),
         });

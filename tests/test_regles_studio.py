@@ -213,3 +213,11 @@ console.log(JSON.stringify([httpMessage(503), httpMessage(500, true), httpMessag
              for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1)
              if re.search(r"rreur \$\{\w+\.status\}|: `\$\{r\.status\}`", line)]
     assert bruts == []
+
+
+def test_envoi_a_la_fermeture_mesure_en_octets():
+    """keepalive est limité à 64 Ko en octets : une page d'emojis ou de chinois les dépasse bien avant 64 000
+    caractères, et l'envoi trop gros échouait sans rien envoyer (dernière frappe perdue en quittant la page)."""
+    src = (WORK_UI.parent / "notes" / "NotesView.tsx").read_text(encoding="utf-8")
+    assert "body.length < 60_000" not in src
+    assert "new TextEncoder().encode(body).length < 60_000" in src
