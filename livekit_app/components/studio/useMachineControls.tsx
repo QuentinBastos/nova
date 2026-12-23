@@ -6,6 +6,7 @@
 import { useCallback, useState } from 'react';
 import { toast } from 'sonner';
 import { DockerWarning } from './DockerWarning';
+import { errorText, httpMessage } from './http';
 import type { StatusPayload } from './types';
 
 export function useMachineControls(status: StatusPayload | null, desktopLabel: string) {
@@ -55,18 +56,18 @@ export function useMachineControls(status: StatusPayload | null, desktopLabel: s
       const r = await fetch(`/backend/api/services/${group}/${current ? 'off' : 'on'}`, {
         method: 'POST',
       });
-      const data = await r.json();
+      // Page d'un relais (502 de tailscale serve pendant un redémarrage) : pas de JSON, le code suffit.
+      const data = await r.json().catch(() => ({}));
+      const name = group === 'ollama' ? 'IA locale' : 'Voix';
       if (!r.ok) {
         want(group, null);
-        toast.error(data.detail || `Erreur switch ${group}`);
+        toast.error(`${name} : ${data.detail || httpMessage(r.status)}`);
       } else {
-        toast.success(
-          `${group === 'ollama' ? 'IA locale' : 'Voix'} : ${data.enabled ? 'allumée' : 'coupée'}`
-        );
+        toast.success(`${name} : ${data.enabled ? 'allumée' : 'coupée'}`);
       }
-    } catch {
+    } catch (e) {
       want(group, null);
-      toast.error('Backend injoignable');
+      toast.error(errorText(e, true));
     } finally {
       setBusyService(null);
     }

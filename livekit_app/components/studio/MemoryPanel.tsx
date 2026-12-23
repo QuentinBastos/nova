@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Lock, X } from 'lucide-react';
 import { toast } from 'sonner';
+import { errorText } from './http';
 import { cx } from './ui';
 
 // Panneau « Mémoire de la machine » : RAM utilisée, swap, et les applications qui la tiennent,
@@ -79,8 +80,8 @@ export function MemoryPanel() {
           description: `${res.detail ? `${res.detail}, ` : ''}~${res.freed_gb} Go libérés`,
         });
       else toast.error(res.error || `Impossible de fermer ${app.name}`);
-    } catch {
-      toast.error('Backend injoignable');
+    } catch (e) {
+      toast.error(errorText(e, true));
     } finally {
       setClosing(null);
       setTimeout(() => void load(), 1500);
