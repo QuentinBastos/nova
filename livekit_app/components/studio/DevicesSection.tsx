@@ -295,7 +295,7 @@ export function DevicesSection({ open }: { open: boolean }) {
       </div>
 
       {list && list.length > 0 && (
-        <ul className="cell rounded-card divide-separator divide-y overflow-hidden">
+        <ul className="cell rounded-card divide-inset overflow-hidden [--sep-inset:44px]">
           {list.map((d) => {
             const Icon =
               d.kind === 'api'

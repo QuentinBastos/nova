@@ -70,7 +70,7 @@ export function useSystemInfo(open: boolean) {
 
 export function SystemSection({ info }: { info: SystemInfo }) {
   return (
-    <ul className="cell rounded-card divide-separator divide-y overflow-hidden">
+    <ul className="cell rounded-card divide-inset overflow-hidden [--sep-inset:48px]">
       {ROWS.map(({ key, label, off }) => {
         const cap = info[key] as Capability;
         const detail =
@@ -197,7 +197,7 @@ export function SettingsSheet({
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
-        className="glass-thick flex max-h-[92dvh] min-h-[50dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-[28px] lg:max-h-[80dvh] lg:rounded-[28px]"
+        className="glass-thick settings-sheet flex max-h-[92dvh] min-h-[50dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-[28px] lg:max-h-[80dvh] lg:rounded-[28px]"
       >
         <div className="relative flex h-12 shrink-0 items-center px-3">
           {current ? (

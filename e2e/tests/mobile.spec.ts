@@ -206,3 +206,57 @@ test("Réglages au téléphone : les titres de rubrique se lisent en entier", as
     expect(coupe, rubrique).toBe(false);
   }
 });
+
+test("Réglages au téléphone : les cellules se détachent du fond de la feuille", async ({
+  page,
+}) => {
+  await page.goto("/?settings=1");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator(".cell").first()).toBeVisible();
+  // Rapport de luminance entre une cellule et le fond réel de la feuille (verre posé sur le voile noir).
+  const ratio = await dialog.evaluate((d) => {
+    const rgba = (c: string) => (c.match(/[\d.]+/g) || []).map(Number);
+    const lum = ([r, g, b]: number[]) => {
+      const f = (v: number) => {
+        v /= 255;
+        return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+    };
+    const [r, g, b, a = 1] = rgba(getComputedStyle(d).backgroundColor);
+    // Sous la feuille : le voile noir à 60 % sur la page noire, donc du noir.
+    const sheet = [r * a, g * a, b * a];
+    const cell = rgba(
+      getComputedStyle(d.querySelector(".cell")!).backgroundColor,
+    );
+    return (lum(cell) + 0.05) / (lum(sheet) + 0.05);
+  });
+  expect(ratio).toBeGreaterThan(1.12);
+});
+
+test("Réglages au téléphone : séparateurs en retrait, comme iOS", async ({
+  page,
+}) => {
+  // Le séparateur part du début du texte de la ligne (16 px, après l'icône dans Cette machine), pas du bord.
+  for (const [rubrique, retrait] of [
+    ["Notifications", "16px"],
+    ["Cette machine", "48px"],
+  ]) {
+    await page.goto("/?settings=1");
+    const dialog = page.getByRole("dialog");
+    await dialog
+      .getByRole("button", { name: new RegExp(`^${rubrique}`) })
+      .click();
+    const sep = await dialog
+      .locator(".cell")
+      .first()
+      .evaluate((list) => {
+        const second = list.children[1] as HTMLElement;
+        return {
+          left: getComputedStyle(second, "::before").left,
+          bord: getComputedStyle(second).borderTopWidth,
+        };
+      });
+    expect(sep, rubrique).toEqual({ left: retrait, bord: "0px" });
+  }
+});

@@ -380,7 +380,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
       {health && (
         <>
           {/* Santé */}
-          <ul className="cell rounded-card divide-separator divide-y overflow-hidden">
+          <ul className="cell rounded-card divide-inset overflow-hidden">
             <li className="text-subhead flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3">
               {Object.entries(health.services).map(([k, v]) => (
                 <span key={k} className="flex items-center gap-1.5">
@@ -498,7 +498,7 @@ export function MaintenanceSection({ open }: { open: boolean }) {
           {health.backups.length > 0 && (
             <ul
               aria-label="Sauvegardes gardées"
-              className="cell rounded-card divide-separator divide-y overflow-hidden"
+              className="cell rounded-card divide-inset overflow-hidden"
             >
               {health.backups.map((b) => (
                 <li key={b.day} className="flex items-center gap-3 px-4 py-2.5">

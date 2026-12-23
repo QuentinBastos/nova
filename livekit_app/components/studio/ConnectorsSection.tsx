@@ -143,7 +143,7 @@ export function ConnectorsSection({ open }: { open: boolean }) {
           Connecteurs (MCP)
         </span>
       </SectionHeader>
-      <div className="cell rounded-card divide-separator divide-y overflow-hidden">
+      <div className="cell rounded-card divide-inset overflow-hidden">
         {(configError || (error && servers !== null)) && (
           <p role="alert" className="text-sys-red text-footnote px-4 py-3 [overflow-wrap:anywhere]">
             {configError || `Nova ne répond pas : ${error}`}

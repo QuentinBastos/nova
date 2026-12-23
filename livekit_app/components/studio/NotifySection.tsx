@@ -111,7 +111,7 @@ export function NotifySection({ open }: { open: boolean }) {
           Notifications
         </span>
       </SectionHeader>
-      <div className="cell rounded-card divide-separator divide-y overflow-hidden">
+      <div className="cell rounded-card divide-inset overflow-hidden">
         <div className="flex items-center gap-3 px-4 py-3">
           <div className="min-w-0 flex-1">
             <p className="text-label text-subhead">Alertes des agents</p>

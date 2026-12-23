@@ -244,6 +244,22 @@
 
 /* Cellule de contenu : carte, ligne, groupe. Opaque, sans flou : le verre est réservé aux
    contrôles qui flottent (barre latérale, onglets, feuilles, menus, boutons de barre d'outils). */
+/* Séparateurs d'une liste groupée façon iOS : du début du texte (--sep-inset, 16 px par défaut) au bord droit,
+   au lieu de toute la largeur de la cellule. */
+@utility divide-inset {
+  & > * + * {
+    position: relative;
+  }
+  & > * + *::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: var(--sep-inset, 16px);
+    height: 1px;
+    background: var(--color-separator);
+  }
+}
 @utility cell {
   background-color: var(--color-cell);
 }
@@ -410,6 +426,12 @@
   .mini-player-on .pb-28 {
     padding-bottom: calc(7rem + 68px);
   }
+}
+
+/* Feuille des Réglages : fond presque noir, comme l'écran Réglages d'iOS, pour que ses cellules (#1c1c1e) se voient.
+   Sur le verre ordinaire (~#19191e), elles se confondaient avec lui. */
+.settings-sheet.glass-thick {
+  background: rgb(8 8 10 / 0.92);
 }
 
 /* Réglages façon iOS : une rubrique ouverte porte déjà son titre en haut ; le titre de sa section est masqué. Ses
