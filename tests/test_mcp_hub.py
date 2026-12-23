@@ -437,6 +437,17 @@ def test_outil_fige_relance_le_serveur_et_tue_ses_sous_processus(tmp_path, monke
     """)
 
     def alive(pid: int) -> bool:
+        if os.name == "nt":   # os.kill(pid, 0) n'y teste rien : il envoie un Ctrl+C, refusé (erreur 87) à un pid fini
+            import ctypes
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.restype = ctypes.c_void_p
+            handle = kernel.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return False
+            code = ctypes.c_ulong()
+            kernel.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))
+            kernel.CloseHandle(ctypes.c_void_p(handle))
+            return code.value == 259   # STILL_ACTIVE
         try:
             os.kill(pid, 0)
             return True

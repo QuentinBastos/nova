@@ -616,9 +616,8 @@ const ouvrirConversation = async (page: Page) => {
     .getByRole("button", { name: "Conversations et machines" })
     .filter({ visible: true })
     .click();
-  await page
-    .getByRole("button", { name: "Conversation d'essai", exact: true })
-    .click();
+  // Avec une réponse en cours, son étape (« Claude : npm audit ») précède le titre dans le nom du bouton.
+  await page.getByRole("button", { name: /Conversation d'essai$/ }).click();
 };
 
 test("ouvrir une conversation depuis le Chat : reste dans le Chat", async ({
