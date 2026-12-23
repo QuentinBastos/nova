@@ -44,8 +44,8 @@ def test_voix_interrupteur_du_studio() -> None:
     from tests.conftest import studio_source
 
     studio = studio_source()
-    assert "services?.voice?.installed" in studio
-    assert "Allumer la voix" in studio
+    assert "voice?.installed || voice?.running" in studio
+    assert "toggleMacService('voice')" in studio
     assert "ligne Voix dès qu'elle est installée" in README
     assert "interrupteurs de l'IA locale et de la voix" in README
     assert "pour les couper" not in README

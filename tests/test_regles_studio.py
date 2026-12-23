@@ -221,3 +221,35 @@ def test_envoi_a_la_fermeture_mesure_en_octets():
     src = (WORK_UI.parent / "notes" / "NotesView.tsx").read_text(encoding="utf-8")
     assert "body.length < 60_000" not in src
     assert "new TextEncoder().encode(body).length < 60_000" in src
+
+
+@pytest.mark.skipif(not NODE, reason="Node requis")
+def test_machines_en_une_ligne(tmp_path):
+    """Sous « Machines » : tout va, la seule qui manque, ou combien sont allumées ; état du PC en trois mots."""
+    shutil.copy(WORK_UI.parent / "desktopNode.ts", tmp_path / "desktopNode.ts")
+    (tmp_path / "essai.mts").write_text("""
+import { desktopState, desktopVram, machinesSummary } from './desktopNode.ts';
+const m = (label, on, off) => ({ label, on, off });
+const ia = (on) => m('IA locale', on, 'coupée'), pc = (on) => m('PC', on, 'en veille'), c = (on) => m('Claude', on, 'hors ligne');
+const d = (x) => desktopState({ online: true, power_on: true, ...x }).text;
+console.log(JSON.stringify({
+  lignes: [[ia(true), pc(true), c(true)], [ia(true), pc(false), c(true)], [ia(false), pc(false), c(true)],
+           [ia(true), pc(false), c(true), m('Voix', false, 'éteinte')], [ia(false), c(false)],
+           [ia(false), { ...m('PC', false, 'allumé, IA coupée'), warn: true }, c(true)]].map(machinesSummary),
+  pc: [d({ model_loaded: true }), d({ loaded_models: [{ name: 'x', vram_bytes: 1 }], private_loaded: true }), d({}),
+       d({ online: false }), d({ waking: true }), d({ online: false, power_on: false }),
+       d({ online: false, power_on: false, awake_offline: true })],
+  place: [desktopVram({ loaded_models: [{ name: 'x', vram_bytes: 18 * 2 ** 30 }] }), desktopVram({})],
+}));
+""", encoding="utf-8")
+    p = subprocess.run([NODE, "--experimental-strip-types", "--no-warnings", str(tmp_path / "essai.mts")],
+                       capture_output=True, text=True, encoding="utf-8", timeout=60)
+    if p.returncode and "strip-types" in p.stderr:
+        pytest.skip("Node trop ancien pour --experimental-strip-types")
+    assert p.returncode == 0, p.stderr
+    out = json.loads(p.stdout.strip().splitlines()[-1])
+    assert out["lignes"] == ["Tout est allumé", "PC en veille", "1 sur 3 allumée", "2 sur 4 allumées",
+                             "Tout est éteint", "PC allumé, IA coupée"]
+    assert out["pc"] == ["Allumé, modèle chargé", "Allumé, modèle Privé chargé", "Allumé, modèle pas chargé",
+                         "Allumé, IA coupée", "Réveil en cours", "En veille", "Allumé, hors Tailscale"]
+    assert out["place"] == ["18 Go", ""]

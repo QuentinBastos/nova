@@ -1,8 +1,8 @@
 'use client';
 
 // Liste des conversations du tiroir et de la barre latérale : première page, « Afficher plus » (pages plus anciennes
-// gardées au rafraîchissement) et recherche dans les titres et les messages, côté machine maison.
-import { useCallback, useEffect, useRef, useState } from 'react';
+// gardées au rafraîchissement). La recherche est dans la palette (SearchPalette).
+import { useCallback, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import type { ConversationPage, ConversationSummary } from './types';
 
@@ -10,40 +10,11 @@ export function useConversationList() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   // Liste reçue au moins une fois : avant, « Aucune pour l'instant » serait faux.
   const [convLoaded, setConvLoaded] = useState(false);
-  // Recherche dans les conversations (titres et messages), côté machine maison.
-  const [convQuery, setConvQuery] = useState('');
-  const [convResults, setConvResults] = useState<ConversationSummary[] | null>(null);
-  // Curseurs de la page suivante (liste et recherche) : « Afficher plus » en bas de la liste.
+  // Curseur de la page suivante : « Afficher plus » en bas de la liste.
   const [convNext, setConvNext] = useState<string | null>(null);
-  const [convResultsNext, setConvResultsNext] = useState<string | null>(null);
   const [convMoreLoading, setConvMoreLoading] = useState(false);
   // Pages plus anciennes déjà chargées : le rafraîchissement de la première page les garde.
   const convExtendedRef = useRef(false);
-  useEffect(() => {
-    const q = convQuery.trim();
-    if (q.length < 2) {
-      setConvResults(null);
-      setConvResultsNext(null);
-      return;
-    }
-    let alive = true;
-    const t = setTimeout(async () => {
-      try {
-        const r = await fetch(`/backend/api/conversations?paged=1&q=${encodeURIComponent(q)}`);
-        if (!alive || !r.ok) return;
-        const page: ConversationPage = await r.json();
-        setConvResults(page.conversations);
-        setConvResultsNext(page.next);
-      } catch {
-        /* hors connexion : la liste reste celle d'avant */
-      }
-    }, 250);
-    return () => {
-      alive = false;
-      clearTimeout(t);
-    };
-  }, [convQuery]);
-
   const loadConversations = useCallback(async () => {
     try {
       const r = await fetch('/backend/api/conversations?paged=1');
@@ -73,35 +44,21 @@ export function useConversationList() {
     }
   }, []);
 
-  // « Afficher plus » : page suivante de la liste, ou de la recherche en cours.
-  const convQueryRef = useRef(convQuery);
-  convQueryRef.current = convQuery;
+  // « Afficher plus » : page suivante de la liste.
   const loadMoreConversations = async () => {
-    const searching = convResults !== null;
-    const cursor = searching ? convResultsNext : convNext;
-    if (!cursor || convMoreLoading) return;
-    const q = convQuery.trim();
+    if (!convNext || convMoreLoading) return;
     setConvMoreLoading(true);
     try {
-      const params = new URLSearchParams({ paged: '1', before: cursor });
-      if (searching) params.set('q', q);
+      const params = new URLSearchParams({ paged: '1', before: convNext });
       const r = await fetch(`/backend/api/conversations?${params}`);
       if (!r.ok) throw new Error(String(r.status));
       const page: ConversationPage = await r.json();
-      const append = (list: ConversationSummary[]) => {
+      convExtendedRef.current = true;
+      setConversations((list) => {
         const ids = new Set(list.map((c) => c.id));
         return [...list, ...page.conversations.filter((c) => !ids.has(c.id))];
-      };
-      if (searching) {
-        // La recherche a changé pendant le chargement : cette page ne la concerne plus.
-        if (convQueryRef.current.trim() !== q) return;
-        setConvResults((list) => (list ? append(list) : list));
-        setConvResultsNext(page.next);
-      } else {
-        convExtendedRef.current = true;
-        setConversations(append);
-        setConvNext(page.next);
-      }
+      });
+      setConvNext(page.next);
     } catch {
       toast.error('Impossible de charger les conversations plus anciennes');
     } finally {
@@ -113,12 +70,7 @@ export function useConversationList() {
     conversations,
     setConversations,
     convLoaded,
-    convQuery,
-    setConvQuery,
-    convResults,
-    setConvResults,
     convNext,
-    convResultsNext,
     convMoreLoading,
     loadConversations,
     loadMoreConversations,

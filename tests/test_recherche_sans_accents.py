@@ -22,6 +22,31 @@ def test_titre_et_messages_sans_accents(tmp_path):
     assert ids("100%") == set() and ids("a_b") == set()   # jokers de LIKE pris à la lettre
 
 
+def test_recherche_globale_extrait_et_suite(tmp_path):
+    """La seule recherche du Studio montre le passage trouvé, et dit s'il y a d'autres conversations."""
+    import asyncio
+
+    from backend import recherche
+
+    m = _store(tmp_path)
+    for i in range(recherche.PER_KIND):
+        m.add_message(m.ensure_conversation(None, f"Sortie {i}"), "user", "la marée basse est à midi")
+    out = asyncio.run(recherche.search("maree", m))
+    assert len(out["conversations"]) == recherche.PER_KIND and out["conversations_more"] is False
+    assert all("marée basse" in c["excerpt"] for c in out["conversations"])
+    m.ensure_conversation(None, "Marée haute")
+    out = asyncio.run(recherche.search("maree", m))
+    assert len(out["conversations"]) == recherche.PER_KIND and out["conversations_more"] is True
+    assert asyncio.run(recherche.search("m", m))["conversations_more"] is False
+
+
+def test_titre_et_date_d_une_conversation(tmp_path):
+    m = _store(tmp_path)
+    cid = m.ensure_conversation(None, "Courses")
+    head = m.conversation_head(cid)
+    assert head["title"] == "Courses" and head["updated_at"] > 0
+    assert m.conversation_head("inconnue") == {}
+
 
 def test_titre_coupe_entre_deux_mots():
     from backend.memory import conversation_title

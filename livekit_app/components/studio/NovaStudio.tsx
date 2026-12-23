@@ -5,6 +5,7 @@ import {
   AppWindow,
   Bell,
   Cpu,
+  History,
   KanbanSquare,
   ListTodo,
   MessageSquare,
@@ -17,7 +18,6 @@ import {
   SquarePen,
   Sun,
   Wrench,
-  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { type Activity } from './ActivityBar';
@@ -31,6 +31,7 @@ import { DesktopSleepDialog } from './DesktopSleepDialog';
 import { DevicesSection } from './DevicesSection';
 import { setReplying, setUnsentMessage } from './DictateButton';
 import { FlashPlayer, flashIdFromUrl } from './FlashPlayer';
+import { MachinesSheet } from './MachinesSheet';
 import { MAINTENANCE_PAGES, MaintenanceSection } from './MaintenanceSection';
 import { MiniPlayer, MusicView } from './MusicView';
 import {
@@ -48,12 +49,13 @@ import { useSheetOpen } from './Sheet';
 import { ShortcutsDialog, useShortcuts } from './Shortcuts';
 import { SidebarConversations } from './SidebarConversations';
 /** Question d'une IA de code en attente (événement agent_question du backend). */
-import { SidebarMachines } from './SidebarMachines';
+import { SidebarFooter } from './SidebarFooter';
 import { SpotifySection } from './SpotifySection';
 import { TabBar } from './TabBar';
 import { UpdateBanner, UpdateDialog, refreshUpdate, useUpdateWatch } from './UpdateFlow';
 import { type QuestionEvent, agentEventsOf, answerAsMessage, applyAgentEvent } from './agentEvents';
-import { httpMessage } from './http';
+import { type Machine, machinesSummary } from './desktopNode';
+import { errorText, httpMessage } from './http';
 import { NotesView, requestNoteOpen } from './notes/NotesView';
 import { noteIdFromHref, pageHref } from './notes/mdEdit';
 import { announceBuild, checkBuild } from './offline';
@@ -72,6 +74,7 @@ import {
 import type {
   ChatMessage,
   ConfirmRequest,
+  ConversationSummary,
   Mode,
   PermissionMode,
   StatusPayload,
@@ -126,11 +129,15 @@ export function NovaStudio() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Recherche globale (⌘K / Ctrl+K, loupe de la barre latérale).
   const [searchOpen, setSearchOpen] = useState(false);
+  /** Bouton menu du téléphone, si elle vient du tiroir : il reprend le focus. */
+  const searchOpener = useRef<HTMLElement | null>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setSearchOpen((o) => !o);
+        // Pas par-dessus une feuille ou une fenêtre : le résultat s'ouvrirait derrière elle.
+        const modal = document.querySelector('[aria-modal="true"]');
+        setSearchOpen((o) => !o && !modal);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -182,17 +189,24 @@ export function NovaStudio() {
     conversations,
     setConversations,
     convLoaded,
-    convQuery,
-    setConvQuery,
-    convResults,
-    setConvResults,
     convNext,
-    convResultsNext,
     convMoreLoading,
     loadConversations,
     loadMoreConversations,
   } = useConversationList();
   const [activeCid, setActiveCid] = useState<string | null>(null);
+  // Conversation ouverte par un lien ou la recherche, trop ancienne pour la liste chargée : elle y est quand même (son
+  // titre, « Supprimer »). Celles qu'on vient de supprimer n'y reviennent pas pendant le délai d'« Annuler ».
+  const [openedConv, setOpenedConv] = useState<ConversationSummary | null>(null);
+  const [deletedCids, setDeletedCids] = useState<ReadonlySet<string>>(() => new Set());
+  /** Suppressions pas encore parties, avec de quoi les annuler. */
+  const pendingDeletes = useRef(new Map<string, () => void>());
+  const shownConversations = useMemo(() => {
+    const list = conversations.filter((c) => !deletedCids.has(c.id));
+    if (!openedConv || deletedCids.has(openedConv.id)) return list;
+    if (list.some((c) => c.id === openedConv.id)) return list;
+    return [...list, openedConv].sort((a, b) => b.updated_at - a.updated_at);
+  }, [conversations, openedConv, deletedCids]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
@@ -248,7 +262,12 @@ export function NovaStudio() {
     drawerReturnRef.current = document.activeElement as HTMLElement | null;
     window.history.pushState({ ...(window.history.state ?? {}), drawer: true }, '');
     setSidebarOpen(true);
-    requestAnimationFrame(() => asideRef.current?.querySelector<HTMLElement>('button')?.focus());
+    // Le premier affiché : la loupe n'est là que sur grand écran.
+    requestAnimationFrame(() =>
+      Array.from(asideRef.current?.querySelectorAll<HTMLElement>('button') ?? [])
+        .find((b) => b.offsetParent)
+        ?.focus()
+    );
   }, []);
   const closeDrawer = useCallback(() => {
     setSidebarOpen(false);
@@ -352,7 +371,6 @@ export function NovaStudio() {
       if (isView(fromHistory)) initial = fromHistory;
       else if (isView(saved)) initial = saved;
       else if (saved === 'work') initial = 'tickets';
-      setMachinesOpen(localStorage.getItem('nova.machines') === '1');
     } catch {
       /* navigation privée */
     }
@@ -361,10 +379,12 @@ export function NovaStudio() {
     window.history.replaceState({ ...(window.history.state ?? {}), view: initial }, '');
     setReady(true);
     const onPop = (e: PopStateEvent) => {
-      if (asideRef.current?.contains(document.activeElement)) {
-        requestAnimationFrame(focusDrawerReturn);
+      // Le menu d'une conversation se referme : on revient à l'entrée du tiroir, il reste ouvert.
+      if (!e.state?.drawer) {
+        if (asideRef.current?.contains(document.activeElement))
+          requestAnimationFrame(focusDrawerReturn);
+        setSidebarOpen(false);
       }
-      setSidebarOpen(false);
       const v: unknown = e.state?.view;
       if (isView(v)) {
         viewRef.current = v;
@@ -609,6 +629,8 @@ export function NovaStudio() {
 
   const openConversation = useCallback(
     async (cid: string) => {
+      // Rouverte (recherche, lien) pendant le délai d'« Annuler » : elle n'est plus supprimée.
+      pendingDeletes.current.get(cid)?.();
       try {
         const r = await fetch(`/backend/api/conversations/${encodeURIComponent(cid)}`);
         if (r.status === 404) {
@@ -619,7 +641,7 @@ export function NovaStudio() {
           setLimitState(null);
           setView('chat');
           setConversations((list) => list.filter((c) => c.id !== cid));
-          setConvResults((list) => list && list.filter((c) => c.id !== cid));
+          setOpenedConv((o) => (o?.id === cid ? null : o));
           toast('Cette conversation n’existe plus', {
             description: 'Elle a sans doute été supprimée. Tu peux en commencer une nouvelle.',
           });
@@ -628,6 +650,10 @@ export function NovaStudio() {
         if (!r.ok) return;
         const data = await r.json();
         streamOwnerRef.current++;
+        if (data.title)
+          setOpenedConv({ id: cid, title: data.title, updated_at: data.updated_at ?? 0 });
+        // Sa réponse s'écrit encore : l'écran vient d'être remplacé, elle sera relue à la fin (runWatch).
+        if (streamCidRef.current === cid) runWatch.current.foreign = true;
         setActiveCid(cid);
         setView('chat');
         setMessages(
@@ -653,7 +679,7 @@ export function NovaStudio() {
         toast.error('Impossible de charger la conversation');
       }
     },
-    [scrollToBottom, setView, setConvResults, setConversations]
+    [scrollToBottom, setView, setConversations]
   );
 
   // Pastilles des tâches (page de notes, conversation) : ouvrent la page ou la conversation d'où qu'on soit.
@@ -896,12 +922,18 @@ export function NovaStudio() {
 
   // Suppression d'une conversation : elle disparaît tout de suite, et n'est vraiment effacée qu'après
   // 8 s, le temps de toucher « Annuler » (un tap malheureux sur la corbeille ne perd plus rien).
-  const deleteConv = (cid: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    const removed = conversations.find((c) => c.id === cid);
+  const deleteConv = (cid: string) => {
+    if (pendingDeletes.current.has(cid)) return;
+    const removed = shownConversations.find((c) => c.id === cid);
+    const hide = (hidden: boolean) =>
+      setDeletedCids((prev) => {
+        const next = new Set(prev);
+        if (hidden) next.add(cid);
+        else next.delete(cid);
+        return next;
+      });
     const wasOpen = activeCid === cid && view === 'chat';
-    setConversations((list) => list.filter((c) => c.id !== cid));
-    setConvResults((list) => list && list.filter((c) => c.id !== cid));
+    hide(true);
     if (activeCid === cid) {
       // Le flux encore ouvert de cette conversation ne la remet plus à l'écran (le message suivant partirait
       // dans une conversation effacée 8 s plus tard).
@@ -909,21 +941,40 @@ export function NovaStudio() {
       setActiveCid(null);
       setMessages([]);
     }
-    let undone = false;
     const timer = setTimeout(async () => {
-      if (undone) return;
-      await fetch(`/backend/api/conversations/${encodeURIComponent(cid)}`, { method: 'DELETE' });
+      pendingDeletes.current.delete(cid);
+      // Le message peut durer plus que ce délai (souris dessus, appli en arrière-plan) : « Annuler » mentirait.
+      toast.dismiss(toastId);
+      try {
+        const r = await fetch(`/backend/api/conversations/${encodeURIComponent(cid)}`, {
+          method: 'DELETE',
+        });
+        if (!r.ok && r.status !== 404) throw new Error(httpMessage(r.status));
+        // Retirée des pages déjà chargées, que la relecture garde.
+        setConversations((list) => list.filter((c) => c.id !== cid));
+        setOpenedConv((o) => (o?.id === cid ? null : o));
+      } catch (e) {
+        toast.error(`Suppression impossible : ${errorText(e)}`);
+      }
+      hide(false);
       void loadConversations();
     }, 8000);
-    toast('Conversation supprimée', {
+    const undo = () => {
+      clearTimeout(timer);
+      pendingDeletes.current.delete(cid);
+      toast.dismiss(toastId);
+      hide(false);
+      void loadConversations();
+    };
+    pendingDeletes.current.set(cid, undo);
+    const toastId = toast('Conversation supprimée', {
       description: removed?.title,
       duration: 8000,
       action: {
         label: 'Annuler',
         onClick: () => {
-          undone = true;
-          clearTimeout(timer);
-          void loadConversations();
+          if (!pendingDeletes.current.has(cid)) return void toast('Conversation déjà supprimée');
+          undo();
           // La conversation affichée au moment de la suppression revient à l'écran.
           if (wasOpen) void openConversation(cid);
         },
@@ -1424,7 +1475,7 @@ export function NovaStudio() {
   // Même règle que la pastille de l'icône (backend : work.attention_count) : un ticket qui attend un autre ticket
   // ouvert est bloqué, et ne compte plus parmi les « en cours ».
   const blockedTickets = (work.board ?? []).filter(ticketBlocked).length;
-  const activeTitle = conversations.find((c) => c.id === activeCid)?.title;
+  const activeTitle = shownConversations.find((c) => c.id === activeCid)?.title;
 
   useEffect(() => {
     if (view === 'chat' && messages.length > 0) scrollToBottom();
@@ -1438,16 +1489,61 @@ export function NovaStudio() {
     setView('chat');
     requestAnimationFrame(() => textareaRef.current?.focus());
   };
-  const toggleMachines = () => {
-    setMachinesOpen((o) => {
-      try {
-        localStorage.setItem('nova.machines', o ? '0' : '1');
-      } catch {
-        /* navigation privée */
-      }
-      return !o;
-    });
+  /** Quitte le tiroir (son entrée d'historique partie), puis ouvre une feuille : la sienne se poserait sinon juste
+   *  avant ce retour arrière, qui la refermerait. Sur grand écran, tout de suite. */
+  const leaveDrawer = (then: () => void) => {
+    setSidebarOpen(false);
+    if (!window.history.state?.drawer) return then();
+    const go = () => {
+      window.clearTimeout(fallback);
+      window.removeEventListener('popstate', go);
+      // Le bouton menu reprend le focus : la feuille le lui rendra en se fermant.
+      focusDrawerReturn();
+      then();
+    };
+    const fallback = window.setTimeout(go, 300);
+    window.addEventListener('popstate', go);
+    window.history.back();
   };
+  const voice = status?.services?.voice;
+  const machineList: Machine[] = [
+    {
+      label: 'IA locale',
+      on: macOnline,
+      off: ollamaOn ? 'en démarrage' : 'coupée',
+      warn: ollamaOn && !macOnline,
+    },
+    ...(desk?.configured
+      ? [
+          {
+            label: profile.desktop_label,
+            on: desk.online,
+            off: desk.power_on
+              ? 'allumé, IA coupée'
+              : desk.awake_offline
+                ? 'hors Tailscale'
+                : 'en veille',
+            warn: Boolean(desk.power_on || desk.awake_offline),
+          },
+        ]
+      : []),
+    ...(voice?.installed || voice?.running
+      ? [
+          {
+            label: 'Voix',
+            on: voiceAll,
+            off: voice.running ? 'à moitié lancée' : 'éteinte',
+            warn: voice.running,
+          },
+        ]
+      : []),
+    { label: 'Claude Code', on: claudeOn, off: 'hors ligne' },
+  ];
+  const machinesLine = !status
+    ? 'État inconnu'
+    : desk?.waking
+      ? `Réveil de ${profile.desktop_label}`
+      : machinesSummary(machineList);
 
   // « Confier à Claude » (fiche, menu d'une carte) : la demande part à Claude, quel que soit le
   // moteur du sélecteur, dans une nouvelle conversation. Si Nova répond encore, elle attend la fin
@@ -1677,6 +1773,12 @@ export function NovaStudio() {
     { id: 'notes', label: 'Notes', icon: NotebookPen },
   ];
   const NAV = NAV_ALL.filter((n) => n.id !== 'tickets' || ticketsOn);
+  // Barre latérale : toutes les vues ; le tiroir du téléphone ne garde que celles que la barre du bas n'a pas.
+  const SIDE: ((typeof NAV)[number] & { phone?: boolean })[] = [
+    ...NAV,
+    { id: 'music', label: 'Musique', icon: Music2, phone: ticketsOn },
+    { id: 'sessions', label: 'Sessions des IA', icon: History, phone: true },
+  ];
   // Barre du bas (téléphone) : le Chat devient le bouton central (Nova), entre deux onglets de chaque côté. Sans
   // les tickets, la Musique prend la quatrième place : la barre reste symétrique.
   const TABS: typeof NAV = NAV.filter((n) => n.id !== 'chat');
@@ -1687,7 +1789,9 @@ export function NovaStudio() {
       <div className="titlebar-drag" aria-hidden />
       {/* Voile du tiroir (téléphone) */}
       {sidebarOpen && (
-        <div
+        <button
+          type="button"
+          aria-label="Fermer le tiroir"
           className="fixed inset-0 z-30 bg-black/50 backdrop-blur-[2px] lg:hidden"
           onClick={closeDrawer}
         />
@@ -1699,103 +1803,89 @@ export function NovaStudio() {
         inert={!isDesktop && !sidebarOpen}
         aria-label="Conversations et machines"
         className={cx(
-          'glass-thick fixed top-[max(env(safe-area-inset-top),8px)] bottom-2 left-2 z-40 flex w-[19rem] flex-col rounded-[26px] transition-transform duration-300 ease-[cubic-bezier(0.2,0.8,0.2,1)]',
+          'glass-thick fixed top-[max(env(safe-area-inset-top),8px)] bottom-2 left-2 z-40 flex w-[19rem] max-w-[calc(100vw-60px)] scrollbar-none flex-col overflow-y-auto overscroll-contain rounded-[26px] transition-transform duration-300 ease-[cubic-bezier(0.2,0.8,0.2,1)] lg:max-w-none',
           'lg:static lg:m-2.5 lg:mr-0 lg:w-[17.5rem] lg:translate-x-0',
           sidebarOpen ? 'translate-x-0' : '-translate-x-[110%]'
         )}
       >
-        <div className="flex items-center gap-2.5 px-4 pt-4 pb-3">
+        <div className="flex items-center gap-2.5 px-4 pt-4 pb-3 lg:pr-2.5">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/icons/nova-mark.svg" alt="" className="h-8 w-8" />
-          <div className="min-w-0 flex-1">
-            <p className="text-label text-[16px] leading-tight font-semibold">Nova</p>
-            <p className="text-label-2 text-caption">Studio</p>
-          </div>
+          <img src="/icons/nova-mark.svg" alt="" className="h-[30px] w-[30px] lg:h-7 lg:w-7" />
+          <p className="text-label text-headline min-w-0 flex-1 font-semibold">Nova</p>
           <IconButton
+            bare
             icon={Search}
             label="Rechercher (⌘K)"
-            onClick={() => {
-              if (sidebarOpen) closeDrawer();
-              setSearchOpen(true);
-            }}
+            className="hidden lg:flex"
+            onClick={() => setSearchOpen(true)}
           />
-          <IconButton icon={SquarePen} label="Nouvelle conversation" onClick={newChat} />
-          <button
-            type="button"
-            onClick={closeDrawer}
-            className="bg-fill-2 text-label-2 hit-44 relative flex h-9 w-9 items-center justify-center rounded-full lg:hidden"
-            aria-label="Fermer"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <IconButton
+            icon={SquarePen}
+            label="Nouvelle conversation"
+            onClick={newChat}
+            className="lg:border-transparent lg:bg-transparent lg:shadow-none lg:[backdrop-filter:none]"
+          />
         </div>
+        {/* Une seule recherche : tâches, pages, conversations et tickets. */}
+        <button
+          type="button"
+          onClick={() => {
+            // Dans le geste même : iOS n'ouvre le clavier qu'ainsi. La recherche reprend l'entrée du tiroir.
+            searchOpener.current = drawerReturnRef.current;
+            setSearchOpen(true);
+            setSidebarOpen(false);
+          }}
+          className="bg-fill-2 text-label-2 text-body mx-3.5 mb-2 flex h-11 shrink-0 items-center gap-2.5 rounded-full px-3.5 text-left lg:hidden"
+        >
+          <Search className="h-[18px] w-[18px] shrink-0" aria-hidden />
+          Rechercher partout
+        </button>
 
-        <nav className="hidden space-y-0.5 px-2.5 pb-2 lg:block">
-          {NAV.map(({ id, label, icon: Icon, badge }) => (
+        <nav aria-label="Vues" className="px-2 lg:pb-1">
+          {SIDE.map(({ id, label, icon: Icon, badge, phone }) => (
             <button
               key={id}
+              type="button"
               onClick={() => setView(id)}
               aria-current={ready && view === id ? 'page' : undefined}
               className={cx(
-                'flex h-10 w-full items-center gap-3 rounded-[13px] px-3 text-[15px] font-medium transition-colors lg:h-9 lg:text-[14px]',
-                ready && view === id
-                  ? 'glass-selected'
-                  : 'text-label-2 hover:text-label hover:bg-white/[0.06]'
+                'text-label text-body h-11 w-full items-center gap-3 rounded-[13px] px-3 transition-colors lg:flex lg:h-9 lg:text-[14px]',
+                // Au téléphone, les autres vues sont dans la barre du bas.
+                phone ? 'flex' : 'hidden',
+                ready && view === id ? 'bg-white/[0.14]' : 'hover:bg-white/[0.06]'
               )}
             >
-              <Icon className={cx('h-[18px] w-[18px]', ready && view === id && 'text-sys-blue')} />
+              <Icon
+                className={cx(
+                  'h-[18px] w-[18px] shrink-0',
+                  ready && view === id ? 'text-sys-blue' : 'text-label-2'
+                )}
+                aria-hidden
+              />
               <span className="flex-1 text-left">{label}</span>
               {badge}
             </button>
           ))}
         </nav>
 
-        <div className="bg-separator mx-4 hidden h-px lg:block" />
-
-        {/* Conversations */}
         <SidebarConversations
           activeCid={activeCid}
           activity={activity}
           convLoaded={convLoaded}
           convMoreLoading={convMoreLoading}
           convNext={convNext}
-          convQuery={convQuery}
-          convResults={convResults}
-          convResultsNext={convResultsNext}
-          conversations={conversations}
+          conversations={shownConversations}
           deleteConv={deleteConv}
           loadMoreConversations={loadMoreConversations}
           openConversation={openConversation}
-          setConvQuery={setConvQuery}
           view={view}
         />
 
-        {/* Machines : IA locale, PC à GPU, Claude, mémoire */}
-        <SidebarMachines
-          busyService={busyService}
-          claudeOn={claudeOn}
-          closeDrawer={closeDrawer}
-          desk={desk}
-          desktopModelAction={desktopModelAction}
-          desktopModelBusy={desktopModelBusy}
-          geminiOn={geminiOn}
-          macOnline={macOnline}
-          machinesOpen={machinesOpen}
-          ollamaManaged={ollamaManaged}
-          ollamaOn={ollamaOn}
-          profile={profile}
-          ready={ready}
-          setSettingsOpen={setSettingsOpen}
-          setSidebarOpen={setSidebarOpen}
-          setView={setView}
-          status={status}
-          toggleDesktop={toggleDesktop}
-          toggleMacService={toggleMacService}
-          toggleMachines={toggleMachines}
+        <SidebarFooter
+          machines={machinesLine}
+          onMachines={() => leaveDrawer(() => setMachinesOpen(true))}
+          onSettings={() => leaveDrawer(() => setSettingsOpen(true))}
           updateCount={updateCount}
-          view={view}
-          voiceAll={voiceAll}
-          wanted={wanted}
         />
       </aside>
 
@@ -2113,7 +2203,11 @@ export function NovaStudio() {
 
       {searchOpen && (
         <SearchPalette
-          onClose={() => setSearchOpen(false)}
+          opener={searchOpener.current ?? undefined}
+          onClose={() => {
+            setSearchOpen(false);
+            searchOpener.current = null;
+          }}
           onPick={(hit: SearchHit) => {
             if (hit.kind === 'todo') {
               requestTodoFocus(hit.id);
@@ -2126,6 +2220,26 @@ export function NovaStudio() {
               void openConversation(hit.id);
             } else setOpenTicket(hit.number);
           }}
+        />
+      )}
+      {machinesOpen && (
+        <MachinesSheet
+          busyService={busyService}
+          claudeOn={claudeOn}
+          desk={desk}
+          desktopModelAction={desktopModelAction}
+          desktopModelBusy={desktopModelBusy}
+          geminiOn={geminiOn}
+          macOnline={macOnline}
+          ollamaManaged={ollamaManaged}
+          ollamaOn={ollamaOn}
+          onClose={() => setMachinesOpen(false)}
+          profile={profile}
+          status={status}
+          toggleDesktop={toggleDesktop}
+          toggleMacService={toggleMacService}
+          voiceAll={voiceAll}
+          wanted={wanted}
         />
       )}
       <SettingsSheet

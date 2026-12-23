@@ -24,6 +24,7 @@ import {
   SectionHeader,
   cx,
 } from '../ui';
+import { type OpenMenu, usePressMenu } from '../usePressMenu';
 import { prSpoken } from './PullRequests';
 import { agentActionLabel, agentState, ago } from './agent';
 import {
@@ -215,31 +216,10 @@ function Card({
   onDragStart?: () => void;
   onDragEnd?: () => void;
   /** Ouvre le menu contextuel au point (x, y), le focus revient ensuite à `origin`. */
-  onMenu?: (x: number, y: number, origin: HTMLElement) => void;
+  onMenu?: OpenMenu;
 }) {
   const draggable = Boolean(onDragStart);
-  // Appui long (tactile) : 450 ms sans bouger de plus de 8 px.
-  const press = useRef<{ x: number; y: number; timer: number } | null>(null);
-  // Le tap qui suit un appui long ne doit pas ouvrir la fiche.
-  const swallowClick = useRef(false);
-  const lastPointer = useRef('mouse');
-  const keyboardAt = useRef(0);
-
-  const cancelPress = () => {
-    if (press.current) window.clearTimeout(press.current.timer);
-    press.current = null;
-  };
-  useEffect(() => cancelPress, []);
-
-  const openAt = (x: number, y: number, el: HTMLElement) => {
-    cancelPress();
-    onMenu?.(x, y, el);
-  };
-  const openFromKeyboard = (el: HTMLElement) => {
-    keyboardAt.current = Date.now();
-    const r = el.getBoundingClientRect();
-    openAt(r.left + 16, r.top + Math.min(r.height - 8, 28), el);
-  };
+  const { press, cancel, swallowed } = usePressMenu(onMenu);
 
   // Nom lu par les lecteurs d'écran : une phrase, au lieu de « Titre#984documentation112/6 ».
   const plural = (n: number, one: string, many: string) => `${n} ${n > 1 ? many : one}`;
@@ -272,63 +252,14 @@ function Card({
       data-focus-key={`ticket-${t.number}`}
       draggable={draggable}
       onDragStart={(e) => {
-        cancelPress();
+        cancel();
         e.dataTransfer.setData('text/plain', String(t.number));
         e.dataTransfer.effectAllowed = 'move';
         onDragStart?.();
       }}
       onDragEnd={onDragEnd}
-      onPointerDown={(e) => {
-        swallowClick.current = false;
-        lastPointer.current = e.pointerType;
-        if (!onMenu || e.pointerType === 'mouse' || !e.isPrimary) return;
-        const el = e.currentTarget;
-        const { clientX, clientY } = e;
-        cancelPress();
-        press.current = {
-          x: clientX,
-          y: clientY,
-          timer: window.setTimeout(() => {
-            press.current = null;
-            swallowClick.current = true;
-            navigator.vibrate?.(10);
-            onMenu(clientX, clientY, el);
-          }, 450),
-        };
-      }}
-      onPointerMove={(e) => {
-        const p = press.current;
-        if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 8) cancelPress();
-      }}
-      onPointerUp={cancelPress}
-      onPointerCancel={cancelPress}
-      onPointerLeave={cancelPress}
-      onContextMenu={(e) => {
-        if (!onMenu) return;
-        e.preventDefault();
-        // Déjà ouvert par l'appui long, ou par la touche clavier juste avant.
-        if (swallowClick.current || Date.now() - keyboardAt.current < 800) return;
-        const el = e.currentTarget;
-        if (lastPointer.current !== 'mouse') swallowClick.current = true;
-        // Un menu ouvert au clavier arrive sans coordonnées utiles.
-        if (e.clientX === 0 && e.clientY === 0) openFromKeyboard(el);
-        else openAt(e.clientX, e.clientY, el);
-      }}
-      onKeyDown={(e) => {
-        swallowClick.current = false;
-        if (!onMenu) return;
-        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-          e.preventDefault();
-          openFromKeyboard(e.currentTarget);
-        }
-      }}
-      onClick={() => {
-        if (swallowClick.current) {
-          swallowClick.current = false;
-          return;
-        }
-        onOpen(t.number);
-      }}
+      {...press}
+      onClick={() => !swallowed() && onOpen(t.number)}
       className={cx(
         'cell-press relative block text-left select-none [-webkit-touch-callout:none]',
         row

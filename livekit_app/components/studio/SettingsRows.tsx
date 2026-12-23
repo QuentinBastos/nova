@@ -106,12 +106,15 @@ export function OpenRow({
 /** Ligne d'action, en bleu (en rouge si elle retire quelque chose). */
 export function ActionRow({
   label,
+  value,
   onClick,
   busy = false,
   disabled = false,
   danger = false,
 }: {
   label: string;
+  /** Précision à droite, en gris (« 18 Go »). */
+  value?: string;
   onClick: () => void;
   busy?: boolean;
   disabled?: boolean;
@@ -129,6 +132,7 @@ export function ActionRow({
       )}
     >
       <span className="flex-1">{label}</span>
+      {value && !busy && <span className="text-label-2 tabular-nums">{value}</span>}
       {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
     </button>
   );

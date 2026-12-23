@@ -3,11 +3,15 @@ import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { toast } from "./aide";
 
-// Copie des sauvegardes dans un autre dossier (ici e2e/.data/disque, créé par serve-backend.sh).
+// Copie des sauvegardes dans un autre dossier (« disque » du Nova jetable, refait à chaque lancement par
+// serve-backend.sh : un dossier commun gardait la copie de la veille).
 test("choisir un dossier de copie y recopie la dernière sauvegarde", async ({
   page,
 }) => {
-  const disque = path.resolve(__dirname, "..", ".data", "disque");
+  const disque = path.join(
+    process.env.E2E_DIR ?? path.resolve(__dirname, "..", ".data"),
+    "disque",
+  );
   await page.goto("/?settings=maintenance");
   await page.getByRole("button", { name: "Sauvegarder maintenant" }).click();
   await expect(toast(page, /Sauvegarde du .* faite/)).toBeVisible();

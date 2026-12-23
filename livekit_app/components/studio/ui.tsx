@@ -509,7 +509,11 @@ function FloatingMenu({
       moveFocus(e, menuRef.current);
     };
     const onScroll = (e: Event) => {
-      if (!inside(e.target)) finish(false);
+      if (inside(e.target)) return;
+      // Ce qui défile ailleurs (le fil du Chat pendant qu'une réponse s'écrit) ne déplace pas la ligne visée.
+      const from = returnRef.current;
+      if (from && e.target instanceof Node && !e.target.contains(from)) return;
+      finish(false);
     };
     const onResize = () => finish(false);
     document.addEventListener('pointerdown', onDown, true);
@@ -557,6 +561,7 @@ function MenuSheet({
   const panelRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
+  const pressed = useRef(false);
   const onCloseRef = useRef(onClose);
   const returnRef = useRef(returnFocus);
   const closing = useRef(false);
@@ -727,7 +732,9 @@ function MenuSheet({
         <div
           ref={backdropRef}
           aria-hidden
-          onClick={() => finish(true)}
+          // Le doigt levé après l'appui long qui vient d'ouvrir ce menu tombait sur le voile, et le refermait.
+          onPointerDown={() => (pressed.current = true)}
+          onClick={() => pressed.current && finish(true)}
           className="animate-fade absolute inset-0 bg-black/45"
         />
         <div
@@ -852,11 +859,25 @@ function returnTo(opener: HTMLElement | null) {
 
 /** Fenêtre de choix au-dessus de tout (Réglages compris) : feuille du bas au téléphone, centrée ailleurs. Le voile
  *  et Échap la ferment (onClose) ; Tab tourne dans la fenêtre, et le focus revient à ce qui l'a ouverte. */
+/** Lance `then` une fois la fenêtre (`back`) fermée et son entrée d'historique partie : ouvrir une vue ou une fiche
+ *  pose la sienne, qui se mêlerait sinon à ce retour. */
+export function afterModal(then: () => void) {
+  if (!window.history.state?.modal) return then();
+  const go = () => {
+    window.clearTimeout(fallback);
+    window.removeEventListener('popstate', go);
+    then();
+  };
+  const fallback = window.setTimeout(go, 300);
+  window.addEventListener('popstate', go);
+}
+
 export function ModalDialog({
   labelledBy,
   onClose,
   closeLabel,
   opener,
+  back = false,
   children,
 }: {
   labelledBy: string;
@@ -866,13 +887,40 @@ export function ModalDialog({
   /** Ce qui a ouvert la fenêtre, noté avant une demande qui le désactive (un bouton désactivé perd le focus, qui
    *  part sur la page). Par défaut, l'élément qui a le focus au premier rendu. */
   opener?: HTMLElement | null;
+  /** Retour (Android, navigateur) ferme cette fenêtre, pas ce qui est dessous. */
+  back?: boolean;
   children: React.ReactNode;
 }) {
   const panelRef = useRef<HTMLDivElement | null>(null);
+  const [token] = useState(() => `modal-${Math.random().toString(36).slice(2)}`);
+  const mounted = useRef(0);
   const onCloseRef = useRef(onClose);
   useEffect(() => {
     onCloseRef.current = onClose;
   });
+  useEffect(() => {
+    if (!back) return;
+    const owns = () => (window.history.state as { modal?: string } | null)?.modal === token;
+    mounted.current++;
+    if (!owns()) {
+      const state = window.history.state ?? {};
+      const entry = { ...state, drawer: undefined, modal: token };
+      // Ouverte depuis le tiroir : elle prend son entrée, au lieu d'en poser une pendant qu'il défait la sienne.
+      if (state.drawer) window.history.replaceState(entry, '');
+      else window.history.pushState(entry, '');
+    }
+    const onPop = () => !owns() && onCloseRef.current();
+    window.addEventListener('popstate', onPop);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      mounted.current--;
+      // Différé : un remontage immédiat (mode strict) garde l'entrée au lieu de la défaire.
+      setTimeout(() => {
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        if (mounted.current === 0 && owns()) window.history.back();
+      }, 0);
+    };
+  }, [back, token]);
   // Lu au rendu, avant les effets des enfants (qui posent le focus sur leur bouton principal).
   const [giveBack] = useState(() =>
     typeof document === 'undefined'

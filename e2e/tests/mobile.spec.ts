@@ -1,5 +1,13 @@
 import { expect, test, type Page } from "@playwright/test";
-import { addTodo, carte, isoDay, ticketsSimules, toast, unique } from "./aide";
+import {
+  addTodo,
+  carte,
+  conversationsSimulees,
+  isoDay,
+  ticketsSimules,
+  toast,
+  unique,
+} from "./aide";
 
 // Téléphone (412 × 915) : rien ne déborde en largeur, la barre d'onglets mène aux vues, une tâche s'ajoute.
 for (const view of ["today", "todo", "notes", "chat"]) {
@@ -95,6 +103,9 @@ test("le bouton menu est à gauche dans toutes les vues, et ouvre le tiroir", as
     .filter({ visible: true });
   await menu.click();
   await expect(page.getByRole("button", { name: /^Réglages/ })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Nouvelle conversation" }).first(),
+  ).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(menu).toBeFocused();
 });
@@ -522,6 +533,160 @@ test("tiroir au téléphone : chaque ligne se touche facilement (44 px)", async 
   }
 });
 
+const ouvrirTiroir = (page: Page) =>
+  page
+    .getByRole("button", { name: "Conversations et machines" })
+    .filter({ visible: true })
+    .click();
+
+const tiroir = (page: Page) =>
+  page.getByRole("complementary", { name: "Conversations et machines" });
+
+test("tiroir : une conversation se balaie pour la supprimer, et « Annuler » la rend", async ({
+  page,
+}) => {
+  const supprimees = await conversationsSimulees(page, [
+    "Itinéraire",
+    "Recette",
+  ]);
+  await page.goto("/?view=today");
+  await ouvrirTiroir(page);
+  const t = tiroir(page);
+  const ligne = t.getByRole("button", { name: "Recette", exact: true });
+  await page.waitForTimeout(400); // tiroir en place
+  await balayer(page, ligne, -170);
+  // Balayée, elle ne s'est pas ouverte.
+  await expect(t).toBeInViewport();
+  const supprimer = t.getByRole("button", {
+    name: "Supprimer la conversation « Recette »",
+  });
+  await page.waitForTimeout(300);
+  await supprimer.click();
+  await expect(ligne).toHaveCount(0);
+  await toast(page, "Conversation supprimée")
+    .getByRole("button", { name: "Annuler" })
+    .click();
+  await expect(ligne).toBeVisible();
+  expect(supprimees).toEqual([]);
+});
+
+test("tiroir : une suppression refusée rend la conversation, et le dit", async ({
+  page,
+}) => {
+  await conversationsSimulees(page, ["Itinéraire", "Recette"]);
+  await page.route(/\/backend\/api\/conversations\/essai-1$/, (route) =>
+    route.request().method() === "DELETE"
+      ? route.fulfill({ status: 503, json: { detail: "occupé" } })
+      : route.fallback(),
+  );
+  await page.goto("/?view=today");
+  await ouvrirTiroir(page);
+  await page.waitForTimeout(400);
+  const ligne = tiroir(page).getByRole("button", {
+    name: "Recette",
+    exact: true,
+  });
+  await balayer(page, ligne, -170);
+  await page.waitForTimeout(300);
+  await tiroir(page)
+    .getByRole("button", { name: "Supprimer la conversation « Recette »" })
+    .click();
+  await expect(ligne).toHaveCount(0);
+  await expect(toast(page, /Suppression impossible/)).toBeVisible({
+    timeout: 12_000,
+  });
+  await expect(ligne).toBeVisible();
+});
+
+test("tiroir : l'appui long donne « Supprimer », sans ouvrir la conversation", async ({
+  page,
+}) => {
+  await conversationsSimulees(page, ["Itinéraire", "Recette"]);
+  await page.goto("/?view=today");
+  await ouvrirTiroir(page);
+  await page.waitForTimeout(400);
+  const ligne = tiroir(page).getByRole("button", {
+    name: "Recette",
+    exact: true,
+  });
+  const b = (await ligne.boundingBox())!;
+  const cdp = await page.context().newCDPSession(page);
+  const [x, y] = [b.x + 40, b.y + b.height / 2];
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x, y }],
+  });
+  await page.waitForTimeout(700);
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await page.getByRole("menuitem", { name: "Supprimer" }).click();
+  await expect(ligne).toHaveCount(0);
+  // Le menu refermé, le tiroir est toujours là.
+  await page.waitForTimeout(500);
+  await expect(tiroir(page)).toBeInViewport();
+  await expect(toast(page, "Conversation supprimée")).toBeVisible();
+  await expect(page.getByText("Message de essai-1")).toHaveCount(0);
+});
+
+test("tiroir : Machines s'ouvre en feuille, le Retour la ferme et reste dans la vue", async ({
+  page,
+}) => {
+  await page.goto("/?view=chat");
+  await page
+    .getByRole("navigation", { name: "Navigation" })
+    .getByRole("button", { name: /^Todo/ })
+    .click();
+  await ouvrirTiroir(page);
+  await tiroir(page)
+    .getByRole("button", { name: /^Machines/ })
+    .click();
+  const feuille = page.getByRole("dialog", { name: "Machines" });
+  await expect(feuille).toBeVisible();
+  await page.waitForTimeout(600); // un retour arrière en retard la refermait
+  await expect(feuille).toBeVisible();
+  await expect(tiroir(page)).not.toBeInViewport();
+  await page.goBack();
+  await expect(feuille).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: "Todo", level: 1 }),
+  ).toBeVisible();
+  await page.goBack();
+  await expect(
+    page.getByRole("textbox", { name: "Nouvelle tâche" }),
+  ).toBeHidden();
+});
+
+test("tiroir : « Rechercher partout » ouvre la recherche, clavier prêt", async ({
+  page,
+}) => {
+  await page.goto("/?view=today");
+  await ouvrirTiroir(page);
+  await page.getByRole("button", { name: "Rechercher partout" }).click();
+  const champ = page.getByRole("combobox", { name: "Rechercher dans Nova" });
+  await expect(champ).toBeFocused();
+  await page.waitForTimeout(500);
+  await expect(champ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(champ).toHaveCount(0);
+  await expect(
+    page
+      .getByRole("button", { name: "Conversations et machines" })
+      .filter({ visible: true }),
+  ).toBeFocused();
+  // Retour ferme la recherche, et rien d'autre.
+  await ouvrirTiroir(page);
+  await page.getByRole("button", { name: "Rechercher partout" }).click();
+  await expect(champ).toBeFocused();
+  await page.waitForTimeout(400);
+  await page.goBack();
+  await expect(champ).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: "Aujourd'hui", level: 1 }),
+  ).toBeVisible();
+});
+
 test("interrupteur au téléphone : la taille d'iOS (51 × 31)", async ({
   page,
 }) => {
@@ -682,7 +847,7 @@ test("séparateurs en retrait dans l’agenda, comme sur iOS", async ({
           left: getComputedStyle(second, "::before").left,
         };
       });
-  expect(await sep("section ul:has(> :nth-child(2))")).toEqual({
+  expect(await sep("main section ul:has(> :nth-child(2))")).toEqual({
     border: "0px",
     left: "16px",
   });

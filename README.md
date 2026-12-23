@@ -455,7 +455,9 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   ouvre aussi la bonne page, et une simple bulle sans lien prend le relais sans Centre de notifications ; sous
   Linux par notify-send, en affichage seul (le clic n'ouvre rien). Sur Android, la petite planète blanche
   s'affiche dans la barre d'état.
-- **Recherche** dans les conversations (titres et messages), rangées par date.
+- **Recherche** partout : tâches, pages, conversations (titres et messages) et tickets, par la loupe ou ⌘K, et par
+  « Rechercher partout » dans le tiroir du téléphone. Les conversations sont rangées par date ; au doigt, une ligne
+  se balaie pour la supprimer (« Annuler » pendant 8 s).
 - **Codex** (OpenAI) : si la commande `codex` est installée et connectée, Nova lui confie des tâches comme à
   Claude (mode « Codex » du sélecteur). Codex n'a pas de validation dans le Studio : son bac à sable suit le mode
   de Nova (*Demander* : lecture seule ; *Équilibré* : écriture dans le dossier du projet, sans réseau ; *Sans limite* :
@@ -473,13 +475,15 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   d'utilisation, Nova propose de **reprendre à l'heure de retour** (il relance la session tout seul et te
   prévient au départ et à la fin) ou de **continuer avec une autre IA** (Claude, Codex, Antigravity), à qui il passe la demande
   de départ, les fichiers déjà modifiés et les derniers échanges.
-- **Machines** : interrupteurs de l'IA locale et de la voix (serveur LiveKit et agent vocal, si installée),
+- **Machines** (en bas de la barre latérale ou du tiroir, avec leur état en une ligne) :
+  interrupteurs de l'IA locale et de la voix (serveur LiveKit et agent vocal, si installée),
   réveil et mise en veille du PC à GPU, RAM de la machine et applications qui la tiennent (sous Windows,
   l'Explorateur, le bureau et les processus de Nova ne sont jamais fermés). Une voix à moitié lancée (LiveKit sans
   l'agent vocal) ne s'affiche pas comme allumée : l'interrupteur la relance en entier. Le Studio lui-même ne
   s'éteint pas depuis le Studio (il couperait le backend qui répond). La ligne du PC
-  distingue « En veille », « Allumé · IA coupée » (Windows répond, pas Ollama), « Allumé · modèle pas chargé »
-  et « Allumé · gemma4:26b chargé (18 Go) ». Son interrupteur ne règle que l'alimentation (un allumage à la
+  distingue « En veille », « Allumé, IA coupée » (Windows répond, pas Ollama), « Allumé, modèle pas chargé »
+  et « Allumé, modèle chargé » (la place prise est écrite à côté de « Libérer la mémoire vidéo »).
+  Son interrupteur ne règle que l'alimentation (un allumage à la
   main ne charge pas le modèle) ; à côté, « Charger le modèle » ou « Libérer la mémoire vidéo » (le PC reste
   allumé, pour jouer). Éteindre un PC que Nova n'a pas allumé, ou sans modèle chargé, demande confirmation, et
   la veille automatique après une grosse tâche (réglage `router.auto_sleep_after_heavy_task`) ne vise que le PC
@@ -494,7 +498,7 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
     passe avant `desktop.private_model`, et « Celui de la config » y revient. Tant que le PC n'a pas répondu
     depuis le démarrage de Nova, seuls les modèles de la config sont proposés.
   - **Mode Auto et jeu** : en Auto, Nova ne passe par le PC que si son modèle est déjà en mémoire vidéo, ou si
-    c'est Nova qui a sorti le PC de veille pour une tâche (pas l'interrupteur ni « allume le PC »). Un PC allumé à la main sans le modèle chargé (« Allumé · modèle pas
+    c'est Nova qui a sorti le PC de veille pour une tâche (pas l'interrupteur ni « allume le PC »). Un PC allumé à la main sans le modèle chargé (« Allumé, modèle pas
     chargé » ou « IA coupée ») sert peut-être à jouer : Auto fait comme s'il n'était pas là et répond avec le Mac
     (ou Claude si l'IA du Mac est coupée), sans charger 20 Go en mémoire vidéo en pleine partie. Choisir
     « PC à GPU » dans le Cerveau utilise toujours le PC (et y charge le modèle) ; « Charger le modèle » le rend

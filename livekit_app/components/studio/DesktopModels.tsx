@@ -1,8 +1,10 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronRight, Image as ImageIcon, Loader2, Lock, Wrench } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Check, Image as ImageIcon, Loader2, Lock, Wrench } from 'lucide-react';
 import { toast } from 'sonner';
+import { OpenRow } from './SettingsRows';
 import { gigabytes } from './desktopNode';
 import type { StatusPayload } from './types';
 import { ModalDialog, cx } from './ui';
@@ -76,75 +78,32 @@ function blocked(m: DesktopModel, kind: Kind, known: boolean): string {
   return '';
 }
 
-/** Les deux lignes « Modèle de Nova » et « Modèle Privé » sous la ligne du PC. */
+// Nom sur une ligne, borné : un nom long écrasait le libellé. Il se lit en entier dans la feuille de choix.
+const MODEL = 'line-clamp-1 max-w-[min(calc(100vw-15rem),18rem)] break-all';
+
+/** Les deux lignes « Modèle de Nova » et « Modèle Privé » de la carte du PC. */
 export function DesktopModelRows({ desk }: { desk: DesktopNode }) {
   const [open, setOpen] = useState<Kind | null>(null);
-  const nova = modelParts(desk.model);
-  const priv = desk.private_model ? modelParts(desk.private_model) : null;
   return (
     <>
-      <div className="bg-fill-3 divide-separator mt-3 divide-y overflow-hidden rounded-[14px]">
-        <ModelRow
-          label="Modèle de Nova"
-          value={nova.title}
-          detail={[nova.publisher, nova.variant].filter(Boolean).join(' · ')}
-          onClick={() => setOpen('nova')}
-        />
-        <ModelRow
-          label="Modèle Privé"
-          icon
-          value={priv ? priv.title : 'Aucun'}
-          detail={
-            priv
-              ? [priv.publisher, priv.variant, desk.private_source === 'studio' ? '' : 'config']
-                  .filter(Boolean)
-                  .join(' · ')
-              : 'Mode Privé masqué'
-          }
-          onClick={() => setOpen('private')}
-        />
-      </div>
-      {open && <ModelSheet kind={open} onClose={() => setOpen(null)} />}
-    </>
-  );
-}
-
-function ModelRow({
-  label,
-  value,
-  detail,
-  icon = false,
-  onClick,
-}: {
-  label: string;
-  value: string;
-  detail: string;
-  icon?: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-haspopup="dialog"
-      className="flex min-h-12 w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-white/[0.06] active:bg-white/[0.1]"
-    >
-      <span className="min-w-0 flex-1">
-        <span className="text-label-2 flex items-center gap-1 text-[11px] font-medium">
-          {icon && <Lock className="text-sys-orange h-3 w-3" aria-hidden />}
-          {label}
-        </span>
-        <span className="text-label block text-[13px] leading-snug font-medium [overflow-wrap:anywhere]">
-          {value}
-        </span>
-        {detail && (
-          <span className="text-label-3 block text-[11px] leading-tight [overflow-wrap:anywhere]">
-            {detail}
+      <OpenRow
+        label="Modèle de Nova"
+        value={<span className={MODEL}>{modelParts(desk.model).title}</span>}
+        onClick={() => setOpen('nova')}
+      />
+      <OpenRow
+        label="Modèle Privé"
+        value={
+          <span className={MODEL}>
+            {desk.private_model ? modelParts(desk.private_model).title : 'Aucun'}
           </span>
-        )}
-      </span>
-      <ChevronRight className="text-label-3 h-4 w-4 shrink-0" aria-hidden />
-    </button>
+        }
+        onClick={() => setOpen('private')}
+      />
+      {/* Hors de la feuille Machines : son verre enfermerait une fenêtre « fixed ». */}
+      {open &&
+        createPortal(<ModelSheet kind={open} onClose={() => setOpen(null)} />, document.body)}
+    </>
   );
 }
 
@@ -208,10 +167,10 @@ function ModelSheet({ kind, onClose }: { kind: Kind; onClose: () => void }) {
     : null;
 
   return (
-    <ModalDialog labelledBy={titleId} onClose={onClose} closeLabel="Fermer">
+    <ModalDialog back labelledBy={titleId} onClose={onClose} closeLabel="Fermer">
       <div>
         <h2 id={titleId} className="text-headline text-label flex items-center gap-2 font-semibold">
-          {kind === 'private' && <Lock className="text-sys-orange h-4 w-4" aria-hidden />}
+          {kind === 'private' && <Lock className="text-label-2 h-4 w-4" aria-hidden />}
           {kind === 'nova' ? 'Modèle de Nova' : 'Modèle Privé'}
         </h2>
         <p className="text-subhead text-label-2 mt-1">
@@ -250,7 +209,7 @@ function ModelSheet({ kind, onClose }: { kind: Kind; onClose: () => void }) {
         <div
           role="radiogroup"
           aria-labelledby={titleId}
-          className="glass-thin divide-separator rounded-card divide-y overflow-hidden"
+          className="cell rounded-card divide-inset overflow-hidden"
         >
           {kind === 'private' && (
             <Choice
@@ -350,12 +309,12 @@ function Choice({
         {(vision || tools || reason) && (
           <span className="mt-1 flex flex-wrap items-center gap-1.5">
             {tools && (
-              <span className="bg-sys-blue/15 text-sys-blue inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium">
+              <span className="bg-fill-2 text-label-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium">
                 <Wrench className="h-3 w-3" aria-hidden /> Outils
               </span>
             )}
             {vision && (
-              <span className="bg-sys-green/15 text-sys-green inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium">
+              <span className="bg-fill-2 text-label-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium">
                 <ImageIcon className="h-3 w-3" aria-hidden /> Images
               </span>
             )}

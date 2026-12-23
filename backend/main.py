@@ -2246,7 +2246,8 @@ async def conversation(cid: str) -> dict[str, Any]:
     Une nouvelle conversation du Studio n'est lue qu'après sa création par /api/chat."""
     if len(cid) > 200 or not memory.has_conversation(cid):
         raise HTTPException(404, "Conversation introuvable")
-    return {"id": cid, "messages": memory.messages(cid), "meta": memory.get_meta(cid), "resume_at": _resume_at(cid)}
+    return {"id": cid, **memory.conversation_head(cid), "messages": memory.messages(cid),
+            "meta": memory.get_meta(cid), "resume_at": _resume_at(cid)}
 
 
 # ---------------------------------------------------------------- panneau Session du Studio (lecture seule)

@@ -108,3 +108,121 @@ export async function ticketsSimules(
     route.fulfill({ json: [] }),
   );
 }
+
+type Json = Record<string, unknown>;
+
+/** Machines simulées (PC à GPU, IA locale, Claude, mémoire) : le Nova jetable n'a ni PC ni IA locale. */
+export async function machinesSimulees(
+  page: Page,
+  desktop: Json,
+  services: Json = {},
+) {
+  const vrai = await (await page.request.get("/backend/api/status")).json();
+  const etat = {
+    ...vrai,
+    type: "status",
+    services: {
+      ollama: {
+        running: true,
+        all_running: true,
+        installed: true,
+        manageable: true,
+      },
+      ...services,
+    },
+    nodes: {
+      ...vrai.nodes,
+      mac: {
+        ...vrai.nodes.mac,
+        online: true,
+        model_installed: true,
+        embed_installed: true,
+      },
+      claude: { label: "Claude Code", online: true, model: "" },
+      gemini: { label: "Gemini", online: false, model: "" },
+      desktop: {
+        ...vrai.nodes.desktop,
+        configured: true,
+        model: "hf.co/auteur/Modele-35B-Instruct-GGUF:IQ3_M",
+        private_model: "",
+        busy: false,
+        waking: false,
+        ...desktop,
+      },
+    },
+  };
+  await page.route("**/backend/api/status*", (route) =>
+    route.fulfill({ json: etat }),
+  );
+  await page.route("**/backend/api/events", (route) =>
+    route.fulfill({
+      status: 200,
+      headers: { "Content-Type": "text/event-stream" },
+      body: `retry: 600000\ndata: ${JSON.stringify(etat)}\n\n`,
+    }),
+  );
+  await page.route("**/backend/api/apps/memory", (route) =>
+    route.fulfill({
+      json: {
+        available: true,
+        total_gb: 16,
+        used_gb: 11.2,
+        swap_gb: 0,
+        apps: [
+          {
+            name: "Navigateur",
+            gb: 2.4,
+            kind: "app",
+            processes: 3,
+            protected: null,
+          },
+          {
+            name: "Nova",
+            gb: 1,
+            kind: "app",
+            processes: 2,
+            protected: "c'est Nova",
+          },
+        ],
+      },
+    }),
+  );
+}
+/** Liste et conversations simulées : celles du Nova jetable dépendent des autres tests. */
+export async function conversationsSimulees(
+  page: Page,
+  titres: string[],
+  ages: number[] = [],
+) {
+  const now = Date.now() / 1000;
+  const supprimees: string[] = [];
+  await page.route(/\/backend\/api\/conversations(\?.*)?$/, (route) =>
+    route.fulfill({
+      json: {
+        conversations: titres.map((title, i) => ({
+          id: `essai-${i}`,
+          title,
+          updated_at: now - i * 60 - (ages[i] ?? 0) * 86400,
+        })),
+        next: null,
+      },
+    }),
+  );
+  await page.route(/\/backend\/api\/conversations\/essai-\d+$/, (route) => {
+    const id = route.request().url().split("/").pop()!;
+    if (route.request().method() === "DELETE") {
+      supprimees.push(id);
+      return route.fulfill({ json: { ok: true } });
+    }
+    return route.fulfill({
+      json: {
+        id,
+        title: titres[Number(id.split("-")[1])],
+        updated_at: now,
+        messages: [{ role: "user", content: `Message de ${id}` }],
+        meta: {},
+      },
+    });
+  });
+  return supprimees;
+}

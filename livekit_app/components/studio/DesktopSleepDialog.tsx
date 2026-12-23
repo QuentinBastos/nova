@@ -25,7 +25,7 @@ export function DesktopSleepDialog({
     mainRef.current?.focus();
   }, []);
   return (
-    <ModalDialog labelledBy="desktop-sleep-title" onClose={onClose} closeLabel="Annuler">
+    <ModalDialog back labelledBy="desktop-sleep-title" onClose={onClose} closeLabel="Annuler">
       <div className="flex items-center gap-3">
         <Monitor className="text-sys-indigo h-5 w-5 shrink-0" />
         <h2 id="desktop-sleep-title" className="text-headline text-label font-semibold">

@@ -5,7 +5,7 @@
 // reste, et le focus revient à ce qui l'a ouverte.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { X } from 'lucide-react';
-import { openLayer, trapTab, useSheetDrag } from './ui';
+import { cx, openLayer, trapTab, useSheetDrag } from './ui';
 
 // Feuilles ouvertes : une demande de validation passe devant elles (NovaStudio).
 let openSheets = 0;
@@ -29,11 +29,14 @@ export type CloseSheet = (then?: () => void) => void;
 
 export function Sheet({
   label,
+  title,
   onClose,
   children,
 }: {
   /** Nom de la fenêtre pour les lecteurs d'écran. */
   label: string;
+  /** Titre au centre de l'en-tête (la fiche d'une tâche n'en a pas : son titre s'écrit). */
+  title?: string;
   onClose: () => void;
   children: (close: CloseSheet) => React.ReactNode;
 }) {
@@ -130,12 +133,23 @@ export function Sheet({
       >
         <div {...drag} className="shrink-0 touch-none lg:touch-auto">
           <div aria-hidden className="bg-fill mx-auto mt-2 h-[5px] w-9 rounded-full lg:hidden" />
-          <div className="flex justify-end px-4 pt-2 pb-1 lg:pt-3">
+          <div
+            className={cx(
+              'grid grid-cols-[1fr_auto_1fr] items-center px-4 pt-2 lg:pt-3',
+              title ? 'pb-3' : 'pb-1'
+            )}
+          >
+            <span />
+            {title ? (
+              <h2 className="text-label text-headline lg:text-subhead font-semibold">{title}</h2>
+            ) : (
+              <span />
+            )}
             <button
               type="button"
               onClick={() => close()}
               aria-label="Fermer"
-              className="glass glass-press text-label hit-44 relative flex h-10 w-10 items-center justify-center rounded-full lg:h-9 lg:w-9"
+              className="glass glass-press text-label hit-44 relative flex h-10 w-10 items-center justify-center justify-self-end rounded-full lg:h-9 lg:w-9"
             >
               <X className="h-[18px] w-[18px]" aria-hidden />
             </button>

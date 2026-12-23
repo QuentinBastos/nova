@@ -4,24 +4,29 @@
 // tickets en un seul champ, sans accents ni majuscules. Flèches pour choisir, Entrée pour ouvrir.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Circle, FileText, MessageSquare, Search, Ticket } from 'lucide-react';
-import { httpMessage } from './http';
-import { ModalDialog, cx } from './ui';
+import { toast } from 'sonner';
+import { errorText, httpMessage } from './http';
+import type { ConversationPage } from './types';
+import { ModalDialog, afterModal, cx } from './ui';
 import { shortDate } from './work/api';
 
 export type SearchHit =
   | { kind: 'todo'; id: number; title: string; done: boolean; remind_at: string; due: string }
   | { kind: 'note'; id: string; title: string; icon: string; snippet: string }
-  | { kind: 'conversation'; id: string; title: string }
+  | { kind: 'conversation'; id: string; title: string; excerpt?: string }
   | { kind: 'ticket'; number: number; title: string; status: string };
 
 type Results = {
   todos: Omit<Extract<SearchHit, { kind: 'todo' }>, 'kind'>[];
   notes: Omit<Extract<SearchHit, { kind: 'note' }>, 'kind'>[];
   conversations: Omit<Extract<SearchHit, { kind: 'conversation' }>, 'kind'>[];
+  /** D'autres conversations que celles rendues : « Afficher plus ». */
+  conversations_more?: boolean;
   tickets: Omit<Extract<SearchHit, { kind: 'ticket' }>, 'kind'>[];
 };
+type GroupKey = 'todos' | 'notes' | 'conversations' | 'tickets';
 
-const GROUPS: { key: keyof Results; label: string; kind: SearchHit['kind'] }[] = [
+const GROUPS: { key: GroupKey; label: string; kind: SearchHit['kind'] }[] = [
   { key: 'todos', label: 'Tâches', kind: 'todo' },
   { key: 'notes', label: 'Pages', kind: 'note' },
   { key: 'conversations', label: 'Conversations', kind: 'conversation' },
@@ -29,9 +34,12 @@ const GROUPS: { key: keyof Results; label: string; kind: SearchHit['kind'] }[] =
 ];
 
 export function SearchPalette({
+  opener,
   onClose,
   onPick,
 }: {
+  /** Reprend le focus à la fermeture (tiroir refermé : le bouton menu). */
+  opener?: HTMLElement | null;
   onClose: () => void;
   onPick: (hit: SearchHit) => void;
 }) {
@@ -42,6 +50,9 @@ export function SearchPalette({
   const [active, setActive] = useState(0);
   const seq = useRef(0);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  /** Page suivante des conversations. */
+  const cursor = useRef<string | null>(null);
 
   useEffect(() => {
     const text = q.trim();
@@ -59,6 +70,7 @@ export function SearchPalette({
         if (!r.ok) throw new Error(httpMessage(r.status, true));
         const body = (await r.json()) as Results;
         if (mine !== seq.current) return; // réponse d'une frappe d'avant
+        cursor.current = null;
         setRes(body);
         setError(null);
         setActive(0);
@@ -93,19 +105,64 @@ export function SearchPalette({
 
   const pick = (hit: SearchHit | undefined) => {
     if (!hit) return;
+    afterModal(() => onPick(hit));
     onClose();
-    onPick(hit);
+  };
+
+  // Les autres conversations trouvées, à la suite : la recherche du tiroir les montrait toutes.
+  const [moreBusy, setMoreBusy] = useState(false);
+  const moreConversations = async () => {
+    if (moreBusy || loading) return;
+    const mine = seq.current;
+    setMoreBusy(true);
+    try {
+      const params = new URLSearchParams({ paged: '1', q: q.trim() });
+      if (cursor.current) params.set('before', cursor.current);
+      const r = await fetch(`/backend/api/conversations?${params}`);
+      if (!r.ok) throw new Error(httpMessage(r.status, true));
+      const page = (await r.json()) as ConversationPage;
+      if (mine !== seq.current) return;
+      cursor.current = page.next;
+      setRes((prev) => {
+        if (!prev) return prev;
+        const ids = new Set(prev.conversations.map((c) => c.id));
+        return {
+          ...prev,
+          conversations: [
+            ...prev.conversations,
+            ...page.conversations.filter((c) => !ids.has(c.id)),
+          ],
+          conversations_more: page.next !== null,
+        };
+      });
+    } catch (e) {
+      // Les résultats déjà là restent, on peut réessayer.
+      if (mine === seq.current) toast.error(errorText(e, true));
+    } finally {
+      setMoreBusy(false);
+      // Le bouton est parti avec la dernière page : les flèches et Entrée s'écoutent dans le champ.
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) inputRef.current?.focus();
+      });
+    }
   };
 
   let index = -1;
   return (
-    <ModalDialog labelledBy="search-title" onClose={onClose} closeLabel="Fermer la recherche">
+    <ModalDialog
+      labelledBy="search-title"
+      onClose={onClose}
+      closeLabel="Fermer la recherche"
+      opener={opener}
+      back
+    >
       <h2 id="search-title" className="sr-only">
         Rechercher dans Nova
       </h2>
       <label className="bg-fill-3 focus-within:ring-sys-blue/50 flex items-center gap-2 rounded-[14px] px-3 focus-within:ring-2">
         <Search className="text-label-3 h-4 w-4 shrink-0" aria-hidden />
         <input
+          ref={inputRef}
           autoFocus
           value={q}
           onChange={(e) => setQ(e.target.value)}
@@ -190,6 +247,18 @@ export function SearchPalette({
                     </button>
                   );
                 })}
+                {g.key === 'conversations' && res?.conversations_more && (
+                  <button
+                    type="button"
+                    aria-disabled={moreBusy || loading}
+                    // Le champ garde le focus (et le clavier du téléphone).
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => void moreConversations()}
+                    className="text-sys-blue text-footnote flex min-h-11 w-full items-center px-2 text-left aria-disabled:opacity-50 lg:min-h-8"
+                  >
+                    {moreBusy ? 'Recherche…' : 'Afficher plus de conversations'}
+                  </button>
+                )}
               </div>
             );
           })
@@ -225,7 +294,9 @@ function HitDetail({ hit }: { hit: SearchHit }) {
         ? hit.snippet
         : hit.kind === 'ticket'
           ? hit.status
-          : '';
+          : hit.kind === 'conversation'
+            ? hit.excerpt
+            : '';
   if (!text) return null;
   return <span className="text-label-2 text-footnote line-clamp-2 block">{text}</span>;
 }

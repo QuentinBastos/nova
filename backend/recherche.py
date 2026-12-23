@@ -51,11 +51,12 @@ async def search(q: str, memory: Any) -> dict[str, Any]:
     q = " ".join((q or "").split())[:200]
     needle = normalize(q)
     if len(needle) < 2:
-        return {"q": q, "todos": [], "notes": [], "conversations": [], "tickets": []}
+        return {"q": q, "todos": [], "notes": [], "conversations": [], "conversations_more": False,
+                "tickets": []}
     todos, pages, convs, tickets = await asyncio.gather(
         asyncio.to_thread(_todos, needle),
         asyncio.to_thread(_notes, q),
-        asyncio.to_thread(memory.list_conversations, limit=PER_KIND, query=q),
+        asyncio.to_thread(memory.list_conversations, limit=PER_KIND + 1, query=q),
         _tickets(needle),
         return_exceptions=True,
     )
@@ -66,6 +67,10 @@ async def search(q: str, memory: Any) -> dict[str, Any]:
             return []
         return v
 
+    found = ok(convs)
+    # `conversations_more` : il y en a d'autres, la palette les demande à /api/conversations?q=.
     return {"q": q, "todos": ok(todos), "notes": ok(pages),
-            "conversations": [{"id": c["id"], "title": c.get("title") or "Sans titre"} for c in ok(convs)],
+            "conversations": [{"id": c["id"], "title": c.get("title") or "Sans titre", "excerpt": c.get("excerpt") or ""}
+                              for c in found[:PER_KIND]],
+            "conversations_more": len(found) > PER_KIND,
             "tickets": ok(tickets)}

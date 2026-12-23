@@ -19,12 +19,13 @@ export function SwipeRow({
   label: string;
   onDelete: () => void;
   children: React.ReactNode;
-  /** Fond de la ligne : opaque, il couvre le bouton rouge. */
+  /** Forme de la ligne (coins arrondis). */
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement | null>(null);
   const row = useRef<HTMLDivElement | null>(null);
+  const button = useRef<HTMLButtonElement | null>(null);
   const start = useRef<{ x: number; y: number; from: number; on: boolean } | null>(null);
   // Le toucher qui finit un balayage n'est pas un appui sur la ligne.
   const swiped = useRef(false);
@@ -57,7 +58,12 @@ export function SwipeRow({
   };
 
   return (
-    <div ref={root} className="relative isolate overflow-hidden">
+    <div
+      ref={root}
+      className={cx('relative overflow-hidden', className)}
+      // « clip » : le focus posé sur le bouton caché ferait défiler la ligne avec « hidden » seul.
+      style={{ overflow: 'clip' }}
+    >
       <div
         ref={row}
         onTouchStart={(e) => {
@@ -84,28 +90,30 @@ export function SwipeRow({
         onTouchEnd={end}
         onTouchCancel={end}
         onClickCapture={(e) => {
-          if (!swiped.current && !open) return;
+          if (button.current?.contains(e.target as Node) || (!swiped.current && !open)) return;
           e.preventDefault();
           e.stopPropagation();
           if (!swiped.current) setOpen(false);
           swiped.current = false;
         }}
-        className={cx('relative z-[1] touch-pan-y', className)}
+        className="relative touch-pan-y"
       >
         {children}
+        {/* Après la ligne : la tâche se lit et s'atteint d'abord, l'action qui l'efface ensuite. Collé à son bord droit,
+            il avance avec elle ; son rouge continue au-delà, pour quand la ligne résiste. */}
+        <button
+          ref={button}
+          type="button"
+          aria-label={label}
+          onClick={onDelete}
+          onFocus={(e) => e.currentTarget.matches(':focus-visible') && setOpen(true)}
+          onBlur={() => setOpen(false)}
+          style={{ width: OPEN_PX }}
+          className="text-subhead absolute inset-y-0 left-full hidden bg-[#d70015] font-semibold text-white after:absolute after:inset-y-0 after:left-full after:w-40 after:bg-[#d70015] [@media(any-pointer:coarse)]:block"
+        >
+          Supprimer
+        </button>
       </div>
-      {/* Après la ligne : la tâche se lit et s'atteint d'abord, l'action qui l'efface ensuite. */}
-      <button
-        type="button"
-        aria-label={label}
-        onClick={onDelete}
-        onFocus={(e) => e.currentTarget.matches(':focus-visible') && setOpen(true)}
-        onBlur={() => setOpen(false)}
-        style={{ width: OPEN_PX }}
-        className="text-subhead absolute top-px right-0 bottom-px bg-[#d70015] font-semibold text-white [@media(hover:hover)]:hidden"
-      >
-        Supprimer
-      </button>
     </div>
   );
 }

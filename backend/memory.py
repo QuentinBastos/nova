@@ -295,6 +295,11 @@ class MemoryStore:
         rows = self._q(f"SELECT id, title FROM conversations WHERE id IN ({','.join('?' * len(ids))})", tuple(ids))
         return {r["id"]: r["title"] or "Conversation" for r in rows}
 
+    def conversation_head(self, cid: str) -> dict[str, Any]:
+        """Titre et date d'une conversation (ouverte par un lien ou la recherche, hors de la liste chargée)."""
+        rows = self._q("SELECT title, updated_at FROM conversations WHERE id=?", (cid,))
+        return {"title": rows[0]["title"] or "Conversation", "updated_at": rows[0]["updated_at"]} if rows else {}
+
     def delete_conversation(self, cid: str) -> bool:
         """Faux si la conversation n'existait pas."""
         existed = self.has_conversation(cid)
