@@ -161,28 +161,29 @@ test("bouton central : bulle neutre hors du Chat, bleu dans le Chat", async ({
 test("pastille de la Todo : seulement ce qui est en retard", async ({
   page,
 }) => {
+  // Tâches servies par le navigateur : celles laissées par les autres tests n'y comptent pas.
   await page.goto("/?view=today");
-  await page.request.post("/backend/api/todos", {
-    data: { title: unique("Pastille du jour"), due: isoDay(0) },
-  });
-  const enRetard = async () => {
-    const list = (await (
-      await page.request.get("/backend/api/todos")
-    ).json()) as { due?: string | null; done?: boolean }[];
-    return list.filter((t) => !t.done && t.due && t.due < isoDay(0)).length;
-  };
-  const avant = await enRetard();
+  const modele = await (
+    await page.request.post("/backend/api/todos", {
+      data: { title: unique("Pastille"), due: isoDay(0) },
+    })
+  ).json();
+  await page.request.delete(`/backend/api/todos/${modele.id}`);
+  let jours = [0];
+  await page.route(/\/backend\/api\/todos(\?.*)?$/, (route) =>
+    route.fulfill({
+      json: jours.map((d, i) => ({ ...modele, id: 9000 + i, due: isoDay(d) })),
+    }),
+  );
   await page.reload();
   const todo = page
     .getByRole("navigation", { name: "Navigation" })
     .getByRole("button", { name: /^Todo/ });
-  await expect(todo).toBeVisible();
-  if (!avant) await expect(todo).toHaveAccessibleName("Todo");
-  await page.request.post("/backend/api/todos", {
-    data: { title: unique("Pastille en retard"), due: isoDay(-1) },
-  });
+  await expect(page.getByText("Une chose à faire.")).toBeVisible();
+  await expect(todo).toHaveAccessibleName("Todo");
+  jours = [0, -1];
   await page.reload();
-  await expect(todo).toHaveAccessibleName(/en retard/);
+  await expect(todo).toHaveAccessibleName(/1 en retard/);
 });
 
 test("puce du moteur : le modèle ne se lit qu’au toucher", async ({ page }) => {
