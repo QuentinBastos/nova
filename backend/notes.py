@@ -704,7 +704,9 @@ def duplicate(note_id: str) -> dict[str, Any]:
     if meta["step"] in ("recording", "queued", "transcribing", "writing"):
         raise ValueError("Note en cours : attends la fin pour la dupliquer")
     # « (copie) » reste visible même avec un titre au plus long : jamais deux pages au même titre par ce biais.
-    title = (_clean_title(meta["title"])[: TITLE_MAX - 11].rstrip() + " (copie)").strip()
+    # Copie d'une copie : « Cours (copie 2) », pas « Cours (copie) (copie) ».
+    original = re.sub(r"\s*\(copie(?: \d+)?\)$", "", _clean_title(meta["title"]))
+    title = (original[: TITLE_MAX - 11].rstrip() + " (copie)").strip()
     # Dupliquée deux fois : « (copie 2) », pas deux pages au même titre.
     taken = {_fold(m.get("title") or "")[0].strip() for _d, m in _metas()}
     base, n = title[: -len(")")], 2

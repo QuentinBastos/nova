@@ -501,10 +501,10 @@ def restore(day: str, parts: list[str], memory: Any = None) -> dict[str, Any]:
             with _BACKUP_LOCK:
                 # Deux restaurations dans la même seconde (ou dans l'heure répétée du passage à l'heure d'hiver) :
                 # la seconde n'écrase pas la première copie, qui garde l'état d'origine.
-                name = base = f"{datetime.now():%Y-%m-%d}-avant-restauration-{datetime.now():%H%M%S}"
-                n = 2
-                while (backups_dir() / name).exists():
-                    name, n = f"{base}-{n}", n + 1
+                # Nom pris : une seconde plus tard, même format (reconnu par le tri, le libellé et la restauration).
+                at = datetime.now()
+                while (backups_dir() / (name := f"{at:%Y-%m-%d}-avant-restauration-{at:%H%M%S}")).exists():
+                    at += timedelta(seconds=1)
                 safety = _backup_now(name)
             restored: list[str] = []
             try:

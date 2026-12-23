@@ -155,6 +155,9 @@ def test_deux_restaurations_dans_la_meme_seconde_gardent_deux_copies(donnees, mo
         first = maintenance.restore("2020-01-01", ["todo"], store)
         second = maintenance.restore("2020-01-01", ["todo"], store)
         assert first["safety_day"] != second["safety_day"]
+        # Même format que les autres : reconnue comme copie de sécurité, et restaurable.
+        assert {b["day"]: b["safety"] for b in maintenance.backups()}.get(second["safety_day"]) is True
+        maintenance.restore(second["safety_day"], ["todo"], store)
         with closing(sqlite3.connect(maintenance.backups_dir() / first["safety_day"] / "tasks.db")) as con:
             assert "origine" in {r[0] for r in con.execute("SELECT title FROM todo")}
     finally:

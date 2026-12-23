@@ -431,6 +431,9 @@ def test_dupliquer(page):
     again = notes.duplicate(a["id"])   # dupliquée deux fois : pas deux pages au même titre
     try:
         assert again["title"] == "Modèle de réunion (copie 2)"
+        third = notes.duplicate(copy["id"])   # copie d'une copie : numérotée, pas « (copie) (copie) »
+        assert third["title"] == "Modèle de réunion (copie 3)"
+        _wipe(third["id"])
         assert copy["title"] == "Modèle de réunion (copie)" and not copy["favorite"]
         assert notes.detail(copy["id"])["markdown"] == "## Ordre du jour\n- "
         assert (notes.root() / copy["id"] / "images" / "001.png").is_file()
