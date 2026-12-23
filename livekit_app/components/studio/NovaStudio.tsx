@@ -7,7 +7,6 @@ import {
   Cpu,
   KanbanSquare,
   ListTodo,
-  Menu,
   MessageSquare,
   Music2,
   NotebookPen,
@@ -36,6 +35,7 @@ import { MaintenanceSection } from './MaintenanceSection';
 import { MiniPlayer, MusicView } from './MusicView';
 import { NativeAppSection, NativePushRegister, ShellUpdateDialog } from './NativeAppSection';
 import { NotifySection } from './NotifySection';
+import { BarActions, DrawerContext, TopBar } from './PageHeader';
 import { type SearchHit, SearchPalette } from './SearchPalette';
 import { SessionPanel } from './SessionPanel';
 import { SettingsSheet } from './SettingsSheet';
@@ -55,15 +55,7 @@ import { refreshProfile, useProfile } from './profile';
 import { onReopen } from './reopen';
 import { expectsAnswer, speak, stopSpeaking } from './speak';
 import { installStreamdownFr } from './streamdownFr';
-import {
-  AGENT_MODE_OF,
-  MODE_OPTIONS,
-  PERM_OPTIONS,
-  VIEWS,
-  type View,
-  extractScreenshotUrl,
-  isView,
-} from './studioOptions';
+import { AGENT_MODE_OF, VIEWS, type View, extractScreenshotUrl, isView } from './studioOptions';
 import type {
   ChatMessage,
   ConfirmRequest,
@@ -86,7 +78,6 @@ import {
   type TicketCard,
   requestTodoFocus,
   ticketBlocked,
-  ticketRunning,
   todoBucket,
   useWorkData,
 } from './work/api';
@@ -244,6 +235,10 @@ export function NovaStudio() {
     if (window.history.state?.drawer) window.history.back();
     requestAnimationFrame(focusDrawerReturn);
   }, []);
+  const drawer = useMemo(
+    () => ({ open: sidebarOpen, onOpen: openDrawer }),
+    [sidebarOpen, openDrawer]
+  );
   useEffect(() => {
     if (!sidebarOpen) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && closeDrawer();
@@ -301,6 +296,7 @@ export function NovaStudio() {
   const urgentTodos = (work.todos ?? []).filter((t) =>
     ['retard', 'aujourdhui'].includes(todoBucket(t))
   ).length;
+  const lateTodos = (work.todos ?? []).filter((t) => todoBucket(t) === 'retard').length;
 
   // Chaque changement de vue pousse une entrée d'historique : le retour arrière (navigateur,
   // geste d'Android) revient à la vue d'avant au lieu de quitter l'appli.
@@ -528,9 +524,13 @@ export function NovaStudio() {
   // Collé au bas du fil : vrai tant qu'on y est (à 120 px près). Remonter pour relire le décolle, la
   // réponse en cours ne ramène alors plus en bas ; redescendre le recolle.
   const pinnedRef = useRef(true);
+  // Du texte passe sous la barre du haut (téléphone) : elle prend un filet.
+  const [chatScrolled, setChatScrolled] = useState(false);
   const onChatScroll = useCallback(() => {
     const el = scrollRef.current;
-    if (el) pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    if (!el) return;
+    pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    setChatScrolled(el.scrollTop > 4);
   }, []);
   const followBottom = useCallback(() => {
     requestAnimationFrame(() => {
@@ -1359,10 +1359,7 @@ export function NovaStudio() {
   const desk = status?.nodes.desktop;
   // Même règle que la pastille de l'icône (backend : work.attention_count) : un ticket qui attend un autre ticket
   // ouvert est bloqué, et ne compte plus parmi les « en cours ».
-  const runningTickets = (work.board ?? []).filter(ticketRunning).length;
   const blockedTickets = (work.board ?? []).filter(ticketBlocked).length;
-  const modeOpt = MODE_OPTIONS.find((o) => o.id === mode) ?? MODE_OPTIONS[0];
-  const permOpt = PERM_OPTIONS.find((o) => o.id === permMode) ?? PERM_OPTIONS[1];
   const activeTitle = conversations.find((c) => c.id === activeCid)?.title;
 
   useEffect(() => {
@@ -1602,27 +1599,20 @@ export function NovaStudio() {
       id: 'tickets',
       label: 'Tickets',
       icon: KanbanSquare,
-      badge: blockedTickets ? (
+      // Pastilles : seulement ce qui alerte. Les compteurs ordinaires sont dans Aujourd'hui et dans chaque vue.
+      badge: (
         <CountBadge
           n={blockedTickets}
           tone="red"
           label={blockedTickets > 1 ? `${blockedTickets} tickets bloqués` : '1 ticket bloqué'}
         />
-      ) : (
-        <CountBadge n={runningTickets} label={`${runningTickets} en cours`} />
       ),
     },
     {
       id: 'todo',
       label: 'Todo',
       icon: ListTodo,
-      badge: (
-        <CountBadge
-          n={urgentTodos}
-          tone="orange"
-          label={`${urgentTodos} à faire aujourd'hui ou en retard`}
-        />
-      ),
+      badge: <CountBadge n={lateTodos} tone="red" label={`${lateTodos} en retard`} />,
     },
     { id: 'notes', label: 'Notes', icon: NotebookPen },
   ];
@@ -1632,7 +1622,7 @@ export function NovaStudio() {
   const TABS: typeof NAV = NAV.filter((n) => n.id !== 'chat');
   if (TABS.length < 4) TABS.push({ id: 'music', label: 'Musique', icon: Music2 });
 
-  return (
+  const page = (
     <div className="lg-wallpaper lg-app text-label flex h-dvh w-full overflow-hidden">
       <div className="titlebar-drag" aria-hidden />
       {/* Voile du tiroir (téléphone) */}
@@ -1769,8 +1759,6 @@ export function NovaStudio() {
             onOpen={setOpenTicket}
             onShowTickets={showTickets}
             onShowTodo={showTodo}
-            onMenu={openDrawer}
-            menuOpen={sidebarOpen}
           />
         )}
         {view === 'tickets' && ticketsOn && (
@@ -1789,13 +1777,15 @@ export function NovaStudio() {
         {(view === 'notes' || notesRecording !== null) && (
           <div
             className={cx(
-              'flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-4 pb-28 lg:px-7 lg:pt-6 lg:pb-6',
+              'flex min-h-0 flex-1 scroll-pt-16 flex-col overflow-y-auto px-4 pb-28 lg:scroll-pt-0 lg:px-7 lg:pt-6 lg:pb-6',
               view !== 'notes' && 'hidden'
             )}
           >
             <div className="mx-auto flex w-full max-w-3xl flex-col lg:max-w-6xl">
               {view === 'notes' && (
-                <StaleBanner data={work} source="todos" detail="notes indisponibles" />
+                <div className="pt-3 empty:hidden lg:pt-0">
+                  <StaleBanner data={work} source="todos" detail="notes indisponibles" />
+                </div>
               )}
               <NotesView refresh={notesRefresh} onRecording={setNotesRecording} />
             </div>
@@ -1805,7 +1795,7 @@ export function NovaStudio() {
           <button
             type="button"
             onClick={() => setView('notes')}
-            className="bg-sys-red fixed top-[max(env(safe-area-inset-top),10px)] left-1/2 z-40 flex h-9 -translate-x-1/2 items-center gap-2 rounded-full px-4 text-[13px] font-semibold whitespace-nowrap text-white shadow-lg"
+            className="fixed top-[calc(env(safe-area-inset-top)+60px)] left-1/2 z-40 flex h-9 -translate-x-1/2 items-center gap-2 rounded-full bg-[#d70015] px-4 text-[13px] font-semibold whitespace-nowrap text-white shadow-lg lg:top-2.5"
           >
             <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-white" aria-hidden />
             Enregistrement · Revenir
@@ -1813,8 +1803,6 @@ export function NovaStudio() {
         )}
         {view === 'music' && (
           <MusicView
-            onMenu={openDrawer}
-            menuOpen={sidebarOpen}
             onTalk={() => openFromUrl('/?new=chat&voice=1')}
             onSettings={() => openFromUrl('/?settings=spotify')}
           />
@@ -1827,7 +1815,6 @@ export function NovaStudio() {
             available={aiAvailable}
             onOpen={openAiConversation}
             onHandoff={handoffTo}
-            onMenu={openDrawer}
           />
         )}
 
@@ -1838,27 +1825,31 @@ export function NovaStudio() {
         >
           <>
             {/* Barre du haut, téléphone */}
-            <div className="flex items-center gap-2 px-4 pt-2 pb-1 lg:hidden">
-              <IconButton
-                icon={Menu}
-                label="Conversations et machines"
-                onClick={openDrawer}
-                expanded={sidebarOpen}
-                buttonRef={drawerTriggerRef}
-              />
-              <p className="text-label text-headline min-w-0 flex-1 truncate text-center font-semibold">
-                {activeTitle || 'Nova'}
-              </p>
-              {activeCid && (
-                <IconButton
-                  icon={PanelRight}
-                  label="Session"
-                  onClick={toggleSession}
-                  expanded={sessionSheet}
-                />
-              )}
-              <IconButton icon={SquarePen} label="Nouvelle conversation" onClick={newChat} />
-            </div>
+            <TopBar
+              className="lg:hidden"
+              title={activeTitle || 'Nova'}
+              solid={chatScrolled}
+              menuRef={drawerTriggerRef}
+              actions={
+                <BarActions>
+                  {activeCid && (
+                    <IconButton
+                      bare
+                      icon={PanelRight}
+                      label="Session"
+                      onClick={toggleSession}
+                      expanded={sessionSheet}
+                    />
+                  )}
+                  <IconButton
+                    bare
+                    icon={SquarePen}
+                    label="Nouvelle conversation"
+                    onClick={newChat}
+                  />
+                </BarActions>
+              }
+            />
             {view === 'chat' && (
               <div className="mx-auto w-full max-w-3xl px-4 pt-1 empty:hidden lg:pt-4">
                 <StaleBanner data={work} source="todos" detail="Nova ne peut pas répondre" />
@@ -1996,10 +1987,8 @@ export function NovaStudio() {
           limitCard={limitCard}
           limitMsgId={limitMsgId}
           mode={mode}
-          modeOpt={modeOpt}
           pendingConfirm={pendingConfirm}
           permMode={permMode}
-          permOpt={permOpt}
           privateOn={privateOn}
           profile={profile}
           sendMessage={sendMessage}
@@ -2034,6 +2023,7 @@ export function NovaStudio() {
           talk={talk}
           talkHere={talkHere}
           view={view}
+          waiting={Boolean(pendingConfirm || floatingQuestion)}
         />
       </main>
 
@@ -2184,6 +2174,7 @@ export function NovaStudio() {
       {showShortcuts && <ShortcutsDialog onClose={() => setShowShortcuts(false)} />}
     </div>
   );
+  return <DrawerContext.Provider value={drawer}>{page}</DrawerContext.Provider>;
 }
 
 // Niveau de risque d'une demande de validation, en clair.

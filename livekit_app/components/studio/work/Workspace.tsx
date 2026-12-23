@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { PageHeader } from '../PageHeader';
 import { errorText } from '../http';
 import { TAILSCALE_ANDROID, canOpenTailscale } from '../offline';
 import { useProfile } from '../profile';
@@ -117,28 +118,6 @@ export function StaleBanner({
   );
 }
 
-export function PageHeader({
-  title,
-  subtitle,
-  actions,
-}: {
-  title: string;
-  subtitle?: React.ReactNode;
-  actions?: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-end gap-3 pb-4">
-      <div className="min-w-0 flex-1">
-        <h1 className="text-label text-large lg:text-title1 font-bold tracking-tight">{title}</h1>
-        {subtitle && (
-          <p className="text-label-2 text-subhead lg:text-footnote mt-0.5">{subtitle}</p>
-        )}
-      </div>
-      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
-    </div>
-  );
-}
-
 function TicketsViewInner({
   data,
   onOpen,
@@ -229,7 +208,7 @@ function TicketsViewInner({
   const blocked = board?.filter(ticketBlocked).length ?? 0;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col px-4 pt-4 lg:px-7 lg:pt-6">
+    <div className="flex min-h-0 flex-1 flex-col px-4 lg:px-7 lg:pt-6">
       <PageHeader
         title="Tickets"
         subtitle={
@@ -423,7 +402,7 @@ function TodoViewInner({ data, onOpen }: { data: WorkData; onOpen: (n: number) =
     }
   };
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-4 lg:px-7 lg:pt-6">
+    <div className="flex min-h-0 flex-1 scroll-pt-16 flex-col overflow-y-auto px-4 lg:scroll-pt-0 lg:px-7 lg:pt-6">
       {/* Colonne qui grandit avec son contenu : c'est le conteneur au-dessus qui défile, et la marge
           du bas passe sous la barre d'onglets du téléphone au lieu d'être coupée. */}
       <div className="mx-auto flex w-full max-w-3xl flex-col">

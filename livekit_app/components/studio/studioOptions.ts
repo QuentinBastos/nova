@@ -11,9 +11,6 @@ import {
   Mail,
   Monitor,
   Route,
-  Shield,
-  ShieldAlert,
-  ShieldOff,
   TrendingUp,
 } from 'lucide-react';
 import type { Mode, PermissionMode } from './types';
@@ -31,46 +28,81 @@ export const AGENT_MODE_OF: Record<string, Mode | undefined> = {
 export const VIEWS: View[] = ['today', 'chat', 'tickets', 'todo', 'notes', 'sessions', 'music'];
 export const isView = (v: unknown): v is View => VIEWS.includes(v as View);
 
-export const MODE_OPTIONS: { id: Mode; label: string; hint: string; icon: typeof Cpu }[] = [
-  { id: 'auto', label: 'Auto', hint: 'Nova choisit le meilleur cerveau', icon: Route },
-  { id: 'mac_only', label: 'Locale', hint: 'IA locale de la machine maison, privée', icon: Cpu },
-  { id: 'pc_fixe', label: 'PC GPU', hint: 'IA du PC à GPU, privée, pour le lourd', icon: Monitor },
-  { id: 'claude', label: 'Claude', hint: 'Code, navigateur, veille, mails en masse', icon: Globe },
-  { id: 'codex', label: 'Codex', hint: 'Code avec le compte OpenAI', icon: Globe },
-  { id: 'antigravity', label: 'Antigravity', hint: 'Code avec le compte Google', icon: Globe },
-  { id: 'gemini', label: 'Gemini', hint: 'Veille, marketing et gros documents', icon: Globe },
-  // Modèle sans filtre du PC (desktop.private_model) : montré seulement quand il est déclaré.
-  { id: 'prive', label: 'Privé', hint: 'PC, sans filtre, sans outils', icon: Lock },
-];
-
-export const PERM_OPTIONS: {
-  id: PermissionMode;
+/** `place` : où part la demande, qui range les cerveaux dans le menu. `aside` : précision visible à droite. */
+export const MODE_OPTIONS: {
+  id: Mode;
   label: string;
-  desc: string;
-  icon: typeof Shield;
-  tone: string;
+  hint: string;
+  icon: typeof Cpu;
+  place: 'auto' | 'maison' | 'internet';
+  aside?: string;
 }[] = [
-  {
-    id: 'ask',
-    label: 'Demander',
-    desc: 'Demande avant chaque action',
-    icon: Shield,
-    tone: 'text-sys-orange',
-  },
   {
     id: 'auto',
     label: 'Auto',
-    desc: 'Libre en local, confirme le sensible',
-    icon: ShieldAlert,
-    tone: 'text-sys-green',
+    hint: 'Nova choisit le meilleur cerveau',
+    icon: Route,
+    place: 'auto',
+    aside: 'Nova choisit',
   },
   {
-    id: 'unrestricted',
-    label: 'Sans limite',
-    desc: 'Autonomie totale',
-    icon: ShieldOff,
-    tone: 'text-sys-red',
+    id: 'mac_only',
+    label: 'IA locale',
+    hint: 'IA locale de la machine maison, privée',
+    icon: Cpu,
+    place: 'maison',
   },
+  {
+    id: 'pc_fixe',
+    label: 'PC à GPU',
+    hint: 'IA du PC à GPU, privée, pour le lourd',
+    icon: Monitor,
+    place: 'maison',
+  },
+  // Modèle sans filtre du PC (desktop.private_model) : montré seulement quand il est déclaré.
+  {
+    id: 'prive',
+    label: 'Privé',
+    hint: 'PC, sans filtre, sans outils',
+    icon: Lock,
+    place: 'maison',
+    aside: 'Sans filtre ni outils',
+  },
+  {
+    id: 'claude',
+    label: 'Claude',
+    hint: 'Code, navigateur, veille, mails en masse',
+    icon: Globe,
+    place: 'internet',
+  },
+  {
+    id: 'codex',
+    label: 'Codex',
+    hint: 'Code avec le compte OpenAI',
+    icon: Globe,
+    place: 'internet',
+  },
+  {
+    id: 'antigravity',
+    label: 'Antigravity',
+    hint: 'Code avec le compte Google',
+    icon: Globe,
+    place: 'internet',
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini',
+    hint: 'Veille, marketing et gros documents',
+    icon: Globe,
+    place: 'internet',
+  },
+];
+
+// « Équilibré » et non « Auto », qui est déjà le nom d'un cerveau dans le même menu.
+export const PERM_OPTIONS: { id: PermissionMode; label: string; desc: string }[] = [
+  { id: 'ask', label: 'Demander', desc: 'Demande avant chaque action.' },
+  { id: 'auto', label: 'Équilibré', desc: 'Libre en local, confirme le sensible.' },
+  { id: 'unrestricted', label: 'Sans limite', desc: 'Autonomie totale.' },
 ];
 
 export const QUICK_PROMPTS = [

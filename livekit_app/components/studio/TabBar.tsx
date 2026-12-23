@@ -17,6 +17,7 @@ export function TabBar({
   talk,
   talkHere,
   view,
+  waiting,
 }: {
   TABS: {
     id: View;
@@ -31,10 +32,12 @@ export function TabBar({
   talk: 'listening' | 'thinking' | 'speaking' | null;
   talkHere: () => Promise<void>;
   view: View;
+  /** Nova attend une réponse (validation, question) : le bouton central s'efface derrière la demande. */
+  waiting: boolean;
 }) {
   return (
     <nav
-      className="glass fixed inset-x-4 bottom-[max(env(safe-area-inset-bottom),10px)] z-20 flex h-[54px] items-center rounded-full px-1 lg:hidden"
+      className="glass-thick fixed inset-x-4 bottom-[max(env(safe-area-inset-bottom),10px)] z-20 flex h-[54px] items-center rounded-full px-1 lg:hidden"
       aria-label="Navigation"
     >
       {TABS.map(({ id, label, icon: Icon, badge }, i) => {
@@ -45,6 +48,7 @@ export function TabBar({
               <NovaTabButton
                 view={view}
                 talk={talk}
+                quiet={waiting}
                 onChat={() => setView('chat')}
                 onTalk={() => {
                   // Appli Android : l'appli mène la conversation, la page reste où elle est ;

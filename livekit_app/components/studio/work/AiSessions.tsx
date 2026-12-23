@@ -5,20 +5,11 @@
 // à une autre IA avec un résumé de l'état. La carte « limite atteinte » du chat partage les mêmes actions.
 // Chaque bouton montre tout de suite qu'il travaille (roue), sans attendre la réponse de Nova.
 import { useCallback, useEffect, useState } from 'react';
-import {
-  ArrowRightLeft,
-  ChevronRight,
-  Clock,
-  History,
-  Loader2,
-  Menu,
-  RefreshCw,
-  X,
-} from 'lucide-react';
+import { ArrowRightLeft, ChevronRight, Clock, History, Loader2, RefreshCw, X } from 'lucide-react';
 import { toast } from 'sonner';
+import { PageHeader } from '../PageHeader';
 import { errorText, httpMessage } from '../http';
 import { IconButton, cx } from '../ui';
-import { PageHeader } from './Workspace';
 
 export type AiProvider = 'claude' | 'codex' | 'antigravity' | 'gemini';
 export const AI_PROVIDERS: AiProvider[] = ['claude', 'codex', 'antigravity', 'gemini'];
@@ -383,13 +374,10 @@ function SessionRow({
 /** Vue « Sessions » : les sessions de l'IA choisie, les plus récentes d'abord. */
 export function AiSessionsView({
   initial,
-  onMenu,
   ...actions
 }: SessionActions & {
   /** IA affichée d'abord (celle du sélecteur, si c'est une IA de code). */
   initial: AiProvider;
-  /** Ouvre le tiroir (téléphone : la vue n'a pas d'onglet en bas). */
-  onMenu?: () => void;
 }) {
   const [provider, setProvider] = useState<AiProvider>(initial);
   const [items, setItems] = useState<AiSession[] | null>(null);
@@ -418,25 +406,18 @@ export function AiSessionsView({
 
   const shown = items?.filter((s) => s.provider === provider) ?? null;
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-4 lg:px-7 lg:pt-6">
+    <div className="flex min-h-0 flex-1 scroll-pt-16 flex-col overflow-y-auto px-4 lg:scroll-pt-0 lg:px-7 lg:pt-6">
       <div className="mx-auto flex w-full max-w-3xl flex-col pb-[calc(env(safe-area-inset-bottom)+6rem)] lg:pb-8">
         <PageHeader
           title="Sessions"
           subtitle="Les IA de code, lancées par Nova ou à la main sur la machine maison"
           actions={
-            <>
-              <IconButton
-                icon={RefreshCw}
-                label="Relire les sessions"
-                onClick={reload}
-                spin={loading}
-              />
-              {onMenu && (
-                <span className="lg:hidden">
-                  <IconButton icon={Menu} label="Conversations et machines" onClick={onMenu} />
-                </span>
-              )}
-            </>
+            <IconButton
+              icon={RefreshCw}
+              label="Relire les sessions"
+              onClick={reload}
+              spin={loading}
+            />
           }
         />
         {tabs.length > 1 && (

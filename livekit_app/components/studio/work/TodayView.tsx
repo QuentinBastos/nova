@@ -1,12 +1,13 @@
 'use client';
 
 import { memo, useEffect, useRef, useState } from 'react';
-import { Bell, Check, ChevronRight, Lock, Menu, Radio, Ticket } from 'lucide-react';
+import { Bell, Check, ChevronRight, Lock, Radio, Ticket } from 'lucide-react';
 import { toast } from 'sonner';
+import { PageHeader } from '../PageHeader';
 import { useProfile } from '../profile';
-import { IconButton, SectionHeader, cx } from '../ui';
+import { SectionHeader, cx } from '../ui';
 import { LabelChip, Progress } from './Board';
-import { PageHeader, StaleBanner } from './Workspace';
+import { StaleBanner } from './Workspace';
 import {
   type TicketCard,
   type Todo,
@@ -392,19 +393,14 @@ function TodayViewInner({
   onOpen,
   onShowTickets,
   onShowTodo,
-  onMenu,
   onFlash,
-  menuOpen = false,
 }: {
-  menuOpen?: boolean;
   /** Flash info parlé (météo, agenda, rappels, titres lus par Nova) ; absent sans la voix de Nova. */
   onFlash?: () => void;
   data: WorkData;
   onOpen: (n: number) => void;
   onShowTickets: () => void;
   onShowTodo: () => void;
-  /** Téléphone : ouvre le tiroir (conversations et machines) sans passer par le Chat. */
-  onMenu?: () => void;
 }) {
   const { board, error } = data;
   const profile = useProfile();
@@ -420,23 +416,11 @@ function TodayViewInner({
   blocked.sort((a, z) => z.updated_at.localeCompare(a.updated_at));
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-4 lg:px-7 lg:pt-6">
+    <div className="flex min-h-0 flex-1 scroll-pt-16 flex-col overflow-y-auto px-4 lg:scroll-pt-0 lg:px-7 lg:pt-6">
       <div className="mx-auto w-full max-w-3xl pb-28 lg:pb-8">
         <PageHeader
           title="Aujourd'hui"
           subtitle={<span suppressHydrationWarning>{todayLabel()}</span>}
-          actions={
-            onMenu && (
-              <span className="lg:hidden">
-                <IconButton
-                  icon={Menu}
-                  label="Conversations et machines"
-                  onClick={onMenu}
-                  expanded={menuOpen}
-                />
-              </span>
-            )
-          }
         />
         <StaleBanner data={data} source="both" />
 

@@ -7,7 +7,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Laptop,
-  Menu,
   Mic,
   Music2,
   Pause,
@@ -20,9 +19,9 @@ import {
   Speaker,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { PageHeader } from './PageHeader';
 import { errorText, httpMessage } from './http';
-import { IconButton, SectionHeader, cx } from './ui';
-import { PageHeader } from './work/Workspace';
+import { SectionHeader, cx } from './ui';
 
 type Item = {
   name: string;
@@ -186,13 +185,9 @@ function Group({
 }
 
 export function MusicView({
-  onMenu,
-  menuOpen = false,
   onTalk,
   onSettings,
 }: {
-  onMenu?: () => void;
-  menuOpen?: boolean;
   /** « Parler à Nova » : conversation vocale (« mets du Zutomayo », « suivant »…). */
   onTalk: () => void;
   onSettings: () => void;
@@ -259,23 +254,11 @@ export function MusicView({
     <PageHeader
       title="Musique"
       subtitle={status?.linked ? `Spotify · ${status.account}` : 'Spotify'}
-      actions={
-        onMenu && (
-          <span className="lg:hidden">
-            <IconButton
-              icon={Menu}
-              label="Conversations et machines"
-              onClick={onMenu}
-              expanded={menuOpen}
-            />
-          </span>
-        )
-      }
     />
   );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-4 lg:px-7 lg:pt-6">
+    <div className="flex min-h-0 flex-1 scroll-pt-16 flex-col overflow-y-auto px-4 lg:scroll-pt-0 lg:px-7 lg:pt-6">
       <div className="mx-auto w-full max-w-3xl space-y-6 pb-28 lg:pb-8">
         {header}
         {status && !status.linked && (

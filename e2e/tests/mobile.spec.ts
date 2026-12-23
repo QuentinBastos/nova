@@ -76,15 +76,169 @@ test("Réglages au téléphone : chaque bouton se touche facilement (44 px)", as
   }
 });
 
-test("Sessions : le menu au même endroit que sur les autres pages", async ({
+test("le bouton menu est à gauche dans toutes les vues, et ouvre le tiroir", async ({
   page,
 }) => {
-  await page.goto("/?view=sessions");
-  const menu = page.getByRole("button", { name: "Conversations et machines" });
-  await expect(menu).toBeVisible();
-  const relire = page.getByRole("button", { name: "Relire les sessions" });
-  const [m, r] = [await menu.boundingBox(), await relire.boundingBox()];
-  expect(m!.x).toBeGreaterThan(r!.x); // le menu tout à droite, comme Aujourd'hui, Todo, Musique
+  for (const view of ["today", "chat", "todo", "notes", "music", "sessions"]) {
+    await page.goto(`/?view=${view}`);
+    const menu = page
+      .getByRole("button", { name: "Conversations et machines" })
+      .filter({ visible: true });
+    await expect(menu, view).toHaveCount(1);
+    const box = (await menu.boundingBox())!;
+    expect(Math.round(box.x), view).toBe(16);
+    expect(box.y, view).toBeLessThan(20);
+  }
+  // Depuis la dernière vue (qui n'avait pas toujours ce bouton) : le tiroir s'ouvre, puis rend le focus au menu.
+  const menu = page
+    .getByRole("button", { name: "Conversations et machines" })
+    .filter({ visible: true });
+  await menu.click();
+  await expect(page.getByRole("button", { name: /^Réglages/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeFocused();
+});
+
+test("le grand titre passe dans la barre quand on défile, et revient", async ({
+  page,
+}) => {
+  for (let i = 0; i < 14; i++)
+    await page.request.post("/backend/api/todos", {
+      data: { title: unique("Défilement"), due: isoDay(2) },
+    });
+  await page.goto("/?view=todo");
+  const barre = page.locator("[data-topbar]").filter({ visible: true });
+  const titre = page.getByRole("heading", { level: 1, name: "Todo" });
+  await expect(titre).toBeInViewport();
+  await expect(barre).not.toHaveAttribute("data-solid");
+  await expect(barre.locator("p")).toHaveCSS("opacity", "0");
+  await page.mouse.move(200, 500);
+  await page.mouse.wheel(0, 400);
+  await expect(barre).toHaveAttribute("data-solid", "true");
+  await expect(barre.locator("p")).toHaveCSS("opacity", "1");
+  // La barre reste collée tout en haut, le titre au milieu de l'écran, le contenu dessous.
+  expect((await barre.boundingBox())!.y).toBe(0);
+  const p = (await barre.locator("p").boundingBox())!;
+  expect(Math.abs(p.x + p.width / 2 - 206)).toBeLessThan(60);
+  await page.mouse.wheel(0, -800);
+  await expect(barre).not.toHaveAttribute("data-solid");
+});
+
+test("fenêtre passée d’ordinateur à téléphone : le grand titre se réduit au bon moment", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1180, height: 820 });
+  for (let i = 0; i < 14; i++)
+    await page.request.post("/backend/api/todos", {
+      data: { title: unique("Rotation"), due: isoDay(3) },
+    });
+  await page.goto("/?view=todo");
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Todo" }),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 820, height: 600 });
+  const barre = page.locator("[data-topbar]").filter({ visible: true });
+  await page.mouse.move(400, 400);
+  // Le titre (41 px) vient de passer sous la barre, son sous-titre pas encore.
+  await page.mouse.wheel(0, 50);
+  await expect(barre).toHaveAttribute("data-solid", "true");
+});
+
+test("bouton central : bulle neutre hors du Chat, bleu dans le Chat", async ({
+  page,
+}) => {
+  await page.goto("/?view=today");
+  const nav = page.getByRole("navigation", { name: "Navigation" });
+  const chat = nav.getByRole("button", { name: /^Chat/ });
+  await expect(chat).not.toHaveCSS("background-color", "rgb(0, 113, 227)");
+  await chat.click();
+  await expect(nav.getByRole("button", { name: "Parler à Nova" })).toHaveCSS(
+    "background-color",
+    "rgb(0, 113, 227)",
+  );
+});
+
+test("pastille de la Todo : seulement ce qui est en retard", async ({
+  page,
+}) => {
+  await page.goto("/?view=today");
+  await page.request.post("/backend/api/todos", {
+    data: { title: unique("Pastille du jour"), due: isoDay(0) },
+  });
+  const enRetard = async () => {
+    const list = (await (
+      await page.request.get("/backend/api/todos")
+    ).json()) as { due?: string | null; done?: boolean }[];
+    return list.filter((t) => !t.done && t.due && t.due < isoDay(0)).length;
+  };
+  const avant = await enRetard();
+  await page.reload();
+  const todo = page
+    .getByRole("navigation", { name: "Navigation" })
+    .getByRole("button", { name: /^Todo/ });
+  await expect(todo).toBeVisible();
+  if (!avant) await expect(todo).toHaveAccessibleName("Todo");
+  await page.request.post("/backend/api/todos", {
+    data: { title: unique("Pastille en retard"), due: isoDay(-1) },
+  });
+  await page.reload();
+  await expect(todo).toHaveAccessibleName(/en retard/);
+});
+
+test("puce du moteur : le modèle ne se lit qu’au toucher", async ({ page }) => {
+  await conversations(page);
+  await page.goto("/?view=chat");
+  await ouvrirConversation(page);
+  const puce = page.getByRole("button", { name: /^Moteur : Mac/ });
+  await expect(puce).toBeVisible();
+  await expect(page.getByText(MODELE)).toHaveCount(0);
+  await puce.click();
+  const fiche = page.getByRole("group", { name: "Détails de la réponse" });
+  await expect(fiche).toContainText(MODELE);
+  await expect(fiche).toContainText("Cette IA tourne à la maison.");
+  await expect(fiche).toContainText("42,5 tokens/s");
+  // Un nom de modèle très long reste dans l'écran.
+  const box = (await fiche.boundingBox())!;
+  expect(box.x + box.width).toBeLessThanOrEqual(412);
+  await page.keyboard.press("Escape");
+  await expect(fiche).toHaveCount(0);
+});
+
+test("cerveau et permissions : un seul bouton, rangés par ce qui sort de la maison", async ({
+  page,
+}) => {
+  await page.goto("/?view=chat");
+  const bouton = page.getByRole("button", { name: /^Cerveau :/ });
+  await expect(bouton).toHaveCount(1);
+  await expect(bouton).toHaveAccessibleName(
+    "Cerveau : IA locale. Permissions : Équilibré",
+  );
+  await bouton.click();
+  const menu = page.getByRole("menu", { name: "Cerveau et permissions" });
+  await expect(
+    menu
+      .getByRole("group", { name: "Reste à la maison" })
+      .getByRole("menuitemradio", { name: "IA locale" }),
+  ).toHaveAttribute("aria-checked", "true");
+  // Tout le menu tient dans l'écran.
+  const box = (await menu.boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(412);
+  // « Sans limite » laisse le menu ouvert, montre le garde-fou et marque le bouton.
+  const permissions = menu.getByRole("group", { name: "Permissions" });
+  const enregistre = page.waitForResponse("**/backend/api/permission");
+  await permissions.getByRole("menuitemradio", { name: "Sans limite" }).click();
+  await enregistre;
+  await expect(
+    permissions.getByRole("menuitemcheckbox", { name: /^Garde-fou/ }),
+  ).toBeVisible();
+  await expect(bouton).toHaveAccessibleName(/Permissions : Sans limite/);
+  const remis = page.waitForResponse("**/backend/api/permission");
+  await permissions.getByRole("menuitemradio", { name: "Équilibré" }).click();
+  await remis;
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(bouton).toBeFocused();
 });
 
 test("Réglages au téléphone : un titre de rubrique long ne passe pas sous « Réglages »", async ({
@@ -416,7 +570,8 @@ test("Tailles d'iOS au téléphone : lignes d'Entretien à 17 px, explications p
   ).toBe("15px");
 });
 
-// Deux conversations servies par une fausse API : le Nova jetable n'a pas de modèle pour en écrire.
+const MODELE = "hf.co/exemple/Un-Modele-Au-Nom-Vraiment-Tres-Long-GGUF:IQ3_M";
+// Une conversation servie par une fausse API : le Nova jetable n'a pas de modèle pour en écrire.
 async function conversations(page: Page, enCours = false) {
   const id = "conv-essai";
   await page.route("**/backend/api/conversations?**", (route) =>
@@ -434,7 +589,13 @@ async function conversations(page: Page, enCours = false) {
       json: {
         messages: [
           { role: "user", content: "Une question" },
-          { role: "assistant", content: "La réponse d'essai", engine: "Mac" },
+          {
+            role: "assistant",
+            content: "La réponse d'essai",
+            engine: "Mac",
+            model: MODELE,
+            tokens_per_s: 42.5,
+          },
         ],
         meta: {},
       },

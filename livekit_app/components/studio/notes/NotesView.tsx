@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Streamdown } from 'streamdown';
+import { PageHeader } from '../PageHeader';
 import { errorText, httpMessage } from '../http';
 import { notesRehypePlugins } from '../safeMarkdown';
 import {
@@ -49,7 +50,6 @@ import {
   Segmented,
   cx,
 } from '../ui';
-import { PageHeader } from '../work/Workspace';
 import { fold, shortDate, todoWhenLabel } from '../work/api';
 import { macNow } from '../work/clock';
 import { LinkChip, gotoConversation, gotoTodo } from '../work/links';
@@ -1617,7 +1617,7 @@ function PageSheet({
     );
 
   return (
-    <div className="pb-10">
+    <div className="pt-4 pb-10 lg:pt-0">
       <nav
         aria-label="Chemin"
         className="text-label-2 text-footnote mb-3 flex min-w-0 items-center gap-1"
@@ -2666,6 +2666,8 @@ function NotesViewInner({
   const newMenu = (compact: boolean) => (
     <GlassMenu
       align="end"
+      // Écran bas (paysage) : la barre du haut est collée, le menu défile donc sur lui-même.
+      className="max-h-[calc(100dvh-9.5rem)] overflow-y-auto overscroll-contain"
       label="Nouvelle page"
       trigger={(open, toggle) => (
         <button

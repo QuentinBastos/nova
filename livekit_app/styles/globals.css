@@ -374,6 +374,12 @@
     backdrop-filter: none;
     background: #1c1c22;
   }
+  /* Barre du haut du téléphone, quand du contenu passe dessous. */
+  @media (max-width: 1023px) {
+    [data-topbar][data-solid] {
+      background: #000;
+    }
+  }
 }
 
 /* Entrée douce des vues et des feuilles. */

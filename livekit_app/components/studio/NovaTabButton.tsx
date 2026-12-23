@@ -1,23 +1,26 @@
 'use client';
 
 import { useRef } from 'react';
-import { MessageSquare, Mic } from 'lucide-react';
+import { AudioLines, MessageSquare, Square } from 'lucide-react';
 import { cx } from './ui';
 
 /**
- * Bouton central de la barre du bas : Chat et micro fusionnés. Toucher : ouvre le Chat ; dans le Chat, parle à Nova
- * (comme Siri : elle écoute, fait ce qu'on lui dit, répond, puis se coupe). Appui long, partout : parle à Nova. Pendant
- * l'écoute, rouge : toucher l'arrête.
+ * Bouton central de la barre du bas. Hors du Chat, une bulle neutre l'ouvre ; dans le Chat, des ondes bleues : parle à
+ * Nova (comme Siri : elle écoute, fait ce qu'on lui dit, répond, puis se coupe). Appui long, partout : parle à Nova.
+ * Pendant toute la conversation vocale, un carré rouge l'arrête. Le micro du champ de saisie, lui, ne sert qu'à dicter.
  */
 export function NovaTabButton({
   view,
   talk,
+  quiet,
   onChat,
   onTalk,
   onStop,
 }: {
   view: string;
   talk: null | 'listening' | 'thinking' | 'speaking';
+  /** Une demande de Nova attend au-dessus : le bleu est pour elle, pas pour ce bouton. */
+  quiet: boolean;
   onChat: () => void;
   onTalk: () => void;
   onStop: () => void;
@@ -25,7 +28,7 @@ export function NovaTabButton({
   const timer = useRef<number | null>(null);
   const long = useRef(false);
   const inChat = view === 'chat';
-  const Icon = talk || inChat ? Mic : MessageSquare;
+  const Icon = talk ? Square : inChat ? AudioLines : MessageSquare;
   const press = () => {
     long.current = false;
     timer.current = window.setTimeout(() => {
@@ -57,11 +60,19 @@ export function NovaTabButton({
         else onChat();
       }}
       className={cx(
-        'mx-1 flex h-11 w-11 shrink-0 touch-none items-center justify-center rounded-full text-white transition-transform select-none active:scale-90',
-        talk === 'listening' ? 'bg-sys-red motion-safe:animate-pulse' : 'bg-sys-blue'
+        'mx-1.5 flex h-11 w-11 shrink-0 touch-none items-center justify-center rounded-full transition-[transform,background-color] select-none active:scale-90',
+        talk
+          ? cx('bg-[#d70015] text-white', talk === 'listening' && 'motion-safe:animate-pulse')
+          : inChat && !quiet
+            ? 'bg-sys-blue-fill text-white'
+            : 'bg-fill text-label'
       )}
     >
-      <Icon className="h-5 w-5" strokeWidth={2.25} />
+      <Icon
+        className={talk ? 'h-4 w-4 fill-current' : 'h-[22px] w-[22px]'}
+        strokeWidth={2}
+        aria-hidden
+      />
     </button>
   );
 }

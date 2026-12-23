@@ -354,7 +354,7 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
     Le mode choisi est retenu comme les autres : la voix et les réponses depuis une notification passent alors
     aussi par le mode Privé.
   - **Conversation privée** : une conversation qui a eu un tour en mode Privé le reste. Un autre mode choisi
-    ensuite (Auto, Mac, PC GPU, une IA de code, réponse revenue à une IA en attente) n'y répond pas : Nova le dit,
+    ensuite (Auto, IA locale, PC à GPU, une IA de code, réponse revenue à une IA en attente) n'y répond pas : Nova le dit,
     sans rien envoyer, et propose de repasser en Privé ou d'ouvrir une nouvelle conversation (son historique ne
     part ainsi ni vers une IA en ligne, ni vers un modèle local qui pourrait déléguer). Ses notifications ne
     portent aucun texte de la conversation, et une réponse écrite depuis une notification y reste en mode Privé.
@@ -458,11 +458,11 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
 - **Recherche** dans les conversations (titres et messages), rangées par date.
 - **Codex** (OpenAI) : si la commande `codex` est installée et connectée, Nova lui confie des tâches comme à
   Claude (mode « Codex » du sélecteur). Codex n'a pas de validation dans le Studio : son bac à sable suit le mode
-  de Nova (*Demander* : lecture seule ; *Auto* : écriture dans le dossier du projet, sans réseau ; *Sans limite* :
+  de Nova (*Demander* : lecture seule ; *Équilibré* : écriture dans le dossier du projet, sans réseau ; *Sans limite* :
   accès complet). `codex.enabled: false` dans `config.local.yaml` le retire.
 - **Antigravity** (Google, commande `agy` : `brew install --cask antigravity-cli`, compte Google) : mode
   « Antigravity » du sélecteur, comme Codex. Sans terminal, il refuse ce qui demanderait une validation et s'arrête :
-  *Demander* le limite au plan (lecture seule), *Auto* accepte ses modifications de fichiers du projet et quelques
+  *Demander* le limite au plan (lecture seule), *Équilibré* accepte ses modifications de fichiers du projet et quelques
   commandes de lecture (`ls`, `git status`, `git diff`…), *Sans limite* lui laisse tout ; Nova dit ce qu'il a voulu
   faire et n'a pas pu. `antigravity.enabled: false` dans `config.local.yaml` le retire.
   Fonctionnement et ajout d'une IA : [docs/ia-de-code.md](docs/ia-de-code.md).
@@ -489,7 +489,7 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   - **Modèles du PC** : sous la ligne du PC, « Modèle de Nova » et « Modèle Privé » ouvrent la liste des modèles
     vraiment installés dans l'Ollama du PC (plus ceux de la config), avec leur taille et ce qu'ils savent faire
     (« Images », « Outils ») ; les modèles de plongements (comme `bge-m3`) n'y sont pas. Le modèle de Nova (mode
-    « PC GPU ») doit savoir utiliser des outils ; le modèle Privé peut être n'importe quel modèle qui répond
+    « PC à GPU ») doit savoir utiliser des outils ; le modèle Privé peut être n'importe quel modèle qui répond
     (il n'a jamais d'outil). Les deux choix sont gardés d'un redémarrage à l'autre ; le choix Privé du Studio
     passe avant `desktop.private_model`, et « Celui de la config » y revient. Tant que le PC n'a pas répondu
     depuis le démarrage de Nova, seuls les modèles de la config sont proposés.
@@ -497,9 +497,9 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
     c'est Nova qui a sorti le PC de veille pour une tâche (pas l'interrupteur ni « allume le PC »). Un PC allumé à la main sans le modèle chargé (« Allumé · modèle pas
     chargé » ou « IA coupée ») sert peut-être à jouer : Auto fait comme s'il n'était pas là et répond avec le Mac
     (ou Claude si l'IA du Mac est coupée), sans charger 20 Go en mémoire vidéo en pleine partie. Choisir
-    « PC GPU » dans le Cerveau utilise toujours le PC (et y charge le modèle) ; « Charger le modèle » le rend
+    « PC à GPU » dans le Cerveau utilise toujours le PC (et y charge le modèle) ; « Charger le modèle » le rend
     aussi disponible pour Auto.
-- **Modes de permission** : *Demander* (tout est validé), *Auto* (lecture et rangement libres, le reste validé),
+- **Modes de permission** : *Demander* (tout est validé), *Équilibré* (lecture et rangement libres, le reste validé),
   *Sans limite* (avec confirmation des actions critiques externes, réglable). Mots de passe, fiches de paie et
   banque ne partent jamais dans le cloud sans demande explicite (`@claude`, `@gemini`, mode Claude ou Gemini).
   Le mode vaut aussi pour Claude Code et Gemini CLI quand l'assistant local leur délègue une tâche : en
@@ -508,7 +508,7 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   *Demander*, c'est chaque délégation à Gemini, même demandée (mode Gemini, `@gemini`), qui passe par
   « Déléguer à Gemini CLI ? » ; *Sans limite* le passe en `yolo`. En *Demander* toujours, une délégation à
   Claude que tu n'as pas demandée (l'IA du Mac coupée, une intention repérée en Auto) passe par « Déléguer à … ? ».
-- **Actions de Claude Code** lancé par Nova : validées dans le Studio selon le même mode. En *Auto*, Claude
+- **Actions de Claude Code** lancé par Nova : validées dans le Studio selon le même mode. En *Équilibré*, Claude
   demande ta validation pour ouvrir une adresse (WebFetch, navigateur Playwright), pour toute autre action du
   navigateur Playwright que lire la page (capture, console, liste des onglets : un code lancé dans la page ou un
   clic peut changer de page), pour toute commande Bash qui n'est pas une lecture seule (et pour `ping`, `dig`,
@@ -526,7 +526,7 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   barre oblique inverse hors du motif de `grep` ou `rg`), sans `cd`, sans variable posée devant, sans autre
   redirection que `2>/dev/null`, `2>&1` ou `>/dev/null`, et dont chaque chemin a été vérifié.
   Exception : `npm test`, `npm run` et `make`, autorisés d'avance par `claude.allowed_tools`, passent sans
-  validation en *Auto* et en *Sans limite* ; ils lancent les scripts du projet (pour les retirer, recopie `claude.allowed_tools` sans eux dans `config.local.yaml` : la liste y
+  validation en *Équilibré* et en *Sans limite* ; ils lancent les scripts du projet (pour les retirer, recopie `claude.allowed_tools` sans eux dans `config.local.yaml` : la liste y
   remplace celle de `config.yaml`, pour tous les dossiers).
   En *Demander*, seules les règles `git status` et `ls` de cette liste passent sans validation ; `git diff`,
   `git log` et `git show` passent par Nova dans tous les modes. Un secret est repéré par son chemin ou un motif

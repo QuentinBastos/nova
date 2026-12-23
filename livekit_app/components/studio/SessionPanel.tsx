@@ -18,6 +18,7 @@ import {
 import { toast } from 'sonner';
 import type { AgentEvent, AgentTodo, TaskEvent } from './agentEvents';
 import { httpMessage } from './http';
+import { PERM_OPTIONS } from './studioOptions';
 import type { ChatMessage } from './types';
 import { SectionHeader, cx, openLayer } from './ui';
 import { shortDate } from './work/api';
@@ -164,11 +165,9 @@ export function sessionFacts(messages: ChatMessage[], live: boolean): Facts {
 }
 
 // ---------------------------------------------------------------- libellés
-const NOVA_MODES: Record<string, string> = {
-  ask: 'Demander',
-  auto: 'Auto',
-  unrestricted: 'Sans limite',
-};
+const NOVA_MODES: Record<string, string> = Object.fromEntries(
+  PERM_OPTIONS.map((o) => [o.id, o.label])
+);
 const AGENT_MODES: Record<string, string> = {
   default: 'demande avant d’éditer',
   acceptEdits: 'édite sans demander',

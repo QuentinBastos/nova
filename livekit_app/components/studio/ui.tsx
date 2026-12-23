@@ -10,7 +10,7 @@ import {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
-import type { LucideIcon } from 'lucide-react';
+import { Check, type LucideIcon } from 'lucide-react';
 
 // Primitives « liquid glass » du Studio. Les matériaux (glass, glass-thick, glass-thin,
 // glass-selected, btn-tint) et les couleurs système (sys-*, label-*, fill-*) vivent dans
@@ -158,6 +158,7 @@ export function IconButton({
   spin,
   expanded,
   buttonRef,
+  bare = false,
 }: {
   icon: LucideIcon;
   label: string;
@@ -166,6 +167,8 @@ export function IconButton({
   spin?: boolean;
   expanded?: boolean;
   buttonRef?: React.Ref<HTMLButtonElement>;
+  /** Sans son propre verre : dans une capsule qui réunit plusieurs actions (BarActions). */
+  bare?: boolean;
 }) {
   return (
     <button
@@ -176,11 +179,12 @@ export function IconButton({
       aria-label={label}
       title={label}
       className={cx(
-        'glass glass-press text-label-2 hover:text-label hit-44 relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full',
+        'text-label hit-44 relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full lg:h-9 lg:w-9',
+        bare ? 'hover:bg-white/[0.08] active:bg-white/[0.12]' : 'glass glass-press',
         className
       )}
     >
-      <Icon className={cx('h-4 w-4', spin && 'animate-spin')} />
+      <Icon className={cx('h-[18px] w-[18px] lg:h-4 lg:w-4', spin && 'animate-spin')} />
     </button>
   );
 }
@@ -889,7 +893,7 @@ export function MenuSeparator() {
 /** Titre de groupe dans un menu (présentation seule). */
 export function MenuLabel({ children }: { children: React.ReactNode }) {
   return (
-    <div role="presentation" className="text-label-2 text-caption px-2.5 pt-1 pb-1.5 font-semibold">
+    <div role="presentation" className="text-label-2 text-footnote px-3 pt-2 pb-1 font-semibold">
       {children}
     </div>
   );
@@ -900,6 +904,8 @@ export function MenuItem({
   icon: Icon,
   label,
   hint,
+  aside,
+  title,
   checked,
   onClick,
   tone,
@@ -908,6 +914,10 @@ export function MenuItem({
   icon?: LucideIcon;
   label: string;
   hint?: string;
+  /** Précision courte à droite du libellé. */
+  aside?: string;
+  /** Infobulle (souris). */
+  title?: string;
   checked?: boolean;
   onClick: () => void;
   tone?: string;
@@ -920,27 +930,28 @@ export function MenuItem({
       type="button"
       role={action ? 'menuitem' : 'menuitemradio'}
       aria-checked={action ? undefined : Boolean(checked)}
+      title={title}
       onClick={onClick}
       className={cx(
         'flex w-full items-center text-left transition-colors hover:bg-white/[0.08] active:bg-white/[0.12]',
-        sheet ? 'min-h-12 gap-3 rounded-[14px] px-3 py-2.5' : 'gap-2.5 rounded-[12px] px-2.5 py-2'
+        sheet
+          ? 'min-h-12 gap-3 rounded-[14px] px-3 py-2.5'
+          : 'min-h-11 gap-3 rounded-[14px] px-3 py-1.5 lg:min-h-9 lg:gap-2.5'
       )}
     >
       {Icon && (
         <Icon className={cx('shrink-0', sheet ? 'h-5 w-5' : 'h-4 w-4', tone ?? 'text-label-2')} />
       )}
       <span className="min-w-0 flex-1">
-        <span className={cx('text-label block font-medium', sheet ? 'text-body' : 'text-[13px]')}>
+        <span
+          className={cx('text-label block', sheet ? 'text-body' : 'text-subhead lg:text-[13px]')}
+        >
           {label}
         </span>
         {hint && <span className="text-label-3 block text-[11px] leading-tight">{hint}</span>}
       </span>
-      <span
-        className={cx(
-          'bg-sys-blue h-2 w-2 shrink-0 rounded-full transition-opacity',
-          checked ? 'opacity-100' : 'opacity-0'
-        )}
-      />
+      {aside && <span className="text-label-2 text-footnote shrink-0">{aside}</span>}
+      {checked && <Check className="text-sys-blue h-4 w-4 shrink-0" aria-hidden />}
     </button>
   );
 }

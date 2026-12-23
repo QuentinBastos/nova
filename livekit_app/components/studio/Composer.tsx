@@ -2,16 +2,16 @@
 
 // Zone de saisie du Chat : message, pièces jointes, dictée, choix du cerveau et des permissions.
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, ChevronDown, type LucideIcon, Square } from 'lucide-react';
+import { ArrowUp, Square } from 'lucide-react';
 import { ActivityBar } from './ActivityBar';
 import type { Activity } from './ActivityBar';
 import { DictateButton } from './DictateButton';
+import { EngineControl } from './EngineControl';
 import { join } from './live';
 import type { Profile } from './profile';
-import { MODE_OPTIONS, PERM_OPTIONS } from './studioOptions';
 import type { View } from './studioOptions';
 import type { ConfirmRequest, Mode, PermissionMode } from './types';
-import { GlassMenu, MenuItem, MenuLabel, cx } from './ui';
+import { cx } from './ui';
 
 export function Composer({
   abortRef,
@@ -30,10 +30,8 @@ export function Composer({
   limitCard,
   limitMsgId,
   mode,
-  modeOpt,
   pendingConfirm,
   permMode,
-  permOpt,
   privateOn,
   profile,
   sendMessage,
@@ -70,21 +68,8 @@ export function Composer({
   limitCard: React.JSX.Element | null;
   limitMsgId: string | null;
   mode: Mode;
-  modeOpt: {
-    id: Mode;
-    label: string;
-    hint: string;
-    icon: LucideIcon;
-  };
   pendingConfirm: ConfirmRequest;
   permMode: PermissionMode;
-  permOpt: {
-    id: PermissionMode;
-    label: string;
-    desc: string;
-    icon: LucideIcon;
-    tone: string;
-  };
   privateOn: boolean;
   profile: Profile;
   sendMessage: (
@@ -232,125 +217,20 @@ export function Composer({
             className="placeholder:text-label-3 max-h-44 w-full resize-none bg-transparent px-3 pt-2 pb-1 text-[16px] outline-none lg:text-[15px]"
           />
           <div className="flex items-center gap-1.5 px-1 pt-1">
-            <GlassMenu
-              side="top"
-              trigger={(open, toggle) => (
-                <button
-                  type="button"
-                  onClick={toggle}
-                  aria-expanded={open}
-                  aria-haspopup="menu"
-                  aria-label={`Cerveau : ${modeOpt.label}`}
-                  className="bg-fill-3 text-label-2 hover:text-label hit-44 relative flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors"
-                >
-                  <modeOpt.icon
-                    className={cx(
-                      'h-3.5 w-3.5',
-                      modeOpt.id === 'prive' ? 'text-sys-orange' : 'text-sys-blue'
-                    )}
-                  />
-                  {modeOpt.label}
-                  <ChevronDown className="h-3.5 w-3.5 opacity-60" />
-                </button>
-              )}
-            >
-              {(close) => (
-                <>
-                  <MenuLabel>Cerveau</MenuLabel>
-                  {MODE_OPTIONS.filter(
-                    (o) =>
-                      (o.id !== 'gemini' || geminiOn) &&
-                      (o.id !== 'codex' || codexOn) &&
-                      (o.id !== 'antigravity' || antigravityOn) &&
-                      (o.id !== 'pc_fixe' || profile.desktop_enabled || !profile.known) &&
-                      (o.id !== 'prive' || privateOn)
-                  ).map((o) => (
-                    <MenuItem
-                      key={o.id}
-                      icon={o.icon}
-                      tone={o.id === 'prive' ? 'text-sys-orange' : undefined}
-                      label={o.label}
-                      hint={o.hint}
-                      checked={mode === o.id}
-                      onClick={() => {
-                        void changeMode(o.id);
-                        close();
-                      }}
-                    />
-                  ))}
-                </>
-              )}
-            </GlassMenu>
-
-            <GlassMenu
-              side="top"
-              trigger={(open, toggle) => (
-                <button
-                  type="button"
-                  onClick={toggle}
-                  aria-expanded={open}
-                  aria-haspopup="menu"
-                  aria-label={`Permissions : ${permOpt.label}`}
-                  className="bg-fill-3 text-label-2 hover:text-label hit-44 relative flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors"
-                >
-                  <permOpt.icon className={cx('h-3.5 w-3.5', permOpt.tone)} />
-                  <span className="hidden sm:inline">{permOpt.label}</span>
-                  <ChevronDown className="h-3.5 w-3.5 opacity-60" />
-                </button>
-              )}
-            >
-              {(close) => (
-                <>
-                  <MenuLabel>Permissions</MenuLabel>
-                  {PERM_OPTIONS.map((o) => (
-                    <MenuItem
-                      key={o.id}
-                      icon={o.icon}
-                      tone={o.tone}
-                      label={o.label}
-                      hint={o.desc}
-                      checked={permMode === o.id}
-                      onClick={() => {
-                        void changePermission(o.id);
-                        if (o.id !== 'unrestricted') close();
-                      }}
-                    />
-                  ))}
-                  {permMode === 'unrestricted' && (
-                    <button
-                      type="button"
-                      role="menuitemcheckbox"
-                      aria-checked={confirmCritical}
-                      onClick={() => void changePermission(undefined, !confirmCritical)}
-                      className="border-separator mt-1 flex w-full items-center gap-3 rounded-b-[12px] border-t px-2.5 pt-2.5 pb-2 text-left hover:bg-white/[0.08]"
-                    >
-                      <span className="min-w-0 flex-1">
-                        <span className="text-label text-footnote block font-medium">
-                          Garde-fou
-                        </span>
-                        <span className="text-label-2 text-caption block">
-                          Confirmer quand même mails, publications et suppressions
-                        </span>
-                      </span>
-                      <span
-                        aria-hidden
-                        className={cx(
-                          'relative h-[24px] w-[42px] shrink-0 rounded-full transition-colors',
-                          confirmCritical ? 'bg-sys-green' : 'bg-fill'
-                        )}
-                      >
-                        <span
-                          className={cx(
-                            'absolute top-[2px] left-[2px] h-5 w-5 rounded-full bg-white transition-transform',
-                            confirmCritical && 'translate-x-[18px]'
-                          )}
-                        />
-                      </span>
-                    </button>
-                  )}
-                </>
-              )}
-            </GlassMenu>
+            <EngineControl
+              mode={mode}
+              permMode={permMode}
+              confirmCritical={confirmCritical}
+              available={(m) =>
+                (m !== 'gemini' || geminiOn) &&
+                (m !== 'codex' || codexOn) &&
+                (m !== 'antigravity' || antigravityOn) &&
+                (m !== 'pc_fixe' || profile.desktop_enabled || !profile.known) &&
+                (m !== 'prive' || privateOn)
+              }
+              changeMode={changeMode}
+              changePermission={changePermission}
+            />
 
             <span className="flex-1" />
             <DictateButton

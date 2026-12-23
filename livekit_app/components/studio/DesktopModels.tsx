@@ -7,7 +7,7 @@ import { gigabytes } from './desktopNode';
 import type { StatusPayload } from './types';
 import { ModalDialog, cx } from './ui';
 
-// Choix des modèles du PC à GPU, dans la ligne du PC des Machines : « Modèle de Nova » (mode PC GPU, avec outils)
+// Choix des modèles du PC à GPU, dans la ligne du PC des Machines : « Modèle de Nova » (mode PC à GPU, avec outils)
 // et « Modèle Privé » (sans filtre, sans aucun outil). Liste des modèles vraiment installés sur le PC, en feuille :
 // une liste déroulante native coupe les longs noms Hugging Face, ici chaque nom tient sur deux lignes lisibles.
 
@@ -216,7 +216,7 @@ function ModelSheet({ kind, onClose }: { kind: Kind; onClose: () => void }) {
         </h2>
         <p className="text-subhead text-label-2 mt-1">
           {kind === 'nova'
-            ? "Mode PC GPU, et Auto quand il passe par le PC. Nova a besoin d'un modèle qui sait utiliser des outils."
+            ? "Mode PC à GPU, et Auto quand il passe par le PC. Nova a besoin d'un modèle qui sait utiliser des outils."
             : "Sans filtre et sans aucun outil : n'importe quel modèle qui sait répondre."}
         </p>
       </div>

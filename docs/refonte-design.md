@@ -4,8 +4,24 @@ But : garder ce qui marche, mais **alléger**. Moins d'infos à l'écran, une hi
 du verre dépoli assumé, des gestes et transitions iOS. On ne refait pas l'app : on raffine,
 **écran par écran**, sans rien casser.
 
-Maquettes visuelles : [`docs/maquettes-refonte.html`](maquettes-refonte.html) (à ouvrir dans le
-navigateur).
+Maquettes validées : [`docs/maquettes-refonte.html`](maquettes-refonte.html) (à ouvrir dans le
+navigateur). Quand ce plan et les maquettes se contredisent, **les maquettes l'emportent**.
+
+### Décisions prises avec les maquettes
+
+- **Titre des vues** : grand titre à gauche, qui se réduit au centre de la barre quand on défile
+  (comme les Réglages d'iOS), au lieu d'un titre centré partout.
+- **Bouton menu à gauche dans toutes les vues**, actions à droite dans une seule capsule de verre.
+- **Contenu en cellules opaques** (`cell`), verre réservé à ce qui flotte ; aucun dégradé.
+- **Bouton central** : bulle neutre hors du Chat (ouvre le Chat), ondes bleues dans le Chat (parle à
+  Nova), carré rouge pendant la conversation vocale (l'arrête). Le micro du champ ne sert qu'à dicter.
+- **Pastilles d'onglet** : rouges, pour ce qui alerte seulement (ticket bloqué, tâche en retard).
+- **Un seul bouton pour le cerveau et les permissions**, choix rangés par « Reste à la maison » et
+  « Passe par internet ». Permission du milieu renommée « Équilibré » (« Auto » désignait aussi un
+  cerveau). « Sans limite » pose un bouclier rouge sur le bouton.
+- **Conversation vide** : les raccourcis près du pouce ; tickets et rappels restent dans Aujourd'hui.
+- **Demande de validation** : la commande à lancer reste toujours lisible sans rien déplier ;
+  « Toujours » n'est jamais proposé pour une action externe ou un secret.
 
 ---
 
@@ -15,9 +31,9 @@ navigateur).
    plus »), pas tout en même temps.
 2. **Le secondaire se cache.** Identifiant du modèle, tokens/s, badges techniques, détails d'outils :
    repliés par défaut, accessibles d'un tap.
-3. **Verre dépoli hiérarchisé.** `glass-thick` pour les surfaces qui flottent (barres, feuilles,
-   tiroir), `glass` pour les cartes, `glass-thin` pour les puces. Jamais deux niveaux de verre
-   empilés sans séparation.
+3. **Verre dépoli hiérarchisé.** `glass-thick` pour les surfaces qui flottent (barre d'onglets,
+   feuilles, tiroir), `glass` pour les boutons de barre et le champ du Chat, `glass-menu` pour les
+   menus. Le contenu est en `cell`, opaque. Jamais deux niveaux de verre empilés.
 4. **Typographie iOS.** Titres `text-headline`/`text-title`, corps `text-body`, secondaire
    `text-footnote` en `text-label-2`. Deux tailles max par bloc.
 5. **Couleur = sens, pas décoration.** `sys-blue` = action, `sys-green` = actif/ok, `sys-orange` =
@@ -38,17 +54,18 @@ Tokens déjà en place à réutiliser (ne pas réinventer) : `glass`, `glass-thi
 
 ### Barre d'onglets (bas, téléphone) — `TabBar.tsx`
 - **Garder** : 5 onglets, Chat au centre (micro). C'est bien.
-- **Alléger** : libellés en `text-[10px]`, icône 22 px, pastille de badge plus discrète (point au
-  lieu de nombre quand > 9). Onglet actif : icône pleine + `sys-blue`, inactifs `label-3`.
-- Fond `glass-thick`, `rounded-[28px]`, ombre portée douce ; retirer toute bordure visible.
+- **Alléger** : libellés en `text-[10px]`, icône 22 px, pastille rouge pour ce qui alerte. Onglet
+  actif : trait plus épais + `sys-blue`, inactifs `label-2` (contraste).
+- Fond `glass-thick`, en gélule.
 
 ### En-tête de vue (haut, téléphone)
-- Un seul modèle partout : **menu (gauche) · titre centré · action (droite)**. Hauteur 44.
-- Titre en `text-headline` tronqué. Pas de sous-titre dans l'en-tête (il descend dans le contenu).
-- Boutons ronds `glass`/`bg-fill-2`, 32 px, `hit-44`.
+- Un seul modèle partout (`TopBar`, `PageHeader`) : **menu (gauche) · titre · actions (droite)**.
+- Grand titre `text-large` et sous-titre dans le contenu ; au défilement, le titre `text-headline`
+  apparaît au centre de la barre, sur un fond noir presque opaque.
+- Boutons ronds `glass` de 40 px, `hit-44` ; plusieurs actions partagent une capsule.
 
 ### Cartes
-- Modèle unique : `glass rounded-card`, titre `text-subhead` + valeur/état à droite, une ligne de
+- Modèle unique : `cell rounded-card`, titre `text-subhead` + valeur/état à droite, une ligne de
   détail `text-footnote text-label-2` max. « Voir plus » pour le reste.
 
 ---
@@ -59,14 +76,14 @@ Tokens déjà en place à réutiliser (ne pas réinventer) : `glass`, `glass-thi
 Fichiers : `ChatThread.tsx`, `Composer.tsx`, `ActivityBar.tsx`, `ToolCard.tsx`, `AgentTrace.tsx`.
 
 **Problèmes actuels**
-- L'identifiant du modèle en toutes lettres (`hf.co/mradermacher/…:IQ3_M`) écrase le haut de chaque
+- L'identifiant du modèle en toutes lettres (`hf.co/exemple/…:IQ3_M`) écrase le haut de chaque
   réponse.
 - Les cartes d'outils (`memory_search`, `run_shell`…) empilées prennent toute la hauteur.
 - Barre d'activité + badge moteur + sélecteurs moteur/permission dans le composer : beaucoup de
   commandes visibles d'un coup.
 
 **Refonte**
-- **En-tête de réponse discret** : juste une petite puce moteur (« PC Fixe 7900XT ») en
+- **En-tête de réponse discret** : juste une petite puce moteur (« PC à GPU ») en
   `text-footnote text-label-2`. L'identifiant complet du modèle se révèle au tap sur la puce
   (popover), plus jamais en pleine largeur.
 - **Outils repliés** : par défaut, une seule ligne grise « Nova a utilisé 4 outils · voir » ;

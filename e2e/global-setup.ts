@@ -10,6 +10,6 @@ export default async function globalSetup(config: FullConfig) {
   const page = await browser.newPage({ locale: 'fr-FR', timezoneId: 'Europe/Paris' });
   await page.goto(`${baseURL}/?view=todo`);
   await page.getByRole('textbox', { name: 'Nouvelle tâche' }).waitFor({ timeout: 60_000 });
-  await page.context().storageState({ path: '.auth/state.json' });
+  await page.context().storageState({ path: process.env.E2E_AUTH ?? '.auth/state.json' });
   await browser.close();
 }

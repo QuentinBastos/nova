@@ -1,780 +1,1982 @@
 <!doctype html>
 <html lang="fr">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Nova — Maquettes refonte (iOS / Liquid Glass)</title>
-    <style>
-      :root {
-        --sys-blue: #0a84ff;
-        --sys-green: #30d158;
-        --sys-orange: #ff9f0a;
-        --sys-red: #ff453a;
-        --sys-purple: #bf5af2;
-        --label: rgb(255 255 255 / 0.94);
-        --label-2: rgb(235 235 245 / 0.62);
-        --label-3: rgb(235 235 245 / 0.42);
-        --fill: rgb(120 120 128 / 0.3);
-        --fill-2: rgb(120 120 128 / 0.2);
-        --fill-3: rgb(118 118 128 / 0.14);
-        --sep: rgb(255 255 255 / 0.08);
-        font-family:
-          -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
-      }
-      * {
-        box-sizing: border-box;
-        -webkit-font-smoothing: antialiased;
-      }
-      body {
-        margin: 0;
-        padding: 40px 28px 72px;
-        color: var(--label);
-        background:
-          radial-gradient(1100px 700px at 15% -5%, #1a2740 0%, transparent 55%),
-          radial-gradient(900px 600px at 95% 0%, #2a1636 0%, transparent 50%),
-          radial-gradient(900px 900px at 60% 120%, #0b2230 0%, transparent 55%),
-          #000;
-        min-height: 100vh;
-      }
-      h1 {
-        font-size: 30px;
-        letter-spacing: -0.02em;
-        margin: 0 0 6px;
-      }
-      .sub {
-        color: var(--label-2);
-        font-size: 15px;
-        max-width: 760px;
-        line-height: 1.5;
-      }
-      .principles {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 10px;
-        margin: 22px 0 40px;
-      }
-      .chip {
-        font-size: 12.5px;
-        color: var(--label);
-        background: rgb(255 255 255 / 0.06);
-        border: 1px solid rgb(255 255 255 / 0.1);
-        backdrop-filter: blur(20px);
-        padding: 7px 13px;
-        border-radius: 999px;
-      }
-      .board {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-        gap: 34px 30px;
-        max-width: 1500px;
-      }
-      .framewrap {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-      }
-      .cap {
-        font-size: 13px;
-        color: var(--label-2);
-      }
-      .cap b {
-        color: var(--label);
-        font-weight: 600;
-      }
-      /* Téléphone */
-      .phone {
-        width: 300px;
-        height: 640px;
-        border-radius: 46px;
-        padding: 10px;
-        background: linear-gradient(160deg, #3a3a3e, #0c0c0e);
-        box-shadow:
-          0 30px 70px -20px rgb(0 0 0 / 0.8),
-          inset 0 0 0 1px rgb(255 255 255 / 0.06);
-      }
-      .screen {
-        position: relative;
-        width: 100%;
-        height: 100%;
-        border-radius: 38px;
-        overflow: hidden;
-        background:
-          radial-gradient(500px 360px at 20% 0%, #15233c 0%, transparent 60%),
-          radial-gradient(420px 360px at 100% 10%, #241433 0%, transparent 55%),
-          #000;
-        display: flex;
-        flex-direction: column;
-      }
-      .statusbar {
-        height: 30px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 0 20px;
-        font-size: 12px;
-        font-weight: 600;
-        flex: 0 0 auto;
-      }
-      .body {
-        flex: 1 1 auto;
-        overflow: hidden;
-        padding: 4px 12px 0;
-        display: flex;
-        flex-direction: column;
-        min-height: 0;
-      }
-      /* Verre */
-      .glass {
-        background: rgb(255 255 255 / 0.07);
-        backdrop-filter: blur(28px) saturate(180%);
-        border: 1px solid rgb(255 255 255 / 0.12);
-        box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1);
-      }
-      .glass-thin {
-        background: rgb(255 255 255 / 0.055);
-        border: 1px solid rgb(255 255 255 / 0.08);
-      }
-      .glass-thick {
-        background: rgb(30 30 36 / 0.86);
-        backdrop-filter: blur(40px) saturate(190%);
-        border: 1px solid rgb(255 255 255 / 0.1);
-      }
-      .r16 {
-        border-radius: 16px;
-      }
-      .r22 {
-        border-radius: 22px;
-      }
-      .r12 {
-        border-radius: 12px;
-      }
-      /* En-tête de vue */
-      .vhead {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 6px 2px 10px;
-        flex: 0 0 auto;
-      }
-      .vhead .t {
-        flex: 1;
-        text-align: center;
-        font-size: 17px;
-        font-weight: 700;
-        letter-spacing: -0.01em;
-      }
-      .rbtn {
-        width: 32px;
-        height: 32px;
-        border-radius: 999px;
-        display: grid;
-        place-items: center;
-        color: var(--label);
-        font-size: 15px;
-        flex: 0 0 auto;
-      }
-      .scroll {
-        flex: 1;
-        overflow: hidden;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        min-height: 0;
-      }
-      .muted {
-        color: var(--label-2);
-      }
-      .dim {
-        color: var(--label-3);
-      }
-      .fn {
-        font-size: 11.5px;
-      }
-      .sh {
-        font-size: 13.5px;
-      }
-      .bd {
-        font-size: 15px;
-      }
-      /* Barre d'onglets */
-      .tabbar {
-        position: absolute;
-        left: 14px;
-        right: 14px;
-        bottom: 12px;
-        height: 52px;
-        border-radius: 26px;
-        display: flex;
-        align-items: center;
-        justify-content: space-around;
-        padding: 0 6px;
-      }
-      .tab {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 2px;
-        color: var(--label-3);
-        font-size: 9.5px;
-      }
-      .tab.on {
-        color: var(--sys-blue);
-      }
-      .tab .ic {
-        font-size: 18px;
-      }
-      .tab.mid .ic {
-        width: 38px;
-        height: 38px;
-        border-radius: 999px;
-        background: var(--sys-blue);
-        color: #fff;
-        display: grid;
-        place-items: center;
-        margin-bottom: -2px;
-        box-shadow: 0 6px 16px -4px rgb(10 132 255 / 0.7);
-      }
-      /* Cellules réglages */
-      .cell {
-        background: rgb(255 255 255 / 0.05);
-        border: 1px solid rgb(255 255 255 / 0.08);
-        border-radius: 16px;
-        overflow: hidden;
-      }
-      .row {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        padding: 11px 13px;
-      }
-      .row + .row {
-        border-top: 1px solid var(--sep);
-      }
-      .tiicon {
-        width: 28px;
-        height: 28px;
-        border-radius: 8px;
-        display: grid;
-        place-items: center;
-        font-size: 14px;
-        flex: 0 0 auto;
-      }
-      .sw {
-        width: 42px;
-        height: 25px;
-        border-radius: 999px;
-        flex: 0 0 auto;
-        position: relative;
-        background: var(--fill);
-      }
-      .sw.on {
-        background: var(--sys-green);
-      }
-      .sw::after {
-        content: '';
-        position: absolute;
-        top: 2px;
-        left: 2px;
-        width: 21px;
-        height: 21px;
-        border-radius: 999px;
-        background: #fff;
-        transition: 0.2s;
-        box-shadow: 0 1px 3px rgb(0 0 0 / 0.4);
-      }
-      .sw.on::after {
-        left: 19px;
-      }
-      .chev {
-        color: var(--label-3);
-        font-size: 15px;
-      }
-      .pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 11.5px;
-        padding: 4px 9px;
-        border-radius: 999px;
-        background: var(--fill-3);
-        color: var(--label-2);
-      }
-      .dot {
-        width: 7px;
-        height: 7px;
-        border-radius: 999px;
-        display: inline-block;
-      }
-      .bluebtn {
-        background: var(--sys-blue);
-        color: #fff;
-        font-weight: 600;
-        font-size: 13px;
-        border-radius: 999px;
-        padding: 7px 14px;
-        display: inline-flex;
-        gap: 6px;
-        align-items: center;
-      }
-      /* Chat */
-      .ubub {
-        align-self: flex-end;
-        max-width: 78%;
-        background: #0071e3;
-        color: #fff;
-        padding: 9px 13px;
-        border-radius: 20px 20px 6px 20px;
-        font-size: 14px;
-      }
-      .areply {
-        font-size: 14px;
-        line-height: 1.45;
-        color: var(--label);
-      }
-      .composer {
-        flex: 0 0 auto;
-        margin: 8px 0 60px;
-        border-radius: 24px;
-        padding: 7px 7px 7px 12px;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-      .sendbtn {
-        width: 34px;
-        height: 34px;
-        border-radius: 999px;
-        background: var(--sys-blue);
-        display: grid;
-        place-items: center;
-        color: #fff;
-        flex: 0 0 auto;
-      }
-      .circ {
-        width: 34px;
-        height: 34px;
-        border-radius: 999px;
-        display: grid;
-        place-items: center;
-        color: var(--label);
-        background: var(--fill-3);
-        flex: 0 0 auto;
-      }
-      .cover {
-        aspect-ratio: 1;
-        border-radius: 18px;
-        background: linear-gradient(145deg, #5e5ce6, #bf5af2 60%, #ff375f);
-        box-shadow: 0 20px 50px -18px rgb(191 90 242 / 0.6);
-      }
-      .prog {
-        height: 4px;
-        border-radius: 999px;
-        background: var(--fill);
-        overflow: hidden;
-      }
-      .prog > i {
-        display: block;
-        height: 100%;
-        width: 42%;
-        background: var(--label);
-      }
-      .check {
-        width: 22px;
-        height: 22px;
-        border-radius: 999px;
-        border: 2px solid var(--label-3);
-        flex: 0 0 auto;
-      }
-      .check.on {
-        background: var(--sys-green);
-        border-color: var(--sys-green);
-        display: grid;
-        place-items: center;
-        color: #000;
-        font-size: 13px;
-      }
-      .seg {
-        display: flex;
-        background: var(--fill-3);
-        border-radius: 10px;
-        padding: 2px;
-        font-size: 12px;
-      }
-      .seg > span {
-        flex: 1;
-        text-align: center;
-        padding: 5px 0;
-        border-radius: 8px;
-        color: var(--label-2);
-      }
-      .seg > span.on {
-        background: rgb(255 255 255 / 0.14);
-        color: var(--label);
-        font-weight: 600;
-      }
-      .note {
-        color: var(--label-2);
-        font-size: 11px;
-        line-height: 1.5;
-      }
-      .legend {
-        margin-top: 40px;
-        color: var(--label-3);
-        font-size: 12.5px;
-      }
-    </style>
-  </head>
-  <body>
-    <h1>Nova — refonte iOS / Liquid Glass</h1>
-    <p class="sub">
-      Maquettes de référence. Même système que l'app (verre dépoli, couleurs iOS, tokens existants),
-      mais <b style="color: var(--label)">allégé</b> : une idée par écran, le secondaire se cache, de
-      l'air. À lire avec <code>docs/refonte-design.md</code>.
-    </p>
-    <div class="principles">
-      <span class="chip">Une idée par écran</span>
-      <span class="chip">Le secondaire se cache</span>
-      <span class="chip">Verre hiérarchisé</span>
-      <span class="chip">Couleur = sens</span>
-      <span class="chip">Respiration</span>
-      <span class="chip">Gestes iOS</span>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Nova, maquettes de la refonte</title>
+<style>
+/* Tokens repris tels quels de livekit_app/styles/globals.css. */
+:root {
+  --sys-blue: #0a84ff;
+  --sys-blue-fill: #0071e3;
+  --sys-green: #30d158;
+  --sys-orange: #ff9f0a;
+  --sys-red: #ff453a;
+  --sys-purple: #bf5af2;
+  --sys-indigo: #5e5ce6;
+  --sys-gray: #8e8e93;
+  --label: rgb(255 255 255 / 0.94);
+  --label-2: rgb(235 235 245 / 0.64);
+  --label-3: rgb(235 235 245 / 0.55);
+  --label-4: rgb(235 235 245 / 0.2);
+  --fill: rgb(120 120 128 / 0.32);
+  --fill-2: rgb(120 120 128 / 0.22);
+  --fill-3: rgb(118 118 128 / 0.14);
+  --separator: rgb(255 255 255 / 0.1);
+  --cell: #1c1c1e;
+  --cell-2: #2c2c2e;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  color-scheme: dark;
+}
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 76px;
+}
+body {
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'Helvetica Neue', system-ui,
+    'Segoe UI', Roboto, sans-serif;
+  background: #111113;
+  color: var(--label);
+  font-size: 17px;
+  line-height: 22px;
+  -webkit-font-smoothing: antialiased;
+}
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+:focus-visible {
+  outline: 2px solid var(--sys-blue);
+  outline-offset: 2px;
+}
+[hidden] {
+  display: none !important;
+}
+svg.i {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  display: block;
+}
+svg.plein {
+  fill: currentColor;
+}
+
+/* ── La page qui présente les maquettes ── */
+.page-head {
+  max-width: 760px;
+  padding: 72px 40px 40px;
+}
+.page-head h1 {
+  font-size: 34px;
+  line-height: 41px;
+  letter-spacing: -0.02em;
+}
+.page-head p {
+  margin-top: 12px;
+  color: var(--label-2);
+  line-height: 25px;
+}
+.nav {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 32px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  background: rgb(17 17 19 / 0.86);
+  backdrop-filter: blur(28px) saturate(180%);
+  border-bottom: 1px solid var(--separator);
+}
+.nav a {
+  color: var(--label-2);
+  text-decoration: none;
+  font-size: 15px;
+  padding: 8px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.nav a:hover {
+  color: var(--label);
+  background: var(--fill-3);
+}
+.nav .choix {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-left: 24px;
+  font-size: 13px;
+  color: var(--label-2);
+  white-space: nowrap;
+}
+.ecran {
+  padding: 64px 0 24px;
+}
+.ecran > header {
+  padding: 0 40px;
+  max-width: 800px;
+}
+.ecran h2 {
+  font-size: 28px;
+  line-height: 34px;
+  letter-spacing: -0.015em;
+}
+.ecran > header p {
+  margin-top: 8px;
+  color: var(--label-2);
+  line-height: 25px;
+}
+.rangee {
+  display: flex;
+  gap: 40px;
+  padding: 32px 40px 32px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgb(255 255 255 / 0.16) transparent;
+}
+figure {
+  flex: none;
+  width: 390px;
+}
+figcaption {
+  padding: 0 4px 16px;
+  min-height: 74px;
+}
+figcaption b {
+  display: block;
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+}
+figcaption span {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--label-2);
+}
+
+/* ── Téléphone ── */
+.tel {
+  position: relative;
+  width: 390px;
+  height: 844px;
+  border-radius: 54px;
+  overflow: hidden;
+  background: #000;
+  box-shadow:
+    0 0 0 1px #000,
+    0 0 0 9px #1f1f21,
+    0 0 0 10px #3a3a3c;
+  margin: 10px 0;
+  isolation: isolate;
+}
+.etat {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 50px;
+  padding: 17px 32px 0 40px;
+  display: flex;
+  justify-content: space-between;
+  font-size: 16px;
+  line-height: 21px;
+  font-weight: 600;
+  z-index: 45;
+  pointer-events: none;
+}
+.pile {
+  width: 25px;
+  height: 12px;
+  border-radius: 4px;
+  border: 1px solid var(--label-3);
+  padding: 1.5px;
+  margin-top: 5px;
+}
+.pile::before {
+  content: '';
+  display: block;
+  height: 100%;
+  width: 78%;
+  border-radius: 2px;
+  background: var(--label);
+}
+.barre {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 102px;
+  padding: 54px 16px 4px;
+  display: grid;
+  grid-template-columns: 86px 1fr 86px;
+  align-items: center;
+  gap: 6px;
+  z-index: 10;
+  transition: background-color 200ms var(--ease);
+}
+.barre.passe {
+  background: rgb(0 0 0 / 0.9);
+  backdrop-filter: blur(20px);
+  box-shadow: 0 1px 0 var(--separator);
+}
+.barre > :last-child {
+  justify-self: end;
+}
+.barre .titre {
+  font-size: 17px;
+  font-weight: 600;
+  text-align: center;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.barre.grand .titre {
+  opacity: 0;
+  transform: translateY(4px);
+  transition:
+    opacity 180ms var(--ease),
+    transform 180ms var(--ease);
+}
+.barre.grand.passe .titre,
+.centre .barre.grand .titre {
+  opacity: 1;
+  transform: none;
+}
+.fil {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: 106px 16px 112px;
+}
+.h-grand {
+  padding: 2px 4px 20px;
+}
+.h-grand h3 {
+  font-size: 34px;
+  line-height: 41px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+.h-grand p {
+  font-size: 15px;
+  line-height: 20px;
+  color: var(--label-2);
+  margin-top: 2px;
+}
+.centre .h-grand h3 {
+  display: none;
+}
+.centre .h-grand {
+  padding: 0 4px 16px;
+  text-align: center;
+}
+
+/* ── Verre : uniquement ce qui flotte ── */
+.glass {
+  background: rgb(255 255 255 / 0.07);
+  backdrop-filter: blur(28px) saturate(180%);
+  border: 1px solid rgb(255 255 255 / 0.12);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.2),
+    inset 0 -1px 0 rgb(255 255 255 / 0.03),
+    0 12px 40px -12px rgb(0 0 0 / 0.55);
+}
+.glass-thick {
+  background: rgb(30 30 36 / 0.82);
+  backdrop-filter: blur(40px) saturate(190%);
+  border: 1px solid rgb(255 255 255 / 0.1);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.14),
+    0 24px 60px -20px rgb(0 0 0 / 0.7);
+}
+.glass-menu {
+  background: rgb(38 38 44 / 0.97);
+  backdrop-filter: blur(40px) saturate(190%);
+  border: 1px solid rgb(255 255 255 / 0.12);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.12),
+    0 24px 60px -16px rgb(0 0 0 / 0.8);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .glass,
+  .glass-thick,
+  .glass-menu {
+    backdrop-filter: none;
+    background: #1c1c22;
+  }
+}
+.rond {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  height: 40px;
+}
+.rond > button {
+  width: 40px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+}
+.rond.duo > button {
+  width: 42px;
+}
+
+/* ── Cellules : contenu opaque ── */
+.groupe {
+  margin-bottom: 24px;
+}
+.groupe > h4,
+.groupe > .h4 {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  width: 100%;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--label-2);
+  padding: 0 16px 6px;
+}
+.groupe .n {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.cell {
+  background: var(--cell);
+  border-radius: 16px;
+  overflow: hidden;
+  --retrait: 16px;
+}
+.l {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 11px 16px;
+}
+.cell > .l + .l::before,
+.cell > .glisse + .l::before,
+.cell > .l + .glisse::before,
+.cell > .bloc + .l::before,
+.cell > .l + .bloc::before,
+.cell > .bloc + .bloc::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: var(--retrait);
+  height: 1px;
+  background: var(--separator);
+}
+.bloc {
+  position: relative;
+  padding: 14px 16px;
+}
+button.l:active {
+  background: var(--cell-2);
+}
+.l .corps {
+  flex: 1;
+  min-width: 0;
+}
+.l.haut {
+  align-items: flex-start;
+}
+.s {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--label-2);
+}
+.sub {
+  font-size: 15px;
+  line-height: 20px;
+}
+.v {
+  font-size: 15px;
+  line-height: 20px;
+  color: var(--label-2);
+  white-space: nowrap;
+}
+.l > .i.chev,
+.chev {
+  width: 16px;
+  height: 16px;
+  color: var(--label-3);
+}
+.t1 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.semi {
+  font-weight: 600;
+}
+.bleu {
+  color: var(--sys-blue);
+}
+.rouge {
+  color: var(--sys-red);
+}
+.orange {
+  color: var(--sys-orange);
+}
+.vert {
+  color: var(--sys-green);
+}
+.gris {
+  color: var(--label-2);
+}
+.num {
+  font-variant-numeric: tabular-nums;
+}
+.mono {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 13px;
+  line-height: 18px;
+}
+.pt {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+  display: inline-block;
+}
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+.meta .i {
+  width: 13px;
+  height: 13px;
+}
+.coche {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid var(--label-3);
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+.coche.ok {
+  background: var(--sys-green);
+  border-color: var(--sys-green);
+  color: #000;
+}
+.coche.ok .i {
+  width: 14px;
+  height: 14px;
+  stroke-width: 3.5;
+}
+.sw {
+  width: 51px;
+  height: 31px;
+  border-radius: 999px;
+  background: var(--fill);
+  position: relative;
+  flex: none;
+  transition: background-color 200ms var(--ease);
+}
+.sw::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 27px;
+  height: 27px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.3);
+  transition: transform 200ms var(--ease);
+}
+.sw[aria-checked='true'] {
+  background: var(--sys-green);
+}
+.sw[aria-checked='true']::after {
+  transform: translateX(20px);
+}
+.seg {
+  display: flex;
+  background: var(--fill-2);
+  border-radius: 999px;
+  padding: 2px;
+}
+.seg > button {
+  flex: 1;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--label-2);
+  white-space: nowrap;
+}
+.seg > [aria-checked='true'] {
+  background: rgb(255 255 255 / 0.16);
+  color: var(--label);
+  font-weight: 600;
+}
+.btn {
+  height: 50px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-weight: 600;
+  width: 100%;
+  background: var(--fill-2);
+}
+.btn.plein {
+  background: var(--sys-blue-fill);
+  color: #fff;
+}
+.btn.petit {
+  width: auto;
+  height: 34px;
+  padding: 0 14px;
+  font-size: 15px;
+}
+.puce {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.puce .i {
+  width: 15px;
+  height: 15px;
+}
+
+/* ── Barre d'onglets ── */
+.onglets {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 20px;
+  height: 58px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  z-index: 20;
+}
+.onglets > button {
+  position: relative;
+  flex: 1;
+  height: 50px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 10px;
+  line-height: 12px;
+  font-weight: 500;
+  color: var(--label-2);
+}
+.onglets .i {
+  width: 22px;
+  height: 22px;
+}
+.onglets > [aria-current] {
+  color: var(--sys-blue);
+}
+.onglets > [aria-current] .i {
+  stroke-width: 2.25;
+}
+.onglets > .nova {
+  flex: none;
+  width: 46px;
+  height: 46px;
+  margin: 0 8px;
+  border-radius: 50%;
+  background: var(--fill);
+  color: var(--label);
+}
+.onglets > .nova[aria-current] {
+  background: var(--sys-blue-fill);
+  color: #fff;
+}
+.badge {
+  position: absolute;
+  top: 1px;
+  left: calc(50% + 7px);
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #d70015;
+  color: #fff;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+  text-align: center;
+}
+.badge.point {
+  min-width: 8px;
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  top: 4px;
+  left: calc(50% + 10px);
+  background: var(--sys-orange);
+}
+
+/* ── Chat ── */
+.bulle {
+  margin-left: auto;
+  width: fit-content;
+  max-width: 82%;
+  background: var(--sys-blue-fill);
+  color: #fff;
+  padding: 10px 16px;
+  border-radius: 20px 20px 6px 20px;
+  font-size: 16px;
+  line-height: 22px;
+}
+.tour {
+  margin-top: 28px;
+}
+.tour + .bulle {
+  margin-top: 32px;
+}
+.qui {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--label-2);
+  font-size: 13px;
+  line-height: 18px;
+  margin-bottom: 8px;
+}
+.qui button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+}
+.qui .i {
+  width: 15px;
+  height: 15px;
+}
+.qui .chev {
+  width: 13px;
+  height: 13px;
+  margin-left: -2px;
+  transition: transform 160ms var(--ease);
+}
+.qui [aria-expanded='true'] .chev {
+  transform: rotate(90deg);
+}
+.rep {
+  font-size: 16px;
+  line-height: 25px;
+}
+.rep p + p {
+  margin-top: 12px;
+}
+.rep code {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 14px;
+  background: var(--fill-2);
+  border-radius: 6px;
+  padding: 2px 5px;
+}
+.outils {
+  margin-bottom: 14px;
+}
+.outils .l {
+  padding: 10px 14px;
+  gap: 10px;
+}
+.outils .i {
+  width: 15px;
+  height: 15px;
+}
+.bas {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 88px;
+  z-index: 15;
+}
+.saisie-boite {
+  border-radius: 26px;
+}
+.saisie {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  border-radius: 26px;
+  padding: 6px;
+}
+.saisie .champ {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 4px;
+  font-size: 16px;
+  line-height: 22px;
+  color: var(--label-3);
+}
+.saisie .champ.ecrit {
+  color: var(--label);
+}
+.saisie .cerveau {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  font-size: 13px;
+  font-weight: 500;
+}
+.saisie .cerveau .i {
+  width: 16px;
+  height: 16px;
+}
+.cercle {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.cercle.bleuplein {
+  background: var(--sys-blue-fill);
+  color: #fff;
+}
+.cercle.stop {
+  background: rgb(255 69 58 / 0.18);
+  color: var(--sys-red);
+}
+.cercle.stop .i {
+  width: 14px;
+  height: 14px;
+}
+.activite {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px 4px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--label-2);
+}
+.activite .num {
+  margin-left: auto;
+}
+.pts {
+  display: inline-flex;
+  gap: 3px;
+}
+.pts i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--sys-blue);
+  animation: pts 1.2s infinite;
+}
+.pts i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.pts i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+@keyframes pts {
+  0%,
+  60%,
+  100% {
+    opacity: 0.3;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+.menu {
+  position: absolute;
+  z-index: 30;
+  border-radius: 22px;
+  padding: 6px;
+  animation: monte 220ms var(--ease);
+}
+@keyframes monte {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .menu,
+  .pts i {
+    animation: none;
+  }
+}
+.menu .l {
+  padding: 0 12px;
+  height: 44px;
+  border-radius: 14px;
+}
+.menu .l[aria-checked='true'] {
+  background: var(--fill-2);
+}
+.menu h5 {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--label-2);
+  padding: 10px 12px 4px;
+}
+.menu hr {
+  border: 0;
+  height: 1px;
+  background: var(--separator);
+  margin: 6px 12px;
+}
+.voile {
+  position: absolute;
+  inset: 0;
+  background: rgb(0 0 0 / 0.5);
+  z-index: 40;
+}
+.vide {
+  position: absolute;
+  inset: 102px 24px 300px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  text-align: center;
+}
+.vide h3 {
+  font-size: 28px;
+  line-height: 34px;
+  letter-spacing: -0.015em;
+}
+.defile {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+/* Conversation vocale : le bouton central devient l'arrêt. Écriture : la saisie se pose sur le clavier. */
+.voix .onglets > .nova {
+  background: var(--sys-red);
+}
+.ecrire .bas {
+  bottom: 302px;
+  z-index: 26;
+}
+.ecrire .fil {
+  padding-bottom: 440px !important;
+}
+.agenda .barre [data-bascule='agenda'] {
+  color: var(--sys-blue);
+}
+
+.musique .fil {
+  padding-bottom: 176px;
+}
+.valider .fil {
+  padding-bottom: 344px !important;
+}
+.valider .onglets > .nova {
+  background: var(--fill);
+}
+/* Zone de toucher de 44 px autour d'un petit bouton (hit-44 de l'app). */
+.z,
+.qui button,
+.puce,
+.btn.petit,
+.cercle,
+.seg > button {
+  position: relative;
+}
+.z::before,
+.qui button::before,
+.puce::before,
+.btn.petit::before,
+.cercle::before,
+.seg > button::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: max(100%, 44px);
+  height: max(100%, 44px);
+  transform: translate(-50%, -50%);
+}
+button.z.sub,
+.sub > button.z {
+  min-height: 44px;
+}
+.jauge.regle {
+  overflow: visible;
+  position: relative;
+}
+.jauge.regle > b {
+  position: absolute;
+  top: -5px;
+  width: 14px;
+  height: 14px;
+  margin-left: -7px;
+  border-radius: 50%;
+  background: #fff;
+}
+.pied {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 44;
+  padding: 12px 16px 28px;
+  background: #0b0b0d;
+  border-top: 1px solid var(--separator);
+}
+.badge.fixe {
+  position: static;
+  flex: none;
+}
+.badge.maj {
+  background: var(--sys-blue-fill);
+}
+.glisse-conv {
+  position: relative;
+  overflow: hidden;
+  margin: 0 8px;
+  border-radius: 14px;
+  background: #d70015;
+}
+.glisse-conv .conv {
+  margin: 0;
+  width: 100%;
+  border-radius: 0;
+  background: #26262c;
+  transform: translateX(-92px);
+}
+.glisse-conv .sup {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 92px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 600;
+  color: #fff;
+}
+
+/* ── Feuilles ── */
+.feuille {
+  position: absolute;
+  inset: 62px 0 0;
+  z-index: 42;
+  border-radius: 28px 28px 0 0;
+  background: rgb(8 8 10 / 0.94);
+  backdrop-filter: blur(40px) saturate(190%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14);
+  display: flex;
+  flex-direction: column;
+}
+.feuille::before {
+  content: '';
+  position: absolute;
+  top: 6px;
+  left: calc(50% - 18px);
+  width: 36px;
+  height: 5px;
+  border-radius: 99px;
+  background: var(--label-4);
+}
+.feuille > header {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  padding: 16px 16px 12px;
+}
+.feuille > header > :last-child {
+  justify-self: end;
+}
+.feuille > header b {
+  font-weight: 600;
+}
+.feuille > .int {
+  flex: 1;
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: 4px 16px 40px;
+}
+.tuile {
+  width: 29px;
+  height: 29px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  flex: none;
+}
+.tuile .i {
+  width: 17px;
+  height: 17px;
+}
+
+/* ── Morceaux propres à une vue ── */
+.jauge {
+  height: 4px;
+  border-radius: 99px;
+  background: var(--fill);
+  overflow: hidden;
+}
+.jauge > i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--label);
+}
+.anneau {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  transform: rotate(-90deg);
+}
+.anneau circle {
+  fill: none;
+  stroke-width: 3;
+  stroke: var(--fill);
+}
+.anneau circle + circle {
+  stroke: var(--label);
+  stroke-linecap: round;
+}
+.avance {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--label-2);
+}
+.mini {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 86px;
+  height: 56px;
+  border-radius: 18px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px 8px 8px;
+  z-index: 18;
+}
+.mini .cercle {
+  margin: 0 -6px;
+}
+.mini .art {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+}
+.art {
+  display: block;
+  flex: none;
+}
+.glisse {
+  position: relative;
+  overflow: hidden;
+  background: #d70015;
+}
+.glisse .l {
+  background: var(--cell);
+  transform: translateX(-92px);
+}
+.glisse .sup {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 92px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+}
+.clavier {
+  position: absolute;
+  inset: auto 0 0;
+  height: 292px;
+  z-index: 25;
+  background: #1a1a1c;
+  border-radius: 24px 24px 0 0;
+  padding: 10px 4px 0;
+}
+.clavier div {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  margin-bottom: 11px;
+}
+.clavier span {
+  flex: 0 0 32px;
+  height: 42px;
+  border-radius: 8px;
+  background: #3a3a3d;
+  display: grid;
+  place-items: center;
+  font-size: 22px;
+}
+.tiroir {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 8px;
+  width: 316px;
+  border-radius: 46px 32px 32px 46px;
+  z-index: 42;
+  display: flex;
+  flex-direction: column;
+  padding: 50px 0 0;
+}
+.tiroir .l {
+  padding: 11px 20px;
+}
+.tiroir .conv {
+  min-height: 44px;
+  padding: 10px 12px;
+  margin: 0 8px;
+  width: calc(100% - 16px);
+  border-radius: 14px;
+  font-size: 15px;
+  line-height: 20px;
+}
+.tiroir .conv.ici {
+  background: rgb(255 255 255 / 0.12);
+}
+.tiroir h5 {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--label-2);
+  padding: 16px 20px 4px;
+}
+.recherche {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  color: var(--label-3);
+  font-size: 16px;
+}
+.recherche .i {
+  width: 17px;
+  height: 17px;
+}
+.flottant {
+  position: absolute;
+  right: 16px;
+  bottom: 92px;
+  width: 54px;
+  height: 54px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  z-index: 18;
+}
+.ondes {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 72px;
+}
+.ondes i {
+  width: 4px;
+  border-radius: 9px;
+  background: var(--label);
+}
+
+/* ── Grand écran ── */
+.ordi {
+  position: relative;
+  width: 1240px;
+  height: 780px;
+  flex: none;
+  border-radius: 14px;
+  background: #000;
+  overflow: hidden;
+  box-shadow: 0 0 0 1px #3a3a3c;
+  margin: 10px 0;
+  display: flex;
+}
+.ordi .lat {
+  width: 272px;
+  margin: 10px 0 10px 10px;
+  border-radius: 22px;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 0 0;
+  font-size: 14px;
+}
+.ordi .lat .l {
+  min-height: 34px;
+  padding: 7px 12px;
+  margin: 0 8px;
+  width: calc(100% - 16px);
+  border-radius: 10px;
+  font-size: 14px;
+  line-height: 20px;
+}
+.ordi .lat .l .i {
+  width: 17px;
+  height: 17px;
+}
+.ordi .lat .l.ici {
+  background: rgb(255 255 255 / 0.12);
+}
+.ordi .lat h5 {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--label-2);
+  padding: 14px 20px 4px;
+}
+.ordi .centre-col {
+  position: relative;
+  flex: 1;
+}
+.ordi .colonne {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 36px 0;
+}
+.ordi .rep {
+  font-size: 15px;
+  line-height: 24px;
+}
+.ordi .bas {
+  bottom: 20px;
+  left: 50%;
+  right: auto;
+  width: 720px;
+  transform: translateX(-50%);
+}
+.notes {
+  max-width: 800px;
+  padding: 24px 40px 96px;
+}
+.notes h2 {
+  font-size: 22px;
+  line-height: 28px;
+}
+.notes li {
+  color: var(--label-2);
+  line-height: 25px;
+  margin-top: 10px;
+}
+.notes li b {
+  color: var(--label);
+  font-weight: 600;
+}
+.notes ul {
+  padding-left: 20px;
+}
+@media (max-width: 600px) {
+  .page-head,
+  .ecran > header,
+  .notes {
+    padding-left: 20px;
+    padding-right: 20px;
+  }
+  .rangee {
+    padding-left: 20px;
+    padding-right: 20px;
+    gap: 28px;
+  }
+  .nav {
+    padding: 10px 12px;
+  }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<!-- Icônes Lucide (ISC), les mêmes que dans l'app -->
+<symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/></symbol>
+<symbol id="i-panel-right" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></symbol>
+<symbol id="i-square-pen" viewBox="0 0 24 24"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></symbol>
+<symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+<symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+<symbol id="i-chevrons-up-down" viewBox="0 0 24 24"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></symbol>
+<symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></symbol>
+<symbol id="i-cpu" viewBox="0 0 24 24"><path d="M12 20v2"/><path d="M12 2v2"/><path d="M17 20v2"/><path d="M17 2v2"/><path d="M2 12h2"/><path d="M2 17h2"/><path d="M2 7h2"/><path d="M20 12h2"/><path d="M20 17h2"/><path d="M20 7h2"/><path d="M7 20v2"/><path d="M7 2v2"/><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="8" y="8" width="8" height="8" rx="1"/></symbol>
+<symbol id="i-monitor" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+<symbol id="i-lock-open" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></symbol>
+<symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></symbol>
+<symbol id="i-shield-alert" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/></symbol>
+<symbol id="i-shield-off" viewBox="0 0 24 24"><path d="m2 2 20 20"/><path d="M5 5a1 1 0 0 0-1 1v7c0 5 3.5 7.5 7.67 8.94a1 1 0 0 0 .67.01c2.35-.82 4.48-1.97 5.9-3.71"/><path d="M9.309 3.652A12.252 12.252 0 0 0 11.24 2.28a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1v7a9.784 9.784 0 0 1-.08 1.264"/></symbol>
+<symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/></symbol>
+<symbol id="i-audio-lines" viewBox="0 0 24 24"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></symbol>
+<symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
+<symbol id="i-square" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+<symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></symbol>
+<symbol id="i-square-kanban" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M8 7v7"/><path d="M12 7v4"/><path d="M16 7v9"/></symbol>
+<symbol id="i-list-todo" viewBox="0 0 24 24"><path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><rect x="3" y="4" width="6" height="6" rx="1"/></symbol>
+<symbol id="i-notebook-pen" viewBox="0 0 24 24"><path d="M13.4 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4"/><path d="M2 6h4"/><path d="M2 10h4"/><path d="M2 14h4"/><path d="M2 18h4"/><path d="M21.378 5.626a1 1 0 1 0-3.004-3.004l-5.01 5.012a2 2 0 0 0-.506.854l-.837 2.87a.5.5 0 0 0 .62.62l2.87-.837a2 2 0 0 0 .854-.506z"/></symbol>
+<symbol id="i-message-square" viewBox="0 0 24 24"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/></symbol>
+<symbol id="i-music-2" viewBox="0 0 24 24"><circle cx="8" cy="18" r="4"/><path d="M12 18V2l7 4"/></symbol>
+<symbol id="i-play" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/></symbol>
+<symbol id="i-pause" viewBox="0 0 24 24"><rect x="14" y="3" width="5" height="18" rx="1"/><rect x="5" y="3" width="5" height="18" rx="1"/></symbol>
+<symbol id="i-skip-back" viewBox="0 0 24 24"><path d="M17.971 4.285A2 2 0 0 1 21 6v12a2 2 0 0 1-3.029 1.715l-9.997-5.998a2 2 0 0 1-.003-3.432z"/><path d="M3 20V4"/></symbol>
+<symbol id="i-skip-forward" viewBox="0 0 24 24"><path d="M21 4v16"/><path d="M6.029 4.285A2 2 0 0 0 3 6v12a2 2 0 0 0 3.029 1.715l9.997-5.998a2 2 0 0 0 .003-3.432z"/></symbol>
+<symbol id="i-shuffle" viewBox="0 0 24 24"><path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22"/><path d="M2 6h1.972a4 4 0 0 1 3.6 2.2"/><path d="M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45"/></symbol>
+<symbol id="i-laptop" viewBox="0 0 24 24"><path d="M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2z"/><path d="M20.054 15.987H3.946"/></symbol>
+<symbol id="i-speaker" viewBox="0 0 24 24"><rect width="16" height="20" x="4" y="2" rx="2"/><path d="M12 6h.01"/><circle cx="12" cy="14" r="4"/><path d="M12 14h.01"/></symbol>
+<symbol id="i-smartphone" viewBox="0 0 24 24"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+<symbol id="i-ellipsis" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></symbol>
+<symbol id="i-calendar-days" viewBox="0 0 24 24"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/><path d="M8 14h.01"/><path d="M12 14h.01"/><path d="M16 14h.01"/><path d="M8 18h.01"/><path d="M12 18h.01"/><path d="M16 18h.01"/></symbol>
+<symbol id="i-bell" viewBox="0 0 24 24"><path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/></symbol>
+<symbol id="i-repeat" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></symbol>
+<symbol id="i-ticket" viewBox="0 0 24 24"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/></symbol>
+<symbol id="i-trash-2" viewBox="0 0 24 24"><path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
+<symbol id="i-list-filter" viewBox="0 0 24 24"><path d="M2 5h20"/><path d="M6 12h12"/><path d="M9 19h6"/></symbol>
+<symbol id="i-corner-down-right" viewBox="0 0 24 24"><path d="m15 10 5 5-5 5"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/></symbol>
+<symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/></symbol>
+<symbol id="i-link-2" viewBox="0 0 24 24"><path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/></symbol>
+<symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
+<symbol id="i-settings" viewBox="0 0 24 24"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></symbol>
+<symbol id="i-server" viewBox="0 0 24 24"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></symbol>
+<symbol id="i-plug" viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></symbol>
+<symbol id="i-app-window" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 4v4"/><path d="M2 8h20"/><path d="M6 4v4"/></symbol>
+<symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/></symbol>
+<symbol id="i-rotate-ccw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+<symbol id="i-refresh-cw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+<symbol id="i-file-text" viewBox="0 0 24 24"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></symbol>
+<symbol id="i-star" viewBox="0 0 24 24"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/></symbol>
+<symbol id="i-camera" viewBox="0 0 24 24"><path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z"/><circle cx="12" cy="13" r="3"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><path d="M12 6v6l4 2"/><circle cx="12" cy="12" r="10"/></symbol>
+<symbol id="i-arrow-right-left" viewBox="0 0 24 24"><path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/></symbol>
+<symbol id="i-hard-drive" viewBox="0 0 24 24"><line x1="22" x2="2" y1="12" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" x2="6.01" y1="16" y2="16"/><line x1="10" x2="10.01" y1="16" y2="16"/></symbol>
+<symbol id="i-folder-search" viewBox="0 0 24 24"><path d="M10.7 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v4.1"/><path d="m21 21-1.9-1.9"/><circle cx="17" cy="17" r="3"/></symbol>
+<symbol id="i-mail" viewBox="0 0 24 24"><path d="m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7"/><rect x="2" y="4" width="20" height="16" rx="2"/></symbol>
+<symbol id="i-key-round" viewBox="0 0 24 24"><path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/></symbol>
+<symbol id="i-trending-up" viewBox="0 0 24 24"><path d="M16 7h6v6"/><path d="m22 7-8.5 8.5-5-5L2 17"/></symbol>
+<symbol id="i-calendar-clock" viewBox="0 0 24 24"><path d="M16 14v2.2l1.6 1"/><path d="M16 2v4"/><path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5"/><path d="M3 10h5"/><path d="M8 2v4"/><circle cx="16" cy="16" r="6"/></symbol>
+<symbol id="i-bold" viewBox="0 0 24 24"><path d="M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8"/></symbol>
+<symbol id="i-italic" viewBox="0 0 24 24"><line x1="19" x2="10" y1="4" y2="4"/><line x1="14" x2="5" y1="20" y2="20"/><line x1="15" x2="9" y1="4" y2="20"/></symbol>
+<symbol id="i-heading" viewBox="0 0 24 24"><path d="M6 12h12"/><path d="M6 20V4"/><path d="M18 20V4"/></symbol>
+<symbol id="i-list" viewBox="0 0 24 24"><path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/></symbol>
+<symbol id="i-list-checks" viewBox="0 0 24 24"><path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/></symbol>
+<symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></symbol>
+<symbol id="i-triangle-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+<symbol id="i-zap" viewBox="0 0 24 24"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></symbol>
+<symbol id="i-file-pen" viewBox="0 0 24 24"><path d="M12.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v9.34"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10.378 12.622a1 1 0 0 1 3 3.003L8.36 20.637a2 2 0 0 1-.854.506l-2.867.837a.5.5 0 0 1-.62-.62l.836-2.869a2 2 0 0 1 .506-.853z"/></symbol>
+<symbol id="i-terminal" viewBox="0 0 24 24"><path d="M12 19h8"/><path d="m4 17 6-6-6-6"/></symbol>
+<symbol id="i-image" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></symbol>
+<symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+<symbol id="nova" viewBox="0 0 1024 1024"><circle cx="512" cy="512" r="500" fill="#16205C"/><g transform="translate(512 512) scale(1.05)"><g transform="rotate(-20)"><path d="M-330 0 A330 96 0 0 1 330 0" fill="none" stroke="#FF8A3D" stroke-width="46" stroke-linecap="round"/></g><circle r="190" fill="#FFFFFF"/><g transform="rotate(-20)"><clipPath id="pc"><circle r="190" transform="rotate(20)"/></clipPath><g clip-path="url(#pc)"><path d="M330 0 A330 96 0 0 1 -330 0" fill="none" stroke="#16205C" stroke-width="74" stroke-linecap="round"/></g><path d="M330 0 A330 96 0 0 1 -330 0" fill="none" stroke="#FF8A3D" stroke-width="46" stroke-linecap="round"/></g></g></symbol>
+</defs></svg>
+<header class="page-head">
+<h1>Nova Studio, maquettes de la refonte</h1>
+<p>Fond noir, contenu sur des cellules opaques, verre réservé à ce qui flotte. Le bleu se touche ou signale ce qui est en cours, l’orange prévient, le rouge alerte. Les téléphones se touchent et défilent ; ils sont dessinés à la taille réelle, avec des données inventées.</p>
+</header>
+<nav class="nav" aria-label="Écrans"><a href="#chat">Chat</a><a href="#aujourdhui">Aujourd’hui</a><a href="#reglages">Réglages</a><a href="#todo">Todo</a><a href="#tickets">Tickets</a><a href="#tiroir">Tiroir et machines</a><a href="#notes">Notes</a><a href="#musique">Musique</a><a href="#sessions">Sessions des IA</a><a href="#ordinateur">Sur ordinateur</a><div class="choix">Titre des vues<div class="seg" id="titres" role="radiogroup" aria-label="Titre des vues"><button type="button" role="radio" aria-checked="true" data-t="grand">Grand</button><button type="button" role="radio" aria-checked="false" data-t="centre">Centré</button></div></div></nav>
+<main>
+<section class="ecran" id="chat"><header><h2>Chat</h2><p>La réponse passe avant tout. Une seule ligne grise au-dessus dit qui répond et avec combien d’outils.</p></header><div class="rangee"><figure><figcaption><b>Au repos</b><span>Le bouton d’envoi n’apparaît qu’une fois du texte écrit.</span></figcaption><div class="tel" data-ecran="chat" data-ouverts="continuer"></div></figure><figure><figcaption><b>En cours, outils ouverts</b><span>Un outil refusé se voit même la liste repliée.</span></figcaption><div class="tel" data-ecran="chat" data-ouverts="outils encours" data-defile="9999"></div></figure><figure><figcaption><b>Écrire</b><span>Le bouton Auto se réduit, l’envoi apparaît.</span></figcaption><div class="tel" data-ecran="chat" data-ouverts="ecrire" data-defile="9999"></div></figure><figure><figcaption><b>Toucher le moteur</b><span>L’identifiant du modèle ne vit plus qu’ici.</span></figcaption><div class="tel" data-ecran="chat" data-ouverts="modele"></div></figure><figure><figcaption><b>Toucher « Auto »</b><span>Cerveau et permissions au même endroit. « Sans limite » pose un bouclier rouge sur le bouton.</span></figcaption><div class="tel" data-ecran="chat" data-ouverts="moteur"></div></figure><figure><figcaption><b>Parler à Nova</b><span>Le bouton central ouvre une conversation vocale, puis l’arrête. Le micro du champ sert à dicter.</span></figcaption><div class="tel" data-ecran="chatVide" data-ouverts="voix"></div></figure><figure><figcaption><b>Nova demande</b><span>« Toujours » disparaît pour une action externe ou un secret.</span></figcaption><div class="tel" data-ecran="chat" data-ouverts="valider" data-defile="9999"></div></figure><figure><figcaption><b>Conversation vide</b><span>Les idées sont près du pouce. Tickets et rappels restent dans Aujourd’hui.</span></figcaption><div class="tel" data-ecran="chatVide" data-ouverts=""></div></figure></div></section>
+<section class="ecran" id="aujourdhui"><header><h2>Aujourd’hui</h2><p>Une phrase résume la journée. Le reste tient en lignes courtes.</p></header><div class="rangee"><figure><figcaption><b>Le matin</b><span>Deux tâches au plus, puis « Tout voir » avec le nombre restant.</span></figcaption><div class="tel" data-ecran="auj" data-ouverts=""></div></figure><figure><figcaption><b>Pendant le flash info</b><span>Le lecteur s’ouvre dans la carte. Ailleurs, il devient une capsule, comme la musique.</span></figcaption><div class="tel" data-ecran="auj" data-ouverts="flash"></div></figure><figure><figcaption><b>Le soir, musique en cours</b><span>Demain apparaît à partir de 18 h.</span></figcaption><div class="tel" data-ecran="auj" data-ouverts="soir semaine musique" data-defile="900"></div></figure></div></section>
+<section class="ecran" id="reglages"><header><h2>Réglages</h2><p>Une liste à la façon d’iOS. À droite, seulement ce qui mérite d’être su sans ouvrir.</p></header><div class="rangee"><figure><figcaption><b>La liste</b><span>Neuf entrées, les mêmes qu’aujourd’hui, en trois groupes.</span></figcaption><div class="tel" data-ecran="reglages" data-ouverts=""></div></figure><figure><figcaption><b>Entretien</b><span>Ce qu’il y a à faire en haut, l’état ensuite, les erreurs au toucher.</span></figcaption><div class="tel" data-ecran="entretien" data-ouverts=""></div></figure><figure><figcaption><b>Connecteurs</b><span>Le coffre d’abord. À droite, seulement ce qui sort de l’ordinaire.</span></figcaption><div class="tel" data-ecran="connecteurs" data-ouverts=""></div></figure><figure><figcaption><b>Déverrouiller le coffre</b><span>La saisie passe au-dessus des Réglages.</span></figcaption><div class="tel" data-ecran="connecteurs" data-ouverts="coffre"></div></figure><figure><figcaption><b>Un connecteur</b><span>Interrupteur, relance et outils sur sa page.</span></figcaption><div class="tel" data-ecran="connecteur" data-ouverts=""></div></figure></div></section>
+<section class="ecran" id="todo"><header><h2>Todo</h2><p>La liste, et un champ toujours sous le pouce.</p></header><div class="rangee"><figure><figcaption><b>La liste</b><span>Seule l’échéance accompagne le titre.</span></figcaption><div class="tel" data-ecran="todo" data-ouverts=""></div></figure><figure><figcaption><b>Ajouter, balayer</b><span>La date reconnue s’affiche avant l’envoi. Balayer découvre Supprimer.</span></figcaption><div class="tel" data-ecran="todoAjout" data-ouverts=""></div></figure><figure><figcaption><b>Ouvrir une tâche</b><span>Reporter en un toucher. Supprimer est aussi ici, sans balayer.</span></figcaption><div class="tel" data-ecran="todoFiche" data-ouverts=""></div></figure><figure><figcaption><b>Agenda</b><span>Le bouton calendrier remplace la bascule Liste / Agenda.</span></figcaption><div class="tel" data-ecran="todo" data-ouverts="agenda"></div></figure></div></section>
+<section class="ecran" id="tickets"><header><h2>Tickets</h2><p>Les statuts restent visibles d’un seul défilement. Une ligne de détail par ticket : la plus utile.</p></header><div class="rangee"><figure><figcaption><b>La liste</b><span>Blocage, puis Claude au travail, puis prochaine étape.</span></figcaption><div class="tel" data-ecran="tickets" data-ouverts=""></div></figure><figure><figcaption><b>La fiche</b><span>Le plan d’abord, le reste en lignes, une seule action en bas.</span></figcaption><div class="tel" data-ecran="ticketFiche" data-ouverts=""></div></figure></div></section>
+<section class="ecran" id="tiroir"><header><h2>Tiroir et machines</h2><p>Les conversations prennent la place. Les machines ont leur propre feuille.</p></header><div class="rangee"><figure><figcaption><b>Le tiroir</b><span>Une seule recherche, qui couvre aussi les conversations.</span></figcaption><div class="tel" data-ecran="tiroir" data-ouverts=""></div></figure><figure><figcaption><b>Balayer une conversation</b><span>Avec Annuler pendant 8 s. Appui long ou survol donnent le même choix.</span></figcaption><div class="tel" data-ecran="tiroir" data-ouverts="glisse"></div></figure><figure><figcaption><b>Machines</b><span>Un interrupteur par machine, un état en trois mots.</span></figcaption><div class="tel" data-ecran="machines" data-ouverts=""></div></figure></div></section>
+<section class="ecran" id="notes"><header><h2>Notes</h2><p>Titre, date, deux lignes. L’enregistrement est à portée du pouce.</p></header><div class="rangee"><figure><figcaption><b>La liste</b><span>Les pages qui en contiennent d’autres disent combien.</span></figcaption><div class="tel" data-ecran="notes" data-ouverts=""></div></figure><figure><figcaption><b>Nouvelle page</b><span>Page vide, modèles et import dans un seul menu.</span></figcaption><div class="tel" data-ecran="notes" data-ouverts="nouvelle"></div></figure><figure><figcaption><b>Enregistrer</b><span>Photo du tableau, terminer, pause.</span></figcaption><div class="tel" data-ecran="noteEnr" data-ouverts=""></div></figure><figure><figcaption><b>Écrire</b><span>Les onglets n’existent que pour une note enregistrée.</span></figcaption><div class="tel" data-ecran="noteEdit" data-ouverts=""></div></figure></div></section>
+<section class="ecran" id="musique"><header><h2>Musique</h2><p>La pochette, le titre, les commandes.</p></header><div class="rangee"><figure><figcaption><b>En lecture</b><span>L’appareil qui joue reste lisible.</span></figcaption><div class="tel" data-ecran="musique" data-ouverts=""></div></figure><figure><figcaption><b>Toucher l’appareil</b><span>Choix de l’appareil et volume.</span></figcaption><div class="tel" data-ecran="musique" data-ouverts="appareil"></div></figure><figure><figcaption><b>Rien ne joue</b><span>Reprendre en premier, puis les playlists.</span></figcaption><div class="tel" data-ecran="musiqueVide" data-ouverts=""></div></figure></div></section>
+<section class="ecran" id="sessions"><header><h2>Sessions des IA</h2><p>Cet écran n’avait pas de maquette. L’état n’apparaît que s’il y a quelque chose à savoir.</p></header><div class="rangee"><figure><figcaption><b>La liste</b><span>Une limite atteinte garde son action visible.</span></figcaption><div class="tel" data-ecran="sessions" data-ouverts=""></div></figure><figure><figcaption><b>Passer la main</b><span>Les autres IA au toucher.</span></figcaption><div class="tel" data-ecran="sessions" data-ouverts="autre"></div></figure></div></section>
+<section class="ecran" id="ordinateur"><header><h2>Sur ordinateur</h2><p>Mêmes briques, sans barre d’onglets.</p></header><div class="rangee"><figure style="width:1240px"><figcaption style="min-height:0"><b>Chat</b><span>La barre latérale regroupe les vues, les conversations et les machines.</span></figcaption><div class="ordi" data-ecran="ordi" data-ouverts=""></div></figure></div></section>
+</main>
+<script>
+// Petites briques communes : chaque écran est une fonction qui rend son HTML, et un état = une liste de
+// noms « ouverts ». data-quand="x" ne se voit que si x est ouvert, data-sauf="x" que s'il est fermé, data-bascule="x" l'inverse au toucher.
+const i = (n, c = '', s = '') =>
+  `<svg class="i ${c}" ${s ? `style="${s}"` : ''} aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const chev = i('chevron-right', 'chev');
+const NOVA = (t) =>
+  `<svg width="${t}" height="${t}" viewBox="0 0 1024 1024" aria-hidden="true"><use href="#nova"/></svg>`;
+const POCHETTE = (t, r) =>
+  `<svg class="art" width="${t}" height="${t}" viewBox="0 0 100 100" style="border-radius:${r}px" aria-hidden="true"><rect width="100" height="100" fill="#d9d2c3"/><circle cx="62" cy="38" r="21" fill="#c8432b"/><path d="M0 62h100v38H0z" fill="#1f3a44"/><path d="M0 70h100M0 78h100M0 86h100M0 94h100" stroke="#d9d2c3" stroke-width="1.1"/></svg>`;
+const etat = `<div class="etat"><span class="h">9:41</span><span class="pile"></span></div>`;
+const rond = (icones, attrs = '') =>
+  `<span class="rond glass ${icones.length > 1 ? 'duo' : ''}">${icones
+    .map(([n, l, a = '']) => `<button type="button" aria-label="${l}" ${a} ${attrs}>${i(n)}</button>`)
+    .join('')}</span>`;
+const MENU = rond([['menu', 'Conversations et machines']]);
+const barre = (titre, droite = '<span></span>', { gauche = MENU, grand = true } = {}) =>
+  `<div class="barre ${grand ? 'grand' : ''}"><span>${gauche}</span><span class="titre">${titre}</span><span>${droite}</span></div>`;
+const grand = (titre, sous = '') =>
+  `<div class="h-grand"><h3>${titre}</h3>${sous ? `<p>${sous}</p>` : ''}</div>`;
+const onglets = (vue) => {
+  const o = (id, l, n, b = '') =>
+    `<button type="button" ${vue === id ? 'aria-current="page"' : ''}>${i(n)}<span>${l}</span>${b}</button>`;
+  return `<nav class="onglets glass-thick" aria-label="Navigation">${o('today', 'Aujourd’hui', 'sun')}${o('tickets', 'Tickets', 'square-kanban', '<span class="badge" aria-label="1 bloqué">1</span>')}<button type="button" class="nova" ${vue === 'chat' ? 'aria-current="page" aria-label="Parler à Nova"' : 'aria-label="Chat"'}>${i(vue === 'chat' ? 'audio-lines' : 'message-square')}</button>${o('todo', 'Todo', 'list-todo', '<span class="badge" aria-label="1 en retard">1</span>')}${o('notes', 'Notes', 'notebook-pen')}</nav>`;
+};
+const groupe = (titre, corps, n = '', cls = '') =>
+  `<section class="groupe">${titre ? `<h4><span class="${cls}">${titre}</span><span class="n">${n}</span></h4>` : ''}<div class="cell">${corps}</div></section>`;
+const sw = (on, l) =>
+  `<button type="button" class="sw" role="switch" aria-checked="${on}" aria-label="${l}" data-sw></button>`;
+const mini = `<div class="mini glass">${POCHETTE(40, 10)}<span class="corps" style="flex:1;min-width:0"><span class="sub t1" style="display:block;font-weight:500">Plein nord</span><span class="s t1" style="display:block">Les Marées</span></span>${['pause:Pause', 'skip-forward:Morceau suivant'].map((x) => `<button type="button" class="cercle z" aria-label="${x.split(':')[1]}">${i(x.split(':')[0], 'plein')}</button>`).join('')}</div>`;
+const anneau = (f, t) =>
+  `<span class="avance"><span class="num">${f}/${t}</span><svg class="anneau" viewBox="0 0 22 22" aria-hidden="true"><circle cx="11" cy="11" r="8.5"/>${f ? `<circle cx="11" cy="11" r="8.5" pathLength="100" stroke-dasharray="${(f / t) * 100} 100"/>` : ''}</svg></span>`;
+const clavier = `<div class="clavier" aria-hidden="true">${['azertyuiop', 'qsdfghjklm', 'wxcvbn']
+  .map((r) => `<div>${[...r].map((k) => `<span>${k}</span>`).join('')}</div>`)
+  .join('')}<div><span style="flex:0 0 84px;font-size:16px">123</span><span style="flex:0 0 190px"></span><span style="flex:0 0 84px;font-size:16px">OK</span></div></div>`;
+
+/* ── Chat ── */
+const outil = (n, d, s = '') =>
+  `<button type="button" class="l">${i(n, 'gris')}<span class="corps sub t1">${d}</span>${s || i('check', 'gris')}</button>`;
+const fil = `
+  <div class="bulle">Et pour l’appli mobile, il y a bien une API ?</div>
+  <div class="tour">
+    <div class="qui">
+      <button type="button" data-bascule="modele">${i('monitor')}PC à GPU</button>
+      <button type="button" data-bascule="outils" data-aria="outils">3 outils<span data-quand="encours" class="rouge">1 refusé</span> ${chev}</button>
     </div>
-
-    <div class="board">
-      <!-- CHAT -->
-      <div class="framewrap">
-        <div class="phone">
-          <div class="screen">
-            <div class="statusbar"><span>9:41</span><span>5G ▪ 100%</span></div>
-            <div class="body">
-              <div class="vhead">
-                <div class="rbtn glass-thin">☰</div>
-                <div class="t">Coucou</div>
-                <div class="rbtn glass-thin">⧉</div>
-              </div>
-              <div class="scroll">
-                <div class="ubub">Et pour l'app mobile, il y a bien une API ?</div>
-                <div>
-                  <span class="pill"><span class="dot" style="background: var(--sys-green)"></span>PC Fixe 7900XT</span>
-                  <div class="areply" style="margin-top: 8px">
-                    Oui. L'app mobile parle à Nova par une API locale sur le port 8420. Je t'ai
-                    listé les routes principales.
-                  </div>
-                </div>
-                <div class="glass-thin r12" style="padding: 8px 11px; font-size: 12px; color: var(--label-2)">
-                  🔧 Nova a utilisé 3 outils · <span style="color: var(--sys-blue)">voir</span>
-                </div>
-                <div class="glass-thin r12" style="padding: 7px 11px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--label-2)">
-                  <span class="dot" style="background: var(--sys-blue); animation: none"></span>
-                  Claude : npm audit <span style="margin-left: auto" class="dim">1 min 02</span>
-                </div>
-              </div>
-              <div class="composer glass">
-                <div class="pill" style="background: var(--fill-2)">⚡ Auto · PC ▾</div>
-                <div style="flex: 1; color: var(--label-3); font-size: 14px">Message…</div>
-                <div class="circ">🎙</div>
-                <div class="sendbtn">↑</div>
-              </div>
-            </div>
-            <div class="tabbar glass-thick">
-              <div class="tab"><span class="ic">☀️</span>Aujourd'hui</div>
-              <div class="tab"><span class="ic">🎫</span>Tickets</div>
-              <div class="tab mid"><span class="ic">🎙</span>Chat</div>
-              <div class="tab"><span class="ic">✓</span>Todo</div>
-              <div class="tab"><span class="ic">📝</span>Notes</div>
-            </div>
-          </div>
-        </div>
-        <div class="cap"><b>Chat.</b> Puce moteur discrète (l'ID du modèle au tap), outils repliés, composer une seule rangée avec un bouton moteur unique.</div>
-      </div>
-
-      <!-- AUJOURD'HUI -->
-      <div class="framewrap">
-        <div class="phone">
-          <div class="screen">
-            <div class="statusbar"><span>9:41</span><span>5G ▪ 100%</span></div>
-            <div class="body">
-              <div class="vhead">
-                <div class="rbtn glass-thin">☰</div>
-                <div class="t">Aujourd'hui</div>
-                <div class="rbtn" style="opacity: 0"></div>
-              </div>
-              <div class="scroll">
-                <div style="padding: 2px 2px 4px">
-                  <div style="font-size: 24px; font-weight: 700; letter-spacing: -0.02em">Bonjour</div>
-                  <div class="muted sh">mardi 23 décembre</div>
-                </div>
-                <div class="glass r22" style="padding: 14px">
-                  <div class="fn muted" style="text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 6px">Brief du matin</div>
-                  <div class="bd" style="line-height: 1.45">3 tâches aujourd'hui, 1 en retard. Météo douce cet après-midi.</div>
-                  <div style="display: flex; align-items: center; gap: 10px; margin-top: 12px">
-                    <div class="circ" style="background: var(--sys-blue); color: #fff; width: 40px; height: 40px">▶</div>
-                    <div class="fn muted">Écouter le flash · 1 min 10</div>
-                  </div>
-                </div>
-                <div class="fn dim" style="padding: 2px 4px; text-transform: uppercase; letter-spacing: 0.04em">À faire</div>
-                <div class="cell">
-                  <div class="row"><span class="check"></span><div style="flex: 1"><div class="sh">Rappeler le fournisseur</div><div class="fn" style="color: var(--sys-red)">En retard</div></div></div>
-                  <div class="row"><span class="check"></span><div style="flex: 1"><div class="sh">Finir la refonte design</div><div class="fn muted">Aujourd'hui</div></div></div>
-                </div>
-                <div class="fn" style="text-align: center; color: var(--sys-blue)">Tout voir (3)</div>
-              </div>
-            </div>
-            <div class="tabbar glass-thick">
-              <div class="tab on"><span class="ic">☀️</span>Aujourd'hui</div>
-              <div class="tab"><span class="ic">🎫</span>Tickets</div>
-              <div class="tab mid"><span class="ic">🎙</span>Chat</div>
-              <div class="tab"><span class="ic">✓</span>Todo</div>
-              <div class="tab"><span class="ic">📝</span>Notes</div>
-            </div>
-          </div>
-        </div>
-        <div class="cap"><b>Aujourd'hui.</b> Salutation sobre, une carte « brief » dominante, 2 rappels max puis « Tout voir ».</div>
-      </div>
-
-      <!-- RÉGLAGES -->
-      <div class="framewrap">
-        <div class="phone">
-          <div class="screen">
-            <div class="statusbar"><span>9:41</span><span>5G ▪ 100%</span></div>
-            <div class="body">
-              <div class="vhead">
-                <div class="rbtn" style="opacity: 0"></div>
-                <div class="t">Réglages</div>
-                <div class="rbtn glass-thin">✕</div>
-              </div>
-              <div class="scroll">
-                <div class="fn dim" style="padding: 2px 4px; text-transform: uppercase; letter-spacing: 0.04em">Nova</div>
-                <div class="cell">
-                  <div class="row"><span class="tiicon" style="background: rgb(10 132 255 / 0.2); color: var(--sys-blue)">🧠</span><div style="flex: 1" class="sh">IA locale</div><span class="chev">›</span></div>
-                  <div class="row"><span class="tiicon" style="background: rgb(48 209 88 / 0.2); color: var(--sys-green)">🔌</span><div style="flex: 1" class="sh">Connecteurs</div><span class="pill">Coffre verrouillé</span><span class="chev">›</span></div>
-                  <div class="row"><span class="tiicon" style="background: rgb(191 90 242 / 0.2); color: var(--sys-purple)">📱</span><div style="flex: 1" class="sh">Appareils</div><span class="chev">›</span></div>
-                </div>
-                <div class="fn dim" style="padding: 2px 4px; text-transform: uppercase; letter-spacing: 0.04em">Services</div>
-                <div class="cell">
-                  <div class="row"><span class="tiicon" style="background: rgb(255 159 10 / 0.2); color: var(--sys-orange)">🔔</span><div style="flex: 1" class="sh">Notifications</div><span class="chev">›</span></div>
-                  <div class="row"><span class="tiicon" style="background: rgb(48 209 88 / 0.2); color: var(--sys-green)">🎵</span><div style="flex: 1" class="sh">Musique</div><span class="chev">›</span></div>
-                </div>
-                <div class="fn dim" style="padding: 2px 4px; text-transform: uppercase; letter-spacing: 0.04em">Système</div>
-                <div class="cell">
-                  <div class="row"><span class="tiicon" style="background: var(--fill); color: var(--label)">🛠</span><div style="flex: 1" class="sh">Entretien & mises à jour</div><span class="pill"><span class="dot" style="background: var(--sys-green)"></span>À jour</span><span class="chev">›</span></div>
-                </div>
-              </div>
-            </div>
-            <div class="tabbar glass-thick">
-              <div class="tab"><span class="ic">☀️</span>Aujourd'hui</div>
-              <div class="tab"><span class="ic">🎫</span>Tickets</div>
-              <div class="tab mid"><span class="ic">🎙</span>Chat</div>
-              <div class="tab"><span class="ic">✓</span>Todo</div>
-              <div class="tab"><span class="ic">📝</span>Notes</div>
-            </div>
-          </div>
-        </div>
-        <div class="cap"><b>Réglages.</b> Rubriques groupées (Nova / Services / Système), icônes teintées, valeurs à droite, détails repliés.</div>
-      </div>
-
-      <!-- TODO -->
-      <div class="framewrap">
-        <div class="phone">
-          <div class="screen">
-            <div class="statusbar"><span>9:41</span><span>5G ▪ 100%</span></div>
-            <div class="body">
-              <div class="vhead">
-                <div class="rbtn glass-thin">☰</div>
-                <div class="t">Todo</div>
-                <div class="rbtn glass-thin">⋯</div>
-              </div>
-              <div class="scroll">
-                <div class="fn" style="padding: 2px 4px; color: var(--sys-red); text-transform: uppercase; letter-spacing: 0.04em">Retard</div>
-                <div class="cell"><div class="row"><span class="check"></span><div style="flex: 1" class="bd">Rappeler le fournisseur</div></div></div>
-                <div class="fn dim" style="padding: 2px 4px; text-transform: uppercase; letter-spacing: 0.04em">Aujourd'hui</div>
-                <div class="cell">
-                  <div class="row"><span class="check on">✓</span><div class="bd" style="flex: 1; text-decoration: line-through; color: var(--label-2)">Commit &amp; push</div></div>
-                  <div class="row"><span class="check"></span><div style="flex: 1" class="bd">Finir la refonte design</div></div>
-                </div>
-                <div class="fn dim" style="padding: 2px 4px; text-transform: uppercase; letter-spacing: 0.04em">À venir</div>
-                <div class="cell"><div class="row"><span class="check"></span><div style="flex: 1" class="bd">Préparer la démo</div></div></div>
-              </div>
-              <div class="composer glass" style="margin-bottom: 60px">
-                <div style="flex: 1; color: var(--label-3); font-size: 14px; padding-left: 4px">Nouvelle tâche…</div>
-                <div class="sendbtn">＋</div>
-              </div>
-            </div>
-            <div class="tabbar glass-thick">
-              <div class="tab"><span class="ic">☀️</span>Aujourd'hui</div>
-              <div class="tab"><span class="ic">🎫</span>Tickets</div>
-              <div class="tab mid"><span class="ic">🎙</span>Chat</div>
-              <div class="tab on"><span class="ic">✓</span>Todo</div>
-              <div class="tab"><span class="ic">📝</span>Notes</div>
-            </div>
-          </div>
-        </div>
-        <div class="cap"><b>Todo.</b> Cases iOS groupées par échéance, champ d'ajout collant, suppression au swipe (poubelle cachée).</div>
-      </div>
-
-      <!-- TICKETS -->
-      <div class="framewrap">
-        <div class="phone">
-          <div class="screen">
-            <div class="statusbar"><span>9:41</span><span>5G ▪ 100%</span></div>
-            <div class="body">
-              <div class="vhead">
-                <div class="rbtn glass-thin">☰</div>
-                <div class="t">Tickets</div>
-                <div class="rbtn glass-thin">＋</div>
-              </div>
-              <div class="scroll">
-                <div class="seg"><span class="on">En cours</span><span>À faire</span><span>Fait</span></div>
-                <div class="glass r16" style="padding: 11px 13px">
-                  <div style="display: flex; gap: 8px; align-items: center">
-                    <span class="dot" style="background: var(--sys-orange)"></span>
-                    <div class="sh" style="font-weight: 600">#1154 Refonte design</div>
-                  </div>
-                  <div class="fn muted" style="margin-top: 4px; padding-left: 15px">Maquettes + instructions par écran</div>
-                </div>
-                <div class="glass r16" style="padding: 11px 13px">
-                  <div style="display: flex; gap: 8px; align-items: center">
-                    <span class="dot" style="background: var(--sys-orange)"></span>
-                    <div class="sh" style="font-weight: 600">#1152 Déverrouillage Bitwarden</div>
-                  </div>
-                  <div class="fn muted" style="margin-top: 4px; padding-left: 15px">Bouton dans les Réglages</div>
-                </div>
-                <div class="glass r16" style="padding: 11px 13px; opacity: 0.8">
-                  <div style="display: flex; gap: 8px; align-items: center">
-                    <span class="dot" style="background: var(--sys-blue)"></span>
-                    <div class="sh" style="font-weight: 600">#1150 Coupures de connexion</div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="tabbar glass-thick">
-              <div class="tab"><span class="ic">☀️</span>Aujourd'hui</div>
-              <div class="tab on"><span class="ic">🎫</span>Tickets</div>
-              <div class="tab mid"><span class="ic">🎙</span>Chat</div>
-              <div class="tab"><span class="ic">✓</span>Todo</div>
-              <div class="tab"><span class="ic">📝</span>Notes</div>
-            </div>
-          </div>
-        </div>
-        <div class="cap"><b>Tickets.</b> Filtre segmenté iOS, une puce de statut, titre + 1 ligne. Le détail s'ouvre sur la fiche.</div>
-      </div>
-
-      <!-- TIROIR / MACHINES -->
-      <div class="framewrap">
-        <div class="phone">
-          <div class="screen" style="background: #000">
-            <div class="statusbar"><span>9:41</span><span>5G ▪ 100%</span></div>
-            <div class="body" style="padding: 4px 10px 0">
-              <div class="glass-thick r22" style="flex: 1; margin-bottom: 10px; padding: 12px; display: flex; flex-direction: column; gap: 10px; min-height: 0">
-                <div style="display: flex; align-items: center; gap: 8px">
-                  <span class="tiicon" style="background: var(--sys-blue); color: #fff">🪐</span>
-                  <div style="flex: 1"><div class="sh" style="font-weight: 700">Nova</div></div>
-                  <div class="rbtn glass-thin">🔍</div>
-                  <div class="rbtn glass-thin">⧉</div>
-                </div>
-                <div class="glass-thin r12" style="padding: 8px 10px; color: var(--label-3); font-size: 13px">Rechercher</div>
-                <div class="fn dim" style="padding: 0 2px">Aujourd'hui</div>
-                <div class="glass-thin r12" style="padding: 9px 11px"><div class="sh">Coucou</div></div>
-                <div class="fn dim" style="padding: 0 2px">Hier</div>
-                <div class="glass-thin r12" style="padding: 9px 11px"><div class="sh" style="color: var(--label-2)">C'est quoi ce morceau ?</div></div>
-                <div style="margin-top: auto; display: flex; flex-direction: column; gap: 8px">
-                  <div class="fn dim" style="padding: 0 2px">Machines</div>
-                  <div class="glass r16" style="padding: 10px 12px; display: flex; align-items: center; gap: 10px">
-                    <span class="tiicon" style="background: rgb(48 209 88 / 0.2); color: var(--sys-green)">▦</span>
-                    <div style="flex: 1"><div class="sh">PC Fixe 7900XT</div><div class="fn" style="color: var(--sys-green)">Allumé · modèle chargé</div></div>
-                    <div class="sw on"></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="cap"><b>Tiroir / Machines.</b> Conversations épurées + recherche ; chaque machine une carte avec gros interrupteur et état court (détails techniques repliés).</div>
-      </div>
-
-      <!-- NOTES -->
-      <div class="framewrap">
-        <div class="phone">
-          <div class="screen">
-            <div class="statusbar"><span>9:41</span><span>5G ▪ 100%</span></div>
-            <div class="body">
-              <div class="vhead">
-                <div class="rbtn glass-thin">☰</div>
-                <div class="t">Notes</div>
-                <div class="rbtn glass-thin">＋</div>
-              </div>
-              <div class="scroll">
-                <div class="glass r16" style="padding: 12px 13px">
-                  <div class="sh" style="font-weight: 600">Idées refonte</div>
-                  <div class="fn muted" style="margin-top: 3px">23 déc · iOS, liquid glass, moins d'info mais efficace…</div>
-                </div>
-                <div class="glass r16" style="padding: 12px 13px">
-                  <div class="sh" style="font-weight: 600">Courses</div>
-                  <div class="fn muted" style="margin-top: 3px">21 déc · café, pain, piles AA…</div>
-                </div>
-                <div class="glass r16" style="padding: 12px 13px">
-                  <div class="sh" style="font-weight: 600">Réunion produit</div>
-                  <div class="fn muted" style="margin-top: 3px">18 déc · priorités Q1, roadmap…</div>
-                </div>
-              </div>
-              <div style="flex: 0 0 auto; display: grid; place-items: center; margin: 4px 0 64px">
-                <div style="width: 54px; height: 54px; border-radius: 999px; background: var(--sys-red); display: grid; place-items: center; box-shadow: 0 10px 24px -6px rgb(255 69 58 / 0.6)">🎙</div>
-              </div>
-            </div>
-            <div class="tabbar glass-thick">
-              <div class="tab"><span class="ic">☀️</span>Aujourd'hui</div>
-              <div class="tab"><span class="ic">🎫</span>Tickets</div>
-              <div class="tab mid"><span class="ic">🎙</span>Chat</div>
-              <div class="tab"><span class="ic">✓</span>Todo</div>
-              <div class="tab on"><span class="ic">📝</span>Notes</div>
-            </div>
-          </div>
-        </div>
-        <div class="cap"><b>Notes.</b> Cartes titre + date + aperçu ; un seul bouton d'enregistrement vocal ; éditeur plein écran épuré.</div>
-      </div>
-
-      <!-- MUSIQUE -->
-      <div class="framewrap">
-        <div class="phone">
-          <div class="screen">
-            <div class="statusbar"><span>9:41</span><span>5G ▪ 100%</span></div>
-            <div class="body">
-              <div class="vhead">
-                <div class="rbtn glass-thin">☰</div>
-                <div class="t">Musique</div>
-                <div class="rbtn glass-thin">⋯</div>
-              </div>
-              <div class="scroll" style="justify-content: center; gap: 18px; padding-bottom: 60px">
-                <div class="cover"></div>
-                <div style="text-align: center">
-                  <div style="font-size: 18px; font-weight: 700">Nightcall</div>
-                  <div class="muted sh">Kavinsky</div>
-                </div>
-                <div class="prog"><i></i></div>
-                <div style="display: flex; align-items: center; justify-content: center; gap: 26px; font-size: 22px">
-                  <span class="muted">⏮</span>
-                  <div class="circ glass" style="width: 56px; height: 56px; font-size: 24px">⏸</div>
-                  <span class="muted">⏭</span>
-                </div>
-              </div>
-            </div>
-            <div class="tabbar glass-thick">
-              <div class="tab"><span class="ic">☀️</span>Aujourd'hui</div>
-              <div class="tab"><span class="ic">🎫</span>Tickets</div>
-              <div class="tab mid"><span class="ic">🎙</span>Chat</div>
-              <div class="tab"><span class="ic">✓</span>Todo</div>
-              <div class="tab"><span class="ic">🎵</span>Musique</div>
-            </div>
-          </div>
-        </div>
-        <div class="cap"><b>Musique.</b> Pochette large, contrôles en verre, progression fine. File d'attente / appareils derrière un geste.</div>
-      </div>
+    <div class="cell outils" data-quand="outils">
+      ${outil('search', 'Mémoire : « API mobile »')}${outil('terminal', 'Lecture des routes')}${outil('file-text', 'docs/api.md', `<span class="s rouge" data-quand="encours">Refusé</span><span data-sauf="encours">${i('check', 'gris')}</span>`)}
     </div>
+    <div class="rep">
+      <p>Oui. L’appli parle à Nova par une API locale, sur le port <code>8420</code>. Chaque appareil s’appaire une fois, puis garde son jeton.</p>
+      <p>Les trois routes utiles sont la conversation, les tâches et les notifications.</p>
+    </div>
+  </div>`;
+const suite = `
+  <div class="bulle" style="margin-top:32px">Vérifie les dépendances du projet.</div>
+  <div class="tour">
+    <div class="qui"><button type="button">${i('globe')}Claude Code</button><button type="button">5 outils ${chev}</button></div>
+    <div class="rep">
+      <p data-sauf="encours">Tout est à jour, sauf deux paquets sans risque connu. Je peux les passer à la version suivante et relancer les tests.</p>
+      <p data-quand="encours">Je lance l’audit des paquets, puis les tests.</p>
+    </div>
+  </div>`;
+const saisie = `
+  <div class="saisie-boite glass">
+    <div class="activite" data-quand="encours"><span class="pts"><i></i><i></i><i></i></span><span class="t1">Claude vérifie les paquets</span><span class="num">1 min 02</span></div>
+    <div class="saisie">
+      <button type="button" class="cerveau" data-sauf="voix" data-bascule="moteur">${i('route')}<span data-sauf="ecrire">Auto</span><span class="rouge" data-quand="sanslimite" aria-label="Sans limite">${i('shield-off')}</span></button>
+      <div class="champ" data-sauf="ecrire voix">Demande à Nova…</div>
+      <div class="champ ecrit" data-quand="ecrire">Mets à jour les deux paquets, relance les tests et dis-moi ce qui casse</div>
+      <div class="champ ecrit" data-quand="voix" style="padding-left:14px">Je t’écoute<span class="s" style="display:block">Le message part quand tu te tais</span></div>
+      <button type="button" class="cercle" aria-label="Dicter un message" data-sauf="voix">${i('mic')}</button>
+      <button type="button" class="cercle bleuplein" aria-label="Envoyer" data-quand="ecrire">${i('arrow-up')}</button>
+      <button type="button" class="cercle stop" aria-label="Arrêter" data-quand="encours">${i('square', 'plein')}</button>
+    </div>
+  </div>`;
+const cerveau = (n, l, d, on) =>
+  `<button type="button" class="l" role="menuitemradio" aria-checked="${!!on}">${i(n, on ? '' : 'gris')}<span class="corps sub">${l}</span>${on ? `<span class="s">${d}</span>` : ''}${on ? i('check', 'bleu') : ''}</button>`;
+const menuMoteur = (style) => `
+  <div class="menu glass-menu" data-quand="moteur" style="${style}">
+    ${cerveau('route', 'Auto', 'Nova choisit', true)}
+    <h5>Reste à la maison</h5>
+    ${cerveau('cpu', 'IA locale')}${cerveau('monitor', 'PC à GPU')}${cerveau('lock', 'Privé, sans filtre ni outils')}
+    <h5>Passe par internet</h5>
+    ${cerveau('globe', 'Claude')}${cerveau('globe', 'Codex')}${cerveau('globe', 'Antigravity')}${cerveau('globe', 'Gemini')}
+    <hr />
+    <h5>Permissions</h5>
+    <div style="padding:4px 8px 6px">
+      <div class="seg" role="radiogroup" aria-label="Permissions" data-seg><button type="button" role="radio" aria-checked="false">Demander</button><button type="button" role="radio" aria-checked="true">Équilibré</button><button type="button" role="radio" aria-checked="false" data-limite>Sans limite</button></div>
+      <p class="s" data-sauf="sanslimite" style="padding:8px 6px 4px">Libre en local, confirme le sensible.</p>
+      <div data-quand="sanslimite"><div style="display:flex;align-items:center;gap:12px;padding:12px 6px 4px"><span class="s" style="flex:1">Confirmer quand même mails, publications et suppressions</span>${sw(true, 'Garde-fou')}</div></div>
+    </div>
+  </div>`;
+const SESSION = rond([
+  ['panel-right', 'Session'],
+  ['square-pen', 'Nouvelle conversation'],
+]);
+const chat = () => `
+  ${barre('API de l’appli mobile', SESSION, { grand: false })}
+  <div class="fil" style="padding-top:118px;padding-bottom:204px">${fil}${suite}</div>
+  <div class="bas" data-sauf="valider">
+    <div data-quand="continuer" style="padding:0 0 10px"><button type="button" class="puce glass">${i('globe')}Continuer avec Claude Code</button></div>
+    ${saisie}
+  </div>
+  ${menuMoteur('left:16px;width:300px;bottom:146px')}
+  <div class="menu glass-menu" data-quand="modele" style="left:16px;top:252px;width:320px;padding:14px 16px">
+    <p class="semi sub">PC à GPU</p>
+    <p class="s" style="margin-bottom:10px">La demande n’a pas quitté la maison.</p>
+    <p class="mono gris" style="overflow-wrap:anywhere">hf.co/exemple/Modele-35B-Instruct-GGUF:IQ3_M</p>
+    <p class="s num" style="margin-top:10px">42 tokens/s, 6,2 s</p>
+  </div>
+  <div class="bas" data-quand="valider">
+    <div class="glass-thick" style="border-radius:28px;padding:20px">
+      <p class="s" style="display:flex;justify-content:space-between"><span>Modifie la machine maison</span><span>2 autres en attente</span></p>
+      <p class="semi" style="font-size:20px;line-height:25px;margin-top:6px">Modifier docs/api.md ?</p>
+      <p class="sub gris" style="margin-top:6px">Claude veut corriger une route dans la documentation.</p>
+      <button type="button" class="sub bleu z">Voir la modification</button>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:8px"><button type="button" class="btn">Refuser</button><button type="button" class="btn plein">Autoriser</button></div>
+      <button type="button" class="btn" style="margin-top:10px">Toujours, dans cette session</button>
+    </div>
+  </div>
+  <div data-sauf="ecrire">${onglets('chat')}</div>
+  <div data-quand="ecrire">${clavier}</div>`;
+const idee = (n, t) => `<button type="button" class="puce glass" style="height:44px;font-size:15px;padding:0 16px">${i(n)}${t}</button>`;
+const chatVide = () => `
+  ${barre('Nova', rond([['square-pen', 'Nouvelle conversation']]), { grand: false })}
+  <div class="vide">${NOVA(56)}<h3 data-sauf="voix">Que veux-tu que je fasse ?</h3></div>
+  <div class="bas">
+    <div class="defile" data-sauf="voix" style="margin:0 -16px 12px;padding:0 16px">${idee('folder-search', 'Retrouver un document')}${idee('mail', 'Lire mes mails')}${idee('hard-drive', 'Trier Téléchargements')}${idee('app-window', 'Applications')}${idee('key-round', 'Coffre Bitwarden')}${idee('trending-up', 'Veille sur un sujet')}</div>
+    ${saisie}
+  </div>
+  ${menuMoteur('left:16px;width:300px;bottom:146px')}
+  <div data-sauf="voix">${onglets('chat').replace('class="nova"', 'class="nova" data-bascule="voix"')}</div>
+  <div data-quand="voix">${onglets('chat').replace('class="nova"', 'class="nova" data-bascule="voix"').replace('Parler à Nova', 'Arrêter la conversation').replace(i('audio-lines'), i('square', 'plein'))}</div>`;
 
-    <p class="legend">
-      Icônes : emoji en placeholder — dans l'app, garder les icônes Lucide actuelles. Couleurs et
-      verre = tokens réels de <code>styles/globals.css</code>. Ces écrans montrent la direction, pas
-      le pixel final.
-    </p>
-  </body>
+/* ── Aujourd'hui ── */
+const tache = (t, m) =>
+  `<div class="l haut"><button type="button" class="coche z" role="checkbox" aria-checked="false" aria-label="${t}" data-coche>${i('check', '', 'opacity:0')}</button><button type="button" class="corps">${t}${m ? `<span class="s meta">${m}</span>` : ''}</button></div>`;
+const auj = () => `
+  ${barre('Aujourd’hui')}
+  <div class="fil" data-fil>
+    ${grand('Aujourd’hui', 'mercredi 23 décembre')}
+    <section class="cell" style="margin-bottom:24px">
+      <div class="bloc" style="padding:18px 16px">
+        <p style="font-size:22px;line-height:28px;font-weight:600;letter-spacing:-0.01em">Trois choses à faire, <span class="gris">dont une en retard.</span></p>
+      </div>
+      <div class="bloc" data-sauf="flash" style="padding:12px 16px 14px">
+        <button type="button" data-bascule="flash" style="display:flex;align-items:center;gap:14px;width:100%"><span class="cercle bleuplein" style="width:44px;height:44px">${i('play', 'plein')}</span><span><span style="display:block">Écouter le flash info</span><span class="s">Météo, agenda et titres du jour</span></span></button>
+      </div>
+      <div class="bloc" data-quand="flash" style="padding:12px 16px 14px">
+        <div style="display:flex;align-items:center;gap:14px"><button type="button" class="cercle bleuplein" style="width:44px;height:44px" aria-label="Pause">${i('pause', 'plein')}</button><span style="flex:1"><span style="display:block">Flash info</span><span class="s">Préparé à 7 h 00</span></span><button type="button" class="cercle z gris" aria-label="Fermer le flash info" data-bascule="flash">${i('x')}</button></div>
+        <div class="jauge regle" style="margin:18px 0 10px"><i style="width:37%"></i><b style="left:37%"></b></div>
+        <div style="display:flex;justify-content:space-between" class="s num"><span>0:26</span><span>1:10</span></div>
+        <div style="display:flex;gap:24px;margin-bottom:-8px" class="sub bleu"><button type="button" class="z">Lire le texte</button><button type="button" class="z">Actualiser</button></div>
+      </div>
+    </section>
+    <section class="groupe"><h4><span>À faire</span></h4><div class="cell" style="--retrait:50px">
+      ${tache('Rappeler le garage', `<span class="rouge">hier à 18 h</span>`)}
+      ${tache('Finir la maquette', `${i('bell')}20 h`)}
+      <button type="button" class="l"><span class="corps bleu">Tout voir</span><span class="v">1 autre</span>${chev}</button>
+    </div></section>
+    ${groupe(
+      'Tickets',
+      `<button type="button" class="l"><span class="corps"><span class="t1" style="display:block">Export complet des données</span><span class="s t1" style="display:block">Ensuite : écrire le test d’export</span></span>${anneau(2, 6)}</button>
+       <button type="button" class="l"><span class="corps">Bloqué</span><span class="v rouge">1</span>${chev}</button>
+       <button type="button" class="l"><span class="corps">En cours</span><span class="v">4</span>${chev}</button>`
+    )}
+    <div data-quand="soir">${groupe('Demain', heure('9 h', 'Poster le colis') + heure('', 'Arroser les plantes'))}</div>
+    ${groupe(
+      '',
+      `
+       <div class="bloc" data-quand="semaine"><p class="semi">Ta semaine</p><p class="sub gris" style="margin-top:4px">12 tâches faites, 4 ajoutées, 3 tickets fermés. Quatre tâches à venir.</p><p class="sub" style="margin-top:12px">Sans mouvement depuis une semaine</p><p class="sub bleu" style="margin-top:2px">Raccourcis clavier dans les notes</p></div>
+       <button type="button" class="l" data-sauf="semaine" data-bascule="semaine"><span class="corps">Ta semaine</span>${chev}</button>`
+    )}
+  </div>
+  <div data-quand="musique">${mini}</div>
+  ${onglets('today')}`;
+
+/* ── Réglages ── */
+const tuile = (n, c) => `<span class="tuile" style="background:var(--sys-${c})">${i(n)}</span>`;
+const rub = (n, c, l, v = '') =>
+  `<button type="button" class="l">${tuile(n, c)}<span class="corps t1">${l}</span>${v ? `<span class="v">${v}</span>` : ''}${chev}</button>`;
+const feuille = (titre, corps, gauche = '<span></span>', droite = rond([['x', 'Fermer']])) =>
+  `<div class="voile"></div><div class="feuille"><header><span>${gauche}</span><b>${titre}</b><span>${droite}</span></header><div class="int">${corps}</div></div>`;
+const RETOUR = rond([['chevron-left', 'Réglages']]);
+const reglages = () =>
+  feuille(
+    'Réglages',
+    `<div style="--retrait:57px">
+    ${groupe('Nova', rub('cpu', 'purple', 'IA locale') + rub('plug', 'orange', 'Connecteurs', 'Coffre verrouillé') + rub('smartphone', 'blue', 'Appareils', '3')).replace('class="cell"', 'class="cell" style="--retrait:57px"')}
+    ${groupe('Services', rub('bell', 'red', 'Notifications') + rub('music-2', 'green', 'Spotify', 'Relié')).replace('class="cell"', 'class="cell" style="--retrait:57px"')}
+    ${groupe('Système', rub('app-window', 'indigo', 'Appli Nova Studio', '0.1.1') + rub('wrench', 'gray', 'Entretien et mises à jour', '<span class="badge" style="position:static;display:inline-block;background:var(--sys-blue-fill);min-width:20px;height:20px;line-height:20px;font-size:13px">1</span>') + rub('monitor', 'gray', 'Cette machine', 'macOS')).replace('class="cell"', 'class="cell" style="--retrait:57px"')}
+    ${groupe('', `<button type="button" class="l bleu">Relancer l’assistant de configuration</button>`)}
+    </div>`
+  );
+const val = (l, v, c = '') =>
+  `<div class="l"><span class="corps">${l}</span><span class="v num ${c}">${v}</span></div>`;
+const entretien = () =>
+  feuille(
+    'Entretien',
+    `<div class="cell" style="padding:18px 16px 16px;margin-bottom:24px">
+       <p style="font-size:22px;line-height:28px;font-weight:600">Une mise à jour est prête</p>
+       <p class="sub gris" style="margin-top:4px">4 nouveautés. Nova attend d’être au repos, puis redémarre en 1 à 3 min.</p>
+       <div style="display:flex;gap:10px;margin-top:16px"><button type="button" class="btn plein petit">Mettre à jour</button><button type="button" class="btn petit">Voir les nouveautés</button></div>
+     </div>
+     ${groupe('État', `<button type="button" class="l"><span class="corps">Version</span><span class="v">vérifiée à 9 h 32</span>${chev}</button>` + val('Studio, IA locale, voix', 'Tout fonctionne') + val('Disque', '412 Go libres') + val('Bases', '38 Mo') + val('Quota GitHub', '4 812 sur 5 000') + `<button type="button" class="l" data-bascule="erreurs"><span class="corps">Journaux</span><span class="v orange">2 erreurs récentes</span>${chev}</button><div class="bloc mono gris" data-quand="erreurs">09:12 voix : délai dépassé, relancée<br />08:47 agenda : réponse vide</div>`)}
+     ${groupe('Sauvegardes', val('Dernière', 'cette nuit, 3 h 30') + `<button type="button" class="l"><span class="corps">Copie ailleurs</span><span class="v">Désactivée</span>${chev}</button><button type="button" class="l"><span class="corps">Restaurer</span>${chev}</button><button type="button" class="l bleu">Sauvegarder maintenant</button>`)}
+     ${groupe('', `<button type="button" class="l"><span class="corps">Revenir à la version précédente</span>${chev}</button>`)}`,
+    RETOUR
+  );
+const ligneC = (n, v = '', c = '') =>
+  `<button type="button" class="l"><span class="corps">${n}</span><span class="v ${c}">${v}</span>${chev}</button>`;
+const connecteurs = () =>
+  feuille(
+    'Connecteurs',
+    `<div class="cell" style="margin-bottom:24px"><button type="button" class="l"><span class="corps">Coffre Bitwarden</span><span class="v">Verrouillé</span>${chev}</button><button type="button" class="l bleu" data-bascule="coffre">Déverrouiller</button></div>
+     ${groupe('Pour l’IA locale', ligneC('Mails') + ligneC('Agenda') + ligneC('Fichiers') + ligneC('Navigateur', 'Ne répond pas', 'orange') + ligneC('Traduction', 'Désactivé'))}
+     ${groupe('Pour Claude et Gemini', ligneC('Recherche de code'))}
+     ${groupe('', `<button type="button" class="l bleu">Recharger la liste</button>`)}`,
+    RETOUR
+  ) +
+  `<div data-quand="coffre"><div class="voile" style="z-index:43"></div><div class="glass-thick" style="position:absolute;left:16px;right:16px;top:230px;z-index:44;border-radius:28px;padding:20px">
+    <p class="semi" style="font-size:20px;line-height:25px">Déverrouiller le coffre</p>
+    <p class="sub gris" style="margin-top:6px">Le mot de passe va à la machine maison, jamais au modèle.</p>
+    <div style="height:48px;border-radius:14px;background:var(--fill-2);margin:16px 0;display:flex;align-items:center;padding:0 14px;color:var(--label-3)">Mot de passe maître</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><button type="button" class="btn" data-bascule="coffre">Annuler</button><button type="button" class="btn plein">Déverrouiller</button></div>
+  </div></div>`;
+const connecteur = () =>
+  feuille(
+    'Navigateur',
+    `${groupe('', `<div class="l"><span class="corps">Utilisé par l’IA locale</span>${sw(true, 'Navigateur')}</div><div class="l"><span class="corps">État</span><span class="v orange">Ne répond pas</span></div><button type="button" class="l bleu">Relancer</button>`)}
+     ${groupe('Outils', ['Ouvrir une page', 'Lire la page', 'Remplir un champ', 'Capturer l’écran'].map((x) => `<div class="l"><span class="corps">${x}</span></div>`).join(''), '4')}`,
+    rond([['chevron-left', 'Connecteurs']])
+  );
+
+/* ── Todo ── */
+const TODO_D = rond([
+  ['calendar-days', 'Agenda', 'data-bascule="agenda"'],
+  ['ellipsis', 'Projets et notifications', 'data-bascule="plus"'],
+]);
+const ajout = `<div class="saisie glass" data-sauf="saisie"><div class="champ" style="padding-left:14px">Une tâche, un rappel…</div><button type="button" class="cercle" aria-label="Ajouter">${i('plus')}</button></div>`;
+const grp50 = (t, c, n, cls = '') => groupe(t, c, n, cls).replace('class="cell"', 'class="cell" style="--retrait:50px"');
+const todo = () => `
+  ${barre('Todo', TODO_D)}
+  <div class="fil" data-fil style="padding-bottom:180px">
+    ${grand('Todo', '2 aujourd’hui, 1 en retard')}
+    <div data-sauf="agenda">
+    ${grp50('En retard', tache('Rappeler le garage', `<span class="rouge">hier à 18 h</span>`), '1')}
+    ${grp50('Aujourd’hui', tache('Finir la maquette', `${i('bell')}20 h`) + tache('Acheter des piles', ''), '2')}
+    ${grp50('7 prochains jours', tache('Poster le colis', `${i('bell')}demain à 9 h`) + tache('Arroser les plantes', `${i('calendar-days')}demain`) + tache('Préparer la démo', `${i('bell')}vendredi à 10 h`) + tache('Payer l’assurance', `${i('repeat')}lundi, chaque mois`), '4')}
+    ${grp50('Plus tard', tache('Trier les photos', '') + tache('Changer le filtre à eau', `${i('calendar-days')}12 janvier`), '2')}
+    <section class="groupe"><button type="button" class="h4"><span>Fait</span><span class="n bleu">Afficher 14</span></button></section>
+    </div>
+    <div data-quand="agenda">
+    ${groupe('En retard', heure('hier', 'Rappeler le garage'))}
+    ${groupe('Aujourd’hui', heure('20 h', 'Finir la maquette') + heure('', 'Acheter des piles'))}
+    ${groupe('Jeudi 24 décembre', heure('9 h', 'Poster le colis') + heure('', 'Arroser les plantes'))}
+    ${groupe('Vendredi 25 décembre', heure('10 h', 'Préparer la démo'))}
+    ${groupe('Lundi 28 décembre', heure('', 'Payer l’assurance'))}
+    </div>
+  </div>
+  <div class="bas">${ajout}</div>
+  <div class="menu glass-menu" data-quand="plus" style="right:16px;top:102px;width:250px">
+    <h5>Projet</h5>${cerveau('check', 'Tous', '', true).replace(i('check'), '')}${cerveau('check', 'Maison').replace(i('check', 'gris'), '')}${cerveau('check', 'Travail').replace(i('check', 'gris'), '')}<hr />
+    <button type="button" class="l">${i('bell', 'gris')}<span class="corps sub">Notifications</span><span class="s">Activées</span></button>
+  </div>
+  ${onglets('todo')}`;
+function heure(h, t) {
+  return `<button type="button" class="l"><span class="v num" style="width:48px">${h}</span><span class="corps t1">${t}</span></button>`;
+}
+const todoAjout = () => `
+  ${barre('Todo', TODO_D)}
+  <div class="fil" data-fil>
+    ${grand('Todo', '2 aujourd’hui, 1 en retard')}
+    ${grp50('En retard', `<div class="glisse"><button type="button" class="sup" aria-label="Supprimer Rappeler le garage">Supprimer</button>${tache('Rappeler le garage', `<span class="rouge">hier à 18 h</span>`)}</div>`, '1')}
+    ${grp50('Aujourd’hui', tache('Finir la maquette', `${i('bell')}20 h`) + tache('Acheter des piles', ''), '2')}
+  </div>
+  <div class="bas" style="bottom:302px;z-index:26">
+    <div class="defile" style="padding:0 2px 10px"><button type="button" class="puce glass" aria-label="Retirer le rappel du lundi à 9 h"><span class="bleu">${i('bell')}</span>lundi à 9 h ${i('x', 'gris')}</button><button type="button" class="puce glass">${i('calendar-clock')}Date</button><button type="button" class="puce glass">${i('link-2')}Page</button></div>
+    <div class="saisie glass"><div class="champ ecrit" style="padding-left:14px">Appeler le garage <span class="bleu">lundi 9h</span></div><button type="button" class="cercle bleuplein" aria-label="Ajouter">${i('arrow-up')}</button></div>
+  </div>
+  ${clavier}`;
+const todoFiche = () => `
+  ${todo()}
+  <div class="voile"></div>
+  <div class="feuille" style="top:150px"><header><span></span><b></b><span>${rond([['x', 'Fermer']])}</span></header>
+  <div class="int">
+    <p style="font-size:22px;line-height:28px;font-weight:600;padding:0 4px">Rappeler le garage</p>
+    <p class="gris" style="padding:6px 4px 20px">Demander le devis pour les freins.</p>
+    <div class="defile" style="margin:0 -16px 24px;padding:0 16px"><button type="button" class="puce">Dans 1 h</button><button type="button" class="puce">Ce soir 18 h</button><button type="button" class="puce">Demain 9 h</button><button type="button" class="puce">Lundi 9 h</button></div>
+    ${groupe('', ligneV('Rappel', '<span class="rouge">hier à 18 h</span>') + ligneV('Répéter', 'Jamais') + ligneV('Échéance', 'Aucune'))}
+    ${groupe('', ligneV('Priorité', 'Normale') + ligneV('Projet', 'Maison') + ligneV('Ticket et page', 'Aucun'))}
+    ${groupe('', `<button type="button" class="l rouge">Supprimer la tâche</button>`)}
+  </div></div>`;
+function ligneV(l, v) {
+  return `<button type="button" class="l"><span class="corps">${l}</span><span class="v">${v}</span>${i('chevrons-up-down', 'chev')}</button>`;
+}
+
+/* ── Tickets ── */
+const ticket = (t, m, a, enfant) =>
+  `<button type="button" class="l haut" style="${enfant ? 'padding-left:36px' : ''}"><span class="corps"><span class="t2">${t}</span><span class="s t1 meta" style="display:flex">${m}</span></span><span style="padding-top:1px">${a || ''}</span></button>`;
+const tickets = () => `
+  ${barre('Tickets', rond([['search', 'Chercher un ticket'], ['plus', 'Nouveau ticket']]))}
+  <div class="fil" data-fil>
+    ${grand('Tickets', '4 en cours, 1 bloqué')}
+    <div class="seg" role="radiogroup" aria-label="Filtrer par type" data-seg style="margin-bottom:24px"><button type="button" role="radio" aria-checked="true">Tout</button><button type="button" role="radio" aria-checked="false">Bugs</button><button type="button" role="radio" aria-checked="false">Fonctions</button><button type="button" role="radio" aria-checked="false">Plans</button></div>
+    ${groupe('<span class="pt bleu" style="margin-right:8px"></span>En cours', ticket('Export complet des données', '<span class="pt bleu" style="width:6px;height:6px"></span><span style="color:var(--label)">Claude y travaille</span>', anneau(2, 6)) + ticket('Inclure les pièces jointes', `${i('corner-down-right')}#128, écrire le test`, anneau(3, 4), true) + ticket('Coupures de connexion pendant une réponse longue', '#121, relire les journaux', anneau(5, 8)) + ticket('Nouvel écran d’accueil', '#117', ''), '4')}
+    ${groupe('<span class="pt rouge" style="margin-right:8px"></span>Bloqué', ticket('Copie des sauvegardes ailleurs', `<span class="rouge" style="display:inline-flex;gap:5px;align-items:center">${i('lock')}Attend #121</span>`, ''), '1')}
+    ${groupe('<span class="pt" style="margin-right:8px;color:var(--sys-gray)"></span>À faire', ticket('Dictée en arrière-plan', '#130', '') + ticket('Raccourcis clavier dans les notes', '#126', '') + `<button type="button" class="l bleu">7 autres</button>`, '9')}
+    <section class="groupe"><button type="button" class="h4"><span><span class="pt vert" style="margin-right:8px"></span>Fait</span><span class="bleu n">Afficher 7</span></button></section>
+  </div>
+  ${onglets('tickets')}`;
+const etape = (t, ok) =>
+  `<div class="l haut"><button type="button" class="coche z ${ok ? 'ok' : ''}" role="checkbox" aria-checked="${!!ok}" aria-label="${t}" data-coche>${i('check', '', ok ? '' : 'opacity:0')}</button><span class="corps ${ok ? 'gris' : ''}">${t}</span></div>`;
+const ticketFiche = () => `
+  ${tickets()}
+  ${feuille(
+    '<span class="num gris" style="font-weight:400">#127</span>',
+    `<p style="font-size:22px;line-height:28px;font-weight:600;padding:0 4px">Export complet des données</p>
+     <div style="display:flex;gap:8px;padding:12px 0 18px"><button type="button" class="puce"><span class="pt bleu"></span>En cours ${i('chevron-down', 'gris')}</button><span class="puce">fonction</span></div>
+     <p class="sub" style="padding:0 4px 24px;line-height:23px">L’export oublie les pièces jointes et les notes vocales. Il doit tout contenir, dans une seule archive. <span class="bleu">Plus</span></p>
+     <section class="groupe"><h4><span>Plan</span><span class="n">2 sur 6</span></h4><div class="cell" style="--retrait:50px">${etape('Lister ce qui manque', true)}${etape('Ajouter les pièces jointes', true)}${etape('Écrire le test d’export')}<button type="button" class="l"><span class="corps bleu">3 autres étapes</span></button><button type="button" class="l bleu">Ajouter…</button></div></section>
+     ${groupe('', ligneF('Sessions Claude', '1 en cours') + ligneF('Parties', '1') + ligneF('Pull requests', '1, CI verte') + ligneF('Fichiers, liens et rappels', '3') + ligneF('Activité et journal', ''))}
+     <div style="height:80px"></div>`,
+    '<span></span>',
+    rond([['ellipsis', 'Plus d’actions'], ['x', 'Fermer']])
+  )}
+  <div class="pied"><button type="button" class="btn plein">Suivre Claude au travail</button></div>`;
+function ligneF(l, v) {
+  return `<button type="button" class="l"><span class="corps">${l}</span><span class="v">${v}</span>${chev}</button>`;
+}
+
+/* ── Tiroir et machines ── */
+const conv = (t, ici, point) =>
+  `<button type="button" class="l conv ${ici ? 'ici' : ''}"><span class="corps t1">${t}</span>${point ? '<span class="pts" role="img" aria-label="Réponse en cours"><i></i><i></i><i></i></span>' : ''}</button>`;
+const machine = (n, l, e, on, plus = '') =>
+  `<div class="bloc"><div style="display:flex;align-items:center;gap:14px">${i(n, 'gris', 'width:22px;height:22px')}<span class="corps" style="flex:1;min-width:0">${l}<span class="s" style="display:block">${e}</span></span>${on === null ? '' : sw(on, l)}</div>${plus}</div>`;
+const tiroir = () => `
+  ${chat()}
+  <div class="voile"></div>
+  <aside class="tiroir glass-thick">
+    <div style="display:flex;align-items:center;gap:10px;padding:0 16px 14px 20px">${NOVA(30)}<b style="flex:1">Nova</b>${rond([['square-pen', 'Nouvelle conversation']])}</div>
+    <div style="padding:0 16px 10px"><div class="recherche">${i('search')}Rechercher partout</div></div>
+    <button type="button" class="l">${i('music-2')}<span class="corps">Musique</span></button>
+    <button type="button" class="l">${i('history')}<span class="corps">Sessions des IA</span></button>
+    <div style="flex:1;overflow-y:auto;scrollbar-width:none">
+      <h5>Aujourd’hui</h5>${conv('API de l’appli mobile', true)}${conv('Audit des dépendances', false, true)}
+      <h5>Hier</h5><div data-quand="glisse" class="glisse-conv"><button type="button" class="sup" aria-label="Supprimer la conversation Itinéraire pour samedi">Supprimer</button>${conv('Itinéraire pour samedi')}</div><div data-sauf="glisse">${conv('Itinéraire pour samedi')}</div>${conv('Résumé de la réunion produit')}${conv('Trier le dossier Téléchargements')}
+      <h5>7 derniers jours</h5>${conv('Idées de cadeaux')}${conv('Comparer deux assurances')}
+      <h5>Plus ancien</h5>${conv('Recettes de saison')}<button type="button" class="l conv bleu">Afficher plus</button>
+    </div>
+    <div style="border-top:1px solid var(--separator);display:flex;align-items:center;padding:8px 14px 18px 8px;gap:8px">
+      <button type="button" class="l" style="flex:1;padding:8px 12px" data-bascule="machines">${i('server')}<span class="corps">Machines<span class="s" style="display:block">Tout est allumé</span></span></button>
+      <span style="position:relative">${rond([['settings', 'Réglages, 1 mise à jour']])}<span class="badge" style="top:-3px;left:28px;background:var(--sys-blue-fill)">1</span></span>
+    </div>
+  </aside>`;
+const machines = () =>
+  `${chat()}${feuille(
+    'Machines',
+    `<div class="cell" style="margin-bottom:12px;border-radius:16px">${machine('monitor', 'PC à GPU', 'Allumé, modèle chargé', true)}<button type="button" class="l bleu">Libérer la mémoire vidéo</button><button type="button" class="l"><span class="corps">Modèles</span><span class="v t1" style="max-width:170px">Modele-35B-Instruct</span>${chev}</button></div>
+     <div class="cell" style="margin-bottom:12px;border-radius:16px">${machine('cpu', 'IA locale', 'Allumée, 6 Go', true)}</div>
+     <div class="cell" style="margin-bottom:12px;border-radius:16px">${machine('audio-lines', 'Voix', 'Prête', true)}</div>
+     <div class="cell" style="margin-bottom:24px;border-radius:16px">${machine('globe', 'Claude Code', 'Connecté', null)}</div>
+     ${groupe('Machine maison', `<div class="bloc"><div style="display:flex;justify-content:space-between"><span>Mémoire</span><span class="v num">11 Go sur 16</span></div><div class="jauge" style="margin-top:12px"><i style="width:69%"></i></div></div><button type="button" class="l"><span class="corps">Applis les plus lourdes</span>${chev}</button>`)}`
+  )}`;
+
+/* ── Notes ── */
+const page = (t, d, x, sous) =>
+  `<button type="button" class="l haut"><span class="corps"><span class="t1 semi" style="display:block">${t}</span><span class="sub gris t2" style="margin-top:2px"><span style="color:var(--label)">${d}</span>&ensp;${x}</span></span>${sous ? `<span class="s">${sous}</span>` : ''}</button>`;
+const notes = () => `
+  ${barre('Notes', rond([['search', 'Chercher dans les notes'], ['square-pen', 'Nouvelle page', 'data-bascule="nouvelle"']]))}
+  <div class="fil" data-fil style="padding-bottom:184px">
+    ${grand('Notes')}
+    ${groupe('Favoris', page('Idées pour la refonte', '9 h 12', 'Une idée par écran, moins de texte, du verre seulement quand ça flotte.'))}
+    ${groupe('Pages', page('Réunion produit', 'hier', 'Trois priorités pour janvier. Le reste attend la fin de la refonte.') + page('Cours de thermodynamique', '21 déc.', 'Transcription en cours…', '4 pages') + page('Voyage au printemps', '18 déc.', 'Comparer le train et la voiture, réserver avant février.', '2 pages') + page('Courses', '17 déc.', 'Café, pain, piles, ampoules.'))}
+    ${groupe('', `<button type="button" class="l">${i('trash-2', 'gris')}<span class="corps">Corbeille</span><span class="v">3</span>${chev}</button>`)}
+  </div>
+  <div class="menu glass-menu" data-quand="nouvelle" style="right:16px;top:102px;width:270px">
+    <button type="button" class="l">${i('file-text')}<span class="corps sub">Page vide</span></button>
+    <h5>Modèles</h5>${['Réunion', 'Cours', 'Journal', 'Projet', 'Liste'].map((x) => `<button type="button" class="l"><span class="corps sub">${x}</span></button>`).join('')}<hr />
+    <button type="button" class="l">${i('arrow-up', 'gris')}<span class="corps sub">Importer du texte ou un son</span></button>
+  </div>
+  <button type="button" class="flottant glass" aria-label="Enregistrer un cours ou une réunion"><span class="rouge">${i('mic', '', 'width:24px;height:24px')}</span></button>
+  ${onglets('notes')}`;
+const niveaux = [14, 22, 34, 20, 46, 62, 38, 26, 54, 70, 44, 30, 58, 40, 24, 36, 50, 28, 18, 32, 22, 12, 16, 10];
+const noteEnr = () => `
+  ${notes()}<div class="voile"></div>
+  <div class="feuille" style="top:330px"><header><span></span><b>Réunion produit</b><span>${rond([['chevron-down', 'Réduire']])}</span></header>
+  <div class="int" style="text-align:center;padding-top:20px">
+    <p class="num" style="font-size:56px;line-height:64px;font-weight:300;letter-spacing:-0.02em">24:08</p>
+    <p class="sub gris" style="margin-top:4px">Le son reste ici, le texte part à Claude pour la rédaction</p>
+    <div class="ondes" style="margin:36px 0 40px">${niveaux.map((h) => `<i style="height:${h}px"></i>`).join('')}</div>
+    <div style="display:flex;justify-content:center;align-items:center;gap:36px">
+      <button type="button" class="cercle" style="width:56px;height:56px;background:var(--fill-2)" aria-label="Prendre une photo">${i('camera', '', 'width:24px;height:24px')}</button>
+      <button type="button" class="cercle" style="width:76px;height:76px;background:var(--sys-red);color:#fff" aria-label="Terminer et transcrire">${i('square', 'plein', 'width:24px;height:24px')}</button>
+      <button type="button" class="cercle" style="width:56px;height:56px;background:var(--fill-2)" aria-label="Pause">${i('pause', 'plein', 'width:22px;height:22px')}</button>
+    </div>
+  </div></div>`;
+const noteEdit = () => `
+  ${barre('', rond([['star', 'Ajouter aux favoris'], ['ellipsis', 'Actions de la page']]), { gauche: rond([['chevron-left', 'Notes']]), grand: false })}
+  <div class="fil" style="padding-left:20px;padding-right:20px">
+    <p style="font-size:28px;line-height:34px;font-weight:700;letter-spacing:-0.015em">Réunion produit</p>
+    <p class="s" style="margin:6px 0 16px">Hier, 24 min d’audio</p>
+    <div class="seg" role="tablist" aria-label="Contenu de la note" data-seg style="margin-bottom:20px"><button type="button" role="tab" aria-checked="true">Notes</button><button type="button" role="tab" aria-checked="false">Transcription</button><button type="button" role="tab" aria-checked="false">Photos</button></div>
+    <p style="line-height:26px">Trois priorités pour janvier. Le reste attend la fin de la refonte.</p>
+    <p style="font-size:20px;line-height:25px;font-weight:600;margin:24px 0 10px">À faire</p>
+    ${[['Envoyer le compte rendu', 1], ['Fixer la date de la démo', 0]].map(([t, ok]) => `<div style="display:flex;gap:12px;padding:7px 0"><button type="button" class="coche z ${ok ? 'ok' : ''}" role="checkbox" aria-checked="${!!ok}" aria-label="${t}" data-coche>${i('check', '', ok ? '' : 'opacity:0')}</button><span class="${ok ? 'gris' : ''}">${t}</span></div>`).join('')}
+  </div>
+  <div class="glass" style="position:absolute;left:12px;right:12px;bottom:302px;height:48px;border-radius:999px;display:flex;align-items:center;justify-content:space-around;z-index:26">${[['heading', 'Titre'], ['bold', 'Gras'], ['list', 'Liste'], ['list-checks', 'Liste à cocher'], ['image', 'Image'], ['link-2', 'Lien'], ['ellipsis', 'Plus']].map(([n, l]) => `<button type="button" class="cercle z" aria-label="${l}">${i(n)}</button>`).join('')}</div>
+  ${clavier}`;
+
+/* ── Musique ── */
+const musique = () => `
+  ${barre('Musique', rond([['search', 'Chercher sur Spotify']]), { grand: false })}
+  <div class="fil" style="padding:122px 32px 0">
+    ${POCHETTE(326, 14)}
+    <p style="font-size:22px;line-height:28px;font-weight:600;margin-top:24px">Plein nord</p>
+    <p class="gris" style="margin-top:2px">Les Marées</p>
+    <div class="jauge regle" style="margin-top:22px"><i style="width:42%"></i><b style="left:42%"></b></div>
+    <div class="s num" style="display:flex;justify-content:space-between;margin-top:10px"><span>1:42</span><span>4:03</span></div>
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-top:8px">
+      <button type="button" class="cercle vert" aria-label="Aléatoire" aria-pressed="true" style="width:44px;height:44px;background:rgb(48 209 88 / 0.16)">${i('shuffle')}</button>
+      <button type="button" class="cercle" aria-label="Morceau précédent" style="width:52px;height:52px">${i('skip-back', 'plein', 'width:28px;height:28px')}</button>
+      <button type="button" class="cercle" aria-label="Pause" style="width:68px;height:68px;background:var(--label);color:#000">${i('pause', 'plein', 'width:28px;height:28px')}</button>
+      <button type="button" class="cercle" aria-label="Morceau suivant" style="width:52px;height:52px">${i('skip-forward', 'plein', 'width:28px;height:28px')}</button>
+      <button type="button" class="cercle" aria-label="Parler à Nova" style="width:44px;height:44px">${i('audio-lines')}</button>
+    </div>
+    <div style="display:flex;justify-content:center;gap:10px;margin-top:20px"><button type="button" class="puce z" data-bascule="appareil">${i('speaker')}Enceinte du salon</button><button type="button" class="puce z">${i('list')}Playlists</button></div>
+  </div>
+  <div data-quand="appareil"><div class="voile" data-bascule="appareil"></div><div class="feuille" style="top:470px"><header><span></span><b>Jouer sur</b><span>${rond([['x', 'Fermer', 'data-bascule="appareil"']])}</span></header><div class="int">
+    <div class="cell" style="--retrait:48px;margin-bottom:24px">${[['speaker', 'Enceinte du salon', 1], ['laptop', 'Ordinateur'], ['smartphone', 'Téléphone']].map(([n, l, o]) => `<button type="button" class="l" aria-pressed="${!!o}">${i(n, 'gris')}<span class="corps">${l}</span>${o ? i('check', 'bleu') : ''}</button>`).join('')}</div>
+    <p class="s semi" style="padding:0 16px 14px">Volume</p><div style="padding:0 16px"><div class="jauge regle"><i style="width:60%"></i><b style="left:60%"></b></div></div>
+  </div></div></div>
+  ${onglets('musique')}`;
+const liste = (t, d, c) =>
+  `<button type="button" class="l"><svg class="art" width="44" height="44" viewBox="0 0 44 44" style="border-radius:8px" aria-hidden="true"><rect width="44" height="44" fill="${c[0]}"/><circle cx="22" cy="22" r="10" fill="${c[1]}"/></svg><span class="corps"><span class="t1" style="display:block">${t}</span><span class="s">${d}</span></span></button>`;
+const musiqueVide = () => `
+  ${barre('Musique')}
+  <div class="fil" data-fil>
+    ${grand('Musique', 'Rien ne joue')}
+    <div class="cell" style="margin-bottom:24px;--retrait:72px"><button type="button" class="l">${POCHETTE(44, 8)}<span class="corps">Reprendre<span class="s" style="display:block">Plein nord, Les Marées</span></span>${i('play', 'plein')}</button><button type="button" class="l"><span style="width:44px;display:grid;place-items:center">${i('speaker', 'gris')}</span><span class="corps">Enceinte du salon</span>${chev}</button></div>
+    <div class="recherche" style="height:44px;margin-bottom:24px">${i('search')}Artiste, morceau, album…</div>
+    ${groupe('Tes playlists', liste('Matin calme', '42 titres', ['#31464b', '#d9d2c3']) + liste('Pour coder', '118 titres', ['#2b2b2e', '#c8432b']) + liste('Route de nuit', '64 titres', ['#1f2f4a', '#e0b35a']) + liste('Dimanche', '27 titres', ['#4a3a2b', '#d9d2c3'])).replace('class="cell"', 'class="cell" style="--retrait:72px"')}
+    ${groupe('', `<button type="button" class="l" style="min-height:60px">${i('audio-lines')}<span class="corps">Demander à Nova<span class="s" style="display:block">« Mets quelque chose de calme »</span></span></button>`)}
+  </div>
+  ${onglets('musique')}`;
+
+/* ── Sessions des IA ── */
+const sess = (t, m, e = '', plus = '') =>
+  `<div class="bloc"><button type="button" style="display:flex;gap:12px;width:100%;align-items:flex-start"><span class="corps" style="flex:1;min-width:0"><span class="t1 semi" style="display:block">${t}</span><span class="sub gris t1" style="display:block;margin-top:2px">${m}</span>${e ? `<span class="s meta">${e}</span>` : ''}</span></button>${plus}</div>`;
+const sessions = () => `
+  ${barre('Sessions', rond([['refresh-cw', 'Relire les sessions']]))}
+  <div class="fil" data-fil>
+    ${grand('Sessions')}
+    <div class="seg" role="tablist" aria-label="IA" data-seg style="margin-bottom:24px"><button type="button" role="tab" aria-checked="true">Claude</button><button type="button" role="tab" aria-checked="false">Codex</button><button type="button" role="tab" aria-checked="false">Antigravity</button></div>
+    ${groupe('', sess('Nettoyage des images', 'Il reste deux dossiers à traiter.', `<span class="orange">Limite atteinte, retour à 19 h 40</span>`, `<div style="display:flex;gap:8px;margin-top:12px"><button type="button" class="btn petit plein">Reprendre à 19 h 40</button><button type="button" class="btn petit" data-bascule="autre">Autre IA</button></div>`) + sess('Export complet des données', 'J’écris le test d’export, puis les notes vocales.', '<span class="pt bleu" style="width:6px;height:6px"></span>En cours, ~/projets/studio') + sess('Audit des dépendances', 'Deux paquets à mettre à jour, sans risque connu.', '~/projets/nova, il y a 12 min') + sess('Script de sauvegarde', 'Le script tourne chaque nuit et garde sept copies.', '~/scripts, ouverte au terminal, hier') + sess('Page d’aide', 'J’ai réécrit les trois premières sections.', '~/projets/studio, lundi'))}
+    <p class="s" style="padding:0 16px">Une session ouverte au terminal est copiée avant d’être reprise : l’originale ne change pas, la suite utilise le compte Claude de Nova.</p>
+  </div>
+  <div class="menu glass-menu" data-quand="autre" style="left:186px;top:366px;width:188px">
+    <h5>Continuer avec</h5><button type="button" class="l"><span class="corps sub">Codex</span></button><button type="button" class="l"><span class="corps sub">Antigravity</span></button>
+  </div>
+  ${onglets('')}`;
+
+/* ── Grand écran ── */
+const nav = (n, l, v = '', ici) =>
+  `<button type="button" class="l ${ici ? 'ici' : ''}">${i(n)}<span class="corps">${l}</span><span class="${v ? 'badge fixe' : ''} ${v.startsWith('m:') ? 'maj' : ''}">${v.replace(/^[bm]:/, '')}</span></button>`;
+const ordi = () => `
+  <aside class="lat glass-thick">
+    <div style="display:flex;align-items:center;gap:10px;padding:0 14px 12px 18px">${NOVA(26)}<b style="flex:1;font-size:15px">Nova</b><button type="button" class="cercle z" style="width:32px;height:32px" aria-label="Rechercher">${i('search', 'gris')}</button><button type="button" class="cercle z" style="width:32px;height:32px" aria-label="Nouvelle conversation">${i('square-pen', 'gris')}</button></div>
+    ${nav('sun', 'Aujourd’hui')}${nav('message-square', 'Chat')}${nav('square-kanban', 'Tickets', 'b:1')}${nav('list-todo', 'Todo', '1')}${nav('notebook-pen', 'Notes')}${nav('music-2', 'Musique')}${nav('history', 'Sessions des IA')}
+    <div style="flex:1;overflow:hidden"><h5>Aujourd’hui</h5>${['API de l’appli mobile', 'Audit des dépendances'].map((t, k) => `<button type="button" class="l ${k ? '' : 'ici'}"><span class="corps t1">${t}</span></button>`).join('')}<h5>Hier</h5>${['Itinéraire pour samedi', 'Résumé de la réunion produit', 'Trier le dossier Téléchargements'].map((t) => `<button type="button" class="l"><span class="corps t1">${t}</span></button>`).join('')}</div>
+    <div style="border-top:1px solid var(--separator);padding:8px 0">${nav('server', 'Machines')}${nav('settings', 'Réglages', 'm:1')}</div>
+  </aside>
+  <div class="centre-col"><div style="position:absolute;top:16px;right:18px;z-index:2">${rond([['panel-right', 'Afficher le panneau Session']])}</div>
+    <div class="colonne">${fil}${suite}</div>
+    <div class="bas">${saisie}</div>${menuMoteur('left:calc(50% - 360px);width:300px;bottom:78px')}
+  </div>`;
+
+/* ── Rendu ── */
+const ECRANS = { chat, chatVide, auj, reglages, entretien, connecteurs, connecteur, todo, todoAjout, todoFiche, tickets, ticketFiche, tiroir, machines, notes, noteEnr, noteEdit, musique, musiqueVide, sessions, ordi };
+const appliquer = (t) => {
+  const o = new Set((t.dataset.ouverts || '').split(' ').filter(Boolean));
+  t.querySelectorAll('[data-quand]').forEach((e) => (e.hidden = !o.has(e.dataset.quand)));
+  t.querySelectorAll('[data-sauf]').forEach((e) => (e.hidden = e.dataset.sauf.split(' ').some((n) => o.has(n))));
+  const h = t.querySelector('.etat .h');
+  if (h) h.textContent = o.has('soir') ? '18:20' : '9:41';
+  for (const n of ['voix', 'ecrire', 'agenda', 'valider', 'musique']) t.classList.toggle(n, o.has(n));
+  t.querySelectorAll('[data-aria]').forEach((e) => e.setAttribute('aria-expanded', o.has(e.dataset.aria)));
+};
+document.querySelectorAll('[data-ecran]').forEach((t) => {
+  t.innerHTML = (t.classList.contains('tel') ? etat : '') + ECRANS[t.dataset.ecran]();
+  appliquer(t);
+  const f = t.querySelector('.fil');
+  const b = t.querySelector('.barre');
+  if (f && b) {
+    const passe = () => b.classList.toggle('passe', f.scrollTop > (b.classList.contains('grand') ? 34 : 4));
+    f.addEventListener('scroll', passe);
+    if (t.dataset.defile) f.scrollTop = Number(t.dataset.defile);
+    passe();
+  }
+});
+document.addEventListener('click', (e) => {
+  const c = e.target.closest('button, .voile[data-bascule]');
+  const t = e.target.closest('[data-ecran]');
+  if (t && !e.target.closest('.menu') && !c?.dataset.bascule) {
+    t.dataset.ouverts = (t.dataset.ouverts || '').split(' ').filter((n) => !['moteur', 'modele', 'plus', 'autre', 'nouvelle'].includes(n)).join(' ');
+    appliquer(t);
+  }
+  if (!c || !t) return;
+  if (c.dataset.bascule) {
+    const o = new Set((t.dataset.ouverts || '').split(' ').filter(Boolean));
+    const n = c.dataset.bascule;
+    o.has(n) ? o.delete(n) : o.add(n);
+    t.dataset.ouverts = [...o].join(' ');
+    appliquer(t);
+  }
+  if (c.parentElement.getAttribute('aria-label') === 'Permissions') {
+    const o = new Set((t.dataset.ouverts || '').split(' ').filter(Boolean));
+    'limite' in c.dataset ? o.add('sanslimite') : o.delete('sanslimite');
+    t.dataset.ouverts = [...o].join(' ');
+    appliquer(t);
+  }
+  if ('sw' in c.dataset) c.setAttribute('aria-checked', c.getAttribute('aria-checked') !== 'true');
+  if ('coche' in c.dataset) {
+    c.classList.toggle('ok');
+    c.setAttribute('aria-checked', c.classList.contains('ok'));
+    c.firstElementChild.style.opacity = c.classList.contains('ok') ? 1 : 0;
+  }
+  const s = c.closest('[data-seg]');
+  if (s) [...s.children].forEach((x) => x.setAttribute('aria-checked', x === c));
+});
+document.getElementById('titres').addEventListener('click', (e) => {
+  const b = e.target.closest('button');
+  if (b) {
+    [...b.parentElement.children].forEach((x) => x.setAttribute('aria-checked', x === b));
+    document.body.classList.toggle('centre', b.dataset.t === 'centre');
+  }
+});
+</script>
+</body>
 </html>

@@ -26,7 +26,8 @@ export default defineConfig({
   globalSetup: './global-setup.ts',
   use: {
     baseURL: `http://127.0.0.1:${UI}`,
-    storageState: '.auth/state.json',
+    // À part elle aussi (E2E_AUTH) quand plusieurs séries tournent en même temps : chacune a son Nova et son appareil.
+    storageState: process.env.E2E_AUTH ?? '.auth/state.json',
     locale: 'fr-FR',
     timezoneId: 'Europe/Paris',
     trace: 'retain-on-failure',

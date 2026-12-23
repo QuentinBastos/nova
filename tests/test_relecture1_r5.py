@@ -83,9 +83,9 @@ def test_readme_nomme_les_regles_de_claude_qui_passent_sans_validation():
         elif command in {"git status", "ls"}:
             assert "seules les règles `git status` et `ls`" in readme
         else:
-            # Règle qui lance du code du projet sans validation en Auto : le README doit la nommer.
-            assert f"`{command}`" in readme, f"{command} passe sans validation en Auto sans que le README le dise"
-    assert "passent sans validation en *Auto* et en *Sans limite*" in readme
+            # Règle qui lance du code du projet sans validation en Équilibré : le README doit la nommer.
+            assert f"`{command}`" in readme, f"{command} passe sans validation en Équilibré sans que le README le dise"
+    assert "passent sans validation en *Équilibré* et en *Sans limite*" in readme
 
 
 def test_readme_regles_ask_des_secrets():

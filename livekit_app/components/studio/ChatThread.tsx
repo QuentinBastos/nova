@@ -1,10 +1,11 @@
 'use client';
 
 // Fil de la conversation : messages, récit des agents, outils, questions, limite d'une IA, accueil et raccourcis.
-import { Cpu, Globe, Loader2, Lock, Monitor } from 'lucide-react';
+import { Loader2, Monitor } from 'lucide-react';
 import { Streamdown } from 'streamdown';
 import { AgentTimeline, AgentTodos } from './AgentTrace';
 import type { AnswerQuestion } from './AgentTrace';
+import { EnginePill } from './EnginePill';
 import { LocalModelCard } from './LocalModelCard';
 import { ToolCard } from './ToolCard';
 import type { DesktopNode } from './desktopNode';
@@ -166,33 +167,7 @@ export function ChatThread({
               </div>
             ) : (
               <div className="w-full space-y-3">
-                {msg.engine && (
-                  <div className="text-label-2 flex flex-wrap items-center gap-2 text-[12px]">
-                    <span className="bg-fill-3 text-label-2 inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium">
-                      {msg.engine === 'Claude Code' ||
-                      msg.engine === 'Gemini CLI' ||
-                      msg.engine === 'Codex' ||
-                      msg.engine === 'Antigravity' ? (
-                        <Globe className="text-sys-purple h-3 w-3" />
-                      ) : msg.engine.startsWith('Privé') ? (
-                        <Lock className="text-sys-orange h-3 w-3" />
-                      ) : msg.engine.includes('PC') ? (
-                        <Monitor className="text-sys-indigo h-3 w-3" />
-                      ) : (
-                        <Cpu className="text-sys-green h-3 w-3" />
-                      )}
-                      {msg.engine}
-                    </span>
-                    {msg.model && (
-                      <span className="min-w-0 font-mono text-[11px] [overflow-wrap:anywhere]">
-                        {msg.model}
-                      </span>
-                    )}
-                    {msg.tokens_per_s ? <span>{msg.tokens_per_s} tok/s</span> : null}
-                    {/* 0 ms (réponse du routeur) : rien, et surtout pas un « 0 » affiché seul. */}
-                    {msg.duration_ms ? <span>{(msg.duration_ms / 1000).toFixed(1)} s</span> : null}
-                  </div>
-                )}
+                <EnginePill msg={msg} />
 
                 {msg.fallback && (
                   <div className="text-footnote text-label-2 bg-fill-3 rounded-[12px] px-3 py-2">
@@ -258,7 +233,7 @@ export function ChatThread({
 
                 {msg.agent && <AgentTodos events={msg.agent} live={isLive(msg)} />}
 
-                {/* Modes Privé et PC GPU, PC en veille : rien n'est parti ailleurs, on propose de le réveiller. */}
+                {/* Modes Privé et PC à GPU, PC en veille : rien n'est parti ailleurs, on propose de le réveiller. */}
                 {msg.offerWake && desk?.configured && !desk.online && (
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                     {desk.waking ? (
