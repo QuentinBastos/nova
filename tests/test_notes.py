@@ -702,5 +702,8 @@ def test_copie_d_une_page_en_attente_ne_suit_pas_sa_parente(page):
     notes.delete(a["id"])
     notes.restore(b["id"])
     copie = notes.duplicate(b["id"])
-    notes.restore(a["id"])
-    assert notes.read(b["id"])["parent"] == a["id"] and notes.read(copie["id"])["parent"] is None
+    try:
+        notes.restore(a["id"])
+        assert notes.read(b["id"])["parent"] == a["id"] and notes.read(copie["id"])["parent"] is None
+    finally:
+        _wipe(copie["id"])   # pas créée par la fixture : elle resterait pour les tests suivants
