@@ -390,7 +390,7 @@ def next_occurrence(remind_at: str, recur: str, now: datetime | None = None, anc
     import calendar
 
     start = datetime.fromisoformat(anchor or remind_at)
-    floor = max(now or datetime.now(), datetime.fromisoformat(remind_at))
+    floor = max(now or datetime.fromtimestamp(time.time()), datetime.fromisoformat(remind_at))
     if recur in ("jour", "ouvres"):
         cur = start
         if (floor - start).days > 2:   # série ancienne : on saute près du but au lieu d'avancer jour par jour
@@ -673,15 +673,49 @@ def todo_stale_notice(todo_id: int) -> bool:
     return bool(row and row["recur"] and row["recur_done_at"] and row["done_at"] is None)
 
 
+def _roll_recurring(con: sqlite3.Connection, now: float) -> None:
+    """Tâche répétée pas cochée dont la fois suivante est arrivée : elle y passe et sonne de nouveau, au lieu de
+    rester muette jusqu'à ce qu'on la coche. La tâche reste une ligne, l'échéance se décale d'autant, et la fois
+    sautée ne compte pas comme faite (revue de la semaine). Après une coupure (Nova éteinte deux jours), elle
+    passe directement à la dernière fois arrivée : une seule notification, pas une par fois manquée ; un rappel
+    pas encore donné d'une fois dépassée y passe aussi, au lieu de sonner deux fois. Un rappel reporté (lendemain
+    10 h) sonne à son heure : la fois de 9 h d'avant le report ne s'y ajoute pas."""
+    wall_now = datetime.fromtimestamp(now).strftime("%Y-%m-%dT%H:%M")
+    rows = con.execute("SELECT * FROM todo WHERE recur != '' AND remind_at != '' AND done_at IS NULL"
+                       " AND remind_ts IS NOT NULL AND remind_ts >= 0 AND remind_ts <= ?", (now,)).fetchall()
+    for row in rows:
+        anchor = row["recur_anchor"] or row["remind_at"]
+        try:
+            first = next_occurrence(row["remind_at"], row["recur"], now=datetime.fromisoformat(row["remind_at"]),
+                                    anchor=anchor)
+            if (_remind_pair(first)[1] or now + 1) > now:
+                continue
+            wall, ts = _remind_pair(_series_occurrence(wall_now, row["recur"], anchor))
+            base = _series_occurrence(row["remind_at"], row["recur"], anchor)
+            due = _shift_due(row["due"], base, wall)
+        except ValueError:
+            continue
+        if ts is None or ts > now or wall <= row["remind_at"]:
+            continue
+        # Vieille ligne sans début de série : il est gardé (sinon le 31 dériverait au 28, 02:30 à 03:30).
+        con.execute("UPDATE todo SET remind_at = ?, remind_ts = ?, reminded = 0, due = ?, recur_done_at = NULL,"
+                    " recur_prev = NULL, recur_anchor = CASE WHEN recur_anchor = '' THEN ? ELSE recur_anchor END,"
+                    " updated_at = ? WHERE id = ? AND remind_at = ? AND remind_ts IS ?",
+                    (wall, ts, due, anchor, now, row["id"], row["remind_at"], row["remind_ts"]))
+
+
 def todo_pending_reminders() -> list[dict[str, Any]]:
     """Rappels arrivés à échéance et pas encore donnés, sans les marquer : ils ne le sont qu'une fois envoyés
-    (todo_mark_reminded), pour qu'un redémarrage pendant l'envoi ne les perde pas."""
+    (todo_mark_reminded), pour qu'un redémarrage pendant l'envoi ne les perde pas. Une tâche répétée pas cochée
+    passe d'abord à sa fois arrivée (_roll_recurring)."""
     # Instants comparés, pas heures murales : au changement d'heure d'automne, le « 02:15 » du second passage
     # ne part pas au premier.
+    now = time.time()
     with _db() as con:
+        _roll_recurring(con, now)
         return [_row(r) for r in con.execute(
             "SELECT * FROM todo WHERE remind_at != '' AND remind_ts <= ? AND reminded = 0 AND done_at IS NULL",
-            (time.time(),))]
+            (now,))]
 
 
 def todo_mark_reminded(todo_id: int, remind_at: str, remind_ts: float | None = None) -> bool:
@@ -690,7 +724,9 @@ def todo_mark_reminded(todo_id: int, remind_at: str, remind_ts: float | None = N
     rappel garde son heure murale (« 02:15 » puis « 02:15 »)."""
     # Rappel répété : la fois cochée plus tôt est dépassée, les notifications d'avant ne valent plus rien de plus
     # (todo_stale_notice) ; celle-ci est la bonne.
-    q = "UPDATE todo SET reminded = 1, recur_done_at = NULL WHERE id = ? AND remind_at = ? AND reminded = 0"
+    # « Annuler » ne vaut plus une fois la fois suivante donnée (recur_prev oublié) : il la referait sonner.
+    q = ("UPDATE todo SET reminded = 1, recur_done_at = NULL, recur_prev = NULL"
+         " WHERE id = ? AND remind_at = ? AND reminded = 0")
     args: list[Any] = [todo_id, remind_at]
     if remind_ts is not None:
         q += " AND remind_ts = ?"
