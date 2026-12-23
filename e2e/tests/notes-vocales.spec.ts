@@ -294,6 +294,78 @@ test.describe("micro simulé", () => {
   });
 });
 
+test.describe("micro simulé, réseau lent", () => {
+  test("réseau coupé en terminant : la transcription attend le dernier morceau, même après 5 min", async ({
+    page,
+  }) => {
+    await page.clock.install();
+    await page.route(`**${API}/notes`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      const res = await route.fetch();
+      await route.fulfill({
+        response: res,
+        json: { ...(await res.json()), stt: true },
+      });
+    });
+    let coupe = false;
+    const ordre: string[] = [];
+    await page.route(`**${API}/notes/*/audio?seq=*`, async (route) => {
+      if (coupe) return route.abort("internetdisconnected");
+      ordre.push(
+        `morceau ${new URL(route.request().url()).searchParams.get("seq")}`,
+      );
+      await route.continue({ postData: COURT });
+    });
+    await page.route(`**${API}/notes/*/finish`, async (route) => {
+      ordre.push("fin");
+      await route.continue();
+    });
+
+    await page.goto("/?view=notes");
+    const title = unique("Cours réseau lent");
+    await page
+      .getByRole("button", { name: "Nouvelle", exact: true })
+      .first()
+      .click();
+    await page
+      .getByRole("menuitem", { name: /Enregistrer un cours ou une réunion/ })
+      .click();
+    const dialog = page.getByRole("dialog");
+    await dialog
+      .getByPlaceholder("Ex. Cours de biologie : la photosynthèse")
+      .fill(title);
+    await dialog.getByRole("button", { name: "Enregistrer au micro" }).click();
+    await expect(page.getByRole("status")).toContainText(
+      "Enregistrement en cours",
+    );
+    await page.waitForTimeout(1500);
+
+    // Réseau coupé au moment de terminer : le dernier morceau reste en attente.
+    coupe = true;
+    await page.getByRole("button", { name: "Terminer et transcrire" }).click();
+    await expect(page.getByRole("status")).toContainText(
+      "garde la page ouverte",
+    );
+    // Six minutes passent (horloge simulée) : toujours pas de transcription lancée sans la fin du cours.
+    for (let i = 0; i < 36; i++) {
+      await page.clock.runFor(10_000);
+      await page.waitForTimeout(20);
+    }
+    expect(ordre).not.toContain("fin");
+
+    // Le réseau revient : le morceau part, puis seulement la transcription.
+    coupe = false;
+    await expect(async () => {
+      await page.clock.runFor(1_000);
+      expect(ordre).toContain("fin");
+    }).toPass({ timeout: 20_000 });
+    expect(ordre.at(-1)).toBe("fin");
+    expect(ordre.filter((x) => x.startsWith("morceau")).length).toBeGreaterThan(
+      0,
+    );
+  });
+});
+
 test.describe("micro refusé", () => {
   // Refus du micro par l'utilisateur, simulé : getUserMedia rejette comme le navigateur (NotAllowedError).
   test.beforeEach(async ({ page }) => {

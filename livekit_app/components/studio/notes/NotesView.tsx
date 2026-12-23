@@ -367,7 +367,9 @@ function Recorder({
     })();
     const timer = setInterval(() => setElapsed(recordedSeconds()), 500);
     const leave = (e: BeforeUnloadEvent) => {
-      if (rec.current && rec.current.state !== 'inactive') e.preventDefault();
+      // Enregistrement en cours, ou derniers morceaux pas encore envoyés : quitter la page les perdrait.
+      if ((rec.current && rec.current.state !== 'inactive') || queue.current.length)
+        e.preventDefault();
     };
     window.addEventListener('beforeunload', leave);
     return () => {
@@ -421,8 +423,10 @@ function Recorder({
       });
     }
     stream.current?.getTracks().forEach((t) => t.stop());
-    // Les derniers morceaux partent avant de lancer la transcription (réseau lent : on attend).
-    for (let i = 0; queue.current.length && i < 600; i++) {
+    // Les derniers morceaux partent avant de lancer la transcription, aussi longtemps qu'il le faut (réseau lent ou
+    // coupé : l'envoi se retente) : lancée avant, la transcription refermerait l'enregistrement et la fin du cours,
+    // refusée ensuite par Nova, serait perdue. Un refus de Nova (pump) vide la file et arrête l'attente.
+    while (queue.current.length) {
       void pump();
       await new Promise((res) => setTimeout(res, 500));
     }
@@ -447,7 +451,7 @@ function Recorder({
             ? ''
             : stopping
               ? pending
-                ? `Envoi des derniers morceaux (${pending})…`
+                ? `Envoi des derniers morceaux (${pending})… garde la page ouverte`
                 : 'Lancement de la transcription…'
               : paused
                 ? 'En pause'
