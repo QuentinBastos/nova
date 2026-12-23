@@ -2875,9 +2875,9 @@ class TicketPatch(BaseModel):
     unlink: bool = False
 
 
-_reminder_tries: dict[int, int] = {}
+_reminder_tries: dict[tuple[int, Any], int] = {}
 # Canaux déjà réussis pour un rappel retenté (machine, Studio, push) : ils ne repartent pas.
-_reminder_channels: dict[int, set[str]] = {}
+_reminder_channels: dict[tuple[int, Any], set[str]] = {}
 
 
 async def reminders_forever() -> None:
@@ -2893,7 +2893,9 @@ async def reminders_forever() -> None:
             pending = await asyncio.to_thread(work.todo_pending_reminders)
             # Un rappel retenté qui a quitté la file (reporté, tâche répétée cochée, supprimé) repart à zéro quand il
             # revient : ni ses canaux « déjà réussis » ni ses essais ne valent pour sa nouvelle heure.
-            due_ids = {t["id"] for t in pending}
+            # Clé : la tâche et l'instant de sa fois (une tâche répétée qui passe à la fois suivante pendant un
+            # envoi retenté repart sur tous les canaux, sans hériter de ceux déjà réussis pour l'autre fois).
+            due_ids = {(t["id"], t.get("remind_ts")) for t in pending}
             for stale in (set(_reminder_channels) | set(_reminder_tries)) - due_ids:
                 _reminder_channels.pop(stale, None)
                 _reminder_tries.pop(stale, None)
@@ -2901,7 +2903,8 @@ async def reminders_forever() -> None:
                 # Chaque rappel et chaque canal à part : une notification de la machine qui échoue ne doit
                 # priver ni le téléphone de ce rappel, ni les rappels suivants de la même minute. Au nouvel essai,
                 # seuls les canaux pas encore réussis repartent (pas une bannière de plus sur la machine).
-                done = _reminder_channels.setdefault(t["id"], set())
+                key = (t["id"], t.get("remind_ts"))
+                done = _reminder_channels.setdefault(key, set())
                 where = f"Ticket #{t['ticket']} · " if t.get("ticket") else ""
                 url = f"/?ticket={t['ticket']}" if t.get("ticket") else "/?view=work"
                 for label, make in (
@@ -2926,13 +2929,13 @@ async def reminders_forever() -> None:
                 # Marqué une fois livré : un redémarrage pendant l'envoi le renvoie au lieu de le perdre. Rien de
                 # livré : nouvel essai au prochain tour, abandonné après quelques échecs.
                 delivered = "push" in done or ("machine" in done and push.active_count() == 0)
-                tries = _reminder_tries.get(t["id"], 0) + 1
+                tries = _reminder_tries.get(key, 0) + 1
                 if delivered or tries >= 5:
-                    _reminder_tries.pop(t["id"], None)
-                    _reminder_channels.pop(t["id"], None)
+                    _reminder_tries.pop(key, None)
+                    _reminder_channels.pop(key, None)
                     await asyncio.to_thread(work.todo_mark_reminded, t["id"], t["remind_at"], t.get("remind_ts"))
                 else:
-                    _reminder_tries[t["id"]] = tries
+                    _reminder_tries[key] = tries
         except Exception:  # noqa: BLE001 - un rappel raté ne doit pas tuer la boucle
             log.exception("rappels")
         await asyncio.sleep(30)
