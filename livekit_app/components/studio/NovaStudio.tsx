@@ -50,7 +50,7 @@ import { type QuestionEvent, agentEventsOf, answerAsMessage, applyAgentEvent } f
 import { httpMessage } from './http';
 import { NotesView, requestNoteOpen } from './notes/NotesView';
 import { noteIdFromHref, pageHref } from './notes/mdEdit';
-import { checkBuild } from './offline';
+import { announceBuild, checkBuild } from './offline';
 import { refreshProfile, useProfile } from './profile';
 import { onReopen } from './reopen';
 import { expectsAnswer, speak, stopSpeaking } from './speak';
@@ -722,6 +722,7 @@ export function NovaStudio() {
         // Page peut-être ouverte sans réseau, depuis l'appli gardée : l'interface a pu changer depuis.
         if (!buildChecked) {
           buildChecked = true;
+          announceBuild();
           void checkBuild();
         }
       };

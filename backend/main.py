@@ -1850,6 +1850,20 @@ async def native_ticket(body: NativeTicketBody) -> dict[str, Any]:
         raise HTTPException(404, str(exc)) from exc
 
 
+class NativeSeenBody(BaseModel):
+    platform: Literal["android", "macos", "windows", "linux"]
+    version: str = Field(max_length=20, pattern=r"^[0-9A-Za-z.+-]+$")
+    version_code: int = Field(default=0, ge=0, le=2_100_000_000)
+
+
+@app.post("/api/native/seen")
+async def native_seen(body: NativeSeenBody, request: Request) -> dict[str, bool]:
+    """Version de l'appli qui affiche cette page (Réglages > Appareils) : la machine maison sait ainsi quel appareil
+    n'est pas à jour. Appairage coupé : aucun appareil à qui la rattacher."""
+    device = _device_of(request)
+    return {"ok": bool(device) and devices.set_app(device, body.model_dump())}
+
+
 @app.get("/api/native/download/{name}")
 async def native_download(name: str, ticket: str | None = None) -> FileResponse:
     try:

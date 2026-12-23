@@ -169,17 +169,28 @@ function finished(s: UpdateStatus) {
   reloadWhenFree(s.message ?? 'Nova est à jour');
 }
 
+/** Posé juste avant un rechargement annoncé : la page rechargée ne redit pas « Nova a été mise à jour ». */
+export const TOLD_KEY = 'nova.build.told';
+function reload() {
+  try {
+    sessionStorage.setItem(TOLD_KEY, '1');
+  } catch {
+    /* stockage indisponible : le message sera seulement dit deux fois */
+  }
+  window.location.reload();
+}
+
 /** Recharge la page, ou attend un clic si un texte est en cours (champ rempli, dictée). */
 export function reloadWhenFree(message: string) {
   if (dictationSettled() && !editing()) {
     toast.success(message, { description: 'Rechargement…' });
-    window.setTimeout(() => window.location.reload(), 2500);
+    window.setTimeout(reload, 2500);
     return;
   }
   toast.success(message, {
     description: 'Recharge la page quand tu auras fini d’écrire.',
     duration: Infinity,
-    action: { label: 'Recharger', onClick: () => window.location.reload() },
+    action: { label: 'Recharger', onClick: reload },
   });
 }
 

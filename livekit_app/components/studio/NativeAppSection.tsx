@@ -173,6 +173,23 @@ async function readManifest(): Promise<Manifest | null> {
   }
 }
 
+/** Dit à la machine maison quelle version de l'appli affiche cette page (Réglages > Appareils). */
+async function reportShell(shell: Shell): Promise<void> {
+  try {
+    await fetch('/backend/api/native/seen', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        platform: shell.platform,
+        version: shell.version,
+        version_code: shell.version_code ?? 0,
+      }),
+    });
+  } catch {
+    /* à la prochaine ouverture */
+  }
+}
+
 /** Ticket à usage unique (5 min) pour télécharger un fichier de l'appli (backend/native.py). */
 async function ticketFor(file: string): Promise<string> {
   const r = await fetch('/backend/api/native/ticket', {
@@ -906,6 +923,7 @@ export function ShellUpdateDialog() {
   useEffect(() => {
     if (!shell) return;
     let stopped = false;
+    let reported = false;
     let retry: number | undefined;
     const load = async (tries = 0) => {
       window.clearTimeout(retry);
@@ -914,6 +932,9 @@ export function ShellUpdateDialog() {
       if (stopped) return;
       if (next) {
         setM(next);
+        // Nova répond : le bon moment pour lui dire quelle version est installée ici, une fois par ouverture.
+        if (!reported) void reportShell(shell);
+        reported = true;
         return;
       }
       window.clearTimeout(retry);

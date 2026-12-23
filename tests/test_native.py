@@ -176,3 +176,25 @@ def test_sante_donne_la_version_de_nova_sans_appairage():
         head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True,
                               text=True).stdout.strip()
         assert body["version"] == head
+
+
+def test_appareil_dit_la_version_de_son_appli(data_dir):
+    from backend import devices
+
+    token, device = devices.register("Téléphone de test")
+    try:
+        client = TestClient(app, client=("127.0.0.1", 50000), base_url="http://127.0.0.1:8420")
+        phone = {**BROWSER, "Authorization": f"Bearer {token}", "X-Nova": "1"}
+        seen = {"platform": "android", "version": "0.1.1", "version_code": 100300}
+        assert client.post("/api/native/seen", json=seen, headers=BROWSER).status_code == 401
+        assert client.post("/api/native/seen", json=seen, headers=phone).json() == {"ok": True}
+        listed = client.get("/api/devices", headers=phone).json()["devices"]
+        assert [d["app"] for d in listed if d["id"] == device["id"]] == [seen]
+        # Même version à l'ouverture suivante : rien n'est réécrit.
+        before = devices._store().stat().st_mtime_ns
+        assert client.post("/api/native/seen", json=seen, headers=phone).json() == {"ok": True}
+        assert devices._store().stat().st_mtime_ns == before
+        for bad in ({"platform": "autre"}, {"version": "<b>"}, {"version_code": -1}):
+            assert client.post("/api/native/seen", json=seen | bad, headers=phone).status_code == 422
+    finally:
+        devices.revoke(device["id"])

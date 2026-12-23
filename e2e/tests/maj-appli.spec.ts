@@ -127,3 +127,41 @@ test("appli rouverte après un changement d'interface : la page se recharge", as
   await rouvrir(page, 5);
   await expect(toast(page, "Nova a été mise à jour")).toBeVisible();
 });
+
+test("interface changée depuis la dernière ouverture : dit une fois", async ({
+  page,
+}) => {
+  const verifiee = () =>
+    page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === "/" &&
+        r.request().resourceType() === "fetch",
+    );
+  const message = toast(page, "Nova a été mise à jour");
+  let vue = verifiee();
+  await page.goto("/?view=todo");
+  await vue;
+  await expect(message).toBeHidden(); // première ouverture sur cet appareil
+  await page.evaluate(() =>
+    localStorage.setItem("nova.build.seen", "/_next/static/ancienne.js"),
+  );
+  await page.reload();
+  await expect(message).toBeVisible();
+  vue = verifiee();
+  await page.reload();
+  await vue;
+  await expect(message).toBeHidden();
+});
+
+test("l'appli dit sa version, montrée dans Réglages > Appareils", async ({
+  page,
+}) => {
+  const dite = page.waitForResponse("**/backend/api/native/seen");
+  await ouvrir(page, 100100);
+  expect(await (await dite).json()).toEqual({ ok: true });
+  const appareils = await page.request.get("/backend/api/devices");
+  const { devices, current } = await appareils.json();
+  expect(
+    devices.find((d: { id: string }) => d.id === current).app,
+  ).toMatchObject({ platform: "android", version_code: 100100 });
+});

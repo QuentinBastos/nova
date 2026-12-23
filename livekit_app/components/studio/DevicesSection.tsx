@@ -27,6 +27,8 @@ type Device = {
   kind: 'browser' | 'app' | 'api' | 'voice';
   created: number;
   last_seen: number;
+  /** Nova Studio sur cet appareil, dite par l'appli à son ouverture. */
+  app?: { platform: string; version: string; version_code: number } | null;
 };
 
 function since(ts: number): string {
@@ -362,6 +364,9 @@ export function DevicesSection({ open }: { open: boolean }) {
                         : d.kind === 'voice'
                           ? 'Agent vocal, API OpenAI seulement'
                           : 'Navigateur'}{' '}
+                    {d.app
+                      ? `· appli ${d.app.version}${d.app.version_code ? ` (n° ${d.app.version_code})` : ''} `
+                      : ''}
                     · vu {since(d.last_seen)}
                   </p>
                 </div>

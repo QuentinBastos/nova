@@ -97,7 +97,7 @@ def _save(devices: list[dict[str, Any]]) -> None:
 
 
 def _public(d: dict[str, Any]) -> dict[str, Any]:
-    return {k: d.get(k) for k in ("id", "label", "kind", "created", "last_seen")}
+    return {k: d.get(k) for k in ("id", "label", "kind", "created", "last_seen", "app")}
 
 
 def register(label: str, kind: str = "browser") -> tuple[str, dict[str, Any]]:
@@ -163,6 +163,20 @@ def rename(device_id: str, label: str) -> dict[str, Any] | None:
                 _save(devices)
                 return _public(d)
     return None
+
+
+def set_app(device_id: str, app: dict[str, Any]) -> bool:
+    """Version de Nova Studio installée sur cet appareil, dite par l'appli à son ouverture. Écrite seulement si elle
+    a changé."""
+    with _lock:
+        devices = _load()
+        for d in devices:
+            if d.get("id") == device_id:
+                if d.get("app") != app:
+                    d["app"] = app
+                    _save(devices)
+                return True
+    return False
 
 
 def revoke(device_id: str) -> bool:

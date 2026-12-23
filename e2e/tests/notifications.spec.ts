@@ -26,10 +26,14 @@ test("résumé du matin « En semaine seulement » : coché, gardé, décoché",
   await expect(again).toHaveAttribute("aria-checked", "true");
   await again.click();
   await expect(again).toHaveAttribute("aria-checked", "false");
-  expect(
-    (await (await page.request.get("/backend/api/notify/settings")).json())
-      .morning_weekdays,
-  ).toBe(false);
+  // L'interrupteur bouge avant la fin de l'enregistrement : la machine maison est relue jusqu'à ce qu'il y soit.
+  await expect
+    .poll(
+      async () =>
+        (await (await page.request.get("/backend/api/notify/settings")).json())
+          .morning_weekdays,
+    )
+    .toBe(false);
 });
 
 test("interrupteur à l'ordinateur : la taille de macOS (42 × 24)", async ({

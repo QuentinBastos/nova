@@ -2,7 +2,8 @@
 
 // Appli ouverte sans réseau (service worker, public/sw.js) : le lien vers Tailscale que montrait la page « Nova
 // injoignable », et la version de l'interface vérifiée quand Nova répond de nouveau.
-import { reloadWhenFree } from './UpdateFlow';
+import { toast } from 'sonner';
+import { TOLD_KEY, reloadWhenFree } from './UpdateFlow';
 
 // Même lien que la page « Nova injoignable » de public/sw.js (l'explication y est).
 export const TAILSCALE_ANDROID =
@@ -23,6 +24,28 @@ function pageScripts(): string[] {
   return Array.from(document.querySelectorAll<HTMLScriptElement>('script[src*="/_next/static/"]'))
     .filter((s) => !s.dataset.webpack)
     .map((s) => new URL(s.src).pathname);
+}
+
+const SEEN = 'nova.build.seen';
+
+/** À l'ouverture : dit que l'interface a changé depuis la dernière fois sur cet appareil. Elle se charge seule, rien
+ *  ne le montrait. Muet à la première ouverture, et après un rechargement qui vient de l'annoncer. */
+export function announceBuild(): void {
+  if (process.env.NODE_ENV !== 'production' || window.location.pathname !== '/') return;
+  try {
+    const mine = pageScripts().sort().join(' ');
+    const seen = localStorage.getItem(SEEN);
+    const told = sessionStorage.getItem(TOLD_KEY);
+    sessionStorage.removeItem(TOLD_KEY);
+    if (!mine || mine === seen) return;
+    localStorage.setItem(SEEN, mine);
+    if (seen && !told)
+      toast.success('Nova a été mise à jour', {
+        description: 'L’interface est la dernière version.',
+      });
+  } catch {
+    /* stockage indisponible : rien à comparer */
+  }
 }
 
 /** Nova répond : si l'interface a été mise à jour depuis que cette page est chargée (appli gardée sur l'appareil, ou

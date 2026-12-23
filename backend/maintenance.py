@@ -606,6 +606,7 @@ def _log_files() -> dict[str, Path]:
 _ERROR = re.compile(r"\b(ERROR|CRITICAL|Traceback)\b|(Error|Exception):(?:\s|$)")
 _BACKEND_DOWN = re.compile(rf"(ECONNREFUSED|ECONNRESET|socket hang up)[^\n]*:{settings.server.port}\b"
                            rf"|Failed to proxy http://127\.0\.0\.1:{settings.server.port}/")
+_UI_READY = re.compile(r"✓ Ready in ")
 _STAMP = re.compile(r"^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})")
 
 
@@ -624,8 +625,12 @@ def recent_errors(limit: int = 6, since_h: float = 24) -> list[dict[str, Any]]:
         except OSError:
             continue
         # Une ligne sans horodatage (suite d'une trace, message d'exception) prend celui de la dernière ligne
-        # horodatée au-dessus : une vieille trace ne passe plus pour récente. Un journal sans aucun horodatage
-        # (interface) n'est borné que par sa date de modification.
+        # horodatée au-dessus : une vieille trace ne passe plus pour récente. Le journal de l'interface n'a aucun
+        # horodatage : seul compte ce qui suit son dernier démarrage réussi, le reste est réglé (une interface qui
+        # n'arrive plus à démarrer n'écrit pas « Ready » : son erreur reste montrée).
+        if name == "ui":
+            ready = max((i for i, line in enumerate(lines) if _UI_READY.search(line)), default=-1)
+            lines = lines[ready + 1:]
         last: str | None = None
         for line in lines:
             stamp = _STAMP.match(line)

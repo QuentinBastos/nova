@@ -269,7 +269,7 @@ ouverture dans l'appli) et une page
 « Diagnostic » à envoyer en capture quand quelque chose coince. Sur Android, elle scanne le QR code de
 Réglages > Appareils à son premier lancement (adresse et code d'appairage d'un coup). Elle se met
 à jour depuis la machine maison sous macOS (Réglages > Nova Studio), et le propose à son ouverture (« Plus
-tard » : jusqu'à la prochaine) : reconstruite sur le Mac, APK servi au téléphone, installateur Windows construit par la CI GitHub. Ses notifications sur Android passent par Firebase,
+tard » : jusqu'à la prochaine ; version de chaque appareil dans Réglages > Appareils) : reconstruite sur le Mac, APK servi au téléphone, installateur Windows construit par la CI GitHub. Ses notifications sur Android passent par Firebase,
 avec le projet Firebase de ta propre installation (contenu chiffré,
 [mise en place](native_app/README.md#notifications-sur-android)) ; sans lui, l'appli les relève toutes les
 15 minutes environ. Sur Windows, elle reste près de l'horloge fenêtre fermée : ses notifications arrivent
