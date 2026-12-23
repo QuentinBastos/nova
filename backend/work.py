@@ -161,6 +161,10 @@ def _db() -> sqlite3.Connection:
 def _row(r: sqlite3.Row) -> dict[str, Any]:
     d = dict(r)
     d["done"] = d.pop("done_at") is not None
+    # Début de la série, s'il diffère du rappel actuel (rappel reporté, « le 31 » tapé en avril) : l'agenda du
+    # Studio en compte les fois suivantes, comme le backend.
+    anchor = d.get("recur_anchor") or ""
+    d["series_start"] = anchor if d.get("recur") and anchor and anchor != d.get("remind_at") else ""
     for internal in ("client_id", "recur_anchor", "recur_done_at", "recur_prev"):
         d.pop(internal, None)
     # Ticket d'un autre dépôt (réglage changé depuis) : ni pastille ni lien, son numéro mènerait au ticket du même

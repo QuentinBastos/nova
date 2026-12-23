@@ -47,6 +47,25 @@ export function occurrence(base: Date, recur: Recur, k: number): Date {
   return new Date(y, m, Math.min(base.getDate(), last), h, mi);
 }
 
+/** Rang de départ, juste avant `base`, d'une série partie de `series` (une série ancienne, quotidienne depuis
+ *  deux ans, ne s'épuise pas avant d'arriver à aujourd'hui). Compté par défaut : jamais au-delà de `base`. */
+function firstNear(series: Date, base: Date, recur: Recur): number {
+  const days = Math.floor((+base - +series) / 86_400_000);
+  const months =
+    (base.getFullYear() - series.getFullYear()) * 12 + base.getMonth() - series.getMonth();
+  const k =
+    recur === 'jour'
+      ? days - 2
+      : recur === 'semaine'
+        ? Math.floor(days / 7) - 1
+        : recur === 'ouvres'
+          ? Math.floor((days * 5) / 7 - (days * 12) / 365) - 3 // moins les fériés (11 par an au plus)
+          : recur === 'mois'
+            ? months - 1
+            : Math.floor(months / 12) - 1;
+  return Math.max(1, k);
+}
+
 /** Les fois de chaque tâche à faire entre aujourd'hui et `days` jours, plus celles en retard (à part). */
 export function agendaEntries(todos: Todo[], now: Date, days = AGENDA_DAYS) {
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -71,10 +90,15 @@ export function agendaEntries(todos: Todo[], now: Date, days = AGENDA_DAYS) {
       if (base >= start && base < end) add({ todo: t, at: base, timed, repeat: false });
       continue;
     }
-    for (let k = 0; k < 400; k++) {
-      const at = occurrence(base, recur, k);
+    // Le rappel actuel, puis les fois suivantes de la série, comptées depuis son début : un rappel reporté
+    // (9 h repoussé à 10 h) ne décale pas les autres jours, comme côté backend.
+    if (base >= start && base < end) add({ todo: t, at: base, timed, repeat: false });
+    const series = (t.series_start && parseLocal(t.series_start)) || base;
+    const k0 = firstNear(series, base, recur);
+    for (let k = k0; k < k0 + 400; k++) {
+      const at = occurrence(series, recur, k);
       if (at >= end) break;
-      if (at >= start) add({ todo: t, at, timed, repeat: k > 0 });
+      if (at > base && at >= start) add({ todo: t, at, timed, repeat: true });
     }
   }
   const out = [...byDay.entries()]

@@ -39,6 +39,8 @@ export type Todo = {
   conversation_title?: string | null;
   /** Rappel répété (jour, ouvres, semaine, mois, an ; vide = une fois). Cochée, la tâche repart au suivant. */
   recur?: string;
+  /** Début de la série quand il diffère du rappel (reporté) : l'agenda en compte les fois suivantes. */
+  series_start?: string;
   done: boolean;
 };
 

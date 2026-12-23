@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { addTodo, unique } from "./aide";
+import { addTodo, isoDay, unique } from "./aide";
 
 test("l’agenda montre chaque fois d’une tâche répétée, et une ligne rouvre la liste", async ({
   page,
@@ -29,4 +29,28 @@ test("l’agenda montre chaque fois d’une tâche répétée, et une ligne rouv
   await expect(
     page.getByRole("checkbox", { name: title, exact: true }),
   ).toBeVisible();
+});
+
+test("l’agenda garde l’heure de la série quand une fois est reportée", async ({
+  page,
+}) => {
+  await page.goto("/?view=todo");
+  const title = unique("Série reportée");
+  // Série de chaque jour à 18 h, dont la prochaine fois a été reportée à 19 h : les jours suivants restent à 18 h.
+  const r = await page.request.post("/backend/api/todos", {
+    data: {
+      title,
+      remind_at: `${isoDay(2)}T19:00`,
+      recur: "jour",
+      recur_anchor: `${isoDay(1)}T18:00`,
+    },
+  });
+  expect(r.ok()).toBeTruthy();
+  expect((await r.json()).series_start).toBe(`${isoDay(1)}T18:00`);
+  await page.reload();
+  await page.getByRole("radio", { name: "Agenda" }).click();
+  const rows = page.getByRole("button", { name: new RegExp(title) });
+  await expect(rows.first()).toContainText("19h00");
+  expect(await rows.count()).toBeGreaterThanOrEqual(3);
+  for (const i of [1, 2]) await expect(rows.nth(i)).toContainText("18h00");
 });
