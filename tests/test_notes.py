@@ -676,3 +676,31 @@ def test_sous_page_restauree_avant_sa_parente_y_retourne(page):
     notes.delete(d["id"])
     notes.restore(a["id"])
     assert notes.restore(d["id"])["parent"] == a["id"]
+
+
+def test_retour_sous_la_parente_sans_boucle(page):
+    """Relecture : P > A > B ; B puis A supprimées ; B restaurée (racine) ; P rangée sous B ; A restaurée (sous P).
+    Remettre B sous A ferait B → A → P → B : B reste à la racine, et l'arbre reste visible."""
+    p = page("P")
+    a = page("A", parent=p["id"])
+    b = page("B", parent=a["id"])
+    notes.delete(b["id"])
+    notes.delete(a["id"])
+    notes.restore(b["id"])
+    notes.set_props(p["id"], parent=b["id"], move=True)
+    notes.restore(a["id"])
+    assert notes.read(b["id"])["parent"] is None
+    assert notes.read(a["id"])["parent"] == p["id"] and notes.read(p["id"])["parent"] == b["id"]
+    racines = {n["id"] for n in notes.listing() if not n.get("parent")}
+    assert b["id"] in racines
+
+
+def test_copie_d_une_page_en_attente_ne_suit_pas_sa_parente(page):
+    a = page("A")
+    b = page("B", parent=a["id"])
+    notes.delete(b["id"])
+    notes.delete(a["id"])
+    notes.restore(b["id"])
+    copie = notes.duplicate(b["id"])
+    notes.restore(a["id"])
+    assert notes.read(b["id"])["parent"] == a["id"] and notes.read(copie["id"])["parent"] is None

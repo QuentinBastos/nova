@@ -719,6 +719,7 @@ def duplicate(note_id: str) -> dict[str, Any]:
     copy = {**meta, "id": new_id, "title": title, "created": time.time(), "updated": time.time(),
             "favorite": False}
     copy.pop("redo", None)
+    copy.pop("orphan_of", None)   # la copie ne repart pas sous l'ancienne parente de l'originale
     if meta.get("source") == "texte":
         body = _body(meta, (dst / "note.md").read_text(encoding="utf-8"))
         (dst / "note.md").write_text(_header(title, body), encoding="utf-8")
@@ -819,6 +820,15 @@ def _trash_dir(note_id: str) -> Path:
     return d
 
 
+def _fits_under(parent: str, page: str) -> bool:
+    """`page` peut aller sous `parent` sans boucle (même règle qu'un déplacement à la main)."""
+    try:
+        _check_parent(parent, moving=page)
+    except ValueError:
+        return False
+    return True
+
+
 @_locked
 def restore(note_id: str) -> dict[str, Any]:
     """Remet la page (et les sous-pages supprimées avec elle) à sa place, ou à la racine si sa parente n'est plus là."""
@@ -841,14 +851,19 @@ def restore(note_id: str) -> dict[str, Any]:
             meta["parent"] = None
         elif i == note_id and not meta.get("parent") and meta.get("orphan_of") and \
                 (root() / meta["orphan_of"] / "note.json").is_file():
-            meta["parent"] = meta.pop("orphan_of")   # parente revenue pendant que celle-ci était à la corbeille
+            # Parente revenue pendant que celle-ci était à la corbeille : elle la reprend, sauf si cela fermait une
+            # boucle (la parente rangée entre-temps sous cette page ou l'une de ses sous-pages).
+            orphan = meta.pop("orphan_of")
+            meta["parent"] = orphan if _fits_under(orphan, i) else None
         _write_json(root() / i / "note.json", meta)
         if meta["step"] == "queued":   # supprimée en attente de traitement : elle reprend sa place dans la file
             _enqueue(i)
     back = set(ids)
     for d, m in _metas():
         if m.get("orphan_of") in back and not m.get("parent"):
-            m["parent"] = m.pop("orphan_of")
+            orphan = m.pop("orphan_of")
+            if _fits_under(orphan, m["id"]):   # sinon : boucle de parents, elle reste à la racine
+                m["parent"] = orphan
             _write_json(d / "note.json", m)
     return read(note_id)
 
