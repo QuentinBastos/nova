@@ -22,6 +22,10 @@ test("bloc « Demain » le soir seulement", async ({ page }) => {
   const demain = page.getByRole("region", { name: "Demain" });
   await expect(demain).toBeVisible();
   await expect(demain.getByText(title)).toBeVisible();
+  // L'heure du rappel est dans sa colonne, devant le titre.
+  await expect(
+    demain.getByRole("button", { name: new RegExp(`^10\\sh\\s*${title}`) }),
+  ).toBeVisible();
 });
 
 test("vendredi soir, rien le week-end : le bloc montre lundi", async ({

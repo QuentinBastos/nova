@@ -25,8 +25,8 @@ servers:
     args: ["-y", "@bitwarden/mcp-server@2026.7.0"]
     requires_cmd: bw                    # le serveur appelle la CLI Bitwarden (brew install bitwarden-cli)
     targets: [local]                    # les mots de passe ne quittent jamais la machine
-    expose: [status, unlock, list, get]
-    risk: {unlock: read, list: secret, get: secret, generate: read}   # unlock : la saisie du mot de passe sert de validation
+    expose: [status, unlock, lock, list, get]   # status, unlock et lock : le coffre s'ouvre et se ferme dans les Réglages
+    risk: {unlock: read, lock: read, list: secret, get: secret, generate: read}   # unlock : la saisie du mot de passe sert de validation
 
   thunderbird:                          # tous les comptes de Thunderbird, sans mot de passe
     command: node                       # extension TKasperczyk/thunderbird-mcp ; Thunderbird doit être ouvert

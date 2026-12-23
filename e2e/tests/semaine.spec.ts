@@ -8,8 +8,7 @@ test("Ta semaine compte une tâche cochée tout de suite", async ({ page }) => {
   await page.getByRole("checkbox", { name: title, exact: true }).click();
   await page.goto("/?view=today");
   const week = page.getByRole("region", { name: "Ta semaine" });
-  await expect(week).toContainText(
-    /Ces 7 derniers jours : \d+ tâches? faites?/,
-  );
+  await week.getByRole("button", { name: "Ta semaine" }).click();
+  await expect(week).toContainText(/\d+ tâches? faites?, .* en 7 jours\./);
   await expect(week).toContainText(title);
 });

@@ -594,3 +594,13 @@ def test_serveur_ordinaire_n_est_pas_un_coffre(config):
             await hub.stop()
 
     assert _run(go()) is False
+
+
+def test_le_coffre_livre_montre_son_bouton_dans_les_reglages():
+    """mcp.yaml expose status, unlock et lock de Bitwarden : sans les trois, Réglages > Connecteurs ne le reconnaît
+    pas comme un coffre, et « Déverrouiller » n'apparaît jamais."""
+    import yaml
+
+    config = yaml.safe_load((Path(__file__).resolve().parent.parent / "mcp.yaml").read_text(encoding="utf-8"))
+    tools = [hub_mod._tool_name("bitwarden", t) for t in config["servers"]["bitwarden"]["expose"]]
+    assert hub_mod._is_vault("bitwarden", tools)

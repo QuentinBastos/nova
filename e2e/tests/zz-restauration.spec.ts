@@ -6,7 +6,7 @@ test("sauvegarder, puis restaurer la Todo enlève la tâche ajoutée après", as
   page,
 }) => {
   await page.goto("/?settings=maintenance");
-  await page.getByRole("button", { name: "Sauvegarder", exact: true }).click();
+  await page.getByRole("button", { name: "Sauvegarder maintenant" }).click();
   await expect(toast(page, /Sauvegarde du .* faite/)).toBeVisible();
 
   await page.goto("/?view=todo");
@@ -17,8 +17,12 @@ test("sauvegarder, puis restaurer la Todo enlève la tâche ajoutée après", as
   ).toBeVisible();
 
   await page.goto("/?settings=maintenance");
+  await page.getByRole("button", { name: /^Restaurer/ }).click();
   const saved = page.getByRole("list", { name: "Sauvegardes gardées" });
-  await saved.getByRole("button", { name: "Restaurer…" }).first().click();
+  await saved
+    .getByRole("button", { name: /^Restaurer/ })
+    .first()
+    .click();
   const dialog = page
     .getByRole("dialog")
     .filter({ hasText: "Restaurer la sauvegarde du" });

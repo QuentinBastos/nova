@@ -26,14 +26,19 @@ import { AiGuideSection } from './AiGuideSection';
 import { ChatThread } from './ChatThread';
 import { Composer } from './Composer';
 import { ConfirmPanel } from './ConfirmPanel';
-import { ConnectorsSection } from './ConnectorsSection';
+import { ConnectorsSection, connectorName } from './ConnectorsSection';
 import { DesktopSleepDialog } from './DesktopSleepDialog';
 import { DevicesSection } from './DevicesSection';
 import { setReplying, setUnsentMessage } from './DictateButton';
 import { FlashPlayer, flashIdFromUrl } from './FlashPlayer';
-import { MaintenanceSection } from './MaintenanceSection';
+import { MAINTENANCE_PAGES, MaintenanceSection } from './MaintenanceSection';
 import { MiniPlayer, MusicView } from './MusicView';
-import { NativeAppSection, NativePushRegister, ShellUpdateDialog } from './NativeAppSection';
+import {
+  NativeAppSection,
+  NativePushRegister,
+  ShellUpdateDialog,
+  novaShell,
+} from './NativeAppSection';
 import { NotifySection } from './NotifySection';
 import { BarActions, DrawerContext, TopBar } from './PageHeader';
 import { type SearchHit, SearchPalette } from './SearchPalette';
@@ -544,12 +549,17 @@ export function NovaStudio() {
   // Collé au bas du fil : vrai tant qu'on y est (à 120 px près). Remonter pour relire le décolle, la
   // réponse en cours ne ramène alors plus en bas ; redescendre le recolle.
   const pinnedRef = useRef(true);
+  const lastTop = useRef(0);
   // Du texte passe sous la barre du haut (téléphone) : elle prend un filet.
   const [chatScrolled, setChatScrolled] = useState(false);
   const onChatScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    // Seul un défilement vers le haut décolle : le texte qui s'ajoute éloigne aussi le bas, sans qu'on ait rien fait.
+    const up = el.scrollTop < lastTop.current - 1;
+    lastTop.current = el.scrollTop;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) pinnedRef.current = true;
+    else if (up) pinnedRef.current = false;
     setChatScrolled(el.scrollTop > 4);
   }, []);
   const followBottom = useCallback(() => {
@@ -558,7 +568,22 @@ export function NovaStudio() {
       if (el && pinnedRef.current) el.scrollTop = el.scrollHeight;
     });
   }, []);
+  // Une conversation ouverte finit de s'écrire après coup (Markdown rendu par morceaux) : pendant 3 s, le bas du fil
+  // est suivi. Ensuite, déplier des outils ne fait plus bouger la page.
+  const settleUntil = useRef(0);
+  useEffect(() => {
+    const fil = scrollRef.current;
+    const content = fil?.firstElementChild;
+    if (!fil || !content) return;
+    const watch = new ResizeObserver(() => {
+      if (pinnedRef.current && performance.now() < settleUntil.current)
+        fil.scrollTop = fil.scrollHeight;
+    });
+    watch.observe(content);
+    return () => watch.disconnect();
+  }, []);
   const scrollToBottom = useCallback(() => {
+    settleUntil.current = performance.now() + 3000;
     pinnedRef.current = true;
     requestAnimationFrame(() => {
       if (scrollRef.current) {
@@ -1375,6 +1400,10 @@ export function NovaStudio() {
   // Question montrée à part : pas celle que la réponse en cours affiche déjà dans le chat.
   const floatingQuestion =
     pendingQuestions.find((q) => !(streamingHere && q.conversation_id === activeCid)) ?? null;
+  // Capsule du flash info, hors d'Aujourd'hui : en haut si le bas est pris, sinon au-dessus des onglets.
+  const flashTop =
+    view === 'chat' || Boolean(pendingConfirm || floatingQuestion) || updateCount > 0;
+  const flashBottom = flashReq !== null && view !== 'today' && !flashTop;
   const isLive = (msg: ChatMessage) => streamingHere && !msg.status && msg.id === lastMsg?.id;
   const desk = status?.nodes.desktop;
   // Même règle que la pastille de l'icône (backend : work.attention_count) : un ticket qui attend un autre ticket
@@ -1527,6 +1556,9 @@ export function NovaStudio() {
   }, []);
   const showTickets = useCallback(() => setView('tickets'), [setView]);
   const showTodo = useCallback(() => setView('todo'), [setView]);
+  const showToday = useCallback(() => setView('today'), [setView]);
+  // Place du lecteur du flash info dans la carte d'Aujourd'hui (posée quand elle s'affiche).
+  const [flashSlot, setFlashSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
     if (streaming || queuedAskRef.current.length === 0) return;
     if (queueFailedRef.current) {
@@ -1765,16 +1797,28 @@ export function NovaStudio() {
         className={cx(
           'relative flex min-w-0 flex-1 flex-col pt-[env(safe-area-inset-top)] lg:pt-0',
           // Mini-lecteur au-dessus des onglets : le bas des listes reste lisible (globals.css).
-          miniShown && view !== 'chat' && view !== 'music' && 'mini-player-on',
+          view !== 'chat' &&
+            (miniShown || flashBottom) &&
+            (miniShown && flashBottom ? 'mini-player-on two-bars' : 'mini-player-on'),
           !ready && 'invisible'
         )}
       >
         {flashReq && (
-          <FlashPlayer request={flashReq} onClose={closeFlash} onRefresh={refreshFlash} />
+          <FlashPlayer
+            request={flashReq}
+            onClose={closeFlash}
+            onRefresh={refreshFlash}
+            slot={view === 'today' ? flashSlot : null}
+            onShow={showToday}
+            // En bas, elle couvrirait les boutons d'une demande ou du bandeau de mise à jour.
+            place={flashTop ? 'top' : miniShown ? 'above-mini' : 'bottom'}
+          />
         )}
         {view === 'today' && (
           <TodayView
             onFlash={flashVoice ? openFlash : undefined}
+            flashOpen={flashReq !== null}
+            flashSlot={setFlashSlot}
             data={work}
             onOpen={setOpenTicket}
             onShowTickets={showTickets}
@@ -1978,6 +2022,7 @@ export function NovaStudio() {
         {pendingConfirm && (
           <ConfirmPanel
             key={pendingConfirm.id}
+            over={settingsOpen || openTicket !== null}
             confirmValues={confirmValues}
             pendingConfirm={pendingConfirm}
             pendingConfirms={pendingConfirms}
@@ -2089,61 +2134,85 @@ export function NovaStudio() {
         page={settingsPage}
         onPage={setSettingsPage}
         groups={[
-          [
-            {
-              id: 'devices',
-              label: 'Appareils',
-              icon: Smartphone,
-              tint: 'bg-sys-blue',
-              render: <DevicesSection open />,
-            },
-            {
-              id: 'notify',
-              label: 'Notifications',
-              icon: Bell,
-              tint: 'bg-sys-red',
-              render: <NotifySection open />,
-            },
-            {
-              id: 'spotify',
-              label: 'Spotify',
-              icon: Music2,
-              tint: 'bg-sys-green',
-              render: <SpotifySection open />,
-            },
-          ],
-          [
-            {
-              id: 'native',
-              label: 'Appli Nova Studio',
-              icon: AppWindow,
-              tint: 'bg-sys-indigo',
-              render: <NativeAppSection open />,
-            },
-            {
-              id: 'mcp',
-              label: 'Connecteurs',
-              icon: Plug,
-              tint: 'bg-sys-orange',
-              render: <ConnectorsSection open />,
-            },
-            {
-              id: 'ai',
-              label: 'IA locale',
-              icon: Cpu,
-              tint: 'bg-sys-purple',
-              render: <AiGuideSection open />,
-            },
-          ],
-          [
-            {
-              id: 'maintenance',
-              label: 'Entretien et mises à jour',
-              icon: Wrench,
-              tint: 'bg-sys-gray',
-              render: <MaintenanceSection open />,
-            },
-          ],
+          {
+            title: 'Nova',
+            pages: [
+              {
+                id: 'ai',
+                label: 'IA locale',
+                icon: Cpu,
+                tint: 'bg-sys-purple',
+                render: <AiGuideSection open />,
+              },
+              {
+                id: 'mcp',
+                label: 'Connecteurs',
+                icon: Plug,
+                tint: 'bg-sys-orange',
+                value: (s) => s.connectors,
+                subTitle: connectorName,
+                render: (sub, open) => <ConnectorsSection sub={sub} onSub={open} />,
+              },
+              {
+                id: 'devices',
+                label: 'Appareils',
+                icon: Smartphone,
+                tint: 'bg-sys-blue',
+                value: (s) => s.devices,
+                render: <DevicesSection open />,
+              },
+            ],
+          },
+          {
+            title: 'Services',
+            pages: [
+              {
+                id: 'notify',
+                label: 'Notifications',
+                icon: Bell,
+                tint: 'bg-sys-red',
+                render: <NotifySection open />,
+              },
+              {
+                id: 'spotify',
+                label: 'Spotify',
+                icon: Music2,
+                tint: 'bg-sys-green',
+                value: (s) => s.spotify && 'Relié',
+                render: <SpotifySection open />,
+              },
+            ],
+          },
+          {
+            title: 'Système',
+            pages: [
+              {
+                id: 'native',
+                label: 'Appli Nova Studio',
+                icon: AppWindow,
+                tint: 'bg-sys-indigo',
+                value: () => novaShell()?.version,
+                render: <NativeAppSection open />,
+              },
+              {
+                id: 'maintenance',
+                label: 'Entretien et mises à jour',
+                icon: Wrench,
+                tint: 'bg-sys-gray',
+                value: ({ news = 0 }) =>
+                  news > 0 && (
+                    <CountBadge
+                      n={news}
+                      tone="blue"
+                      label={`${news} nouveauté${news > 1 ? 's' : ''}`}
+                    />
+                  ),
+                title: 'Entretien',
+                subTitle: (sub) => MAINTENANCE_PAGES[sub] ?? sub,
+                render: (sub, open) => <MaintenanceSection sub={sub} onSub={open} />,
+              },
+            ],
+          },
         ]}
       />
       {/* Nova Studio (appli native) : propose sa mise à jour dès qu'il y en a une. */}

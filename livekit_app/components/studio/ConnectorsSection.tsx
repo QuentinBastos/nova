@@ -1,13 +1,13 @@
 'use client';
 
 // Réglages > Connecteurs : les serveurs MCP de mcp.yaml (une seule liste pour l'IA locale, Claude et Gemini).
-// Pour l'IA locale : état de chaque serveur, ses outils, l'allumer ou le couper, le relancer après une panne,
-// et relire mcp.yaml après l'avoir modifié, sans redémarrer Nova.
+// La liste dit seulement ce qui sort de l'ordinaire ; chaque connecteur a sa page : l'allumer ou le couper, le relancer
+// après une panne, ses outils. Le coffre passe en premier, avec son bouton. mcp.yaml se relit sans redémarrer Nova.
 import { useCallback, useEffect, useState } from 'react';
-import { ChevronDown, FileCog, Loader2, Plug, RotateCw } from 'lucide-react';
 import { toast } from 'sonner';
+import { ActionRow, Group, InfoRow, OpenRow, type Tone, Waiting } from './SettingsRows';
 import { errorText, httpMessage } from './http';
-import { SectionHeader, Switch, cx } from './ui';
+import { Switch } from './ui';
 
 type McpState = 'ready' | 'starting' | 'idle' | 'error' | 'off' | 'ignored' | 'elsewhere';
 
@@ -24,11 +24,14 @@ type McpServer = {
   vault?: boolean;
 };
 
-const VAULT: Record<string, { text: string; tone: 'ok' | 'warn' | 'dim' }> = {
-  unlocked: { text: 'Déverrouillé', tone: 'ok' },
-  locked: { text: 'Verrouillé', tone: 'warn' },
-  unauthenticated: { text: 'Non connecté', tone: 'dim' },
+const VAULT: Record<string, string> = {
+  unlocked: 'Déverrouillé',
+  locked: 'Verrouillé',
+  unauthenticated: 'Non connecté',
 };
+
+/** Nom affiché d'un serveur de mcp.yaml : « bitwarden » se lit « Bitwarden ». */
+export const connectorName = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
 
 const TARGETS: Record<string, string> = { local: 'IA locale', claude: 'Claude', gemini: 'Gemini' };
 
@@ -47,39 +50,46 @@ async function post<T>(path: string, body?: unknown): Promise<T> {
 const shortTool = (server: string, tool: string) =>
   tool.startsWith(`${server.replace(/\W/g, '_')}_`) ? tool.slice(server.length + 1) : tool;
 
-function stateText(s: McpServer): { text: string; tone: 'ok' | 'warn' | 'bad' | 'dim' } {
+const others = (s: McpServer) =>
+  s.targets
+    .filter((t) => t !== 'local')
+    .map((t) => TARGETS[t] ?? t)
+    .join(' et ');
+
+/** État sur la page du connecteur ; `list` : ce que la liste en montre, rien quand tout est normal. */
+function stateText(s: McpServer): { text: string; tone: Tone; list: string } {
   switch (s.state) {
     case 'ready':
-      return {
-        text: `Prêt · ${s.tools.length} outil${s.tools.length > 1 ? 's' : ''}`,
-        tone: 'ok',
-      };
+      return { text: 'Prêt', tone: 'ok', list: '' };
     case 'idle':
-      return { text: 'Arrêté, relancé au prochain appel', tone: 'warn' };
+      return { text: 'Au repos, relancé au prochain appel', tone: 'dim', list: '' };
     case 'starting':
-      return { text: 'Démarrage…', tone: 'dim' };
+      return { text: 'Démarrage…', tone: 'dim', list: 'Démarrage…' };
     case 'error':
-      return { text: s.detail || 'En panne', tone: 'bad' };
+      return { text: s.detail || 'En panne', tone: 'bad', list: 'Ne répond pas' };
     case 'off':
-      return { text: 'Coupé pour l’IA locale', tone: 'dim' };
+      return { text: 'Désactivé', tone: 'dim', list: 'Désactivé' };
     case 'ignored':
-      return { text: `Ignoré : ${s.detail}`, tone: 'dim' };
+      return { text: `Ignoré : ${s.detail}`, tone: 'dim', list: 'Ignoré' };
     default:
-      return {
-        text: `Pour ${s.targets.map((t) => TARGETS[t] ?? t).join(' et ') || 'personne'}`,
-        tone: 'dim',
-      };
+      return { text: `Pour ${others(s) || 'personne'}`, tone: 'dim', list: others(s) };
   }
 }
 
-export function ConnectorsSection({ open }: { open: boolean }) {
+export function ConnectorsSection({
+  sub,
+  onSub,
+}: {
+  /** Connecteur dont la page est ouverte ; null : la liste. */
+  sub: string | null;
+  onSub: (name: string) => void;
+}) {
   const [servers, setServers] = useState<McpServer[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   // mcp.yaml cassé au démarrage de Nova : aucun serveur, et la raison.
   const [configError, setConfigError] = useState('');
   const [tick, setTick] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
-  const [shown, setShown] = useState<string | null>(null);
   // État de chaque coffre (Bitwarden) : verrouillé / déverrouillé, lu par son outil « status ».
   const [vault, setVault] = useState<Record<string, string>>({});
 
@@ -113,15 +123,15 @@ export function ConnectorsSection({ open }: { open: boolean }) {
     }
   }, [refreshVault]);
   useEffect(() => {
-    if (open) void load();
-  }, [open, load]);
+    void load();
+  }, [load]);
   // Un serveur qui démarre (npx le télécharge parfois) : l'état se relit jusqu'à ce qu'il soit prêt.
   useEffect(() => {
-    if (!open || !servers?.some((s) => s.state === 'starting')) return;
+    if (!servers?.some((s) => s.state === 'starting')) return;
     // `tick` : relu même si la lecture précédente a échoué (sinon « Démarrage… » restait affiché).
     const t = window.setTimeout(() => void load(), 2000);
     return () => window.clearTimeout(t);
-  }, [open, servers, tick, load]);
+  }, [servers, tick, load]);
 
   const replace = (one: McpServer) =>
     setServers((cur) => cur?.map((s) => (s.name === one.name ? one : s)) ?? cur);
@@ -188,167 +198,127 @@ export function ConnectorsSection({ open }: { open: boolean }) {
       const r = await post<{ servers: McpServer[] }>('/reload');
       setServers(r.servers);
       setConfigError('');
-      toast.success('mcp.yaml relu');
+      toast.success('Connecteurs relus');
     });
 
-  return (
-    <section aria-labelledby="settings-mcp">
-      <SectionHeader>
-        <span id="settings-mcp" className="text-label-2 text-footnote font-semibold uppercase">
-          Connecteurs (MCP)
-        </span>
-      </SectionHeader>
-      <div className="cell rounded-card divide-inset overflow-hidden">
-        {(configError || (error && servers !== null)) && (
-          <p role="alert" className="text-sys-red text-footnote px-4 py-3 [overflow-wrap:anywhere]">
-            {configError || `Connecteurs illisibles : ${error}`}
-          </p>
-        )}
-        {servers === null ? (
-          <p className="text-label-2 text-subhead px-4 py-3.5">
-            {error ? `Connecteurs illisibles : ${error}` : 'Lecture…'}
-          </p>
-        ) : servers.length === 0 ? (
-          <p className="text-label-2 text-subhead px-4 py-3.5">Aucun connecteur dans mcp.yaml.</p>
-        ) : (
-          servers.map((s) => {
-            const st = stateText(s);
-            const vs = vault[s.name];
-            const vinfo = VAULT[vs ?? ''] ?? { text: vs ? '…' : 'Lecture…', tone: 'dim' as const };
-            const unlocked = vs === 'unlocked';
-            const canToggle = s.local && s.state !== 'ignored';
-            const canRestart = s.local && s.enabled && s.state !== 'ignored';
-            const expanded = shown === s.name && s.tools.length > 0;
-            return (
-              <div key={s.name} className="px-4 py-3">
-                <div className="flex min-h-11 items-center gap-3">
-                  <Plug className="text-label-3 h-4 w-4 shrink-0" aria-hidden />
-                  <button
-                    type="button"
-                    disabled={!s.tools.length}
-                    onClick={() => setShown(expanded ? null : s.name)}
-                    aria-expanded={s.tools.length ? expanded : undefined}
-                    className="min-w-0 flex-1 text-left disabled:cursor-default"
-                  >
-                    <span className="text-label text-body lg:text-subhead flex items-center gap-1 font-medium">
-                      <span className="truncate">{s.name}</span>
-                      {s.tools.length > 0 && (
-                        <ChevronDown
-                          className={cx(
-                            'text-label-3 h-3.5 w-3.5 shrink-0 transition-transform',
-                            expanded && 'rotate-180'
-                          )}
-                          aria-hidden
-                        />
-                      )}
-                    </span>
-                    <span
-                      className={cx(
-                        'text-footnote block [overflow-wrap:anywhere]',
-                        st.tone === 'ok' && 'text-sys-green',
-                        st.tone === 'warn' && 'text-sys-orange',
-                        st.tone === 'bad' && 'text-sys-red',
-                        st.tone === 'dim' && 'text-label-2'
-                      )}
-                    >
-                      {st.text}
-                    </span>
-                  </button>
-                  {canRestart && (
-                    <button
-                      type="button"
-                      onClick={() => void restart(s)}
-                      disabled={busy !== null}
-                      aria-label={`Relancer ${s.name}`}
-                      title={`Relancer ${s.name}`}
-                      className="bg-fill-3 text-label-2 hit-44 relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full disabled:opacity-50"
-                    >
-                      {busy === s.name ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <RotateCw className="h-4 w-4" />
-                      )}
-                    </button>
-                  )}
-                  {canToggle && (
-                    <Switch
-                      on={s.enabled}
-                      onChange={() => void toggle(s)}
-                      disabled={busy !== null}
-                      label={`${s.name} pour l’IA locale`}
-                    />
-                  )}
-                </div>
-                {s.vault && s.state === 'ready' && (
-                  <div className="mt-2 flex items-center gap-3 pl-7">
-                    <span
-                      className={cx(
-                        'text-footnote',
-                        vinfo.tone === 'ok' && 'text-sys-green',
-                        vinfo.tone === 'warn' && 'text-sys-orange',
-                        vinfo.tone === 'dim' && 'text-label-2'
-                      )}
-                    >
-                      Coffre : {vinfo.text}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void (unlocked ? lockVault(s) : unlockVault(s))}
-                      disabled={busy !== null || vs === undefined}
-                      className="text-sys-blue hit-44 text-footnote relative font-medium disabled:opacity-50"
-                    >
-                      {busy === `${s.name}:vault`
-                        ? '…'
-                        : unlocked
-                          ? 'Verrouiller'
-                          : 'Déverrouiller'}
-                    </button>
-                  </div>
-                )}
-                {expanded && (
-                  <div className="mt-1 pl-7">
-                    <p className="text-label-2 text-footnote">
-                      Outils montrés à l’IA locale :{' '}
-                      {s.tools.map((t) => shortTool(s.name, t)).join(', ')}
-                    </p>
-                    {!!s.missing?.length && (
-                      <p className="text-sys-orange text-footnote mt-1">
-                        Inconnus du serveur (à corriger dans expose) : {s.missing.join(', ')}
-                      </p>
-                    )}
-                    {s.targets.some((t) => t !== 'local') && (
-                      <p className="text-label-3 text-footnote mt-1">
-                        Aussi pour{' '}
-                        {s.targets
-                          .filter((t) => t !== 'local')
-                          .map((t) => TARGETS[t] ?? t)
-                          .join(' et ')}
-                      </p>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })
-        )}
-        <button
-          type="button"
-          onClick={() => void reload()}
-          disabled={busy !== null}
-          className="cell-press text-label text-body lg:text-subhead flex min-h-11 w-full items-center gap-3 px-4 py-3 text-left disabled:opacity-50"
-        >
-          {busy === '*' ? (
-            <Loader2 className="text-sys-blue h-4 w-4 animate-spin" />
-          ) : (
-            <FileCog className="text-sys-blue h-4 w-4" />
+  if (servers === null)
+    return <Waiting error={error ? `Connecteurs illisibles : ${error}` : undefined} />;
+
+  const vaultRows = (s: McpServer) => {
+    const state = vault[s.name];
+    return (
+      <ActionRow
+        label={state === 'unlocked' ? 'Verrouiller' : 'Déverrouiller'}
+        onClick={() => void (state === 'unlocked' ? lockVault(s) : unlockVault(s))}
+        busy={busy === `${s.name}:vault`}
+        disabled={busy !== null || state === undefined}
+      />
+    );
+  };
+  const vaultState = (s: McpServer) =>
+    VAULT[vault[s.name] ?? ''] ?? (vault[s.name] ? 'État inconnu' : 'Lecture…');
+
+  const one = sub ? servers.find((s) => s.name === sub) : undefined;
+  if (sub) {
+    if (!one) return <Waiting note="Ce connecteur n’est plus dans mcp.yaml." />;
+    const st = stateText(one);
+    const usable = one.local && one.state !== 'ignored';
+    return (
+      <>
+        <Group label={connectorName(one.name)}>
+          {usable && (
+            <div className="text-body lg:text-subhead flex min-h-[52px] items-center gap-3 px-4 lg:min-h-11">
+              <span className="text-label flex-1">Utilisé par l’IA locale</span>
+              <Switch
+                on={one.enabled}
+                onChange={() => void toggle(one)}
+                disabled={busy !== null}
+                label={`${one.name} pour l’IA locale`}
+              />
+            </div>
           )}
-          <span className="flex-1">Relire mcp.yaml</span>
-        </button>
-      </div>
-      <p className="text-label-2 text-footnote mt-2 px-4">
-        Outils donnés à l’IA locale, qui tournent sur cette machine. Pour en ajouter un : une entrée
-        dans mcp.yaml avec targets: [local], puis « Relire mcp.yaml ».
-      </p>
-    </section>
+          <InfoRow label="État" value={st.text} tone={st.tone} />
+          {one.local && others(one) && <InfoRow label="Aussi pour" value={others(one)} />}
+          {usable && one.enabled && (
+            <ActionRow
+              label="Relancer"
+              onClick={() => void restart(one)}
+              busy={busy === one.name}
+              disabled={busy !== null}
+            />
+          )}
+        </Group>
+        {one.vault && one.state === 'ready' && (
+          <Group title="Coffre">
+            <InfoRow label="Coffre" value={vaultState(one)} />
+            {vaultRows(one)}
+          </Group>
+        )}
+        {one.tools.length > 0 && (
+          <Group title="Outils montrés à l’IA locale">
+            {one.tools.map((t) => (
+              <InfoRow key={t} label={shortTool(one.name, t)} />
+            ))}
+          </Group>
+        )}
+        {!!one.missing?.length && (
+          <p className="text-sys-orange text-footnote px-4">
+            Inconnus du serveur (à corriger dans expose) : {one.missing.join(', ')}
+          </p>
+        )}
+      </>
+    );
+  }
+
+  const vaults = servers.filter((s) => s.vault && s.state === 'ready');
+  const local = servers.filter((s) => s.local && !vaults.includes(s));
+  const elsewhere = servers.filter((s) => !s.local);
+  const line = (s: McpServer) => {
+    const st = stateText(s);
+    return (
+      <OpenRow
+        key={s.name}
+        label={connectorName(s.name)}
+        value={st.list}
+        tone={st.tone === 'bad' ? 'warn' : 'dim'}
+        onClick={() => onSub(s.name)}
+      />
+    );
+  };
+  return (
+    <>
+      {(configError || error) && (
+        <p
+          role="alert"
+          className="cell rounded-card text-sys-red text-footnote px-4 py-3 [overflow-wrap:anywhere]"
+        >
+          {configError || `Connecteurs illisibles : ${error}`}
+        </p>
+      )}
+      {vaults.map((s) => (
+        <Group key={s.name} label={`Coffre ${connectorName(s.name)}`}>
+          <OpenRow
+            label={`Coffre ${connectorName(s.name)}`}
+            value={vaultState(s)}
+            onClick={() => onSub(s.name)}
+          />
+          {vaultRows(s)}
+        </Group>
+      ))}
+      {local.length > 0 && <Group title="Pour l’IA locale">{local.map(line)}</Group>}
+      {elsewhere.length > 0 && <Group title="Pour les IA de code">{elsewhere.map(line)}</Group>}
+      {servers.length === 0 && !configError && <Waiting note="Aucun connecteur dans mcp.yaml." />}
+      <Group
+        label="Liste des connecteurs"
+        note="Pour en ajouter un : une entrée dans mcp.yaml, puis « Recharger la liste »."
+      >
+        <ActionRow
+          label="Recharger la liste"
+          onClick={() => void reload()}
+          busy={busy === '*'}
+          disabled={busy !== null}
+        />
+      </Group>
+    </>
   );
 }

@@ -5,6 +5,7 @@
 // ensuite le Spotify ouvert sur son téléphone : lancer, pause, suivant, volume.
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
+import { Waiting } from './SettingsRows';
 import { errorText, httpMessage } from './http';
 import { SectionHeader } from './ui';
 
@@ -15,6 +16,7 @@ const DASHBOARD = 'https://developer.spotify.com/dashboard';
 export function SpotifySection({ open }: { open: boolean }) {
   const [s, setS] = useState<Status | null>(null);
   const [cid, setCid] = useState('');
+  const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const origin = typeof window === 'undefined' ? '' : window.location.origin;
   // Adresse de retour à déclarer dans l'appli Spotify : celle de ce Studio (Spotify n'accepte en clair que
@@ -26,12 +28,12 @@ export function SpotifySection({ open }: { open: boolean }) {
   const load = useCallback(async () => {
     try {
       const r = await fetch('/backend/api/spotify/status', { cache: 'no-store' });
-      if (!r.ok) return;
+      if (!r.ok) throw new Error(String(r.status));
       const data = (await r.json()) as Status;
       setS(data);
       setCid(data.client_id);
     } catch {
-      /* hors connexion */
+      setFailed(true);
     }
   }, []);
   useEffect(() => {
@@ -73,7 +75,7 @@ export function SpotifySection({ open }: { open: boolean }) {
     }
   };
 
-  if (!s) return null;
+  if (!s) return <Waiting error={failed ? 'Nova est injoignable.' : undefined} />;
   const callback = `${origin}${s.callback}`;
   return (
     <section aria-labelledby="settings-spotify" id="settings-spotify-anchor" className="space-y-2">

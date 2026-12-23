@@ -4,6 +4,7 @@
 // matin et flash info parlé (si la voix de Nova, Kokoro, est installée sur la machine maison).
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
+import { Waiting } from './SettingsRows';
 import { SectionHeader, Switch } from './ui';
 
 type Settings = {
@@ -37,19 +38,20 @@ export function NotifySection({ open }: { open: boolean }) {
   const [s, setS] = useState<Settings | null>(null);
   const [time, setTime] = useState('');
   const [flashTime, setFlashTime] = useState('');
+  const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [flashBusy, setFlashBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const r = await fetch('/backend/api/notify/settings', { cache: 'no-store' });
-      if (!r.ok) return;
+      if (!r.ok) throw new Error(String(r.status));
       const data = (await r.json()) as Settings;
       setS(data);
       setTime(data.morning_time);
       setFlashTime(data.flash_time);
     } catch {
-      /* hors connexion */
+      setFailed(true);
     }
   }, []);
   useEffect(() => {
@@ -103,7 +105,7 @@ export function NotifySection({ open }: { open: boolean }) {
     }
   };
 
-  if (!s) return null;
+  if (!s) return <Waiting error={failed ? 'Nova est injoignable.' : undefined} />;
   return (
     <section aria-labelledby="settings-notify" className="space-y-2">
       <SectionHeader>

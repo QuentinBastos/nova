@@ -1,10 +1,11 @@
 'use client';
 
-// Flash info parlé (backend/flash.py) : lecteur posé au-dessus de la page, ouvert par la notification
-// (/?flash=<id>) ou par « Écouter le flash info » de la vue Aujourd'hui. L'audio (≈ 1 Mo en MP3) est chargé en
+// Flash info parlé (backend/flash.py) : lecteur posé dans la carte d'Aujourd'hui, en capsule sur les autres vues (la
+// lecture continue de l'une à l'autre), ouvert par la notification (/?flash=<id>) ou par « Écouter le flash info ». L'audio (≈ 1 Mo en MP3) est chargé en
 // entier : la lecture et l'avance ne dépendent plus du réseau. Les boutons des écouteurs et de l'écran verrouillé
 // (Media Session) le mettent en pause, le relancent et avancent de 15 s.
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Pause, Play, X } from 'lucide-react';
 import { shellPlayFlash } from './NativeAppSection';
 import { errorText, httpMessage } from './http';
@@ -44,10 +45,15 @@ function clock(s: number): string {
   return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
 }
 
+function hour(f: Flash): string {
+  const at = new Date(f.at);
+  return `${at.getHours()} h ${String(at.getMinutes()).padStart(2, '0')}`;
+}
+
 function label(f: Flash): string {
   const at = new Date(f.at);
   const day = at.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
-  return `${day}, ${at.getHours()} h ${String(at.getMinutes()).padStart(2, '0')}`;
+  return `${day}, ${hour(f)}`;
 }
 
 async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -66,7 +72,17 @@ export function FlashPlayer({
   request,
   onClose,
   onRefresh,
+  slot,
+  onShow,
+  place,
 }: {
+  /** Place réservée dans la carte d'Aujourd'hui ; null : une autre vue est affichée, le lecteur est une capsule. */
+  slot: HTMLElement | null;
+  /** Capsule touchée : retour au lecteur entier, dans Aujourd'hui. */
+  onShow: () => void;
+  /** Où poser la capsule : sous la barre du haut (Chat, dont le bas est pris par la saisie), au-dessus des onglets,
+   *  ou au-dessus du mini-lecteur de musique. */
+  place: 'top' | 'bottom' | 'above-mini';
   request: FlashRequest;
   onClose: () => void;
   /** Un bulletin tout neuf, avec les dernières infos. */
@@ -217,91 +233,160 @@ export function FlashPlayer({
     else a.pause();
   };
 
-  return (
-    <div
-      role="region"
-      aria-label="Flash info"
-      className="glass fixed inset-x-3 top-[calc(env(safe-area-inset-top)+0.5rem)] z-50 rounded-[20px] p-3 shadow-[0_12px_40px_-12px_rgb(0_0_0/0.55)] lg:top-4 lg:right-6 lg:left-auto lg:w-[400px]"
+  // Posé dans la carte : il se montre (notification touchée sur une page défilée) et reprend le focus du bouton
+  // ou de la capsule qu'il vient de remplacer.
+  const region = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!slot) return;
+    region.current?.scrollIntoView({ block: 'nearest' });
+    if (document.activeElement === document.body) region.current?.focus({ preventScroll: true });
+  }, [slot, request.n]);
+
+  const total = length || flash?.seconds || 0;
+  const told =
+    phase === 'loading'
+      ? 'Chargement…'
+      : phase === 'making'
+        ? `Nova prépare ton flash (${slow ? '2 à 3 min' : 'une demi-minute'})…`
+        : phase === 'error'
+          ? error
+          : phase === 'native'
+            ? 'Joué par l’appli : écran verrouillé et écouteurs'
+            : flash
+              ? today(flash)
+                ? `Préparé à ${hour(flash)}`
+                : label(flash)
+              : '';
+  const play = (
+    <button
+      type="button"
+      onClick={toggle}
+      disabled={phase !== 'ready' && phase !== 'native'}
+      aria-label={phase === 'native' ? 'Relancer' : playing ? 'Pause' : 'Lecture'}
+      className={cx(
+        'bg-sys-blue-fill hit-44 relative flex shrink-0 items-center justify-center rounded-full text-white disabled:opacity-40',
+        slot ? 'h-11 w-11' : 'h-10 w-10'
+      )}
     >
-      <div className="flex items-center gap-3">
+      {playing ? (
+        <Pause className="h-5 w-5 fill-current" aria-hidden />
+      ) : (
+        <Play className="ml-0.5 h-5 w-5 fill-current" aria-hidden />
+      )}
+    </button>
+  );
+  const close = (
+    <button
+      type="button"
+      onClick={onClose}
+      aria-label="Fermer le flash info"
+      className="text-label-2 hover:text-label hit-44 relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+    >
+      <X className="h-[18px] w-[18px]" aria-hidden />
+    </button>
+  );
+
+  if (!slot)
+    return (
+      <div
+        role="region"
+        aria-label="Flash info"
+        className={cx(
+          'glass-thick animate-rise fixed inset-x-4 z-20 flex items-center gap-3 rounded-[20px] p-2 pr-3 lg:right-6 lg:left-auto lg:w-[360px]',
+          place === 'top'
+            ? 'top-[calc(env(safe-area-inset-top)+60px)] lg:top-16'
+            : place === 'bottom'
+              ? 'bottom-[calc(max(env(safe-area-inset-bottom),10px)+62px)] lg:bottom-6'
+              : 'bottom-[calc(max(env(safe-area-inset-bottom),10px)+130px)] lg:bottom-[92px]'
+        )}
+      >
+        {play}
         <button
           type="button"
-          onClick={toggle}
-          disabled={phase !== 'ready' && phase !== 'native'}
-          aria-label={phase === 'native' ? 'Relancer' : playing ? 'Pause' : 'Lecture'}
-          className="bg-sys-blue flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white disabled:opacity-40"
+          onClick={onShow}
+          aria-label="Flash info, ouvrir le lecteur"
+          className="min-w-0 flex-1 text-left"
         >
-          {playing ? <Pause className="h-5 w-5" /> : <Play className="ml-0.5 h-5 w-5" />}
+          <span className="text-label text-subhead block font-medium">Flash info</span>
+          <span className="text-label-2 text-footnote block truncate tabular-nums">
+            {phase === 'ready' ? `${clock(time)} sur ${clock(total)}` : told}
+          </span>
         </button>
+        {/* À part : le temps qui passe ne doit pas être annoncé chaque seconde. */}
+        <span role="status" className="sr-only">
+          {phase === 'ready' ? '' : told}
+        </span>
+        {close}
+      </div>
+    );
+
+  return createPortal(
+    <div ref={region} tabIndex={-1} role="region" aria-label="Flash info" className="outline-none">
+      <div className="flex items-center gap-3.5">
+        {play}
         <div className="min-w-0 flex-1">
-          <p className="text-label text-subhead font-semibold">Flash info</p>
-          <p className="text-label-2 text-footnote truncate" role="status">
-            {phase === 'loading'
-              ? 'Chargement…'
-              : phase === 'making'
-                ? `Nova prépare ton flash (${slow ? '2 à 3 min' : 'une demi-minute'})…`
-                : phase === 'error'
-                  ? error
-                  : phase === 'native'
-                    ? 'Joué par l’appli : écran verrouillé et écouteurs'
-                    : flash && `${label(flash)} · ${clock(length || flash.seconds)}`}
+          <p className="text-label text-body lg:text-subhead">Flash info</p>
+          <p
+            className={cx(
+              'text-footnote [overflow-wrap:anywhere]',
+              phase === 'error' ? 'text-sys-red' : 'text-label-2'
+            )}
+            role="status"
+          >
+            {told}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Fermer le flash info"
-          className="text-label-2 hit-44 relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        {close}
       </div>
       {(phase === 'ready' || phase === 'native') && flash && (
         <>
-          <div className={cx('mt-2 flex items-center gap-2', phase === 'native' && 'hidden')}>
-            <span className="text-label-2 text-caption w-9 tabular-nums">{clock(time)}</span>
-            <input
-              type="range"
-              aria-label="Position dans le flash"
-              min={0}
-              max={Math.max(1, length || flash.seconds)}
-              step={1}
-              value={Math.min(time, length || flash.seconds)}
-              onChange={(e) => {
-                const a = audioRef.current;
-                if (a) a.currentTime = Number(e.target.value);
-                setTime(Number(e.target.value));
-              }}
-              className="accent-sys-blue h-1 flex-1"
-            />
-            <span className="text-label-2 text-caption w-9 text-right tabular-nums">
-              {clock(length || flash.seconds)}
-            </span>
-          </div>
-          <div className="mt-1 flex items-center gap-4">
+          {phase === 'ready' && (
+            <div className="mt-3.5">
+              <input
+                type="range"
+                aria-label="Position dans le flash"
+                aria-valuetext={`${clock(time)} sur ${clock(total)}`}
+                min={0}
+                max={Math.max(1, total)}
+                step="any"
+                value={Math.min(time, total)}
+                onChange={(e) => {
+                  const a = audioRef.current;
+                  if (a) a.currentTime = Number(e.target.value);
+                  setTime(Number(e.target.value));
+                }}
+                className="range block w-full"
+                // Le bouton (14 px) reste dans la piste : son centre va de 7 px à la largeur moins 7 px.
+                style={
+                  {
+                    '--range': `calc(7px + (100% - 14px) * ${Math.min(time, total) / Math.max(1, total)})`,
+                  } as React.CSSProperties
+                }
+              />
+              <p
+                aria-hidden
+                className="text-label-2 text-footnote mt-1 flex justify-between tabular-nums"
+              >
+                <span>{clock(time)}</span>
+                <span>{clock(total)}</span>
+              </p>
+            </div>
+          )}
+          <div className="text-sys-blue text-subhead -mb-2 flex gap-6">
             <button
               type="button"
               onClick={() => setShowText((v) => !v)}
               aria-expanded={showText}
-              className="text-sys-blue text-footnote font-medium"
+              className="min-h-11"
             >
               {showText ? 'Masquer le texte' : 'Lire le texte'}
             </button>
-            <button
-              type="button"
-              onClick={onRefresh}
-              className="text-sys-blue text-footnote font-medium"
-            >
+            <button type="button" onClick={onRefresh} className="min-h-11">
               Actualiser
             </button>
           </div>
           {showText && (
-            <div
-              className={cx(
-                'text-label text-footnote mt-2 max-h-[40vh] space-y-2 overflow-y-auto pr-1',
-                'leading-relaxed'
-              )}
-            >
+            <div className="text-label text-subhead mt-1 mb-2 space-y-2.5 leading-relaxed">
               {flash.parts.map((p, i) => (
                 <p key={i}>{p}</p>
               ))}
@@ -309,6 +394,7 @@ export function FlashPlayer({
           )}
         </>
       )}
-    </div>
+    </div>,
+    slot
   );
 }

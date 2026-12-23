@@ -407,7 +407,7 @@ export function AiSessionsView({
   const shown = items?.filter((s) => s.provider === provider) ?? null;
   return (
     <div className="flex min-h-0 flex-1 scroll-pt-16 flex-col overflow-y-auto px-4 lg:scroll-pt-0 lg:px-7 lg:pt-6">
-      <div className="mx-auto flex w-full max-w-3xl flex-col pb-[calc(env(safe-area-inset-bottom)+6rem)] lg:pb-8">
+      <div className="mx-auto flex w-full max-w-3xl flex-col pb-28 lg:pb-8">
         <PageHeader
           title="Sessions"
           subtitle="Les IA de code, lancées par Nova ou à la main sur la machine maison"

@@ -336,6 +336,31 @@
   }
 }
 
+/* Curseur de lecture (flash info) : filet fin, part jouée en blanc (--range), bouton blanc, zone de toucher haute.
+   Les deux « gradients » sont des aplats : la seule façon de peindre deux couleurs dans la piste. */
+@utility range {
+  appearance: none;
+  height: 24px;
+  background:
+    linear-gradient(var(--color-label), var(--color-label)) 0 50% / var(--range, 0%) 4px no-repeat,
+    linear-gradient(var(--color-fill), var(--color-fill)) 0 50% / 100% 4px no-repeat;
+  cursor: pointer;
+  &::-webkit-slider-thumb {
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #fff;
+  }
+  &::-moz-range-thumb {
+    width: 14px;
+    height: 14px;
+    border: 0;
+    border-radius: 50%;
+    background: #fff;
+  }
+}
+
 @utility scrollbar-none {
   scrollbar-width: none;
   &::-webkit-scrollbar {
@@ -431,6 +456,10 @@
 @media (max-width: 1023px) {
   .mini-player-on .pb-28 {
     padding-bottom: calc(7rem + 68px);
+  }
+  /* Et la capsule du flash info par-dessus. */
+  .two-bars .pb-28 {
+    padding-bottom: calc(7rem + 136px);
   }
 }
 

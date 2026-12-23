@@ -1,15 +1,14 @@
 'use client';
 
 import { memo, useEffect, useRef, useState } from 'react';
-import { Bell, Check, ChevronRight, Lock, Radio, Ticket } from 'lucide-react';
+import { Bell, Check, ChevronRight, Play, Ticket } from 'lucide-react';
 import { toast } from 'sonner';
 import { PageHeader } from '../PageHeader';
 import { useProfile } from '../profile';
 import { SectionHeader, cx } from '../ui';
-import { LabelChip, Progress } from './Board';
+import { StepRing } from './Board';
 import { StaleBanner } from './Workspace';
 import {
-  type TicketCard,
   type Todo,
   type TodoBucket,
   UNDO_MS,
@@ -18,7 +17,6 @@ import {
   compareTodoWhen,
   isEvening,
   nextDayTodos,
-  refLabel,
   requestTodoFocus,
   ticketBlocked,
   ticketRunning,
@@ -27,14 +25,20 @@ import {
 } from './api';
 import { macNow } from './clock';
 
-// Page « Aujourd'hui » : ce qui tombe aujourd'hui (rappels en retard puis du jour), les tickets
-// en cours avec leur prochaine étape, et ce qui est bloqué. Listes groupées façon iOS, surfaces
-// opaques ; le détail vit dans les vues Todo et Tickets.
+// Page « Aujourd'hui » : une phrase dit la journée, avec le flash info ; dessous, au plus deux tâches (retards
+// d'abord), le ticket en cours et sa prochaine étape, le soir ce qui attend demain, et la semaine au toucher. Le
+// détail vit dans les vues Todo et Tickets.
+
+/** Tâches montrées ici ; les autres sont comptées dans « Tout voir ». */
+const SHOWN = 2;
+const WORDS = ['', 'Une', 'Deux', 'Trois', 'Quatre', 'Cinq', 'Six', 'Sept', 'Huit', 'Neuf', 'Dix'];
 
 /** Temps pendant lequel une tâche cochée reste visible, barrée, avant de quitter la liste. */
 const LEAVE_MS = 1200;
 
 const sectionTitle = 'text-footnote lg:text-caption font-semibold';
+const row =
+  'hover:bg-cell-hover flex min-h-11 w-full items-center gap-3 px-4 text-left transition-colors lg:min-h-10';
 
 function todayLabel(): string {
   return macNow().toLocaleDateString('fr-FR', {
@@ -64,17 +68,28 @@ function Skeleton({ rows }: { rows: number }) {
   );
 }
 
-/** Lien de pied de section, cible tactile de 44 px sans gonfler l'en-tête. */
-function SeeAll({ label, onClick }: { label: string; onClick: () => void }) {
+/** La journée en une phrase : combien de choses à faire, et combien en retard. */
+function DayLine({ data }: { data: WorkData }) {
+  if (data.todos === null)
+    return <span aria-hidden className="bg-fill-2 block h-6 w-3/4 animate-pulse rounded-full" />;
+  const buckets = data.todos.map(todoBucket);
+  const late = buckets.filter((b) => b === 'retard').length;
+  const n = late + buckets.filter((b) => b === 'aujourdhui').length;
+  const word = (WORDS[n] ?? String(n)) || '';
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="text-sys-blue text-footnote lg:text-caption -my-3 -mr-2 flex h-11 items-center gap-0.5 rounded-full px-2 font-medium"
-    >
-      {label}
-      <ChevronRight className="h-3.5 w-3.5" />
-    </button>
+    <p className="text-label text-title2 lg:text-title3 font-semibold tracking-tight">
+      {n === 0 ? 'Rien à faire aujourd’hui.' : `${word} chose${n > 1 ? 's' : ''} à faire`}
+      {n > 0 && late === 0 && '.'}
+      {late > 0 && (
+        <span className="text-label-2">
+          {late < n
+            ? `, dont ${(WORDS[late] ?? String(late)).toLowerCase()} en retard.`
+            : n > 1
+              ? ', toutes en retard.'
+              : ', en retard.'}
+        </span>
+      )}
+    </p>
   );
 }
 
@@ -196,71 +211,89 @@ function TodoRows({
     });
   };
 
-  if (rows.length === 0) {
-    return (
-      <p className="cell rounded-card text-label-2 text-subhead px-4 py-3.5">
-        Rien de prévu aujourd&apos;hui.
-      </p>
-    );
-  }
+  // Rien à faire : la phrase du haut le dit déjà.
+  if (rows.length === 0) return null;
+  const shown = rows.slice(0, SHOWN);
+  const more = rows.slice(SHOWN).filter(({ t }) => !t.done).length;
 
   return (
-    <ul className="cell rounded-card overflow-hidden">
-      {rows.map(({ t, bucket }, i) => {
-        const late = bucket === 'retard';
-        const { text: when, byDue } = todoWhenLabel(t);
-        return (
-          <li key={t.id} data-today-todo={t.id} className="relative">
-            {i > 0 && <Separator inset="left-[52px] lg:left-12" />}
-            <div className="flex min-h-11 items-start gap-3 px-3.5 py-3 lg:py-2.5">
-              <span className="pt-px">
-                <RoundCheck done={t.done} onClick={() => void check(t, bucket)} label={t.title} />
-              </span>
-              <div className="min-w-0 flex-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    requestTodoFocus(t.id);
-                    onShowTodo();
-                  }}
-                  className={cx(
-                    'text-body lg:text-subhead block w-full rounded-[8px] text-left',
-                    t.done ? 'text-label-3 line-through' : 'text-label'
+    <section aria-labelledby="today-todos">
+      <SectionHeader>
+        <span id="today-todos" className={sectionTitle}>
+          À faire
+        </span>
+      </SectionHeader>
+      <ul className="cell rounded-card overflow-hidden">
+        {shown.map(({ t, bucket }, i) => {
+          const late = bucket === 'retard';
+          const { text: when, byDue } = todoWhenLabel(t);
+          return (
+            <li key={t.id} data-today-todo={t.id} className="relative">
+              {i > 0 && <Separator inset="left-[52px] lg:left-12" />}
+              <div className="flex min-h-11 items-start gap-3 px-3.5 py-3 lg:py-2.5">
+                <span className="pt-px">
+                  <RoundCheck done={t.done} onClick={() => void check(t, bucket)} label={t.title} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      requestTodoFocus(t.id);
+                      onShowTodo();
+                    }}
+                    className={cx(
+                      'text-body lg:text-subhead block w-full rounded-[8px] text-left',
+                      t.done ? 'text-label-3 line-through' : 'text-label'
+                    )}
+                  >
+                    {t.title}
+                  </button>
+                  {(when || t.ticket) && (
+                    <div className="text-footnote lg:text-caption mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 lg:mt-0.5">
+                      {when && (
+                        <span
+                          className={cx(
+                            'inline-flex items-center gap-1 whitespace-nowrap',
+                            late ? 'text-sys-red' : 'text-label-2'
+                          )}
+                        >
+                          {t.remind_at && !byDue && <Bell className="h-3 w-3" />}
+                          {/* La couleur ne suffit pas : un lecteur d'écran entend « en retard ». */}
+                          {late && <span className="sr-only">En retard, </span>}
+                          {when}
+                        </span>
+                      )}
+                      {t.ticket && (
+                        <button
+                          type="button"
+                          onClick={() => onOpen(t.ticket!)}
+                          aria-label={`Ouvrir le ticket ${t.ticket}`}
+                          className="bg-fill-3 text-label-2 hover:bg-fill-2 hover:text-label relative inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2 tabular-nums transition-colors before:absolute before:inset-x-0 before:-inset-y-2 before:content-[''] lg:h-6"
+                        >
+                          <Ticket className="h-3.5 w-3.5 lg:h-3 lg:w-3" />#{t.ticket}
+                        </button>
+                      )}
+                    </div>
                   )}
-                >
-                  {t.title}
-                </button>
-                {(when || t.ticket) && (
-                  <div className="text-footnote lg:text-caption mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 lg:mt-0.5">
-                    {when && (
-                      <span
-                        className={cx(
-                          'inline-flex items-center gap-1 whitespace-nowrap',
-                          late ? 'text-sys-red' : t.remind_at ? 'text-sys-orange' : 'text-label-2'
-                        )}
-                      >
-                        {t.remind_at && !byDue && <Bell className="h-3 w-3" />}
-                        {late ? `En retard · ${when}` : when}
-                      </span>
-                    )}
-                    {t.ticket && (
-                      <button
-                        type="button"
-                        onClick={() => onOpen(t.ticket!)}
-                        aria-label={`Ouvrir le ticket ${t.ticket}`}
-                        className="bg-fill-3 text-label-2 hover:bg-fill-2 hover:text-label relative inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2 tabular-nums transition-colors before:absolute before:inset-x-0 before:-inset-y-2 before:content-[''] lg:h-6"
-                      >
-                        <Ticket className="h-3.5 w-3.5 lg:h-3 lg:w-3" />#{t.ticket}
-                      </button>
-                    )}
-                  </div>
-                )}
+                </div>
               </div>
-            </div>
-          </li>
-        );
-      })}
-    </ul>
+            </li>
+          );
+        })}
+        <li className="relative">
+          <Separator inset="left-[52px] lg:left-12" />
+          <button type="button" onClick={onShowTodo} className={row}>
+            <span className="text-sys-blue text-body lg:text-subhead flex-1">Tout voir</span>
+            {more > 0 && (
+              <span className="text-label-2 text-body lg:text-subhead tabular-nums">
+                {more} autre{more > 1 ? 's' : ''}
+              </span>
+            )}
+            <ChevronRight className="text-label-4 h-4 w-4 shrink-0" aria-hidden />
+          </button>
+        </li>
+      </ul>
+    </section>
   );
 }
 
@@ -276,46 +309,40 @@ function TomorrowRows({ data, onShowTodo }: { data: WorkData; onShowTodo: () => 
       : new Date(`${next.day}T12:00`)
           .toLocaleDateString('fr-FR', { weekday: 'long' })
           .replace(/^\p{L}/u, (c) => c.toUpperCase());
+  // Heure du rappel dans sa colonne (« 9 h », « 9 h 30 ») ; pas de colonne si aucune tâche n'en a.
+  const hour = (t: Todo) => {
+    if (t.remind_at?.slice(0, 10) !== next.day || t.remind_at.length < 16) return '';
+    const [h, m] = [Number(t.remind_at.slice(11, 13)), t.remind_at.slice(14, 16)];
+    return `${h}\u00a0h${m === '00' ? '' : `\u00a0${m}`}`;
+  };
+  const timed = rows.some(hour);
   return (
     <section aria-labelledby="today-tomorrow">
-      <SectionHeader
-        aside={
-          <span className="text-label-2 text-footnote lg:text-caption tabular-nums">
-            {rows.length}
-          </span>
-        }
-      >
+      <SectionHeader>
         <span id="today-tomorrow" className={sectionTitle}>
           {title}
         </span>
       </SectionHeader>
       <ul className="cell rounded-card overflow-hidden">
         {rows.map((t, i) => {
-          const { text: when } = todoWhenLabel(t);
           return (
             <li key={t.id} className="relative">
-              {i > 0 && <Separator inset="left-3.5" />}
+              {i > 0 && <Separator inset="left-4" />}
               <button
                 type="button"
                 onClick={() => {
                   requestTodoFocus(t.id);
                   onShowTodo();
                 }}
-                className="flex min-h-11 w-full items-start gap-3 px-3.5 py-3 text-left lg:py-2.5"
+                className={cx(row, 'py-2.5')}
               >
-                <span className="min-w-0 flex-1">
-                  <span className="text-body lg:text-subhead text-label block">{t.title}</span>
-                  {when && (
-                    <span
-                      className={cx(
-                        'text-footnote lg:text-caption mt-1 inline-flex items-center gap-1 lg:mt-0.5',
-                        t.remind_at ? 'text-sys-orange' : 'text-label-2'
-                      )}
-                    >
-                      {t.remind_at && <Bell className="h-3 w-3" />}
-                      {when}
-                    </span>
-                  )}
+                {timed && (
+                  <span className="text-label-2 text-subhead lg:text-footnote w-14 shrink-0 self-start pt-px tabular-nums">
+                    {hour(t)}
+                  </span>
+                )}
+                <span className="text-body lg:text-subhead text-label min-w-0 flex-1">
+                  {t.title}
                 </span>
               </button>
             </li>
@@ -326,65 +353,75 @@ function TomorrowRows({ data, onShowTodo }: { data: WorkData; onShowTodo: () => 
   );
 }
 
-function TicketRow({
-  t,
-  first,
+/** Tickets : celui qui avance, avec sa prochaine étape, puis les comptes ; la liste est dans la vue Tickets. */
+function TicketRows({
+  data,
   onOpen,
-  blocked = false,
+  onShowTickets,
 }: {
-  t: TicketCard;
-  first: boolean;
+  data: WorkData;
   onOpen: (n: number) => void;
-  blocked?: boolean;
+  onShowTickets: () => void;
 }) {
-  return (
-    <li className="relative">
-      {!first && <Separator inset="left-4" />}
-      <button
-        type="button"
-        onClick={() => onOpen(t.number)}
-        className="cell-press hover:bg-cell-hover flex min-h-11 w-full items-center gap-3 px-4 py-3 text-left"
+  const { board, error } = data;
+  if (error && !board)
+    return (
+      <p className="cell rounded-card text-sys-red text-subhead px-4 py-3.5">
+        {data.boardOffline ? 'Hors connexion' : 'GitHub injoignable'} : {error}
+      </p>
+    );
+  if (!board) return <Skeleton rows={2} />;
+  // Règle commune (rules.ts, reprise par le backend) : un ticket en cours qui attend un autre ticket se range
+  // dans Bloqués, pas deux fois.
+  const blocked = board.filter(ticketBlocked).length;
+  const running = board
+    .filter(ticketRunning)
+    .sort((a, z) => z.updated_at.localeCompare(a.updated_at));
+  const first = running[0];
+  const count = (label: string, n: number, red = false) => (
+    <button type="button" onClick={onShowTickets} className={row}>
+      <span className="text-label text-body lg:text-subhead flex-1">{label}</span>
+      <span
+        className={cx(
+          'text-body lg:text-subhead tabular-nums',
+          red ? 'text-sys-red' : 'text-label-2'
+        )}
       >
-        <span className="min-w-0 flex-1">
-          <span className="text-label text-headline lg:text-subhead line-clamp-2 block font-semibold">
-            {t.title}
-          </span>
-          <span className="text-footnote text-label-2 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
-            <span className="tabular-nums">#{t.number}</span>
-            {t.labels.slice(0, 2).map((l) => (
-              <LabelChip key={l} name={l} />
-            ))}
-            {blocked &&
-              (t.blocked_by.length > 0 ? (
-                <span
-                  className="text-sys-red inline-flex items-center gap-1"
-                  title={t.blocked_by.map((b) => `${refLabel(b)} ${b.title}`).join('\n')}
-                >
-                  <Lock className="h-3 w-3" />
-                  attend {t.blocked_by.map(refLabel).join(', ')}
-                </span>
-              ) : (
-                <span className="text-sys-red inline-flex items-center gap-1">
-                  <Lock className="h-3 w-3" />
-                  bloqué
-                </span>
-              ))}
-          </span>
-          {!blocked && t.next_step && (
-            <span className="text-subhead lg:text-footnote text-label-2 mt-1.5 line-clamp-2 block">
-              <span className="text-label font-medium">Prochaine étape : </span>
-              {t.next_step}
-            </span>
-          )}
-          {t.steps_total > 0 && (
-            <span className="mt-2 block">
-              <Progress done={t.steps_done} total={t.steps_total} wide />
-            </span>
-          )}
+        {n}
+      </span>
+      <ChevronRight className="text-label-4 h-4 w-4 shrink-0" aria-hidden />
+    </button>
+  );
+  return (
+    <section aria-labelledby="today-tickets">
+      <SectionHeader>
+        <span id="today-tickets" className={sectionTitle}>
+          Tickets
         </span>
-        <ChevronRight className="text-label-4 h-4 w-4 shrink-0" />
-      </button>
-    </li>
+      </SectionHeader>
+      <div className="cell rounded-card divide-inset overflow-hidden">
+        {first && (
+          <button
+            type="button"
+            onClick={() => onOpen(first.number)}
+            title={`#${first.number}`}
+            className={cx(row, 'py-2.5')}
+          >
+            <span className="min-w-0 flex-1">
+              <span className="text-label text-body lg:text-subhead line-clamp-2">
+                {first.title}
+              </span>
+              <span className="text-label-2 text-footnote mt-0.5 block truncate">
+                {first.next_step ? `Ensuite\u00a0: ${first.next_step}` : `#${first.number}`}
+              </span>
+            </span>
+            <StepRing done={first.steps_done} total={first.steps_total} />
+          </button>
+        )}
+        {blocked > 0 && count(blocked > 1 ? 'Bloqués' : 'Bloqué', blocked, true)}
+        {count('En cours', running.length)}
+      </div>
+    </section>
   );
 }
 
@@ -394,7 +431,12 @@ function TodayViewInner({
   onShowTickets,
   onShowTodo,
   onFlash,
+  flashOpen,
+  flashSlot,
 }: {
+  /** Le lecteur du flash info est ouvert : il se pose dans la carte du haut (`flashSlot`). */
+  flashOpen: boolean;
+  flashSlot: (el: HTMLElement | null) => void;
   /** Flash info parlé (météo, agenda, rappels, titres lus par Nova) ; absent sans la voix de Nova. */
   onFlash?: () => void;
   data: WorkData;
@@ -402,18 +444,10 @@ function TodayViewInner({
   onShowTickets: () => void;
   onShowTodo: () => void;
 }) {
-  const { board, error } = data;
   const profile = useProfile();
   const ticketsOn = profile.tickets_enabled || !profile.known;
-
-  const open = (board ?? []).filter((t) => t.status !== 'fait');
-  // Règle commune (rules.ts, reprise par le backend) : un ticket en cours qui attend un autre ticket se range
-  // dans Bloqués, pas deux fois.
-  const blocked = open.filter(ticketBlocked);
-  const running = open
-    .filter(ticketRunning)
-    .sort((a, z) => z.updated_at.localeCompare(a.updated_at));
-  blocked.sort((a, z) => z.updated_at.localeCompare(a.updated_at));
+  // Todo jamais lue sur cet appareil et injoignable : pas de phrase, l'erreur est dite dessous.
+  const unread = data.todos === null && Boolean(data.todosError);
 
   return (
     <div className="flex min-h-0 flex-1 scroll-pt-16 flex-col overflow-y-auto px-4 lg:scroll-pt-0 lg:px-7 lg:pt-6">
@@ -425,108 +459,40 @@ function TodayViewInner({
         <StaleBanner data={data} source="both" />
 
         <div className="space-y-6">
-          {onFlash && (
-            <button
-              type="button"
-              onClick={onFlash}
-              className="cell cell-press rounded-card text-label text-body lg:text-subhead flex min-h-11 w-full items-center gap-3 px-4 py-3 text-left"
-            >
-              <span className="bg-sys-orange/20 text-sys-orange flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
-                <Radio className="h-3.5 w-3.5" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block">Écouter le flash info</span>
-                <span className="text-label-2 text-footnote block">
-                  Météo, agenda, rappels et titres du jour, lus par Nova
-                </span>
-              </span>
-              <ChevronRight className="text-label-4 h-4 w-4 shrink-0" />
-            </button>
-          )}
-          <section aria-labelledby="today-todos">
-            <SectionHeader aside={<SeeAll label="Tout voir" onClick={onShowTodo} />}>
-              <span id="today-todos" className={sectionTitle}>
-                Rappels et tâches
-              </span>
-            </SectionHeader>
-            <TodoRows data={data} onOpen={onOpen} onShowTodo={onShowTodo} />
-          </section>
-
-          <TomorrowRows data={data} onShowTodo={onShowTodo} />
-
-          {!ticketsOn ? null : error && !board ? (
-            <p className="cell rounded-card text-sys-red text-subhead px-4 py-3.5">
-              {data.boardOffline ? 'Hors connexion' : 'GitHub injoignable'} : {error}
-            </p>
-          ) : !board ? (
-            <section aria-hidden>
-              <div className="bg-fill-2 mb-2 ml-3 h-3 w-20 animate-pulse rounded-full" />
-              <Skeleton rows={3} />
-            </section>
-          ) : (
-            <>
-              <section aria-labelledby="today-running">
-                <SectionHeader
-                  aside={
-                    <span className="text-label-2 text-footnote lg:text-caption tabular-nums">
-                      {running.length}
-                    </span>
-                  }
-                >
-                  <span id="today-running" className={cx(sectionTitle, 'text-sys-blue')}>
-                    En cours
-                  </span>
-                </SectionHeader>
-                {running.length === 0 ? (
-                  <p className="cell rounded-card text-label-2 text-subhead px-4 py-3.5">
-                    Aucun ticket en cours.
-                  </p>
-                ) : (
-                  <ul className="cell rounded-card overflow-hidden">
-                    {running.map((t, i) => (
-                      <TicketRow key={t.number} t={t} first={i === 0} onOpen={onOpen} />
-                    ))}
-                  </ul>
-                )}
-              </section>
-
-              {blocked.length > 0 && (
-                <section aria-labelledby="today-blocked">
-                  <SectionHeader
-                    aside={
-                      <span className="text-label-2 text-footnote lg:text-caption tabular-nums">
-                        {blocked.length}
-                      </span>
-                    }
-                  >
-                    <span id="today-blocked" className={cx(sectionTitle, 'text-sys-red')}>
-                      Bloqués
-                    </span>
-                  </SectionHeader>
-                  <ul className="cell rounded-card overflow-hidden">
-                    {blocked.map((t, i) => (
-                      <TicketRow key={t.number} t={t} first={i === 0} onOpen={onOpen} blocked />
-                    ))}
-                  </ul>
-                </section>
+          {(!unread || flashOpen || onFlash) && (
+            <div className="cell rounded-card divide-inset">
+              {!unread && (
+                <div className="px-4 py-4">
+                  <DayLine data={data} />
+                </div>
               )}
-            </>
+              {flashOpen ? (
+                <div ref={flashSlot} className="px-4 pt-3 pb-3.5" />
+              ) : onFlash ? (
+                <button
+                  type="button"
+                  onClick={onFlash}
+                  className="hover:bg-cell-hover rounded-b-card flex w-full items-center gap-3.5 px-4 pt-3 pb-3.5 text-left transition-colors"
+                >
+                  <span className="bg-sys-blue-fill flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white">
+                    <Play className="ml-0.5 h-5 w-5 fill-current" aria-hidden />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="text-label text-body lg:text-subhead block">
+                      Écouter le flash info
+                    </span>
+                    <span className="text-label-2 text-footnote block">
+                      Météo, agenda et titres du jour
+                    </span>
+                  </span>
+                </button>
+              ) : null}
+            </div>
           )}
 
-          {ticketsOn && (
-            <button
-              type="button"
-              onClick={onShowTickets}
-              className="cell cell-press rounded-card text-label text-body lg:text-subhead flex min-h-11 w-full items-center gap-3 px-4 py-3 text-left"
-            >
-              <span className="bg-sys-blue/20 text-sys-blue flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
-                <Ticket className="h-3.5 w-3.5" />
-              </span>
-              <span className="flex-1">Tous les tickets</span>
-              <ChevronRight className="text-label-4 h-4 w-4 shrink-0" />
-            </button>
-          )}
-
+          <TodoRows data={data} onOpen={onOpen} onShowTodo={onShowTodo} />
+          {ticketsOn && <TicketRows data={data} onOpen={onOpen} onShowTickets={onShowTickets} />}
+          <TomorrowRows data={data} onShowTodo={onShowTodo} />
           <WeekReview refresh={data.todos} onOpen={onOpen} />
         </div>
       </div>
@@ -551,6 +517,7 @@ type Week = {
  *  quand la Todo change (une tâche cochée compte tout de suite). */
 function WeekReview({ refresh, onOpen }: { refresh: unknown; onOpen: (n: number) => void }) {
   const [week, setWeek] = useState<Week | null>(null);
+  const [open, setOpen] = useState(false);
   useEffect(() => {
     let gone = false;
     void call<Week>('/review/week')
@@ -568,43 +535,49 @@ function WeekReview({ refresh, onOpen }: { refresh: unknown; onOpen: (n: number)
     ...(week.tickets_done ? [plural(week.tickets_done, 'ticket fermé', 'tickets fermés')] : []),
   ];
   return (
-    <section aria-label="Ta semaine">
-      <SectionHeader>
-        <span className="text-label-2 text-footnote lg:text-caption font-semibold">Ta semaine</span>
-      </SectionHeader>
-      <div className="cell rounded-card space-y-2 px-4 py-3">
-        <p className="text-label text-subhead">Ces 7 derniers jours : {parts.join(' · ')}.</p>
-        {week.done_titles.length > 0 && (
-          <p className="text-label-2 text-footnote">
-            Fait : {week.done_titles.join(', ')}
-            {week.done > week.done_titles.length ? '…' : ''}
+    <section aria-label="Ta semaine" className="cell rounded-card overflow-hidden">
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className={row}>
+        <span className="text-label text-body lg:text-subhead flex-1">Ta semaine</span>
+        <ChevronRight
+          className={cx('text-label-4 h-4 w-4 shrink-0 transition-transform', open && 'rotate-90')}
+          aria-hidden
+        />
+      </button>
+      {open && (
+        <div className="space-y-2.5 px-4 pb-4">
+          <p className="text-label-2 text-subhead">
+            {parts.join(', ')} en 7 jours.{' '}
+            {week.coming
+              ? `${plural(week.coming, 'tâche', 'tâches')} à venir d’ici une semaine`
+              : 'Rien à venir d’ici une semaine'}
+            {week.late > 0 && `, ${week.late} en retard`}.
           </p>
-        )}
-        <p className="text-label-2 text-subhead lg:text-footnote">
-          À venir dans les 7 jours : {plural(week.coming, 'tâche', 'tâches')}
-          {week.late > 0 && (
-            <span className="text-sys-red"> · {plural(week.late, 'en retard', 'en retard')}</span>
+          {week.done_titles.length > 0 && (
+            <p className="text-label-2 text-footnote">
+              Fait{'\u00a0'}: {week.done_titles.join(', ')}
+              {week.done > week.done_titles.length ? '…' : ''}
+            </p>
           )}
-        </p>
-        {week.stalled.length > 0 && (
-          <div className="text-footnote">
-            <p className="text-sys-orange">En cours sans mouvement depuis une semaine :</p>
-            <ul className="mt-1 space-y-0.5">
-              {week.stalled.map((t) => (
-                <li key={t.number}>
-                  <button
-                    type="button"
-                    onClick={() => onOpen(t.number)}
-                    className="text-sys-blue text-left hover:underline"
-                  >
-                    #{t.number} {t.title}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </div>
+          {week.stalled.length > 0 && (
+            <div className="text-subhead">
+              <p className="text-label">Sans mouvement depuis une semaine</p>
+              <ul>
+                {week.stalled.map((t) => (
+                  <li key={t.number}>
+                    <button
+                      type="button"
+                      onClick={() => onOpen(t.number)}
+                      className="text-sys-blue min-h-9 py-1.5 text-left hover:underline"
+                    >
+                      {t.title}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }

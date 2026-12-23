@@ -69,6 +69,33 @@ function sortFamilies(rows: TicketCard[]): TicketCard[] {
 /** Choix de rappel du menu : les mêmes que la fiche d'une tâche (reminderPresets). */
 const reminderChoices = () => reminderPresets();
 
+/** Avancement en anneau : « 2/6 » et sa part, sur une ligne de liste. */
+export function StepRing({ done, total }: { done: number; total: number }) {
+  if (!total) return null;
+  const r = 8.5;
+  const length = 2 * Math.PI * r;
+  return (
+    <span className="text-label-2 text-footnote flex shrink-0 items-center gap-2 tabular-nums">
+      {done}/{total}
+      <svg viewBox="0 0 22 22" className="h-[22px] w-[22px] -rotate-90" aria-hidden>
+        <circle cx="11" cy="11" r={r} fill="none" strokeWidth="3" className="stroke-fill" />
+        {done > 0 && (
+          <circle
+            cx="11"
+            cy="11"
+            r={r}
+            fill="none"
+            strokeWidth="3"
+            strokeLinecap={done < total ? 'round' : 'butt'}
+            strokeDasharray={`${(Math.min(done, total) / total) * length} ${length}`}
+            className={done < total ? 'stroke-label' : 'stroke-sys-green'}
+          />
+        )}
+      </svg>
+    </span>
+  );
+}
+
 export function Progress({
   done,
   total,

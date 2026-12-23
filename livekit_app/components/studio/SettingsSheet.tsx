@@ -3,18 +3,10 @@
 // Réglages : ce que la machine maison sait faire sur son système (et pourquoi une fonction est
 // désactivée), les appareils appairés, le guide de l'IA locale, et l'assistant de configuration.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  type LucideIcon,
-  Minus,
-  Monitor,
-  RotateCcw,
-  X,
-} from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, type LucideIcon, Minus, Monitor, X } from 'lucide-react';
 import { httpMessage } from './http';
-import { cx, openLayer, trapTab } from './ui';
+import { type SettingsSummary, useSettingsSummary } from './settingsSummary';
+import { SectionHeader, cx, openLayer, trapTab, useSheetDrag } from './ui';
 
 export interface Capability {
   available: boolean;
@@ -118,13 +110,21 @@ export type SettingsPage = {
   icon: LucideIcon;
   /** Couleur de la pastille (classe Tailwind, ex. bg-sys-blue). */
   tint: string;
-  render: React.ReactNode;
+  /** À droite dans la liste : seulement ce qui mérite d'être su sans ouvrir. */
+  value?: (s: SettingsSummary) => React.ReactNode;
+  /** Contenu de la page. `sub` : page intérieure ouverte (un connecteur, la copie des sauvegardes…). */
+  render: React.ReactNode | ((sub: string | null, open: (sub: string) => void) => React.ReactNode);
+  /** Titre d'une page intérieure (par défaut, son nom). */
+  subTitle?: (sub: string) => string;
 };
+
+export type SettingsGroup = { title: string; pages: SettingsPage[] };
 
 /**
  * Réglages façon iOS : une courte liste de rubriques groupées ; chacune s'ouvre seule, avec « ‹ Réglages » pour
- * revenir. `groups` : les rubriques par groupe ; « Cette machine » et « Relancer l'assistant » s'ajoutent à la fin.
- * `page` : la rubrique ouverte (null : la liste), réglée de l'extérieur pour les liens (?settings=maintenance).
+ * revenir. `groups` : les rubriques par groupe ; « Cette machine » s'ajoute au dernier, « Relancer l'assistant » après.
+ * `page` : la rubrique ouverte (null : la liste), réglée de l'extérieur pour les liens (?settings=maintenance) ;
+ * « rubrique:page » ouvre une page intérieure.
  */
 export function SettingsSheet({
   open,
@@ -135,14 +135,18 @@ export function SettingsSheet({
 }: {
   open: boolean;
   onClose: () => void;
-  groups: SettingsPage[][];
+  groups: SettingsGroup[];
   page: string | null;
   onPage: (id: string | null) => void;
 }) {
   const { info, error } = useSystemInfo(open);
+  // Relu au retour à la liste : un coffre déverrouillé ou un appareil retiré s'y voit aussitôt.
+  const summary = useSettingsSummary(open && page === null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
+  const drag = useSheetDrag(dialogRef, onClose);
 
   useEffect(() => {
     if (!open) return;
@@ -168,14 +172,16 @@ export function SettingsSheet({
   // Nouvelle page : en haut.
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 });
-  }, [page]);
+    // La ligne touchée est partie avec la page d'avant : le focus va au titre de la nouvelle, qui est lu.
+    if (open && document.activeElement === document.body) titleRef.current?.focus();
+  }, [page, open]);
 
   if (!open) return null;
 
   const system: SettingsPage = {
     id: 'system',
-    label: info ? `Cette machine · ${info.os_label}` : 'Cette machine',
-    title: 'Cette machine',
+    label: 'Cette machine',
+    value: () => info?.os_label,
     icon: Monitor,
     tint: 'bg-sys-gray',
     render: info ? (
@@ -188,8 +194,19 @@ export function SettingsSheet({
       </p>
     ),
   };
-  const all = [...groups.flat(), system];
-  const current = page ? all.find((p) => p.id === page) : undefined;
+  const shown = groups.map((g, i) =>
+    i === groups.length - 1 ? { ...g, pages: [...g.pages, system] } : g
+  );
+  const cut = page ? page.indexOf(':') : -1;
+  const id = cut < 0 ? page : page!.slice(0, cut);
+  const sub = cut < 0 ? null : page!.slice(cut + 1);
+  const current = shown.flatMap((g) => g.pages).find((p) => p.id === id);
+  const back = current ? (sub ? (current.title ?? current.label) : 'Réglages') : '';
+  const title = !current
+    ? 'Réglages'
+    : sub
+      ? (current.subTitle?.(sub) ?? sub)
+      : (current.title ?? current.label);
 
   return (
     <div
@@ -201,100 +218,103 @@ export function SettingsSheet({
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
-        className="glass-thick settings-sheet flex max-h-[92dvh] min-h-[50dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-[28px] lg:max-h-[80dvh] lg:rounded-[28px]"
+        className="glass-thick settings-sheet flex h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-[28px] lg:h-[min(80dvh,760px)] lg:rounded-[28px]"
       >
-        <div className="relative flex h-12 shrink-0 items-center px-3">
-          {current ? (
-            <button
-              type="button"
-              onClick={() => onPage(null)}
-              className="text-sys-blue text-body hit-44 relative z-10 flex items-center gap-0.5 pr-2"
+        <div {...drag} className="shrink-0 touch-none lg:touch-auto">
+          <div aria-hidden className="bg-fill mx-auto mt-2 h-[5px] w-9 rounded-full lg:hidden" />
+          <div className="grid grid-cols-[40px_minmax(0,1fr)_40px] items-center gap-2 px-4 pt-2 pb-3 lg:pt-3">
+            {current ? (
+              <button
+                type="button"
+                onClick={() => onPage(sub ? current.id : null)}
+                aria-label={back}
+                title={back}
+                className="glass glass-press text-label hit-44 relative flex h-10 w-10 items-center justify-center rounded-full lg:h-9 lg:w-9"
+              >
+                <ChevronLeft className="h-5 w-5" aria-hidden />
+              </button>
+            ) : (
+              <span />
+            )}
+            <h2
+              ref={titleRef}
+              tabIndex={-1}
+              id="settings-title"
+              className="text-label text-headline truncate text-center font-semibold outline-none"
             >
-              <ChevronLeft className="h-5 w-5" />
-              {/* Au téléphone, le chevron seul (comme iOS quand la place manque) : le titre garde la sienne. */}
-              <span className="max-sm:sr-only">Réglages</span>
+              {title}
+            </h2>
+            <button
+              ref={closeRef}
+              type="button"
+              onClick={onClose}
+              aria-label="Fermer les réglages"
+              className="glass glass-press text-label hit-44 relative flex h-10 w-10 items-center justify-center rounded-full lg:h-9 lg:w-9"
+            >
+              <X className="h-[18px] w-[18px]" aria-hidden />
             </button>
-          ) : null}
-          {/* Marge de chaque côté plus large que le bouton retour (chevron seul au téléphone, « ‹ Réglages » de
-              ~110 px ailleurs) : un titre long se coupe avant lui. */}
-          <h2
-            id="settings-title"
-            className="text-label text-headline pointer-events-none absolute inset-x-0 truncate px-14 text-center font-semibold sm:px-[7.5rem]"
-          >
-            {current ? (current.title ?? current.label) : 'Réglages'}
-          </h2>
-          <button
-            ref={closeRef}
-            type="button"
-            onClick={onClose}
-            aria-label="Fermer les réglages"
-            className="bg-fill-2 text-label-2 hit-44 relative z-10 ml-auto flex h-7 w-7 items-center justify-center rounded-full"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+          </div>
         </div>
         <div
           ref={scrollRef}
-          className="overflow-y-auto px-4 pt-1 pb-[max(env(safe-area-inset-bottom),20px)]"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 pb-[max(env(safe-area-inset-bottom),20px)]"
         >
           {current ? (
-            <div className="settings-page space-y-6">{current.render}</div>
+            <div className="settings-page space-y-6">
+              {typeof current.render === 'function'
+                ? current.render(sub, (s) => onPage(`${current.id}:${s}`))
+                : current.render}
+            </div>
           ) : (
-            <div className="space-y-5">
-              {[...groups, [system]].map((group, gi) => (
-                <ul key={gi} className="cell rounded-card overflow-hidden">
-                  {group.map((p, i) => {
-                    const Icon = p.icon;
-                    return (
-                      <li key={p.id} className="relative">
-                        {i > 0 && (
-                          <span
-                            aria-hidden
-                            className="bg-separator absolute top-0 right-0 left-[52px] h-px"
-                          />
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onPage(p.id)}
-                          className="cell-press flex h-11 w-full items-center gap-3 px-3 text-left"
-                        >
-                          <span
-                            className={cx(
-                              'flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-white',
-                              p.tint
-                            )}
+            <div className="space-y-6">
+              {shown.map((g) => (
+                <div key={g.title}>
+                  <SectionHeader>{g.title}</SectionHeader>
+                  <ul className="cell rounded-card divide-inset overflow-hidden [--sep-inset:56px]">
+                    {g.pages.map((p) => {
+                      const Icon = p.icon;
+                      const value = p.value?.(summary);
+                      return (
+                        <li key={p.id}>
+                          <button
+                            type="button"
+                            onClick={() => onPage(p.id)}
+                            className="hover:bg-cell-hover text-body lg:text-subhead flex min-h-[50px] w-full items-center gap-3 px-4 text-left transition-colors lg:min-h-11"
                           >
-                            <Icon className="h-4 w-4" />
-                          </span>
-                          <span className="text-label text-body lg:text-subhead min-w-0 flex-1 truncate">
-                            {p.label}
-                          </span>
-                          <ChevronRight className="text-label-4 h-4 w-4 shrink-0" />
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
+                            <span
+                              className={cx(
+                                'flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-white',
+                                p.tint
+                              )}
+                            >
+                              <Icon className="h-4 w-4" aria-hidden />
+                            </span>
+                            <span className="text-label min-w-0 flex-1">{p.label}</span>
+                            {value && (
+                              <span className="text-label-2 max-w-[45%] shrink-0 truncate">
+                                {value}
+                              </span>
+                            )}
+                            <ChevronRight className="text-label-4 h-4 w-4 shrink-0" aria-hidden />
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
               ))}
-              <ul className="cell rounded-card overflow-hidden">
-                <li>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      window.dispatchEvent(new Event('nova:reconfigure'));
-                    }}
-                    className="cell-press flex h-11 w-full items-center gap-3 px-3 text-left"
-                  >
-                    <span className="bg-sys-blue flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-white">
-                      <RotateCcw className="h-4 w-4" />
-                    </span>
-                    <span className="text-sys-blue text-body lg:text-subhead flex-1">
-                      Relancer l’assistant de configuration
-                    </span>
-                  </button>
-                </li>
-              </ul>
+              <div className="cell rounded-card overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    window.dispatchEvent(new Event('nova:reconfigure'));
+                  }}
+                  className="hover:bg-cell-hover text-sys-blue text-body lg:text-subhead flex min-h-[50px] w-full items-center px-4 text-left transition-colors lg:min-h-11"
+                >
+                  Relancer l’assistant de configuration
+                </button>
+              </div>
             </div>
           )}
         </div>

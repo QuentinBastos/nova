@@ -97,3 +97,40 @@ test("pas de flash aujourd’hui : « Écouter le flash info » en prépare un",
   await expect(player).toContainText("9 h 00");
   expect(made).toEqual(["nouveau"]);
 });
+
+test("le lecteur suit d’une vue à l’autre sans couper le son, et revient dans Aujourd’hui", async ({
+  page,
+}) => {
+  await flashSimule(page, todayAt(7));
+  await page.goto("/?view=today");
+  await page.getByRole("button", { name: /Écouter le flash info/ }).click();
+  const player = page.getByRole("region", { name: "Flash info" });
+  await expect(player).toContainText("Préparé à 7 h 00");
+  // Il remplace le bouton, dans la carte : il ne couvre plus le titre de la vue.
+  await expect(
+    page.getByRole("button", { name: /Écouter le flash info/ }),
+  ).toHaveCount(0);
+  const titre = page.getByRole("heading", { level: 1 });
+  const [p, h] = [(await player.boundingBox())!, (await titre.boundingBox())!];
+  expect(p.y).toBeGreaterThan(h.y + h.height);
+  const curseur = player.getByRole("slider");
+  await curseur.fill("2");
+  for (const vue of ["Todo", "Chat"]) {
+    await page
+      .getByRole("navigation")
+      .getByRole("button", { name: vue })
+      .click();
+    await expect(player).toHaveCount(1);
+    await expect(player.getByRole("slider")).toHaveCount(0);
+    await expect(player).toContainText(/0:0[23] sur 0:0\d/);
+  }
+  await player.getByRole("button", { name: /^Flash info/ }).click();
+  await expect(player).toBeFocused();
+  await expect(titre).toHaveText("Aujourd'hui");
+  await expect(player.getByRole("slider")).toBeVisible();
+  await player.getByRole("button", { name: "Fermer le flash info" }).click();
+  await expect(player).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /Écouter le flash info/ }),
+  ).toBeVisible();
+});

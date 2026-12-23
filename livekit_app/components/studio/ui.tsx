@@ -196,7 +196,7 @@ export function CountBadge({
   label,
 }: {
   n?: number;
-  tone?: 'gray' | 'red' | 'orange';
+  tone?: 'gray' | 'red' | 'blue';
   /** Ce que compte la pastille, pour les lecteurs d'écran (« 1 ticket bloqué »). */
   label?: string;
 }) {
@@ -209,7 +209,7 @@ export function CountBadge({
           'min-w-5 rounded-full px-1.5 text-center text-[11px] leading-5 font-semibold tabular-nums',
           // Rouge foncé d'iOS (contraste renforcé) : le blanc sur #ff453a ne passait pas 4,5:1.
           tone === 'red' && 'bg-[#d70015] text-white',
-          tone === 'orange' && 'bg-sys-orange text-black',
+          tone === 'blue' && 'bg-sys-blue-fill text-white',
           tone === 'gray' && 'bg-fill-2 text-label-2'
         )}
       >
@@ -750,17 +750,48 @@ function MenuSheet({
 
 // Fenêtres ouvertes les unes sur les autres (Réglages, puis une fenêtre de choix par-dessus) : seule la dernière
 // ouverte répond au clavier. Sans cela, Échap fermait les Réglages sous la fenêtre de choix restée ouverte.
-const layers: symbol[] = [];
+// Une demande de validation (`front`) reste au-dessus de tout, même d'une feuille ouverte après elle.
+const layers: { id: symbol; front: boolean }[] = [];
 /** Pose une couche au-dessus des autres jusqu'à `close` ; `top` dit si elle est toujours la dernière ouverte. */
-export function openLayer(): { top: () => boolean; close: () => void } {
+export function openLayer(front = false): { top: () => boolean; close: () => void } {
   const id = Symbol('couche');
-  layers.push(id);
+  const at = front ? -1 : layers.findIndex((l) => l.front);
+  layers.splice(at < 0 ? layers.length : at, 0, { id, front });
   return {
-    top: () => layers[layers.length - 1] === id,
+    top: () => layers[layers.length - 1]?.id === id,
     close: () => {
-      const i = layers.indexOf(id);
+      const i = layers.findIndex((l) => l.id === id);
       if (i >= 0) layers.splice(i, 1);
     },
+  };
+}
+
+/** Feuille du bas (téléphone) : tirée par son en-tête, elle suit le doigt ; au-delà de 90 px, elle se ferme. */
+export function useSheetDrag(panel: React.RefObject<HTMLElement | null>, onClose: () => void) {
+  const from = useRef<number | null>(null);
+  const move = (dy: number, animated: boolean) => {
+    const el = panel.current;
+    if (!el) return;
+    el.style.transition = animated ? 'transform 220ms cubic-bezier(.32,.72,0,1)' : 'none';
+    el.style.transform = dy ? `translate3d(0,${dy}px,0)` : '';
+  };
+  const end = (e: React.TouchEvent) => {
+    if (from.current === null) return;
+    const dy = e.changedTouches[0].clientY - from.current;
+    from.current = null;
+    if (e.type === 'touchend' && dy > 90) onClose();
+    else move(0, true);
+  };
+  return {
+    onTouchStart: (e: React.TouchEvent) => {
+      // Sur grand écran, c'est une fenêtre centrée : elle ne se tire pas.
+      if (window.matchMedia('(max-width: 1023px)').matches) from.current = e.touches[0].clientY;
+    },
+    onTouchMove: (e: React.TouchEvent) => {
+      if (from.current !== null) move(Math.max(0, e.touches[0].clientY - from.current), false);
+    },
+    onTouchEnd: end,
+    onTouchCancel: end,
   };
 }
 

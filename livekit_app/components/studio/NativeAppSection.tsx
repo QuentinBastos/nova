@@ -13,6 +13,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { AppWindow, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { dictationSettled, onDictationChange, unsettled } from './DictateButton';
+import { Waiting } from './SettingsRows';
 import { httpMessage } from './http';
 import { onReopen } from './reopen';
 import { ModalDialog, SectionHeader, cx } from './ui';
@@ -1052,6 +1053,7 @@ export function ShellUpdateDialog() {
 
 export function NativeAppSection({ open }: { open: boolean }) {
   const push = usePushState();
+  const [unread, setUnread] = useState(false);
   const [m, setM] = useState<Manifest | null>(null);
   const [busy, setBusy] = useState<'' | 'build' | 'install'>('');
   const shell = novaShell();
@@ -1059,9 +1061,11 @@ export function NativeAppSection({ open }: { open: boolean }) {
   const load = useCallback(async () => {
     try {
       const r = await fetch('/backend/api/native', { cache: 'no-store' });
-      if (r.ok) setM((await r.json()) as Manifest);
+      if (!r.ok) throw new Error(String(r.status));
+      setM((await r.json()) as Manifest);
+      setUnread(false);
     } catch {
-      /* hors connexion */
+      setUnread(true);
     }
   }, []);
 
@@ -1125,7 +1129,17 @@ export function NativeAppSection({ open }: { open: boolean }) {
   // construire (machine maison sous Linux ou Windows, Docker). Dans l'appli, la section reste : sa version, ses
   // notifications et son « Diagnostic ».
   const builds = m && (m.supported || Object.keys(m.platforms).length > 0) ? m : null;
-  if (!builds && !shell) return null;
+  if (!builds && !shell)
+    return (
+      <Waiting
+        error={unread ? 'Nova est injoignable.' : undefined}
+        note={
+          m
+            ? 'Pas d’appli à installer depuis cette machine : Nova s’ouvre dans le navigateur, ou s’installe depuis son menu.'
+            : undefined
+        }
+      />
+    );
   // L'empreinte publiée peut porter un suffixe (« +fcm-… » : projet Firebase de la construction ; « -local » :
   // construction forcée avec des modifications non commitées, des mêmes sources).
   const outdated = Object.values(builds?.platforms ?? {}).some(

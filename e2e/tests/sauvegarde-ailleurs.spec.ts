@@ -9,8 +9,9 @@ test("choisir un dossier de copie y recopie la dernière sauvegarde", async ({
 }) => {
   const disque = path.resolve(__dirname, "..", ".data", "disque");
   await page.goto("/?settings=maintenance");
-  await page.getByRole("button", { name: "Sauvegarder", exact: true }).click();
+  await page.getByRole("button", { name: "Sauvegarder maintenant" }).click();
   await expect(toast(page, /Sauvegarde du .* faite/)).toBeVisible();
+  await page.getByRole("button", { name: /^Copie ailleurs/ }).click();
   const field = page.getByRole("textbox", {
     name: "Dossier de la copie des sauvegardes",
   });

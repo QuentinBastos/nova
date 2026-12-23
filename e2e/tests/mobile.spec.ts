@@ -281,10 +281,7 @@ test("Réglages au téléphone : les rubriques gardent leur bouton « Relire »"
   page,
 }) => {
   // Le titre de la section double celui de la feuille et reste caché, mais pas les boutons de l'en-tête.
-  for (const [rubrique, bouton] of [
-    ["IA locale", "Relire la machine"],
-    ["Entretien et mises à jour", "Relire l’état de santé"],
-  ]) {
+  for (const [rubrique, bouton] of [["IA locale", "Relire la machine"]]) {
     await page.goto("/?settings=1");
     const dialog = page.getByRole("dialog");
     await dialog
@@ -414,11 +411,13 @@ test("Réglages au téléphone : séparateurs en retrait, comme iOS", async ({
     const bouton = dialog.getByRole("button", {
       name: new RegExp(`^${rubrique}`),
     });
-    // La rubrique du système attend la lecture de la machine (« Cette machine · macOS… »), sinon elle montre « Lecture… ».
-    if (rubrique === "Cette machine") await expect(bouton).toContainText("·");
+    // La rubrique du système attend la lecture de la machine (« Cette machine », puis son système), sinon elle montre « Lecture… ».
+    if (rubrique === "Cette machine")
+      await expect(bouton).toHaveText(/^Cette machine.+/);
     await bouton.click();
+    // La page lit d'abord ses réglages (« Lecture… ») : la liste a au moins deux lignes.
     const sep = await dialog
-      .locator(".cell")
+      .locator(".cell:has(> :nth-child(2))")
       .first()
       .evaluate((list) => {
         const second = list.children[1] as HTMLElement;
@@ -536,7 +535,55 @@ test("séparateurs des listes d’une note en retrait jusqu’au texte, comme su
   }
 });
 
-test("Tailles d'iOS au téléphone : lignes d'Entretien à 17 px, explications plus petites, « À venir » à 15 px", async ({
+test("Réglages au téléphone : trois groupes, et une page intérieure revient à sa rubrique", async ({
+  page,
+}) => {
+  await page.goto("/?settings=1");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { level: 3 })).toHaveText([
+    "Nova",
+    "Services",
+    "Système",
+  ]);
+  await expect(dialog.getByRole("listitem")).toHaveCount(8);
+  await dialog.getByRole("button", { name: /^Entretien et/ }).click();
+  await dialog.getByRole("button", { name: /^Copie ailleurs/ }).click();
+  const titre = dialog.locator("#settings-title");
+  await expect(titre).toHaveText("Copie ailleurs");
+  await dialog.getByRole("button", { name: "Entretien", exact: true }).click();
+  await expect(titre).toHaveText("Entretien");
+  await dialog.getByRole("button", { name: "Réglages", exact: true }).click();
+  await expect(titre).toHaveText("Réglages");
+});
+
+test("Réglages au téléphone : la feuille tirée vers le bas se ferme, un petit geste la laisse", async ({
+  page,
+}) => {
+  await page.goto("/?settings=1");
+  const dialog = page.getByRole("dialog");
+  const titre = dialog.locator("#settings-title");
+  await expect(titre).toBeVisible();
+  const cdp = await page.context().newCDPSession(page);
+  const tirer = async (dy: number) => {
+    const b = (await titre.boundingBox())!;
+    const [x, y] = [b.x + b.width / 2, b.y + b.height / 2];
+    const envoyer = (type: string, at: number) =>
+      cdp.send("Input.dispatchTouchEvent", {
+        type: type as "touchStart",
+        touchPoints: type === "touchEnd" ? [] : [{ x, y: at }],
+      });
+    await envoyer("touchStart", y);
+    for (let i = 1; i <= 5; i++) await envoyer("touchMove", y + (dy * i) / 5);
+    await envoyer("touchEnd", y + dy);
+  };
+  await tirer(40);
+  await page.waitForTimeout(400);
+  await expect(dialog).toBeVisible();
+  await tirer(200);
+  await expect(dialog).toHaveCount(0);
+});
+
+test("Tailles d'iOS au téléphone : lignes d'Entretien à 17 px, explications plus petites, lignes d’Aujourd’hui à 17 px", async ({
   page,
 }) => {
   const taille = (l: import("@playwright/test").Locator) =>
@@ -545,22 +592,20 @@ test("Tailles d'iOS au téléphone : lignes d'Entretien à 17 px, explications p
   const dialog = page.getByRole("dialog");
   for (const ligne of [
     dialog.getByText(/^Version /),
-    dialog.getByText("Studio", { exact: true }),
-    dialog.getByText(/^Disque :/),
-    dialog.getByText("Sauvegarde de nuit", { exact: true }),
+    dialog.getByText(/^Studio, /),
+    dialog.getByText("Disque", { exact: true }),
+    dialog.getByText("Dernière", { exact: true }),
     dialog.getByText("Copie ailleurs", { exact: true }),
   ])
     expect(await taille(ligne.first())).toBe("17px");
+  await dialog.getByRole("button", { name: /^Copie ailleurs/ }).click();
   expect(
     await taille(dialog.getByText(/^Chaque sauvegarde est aussi copiée/)),
   ).toBe("13px");
-  await page.request.post("/backend/api/todos", {
-    data: { title: unique("Semaine") },
-  });
   await page.goto("/?view=today");
-  expect(
-    await taille(page.getByText(/^À venir dans les 7 jours/).first()),
-  ).toBe("15px");
+  expect(await taille(page.getByText("Ta semaine", { exact: true }))).toBe(
+    "17px",
+  );
 });
 
 const MODELE = "hf.co/exemple/Un-Modele-Au-Nom-Vraiment-Tres-Long-GGUF:IQ3_M";
@@ -682,9 +727,13 @@ test("le bas du Chat grandit : la fin de la conversation reste visible", async (
     }),
   );
   await page.goto("/?view=chat");
+  // Machine lente : le texte finit de s'afficher bien après l'ouverture, le fil doit quand même arriver en bas.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 12 });
   await ouvrirConversation(page);
   const fin = page.getByText("La toute fin.");
   await expect(fin).toBeInViewport();
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
   const champ = page.getByRole("textbox", { name: "Message à Nova" });
   await champ.fill("un\ndeux\ntrois\nquatre\ncinq");
   const bas = async () => {
