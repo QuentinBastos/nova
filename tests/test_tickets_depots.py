@@ -472,3 +472,33 @@ def test_pr_de_la_fiche_posee_sur_la_carte(depot, monkeypatch):
     monkeypatch.setattr(work, "REPO", "autre/depot")
     assert work._pr_badge(7) is None
     work._board_file().unlink(missing_ok=True)
+
+
+def test_boucle_par_des_tickets_hors_du_tableau_refusee(depot, monkeypatch):
+    """Le tableau ne porte que les 60 tickets ouverts les plus récents : une boucle qui passe par des tickets plus
+    anciens (#2 attend #3, #3 attend #1) est vue quand même, leurs liens sont lus à part."""
+    asked: list[str] = []
+
+    def chain(n, waits):
+        return {"number": n, "state": "OPEN",
+                "blockedBy": {"nodes": [{"number": w, "state": "OPEN", "repository": {"nameWithOwner": "moi/nova"}}
+                                        for w in waits]}}
+
+    hors = {2: chain(2, [3]), 3: chain(3, [1])}
+
+    async def fake(query, **variables):
+        asked.append(query)
+        if query.startswith("mutation"):
+            return {}
+        if "blockedBy(first:10){nodes{number state repository" in query:
+            return {"repository": {f"i{n}": hors.get(n) for n in hors if f"i{n}:" in query}}
+        return {"repository": {f"i{n}": {"id": f"ID{n}"} for n in range(1, 50)}}
+
+    async def nodes(closed_days):
+        return [_node(1)]
+    monkeypatch.setattr(work, "_graphql", fake)
+    monkeypatch.setattr(work, "_board_nodes", nodes)
+    with pytest.raises(ValueError, match="boucle de blocages") as err:
+        asyncio.run(work.ticket_link(1, 2, "bloqué par"))
+    assert "#1 attendrait #2, qui attend #3, qui attend #1" in str(err.value)
+    assert not any(q.startswith("mutation") for q in asked)

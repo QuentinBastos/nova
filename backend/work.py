@@ -1571,12 +1571,49 @@ def _blocking_path(start: int, goal: int, nodes: list[dict[str, Any]]) -> list[i
     return None
 
 
+_CHAIN_FIELDS = "number state blockedBy(first:10){nodes{number state repository{nameWithOwner}}}"
+_CHAIN_MAX = 200
+
+
+async def _with_missing_blockers(nodes: list[dict[str, Any]], start: int) -> list[dict[str, Any]]:
+    """Tableau complété des tickets ouverts d'une chaîne d'attente qui n'y sont pas : il ne porte que les 60
+    ouverts les plus récents, et une boucle passant par un ticket plus ancien passait inaperçue. Lus par paquets,
+    au plus _CHAIN_MAX ; un échec (quota, délai) laisse la vérification sur ce qui est connu."""
+    known = {int(n["number"]) for n in nodes if n.get("number") is not None}
+    wanted = {start} - known
+    fetched = 0
+    while wanted and fetched < _CHAIN_MAX:
+        batch = sorted(wanted)[:50]
+        fetched += len(batch)
+        owner, name = _owner_name()
+        q = "query($o:String!,$n:String!){repository(owner:$o,name:$n){" + "".join(
+            f"i{n}:issue(number:{n}){{{_CHAIN_FIELDS}}}" for n in batch) + "}}"
+        try:
+            repo = (await _graphql(q, o=owner, n=name)).get("repository") or {}
+        except (RuntimeError, ValueError):
+            break
+        known.update(batch)
+        wanted -= set(batch)
+        for n in batch:
+            node = repo.get(f"i{n}")
+            if not node:
+                continue
+            nodes.append(node)
+            for b in (node.get("blockedBy") or {}).get("nodes", []) or []:
+                if b and str(b.get("state", "")).upper() == "OPEN" and \
+                        same_repo((b.get("repository") or {}).get("nameWithOwner") or REPO) and \
+                        int(b["number"]) not in known:
+                    wanted.add(int(b["number"]))
+    return nodes
+
+
 async def _refuse_cycle(waiter: int, blocker: int) -> None:
     """« waiter attend blocker » ferait une boucle si blocker attend déjà (de proche en proche) waiter."""
     # Tableau relu : celui en cache (60 s, par processus) ignorerait un lien posé entre-temps par l'autre côté
     # (le Studio passe par le backend, Claude Code par le serveur MCP).
     invalidate_board()
-    path = _blocking_path(blocker, waiter, await _board_nodes(14))
+    nodes = await _with_missing_blockers(list(await _board_nodes(14)), blocker)
+    path = _blocking_path(blocker, waiter, nodes)
     if path:
         chain = f"#{waiter} attendrait #{blocker}" + "".join(f", qui attend #{n}" for n in path[1:])
         raise ValueError(f"Lien refusé : il créerait une boucle de blocages ({chain}). "
