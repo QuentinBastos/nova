@@ -180,7 +180,10 @@ def mirror_after_backup(result: dict[str, Any], memory: Any) -> None:
 def backup_now(memory: Any = None) -> dict[str, Any]:
     """Copie du jour (remplace celle du même jour), puis ne garde que les KEEP plus récentes. Avec `memory`,
     la dernière erreur (ou son absence après une réussite) est notée pour Réglages > Entretien."""
-    with _BACKUP_LOCK:
+    # Une restauration en cours (_RESTORE_LOCK) remplace les données partie par partie : la sauvegarde l'attend,
+    # sinon elle copierait un mélange d'avant et d'après. Même ordre que la restauration (restauration puis
+    # sauvegarde) : pas d'interblocage.
+    with _RESTORE_LOCK, _BACKUP_LOCK:
         try:
             result = _backup_now()
         except Exception as exc:

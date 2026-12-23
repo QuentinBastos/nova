@@ -293,3 +293,39 @@ def test_route_bloque_l_indexation_puis_reindexe(donnees, monkeypatch):
     assert c.post("/api/backups/2020-01-01/restore", json={"parts": ["todo"]}, headers=h).status_code == 200
     assert seen == [("restore", True), ("reindex", False), ("restore", True), ("reindex", False),
                     ("restore", False)]
+
+
+def test_sauvegarde_pendant_une_restauration_attend_sa_fin(donnees, monkeypatch):
+    """Sauvegarde de nuit (ou bouton « Sauvegarder ») lancée pendant qu'une restauration remplace les données : elle
+    attend la fin, au lieu de copier un mélange (todo déjà restaurée, notes pas encore)."""
+    import threading
+
+    store = MemoryStore(donnees / "nova.sqlite3", settings.memory_path, "http://127.0.0.1:1", "x")
+    try:
+        _add_todo("ancienne")
+        _old_backup(store)
+        _add_todo("nouvelle")
+        en_cours, reprendre = threading.Event(), threading.Event()
+        real = maintenance._restore_parts
+
+        def lente(*a, **k):
+            en_cours.set()
+            assert reprendre.wait(10)
+            return real(*a, **k)
+        monkeypatch.setattr(maintenance, "_restore_parts", lente)
+        t = threading.Thread(target=maintenance.restore, args=("2020-01-01", ["todo"], store))
+        t.start()
+        assert en_cours.wait(10)
+        fini: list[str] = []
+        b = threading.Thread(target=lambda: fini.append(maintenance.backup_now()["day"]))
+        b.start()
+        b.join(0.5)
+        assert fini == []                         # la sauvegarde attend la fin de la restauration
+        reprendre.set()
+        t.join(10)
+        b.join(10)
+        assert len(fini) == 1
+        with closing(sqlite3.connect(maintenance.backups_dir() / fini[0] / "tasks.db")) as con:
+            assert [r[0] for r in con.execute("SELECT title FROM todo ORDER BY id")] == ["ancienne"]
+    finally:
+        store.close()
