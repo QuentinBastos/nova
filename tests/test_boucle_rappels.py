@@ -35,6 +35,7 @@ def _run(monkeypatch, pending, fail: set[str], tours: int = 1) -> tuple[list[str
     monkeypatch.setattr(work, "attention_count", lambda: 0)
     monkeypatch.setattr(work, "todo_mark_reminded", lambda tid, *_a: marked.append(tid) or True)
     main._reminder_tries.clear()
+    main._reminder_channels.clear()
     left = {"n": tours}
 
     async def sleep(_s):
@@ -68,3 +69,54 @@ def test_aucun_canal_retente_puis_abandonne_au_cinquieme_tour(monkeypatch):
     assert marked == [] and main._reminder_tries[7] == 4
     _sent, marked = _run(monkeypatch, [RAPPEL], fail={"machine", "Studio", "push"}, tours=5)
     assert marked == [7] and 7 not in main._reminder_tries
+
+
+def test_telephone_injoignable_au_reveil_le_rappel_repart_sans_rebanniere(monkeypatch):
+    """Vrais retours des canaux : la machine dit vrai (bannière affichée), le push dit combien d'appareils l'ont
+    reçu. Mac réveillé à 9 h 12, Wi-Fi pas encore revenu : 0 appareil. Le rappel n'est pas marqué, il repart au
+    tour suivant vers le téléphone seulement, sans seconde bannière sur la machine."""
+    calls: list[str] = []
+    marked: list[int] = []
+    phones = iter([0, 1])
+
+    async def machine(*_a, **_k):
+        calls.append("machine")
+        return True
+
+    async def studio(*_a, **_k):
+        calls.append("Studio")
+
+    async def phone(*_a, **_k):
+        calls.append("push")
+        return next(phones)
+
+    monkeypatch.setattr(oskit, "notify", machine)
+    monkeypatch.setattr(main, "_broadcast_all", studio)
+    monkeypatch.setattr(push, "send_all", phone)
+    monkeypatch.setattr(push, "active_count", lambda: 1)
+    monkeypatch.setattr(work, "todo_pending_reminders", lambda: [] if marked else [RAPPEL])
+    monkeypatch.setattr(work, "attention_count", lambda: 0)
+    monkeypatch.setattr(work, "todo_mark_reminded", lambda tid, *_a: marked.append(tid) or True)
+    main._reminder_tries.clear()
+    main._reminder_channels.clear()
+    left = {"n": 1}
+
+    async def sleep(_s):
+        left["n"] -= 1
+        if left["n"] <= 0:
+            raise _Stop
+
+    monkeypatch.setattr(main.asyncio, "sleep", sleep)
+    with pytest.raises(_Stop):
+        asyncio.run(main.reminders_forever())
+    assert marked == [] and sorted(calls) == ["Studio", "machine", "push"]   # téléphone non joint : pas marqué
+    left["n"] = 1
+    with pytest.raises(_Stop):
+        asyncio.run(main.reminders_forever())
+    assert marked == [7] and calls.count("machine") == 1 and calls.count("push") == 2
+
+
+def test_sans_telephone_la_banniere_de_la_machine_suffit(monkeypatch):
+    monkeypatch.setattr(push, "active_count", lambda: 0)
+    _sent, marked = _run(monkeypatch, [RAPPEL], fail={"push"})
+    assert marked == [7]

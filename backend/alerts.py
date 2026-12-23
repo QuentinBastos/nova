@@ -62,14 +62,18 @@ def save_settings(agents: bool | None = None, morning_time: str | None = None,
     return get_settings()
 
 
-async def _notify(title: str, body: str, url: str, tag: str, reply: str | None = None) -> None:
+async def _notify(title: str, body: str, url: str, tag: str, reply: str | None = None) -> bool:
     """Téléphone (push) et machine maison ; un canal qui échoue n'empêche pas l'autre. `reply` : conversation qui
-    attend ta réponse (l'appli Android propose d'y répondre depuis la notification)."""
-    for send in (push.send_all(title, body, url=url, tag=tag, reply=reply), oskit.notify(title, body, url=url)):
+    attend ta réponse (l'appli Android propose d'y répondre depuis la notification). Vrai si elle est arrivée : sur un
+    téléphone, ou sur la machine quand il n'y a aucun téléphone (sa bannière seule, Wi-Fi coupé, ne suffit pas)."""
+    got: dict[str, Any] = {}
+    for name, send in (("push", push.send_all(title, body, url=url, tag=tag, reply=reply)),
+                       ("machine", oskit.notify(title, body, url=url))):
         try:
-            await asyncio.wait_for(send, 20)
+            got[name] = await asyncio.wait_for(send, 20)
         except Exception:  # noqa: BLE001
             log.exception("alerte %s", tag)
+    return bool(got.get("push")) or (bool(got.get("machine")) and push.active_count() == 0)
 
 
 async def note_ready(note_id: str, title: str, ok: bool, error: str = "") -> None:
@@ -221,13 +225,18 @@ def _night_activity() -> str:
 FLASH_DELIVERED = "flash_delivered"
 
 
-async def send_morning_unless_flash() -> dict[str, str] | None:
+async def send_morning_unless_flash() -> dict[str, str] | bool | None:
     """Résumé du matin programmé : sauté si le flash du jour est déjà parti, qui redit déjà la météo, l'agenda et les
-    rappels (une seule notification le matin). « Essayer maintenant » passe par send_morning, sans ce filtre."""
+    rappels (une seule notification le matin). « Essayer maintenant » passe par send_morning, sans ce filtre.
+    Faux s'il n'est arrivé nulle part : la boucle le retente au lieu de le marquer envoyé."""
     if _memory and _memory.kv_get(FLASH_DELIVERED) == datetime.now().strftime("%Y-%m-%d"):
         log.info("Résumé du matin non envoyé : le flash info du jour est parti")
         return None
-    return await send_morning()
+    summary = await morning_summary()
+    if await _notify(summary["title"], summary["body"], "/?view=today", "morning") is False:
+        log.warning("Résumé du matin arrivé sur aucun appareil : nouvel essai")
+        return False
+    return summary
 
 
 async def send_morning() -> dict[str, str]:
@@ -241,9 +250,10 @@ async def send_flash() -> dict[str, Any]:
     ne dit que ce qu'il contient, rien de personnel sur l'écran verrouillé."""
     meta = await flash.build()
     title = "Ton flash info du matin" if datetime.fromisoformat(meta["at"]).hour < 12 else "Ton flash info"
-    await _notify(title, f"À écouter ({flash.duration_words(meta['seconds'])}) : {meta['contains']}",
-                  f"/?flash={meta['id']}", "flash")
-    if _memory:
+    arrived = await _notify(title, f"À écouter ({flash.duration_words(meta['seconds'])}) : {meta['contains']}",
+                            f"/?flash={meta['id']}", "flash")
+    # Arrivé nulle part (téléphone injoignable) : le résumé du matin n'est pas supprimé, il reste la seule chance.
+    if _memory and arrived is not False:
         _memory.kv_set(FLASH_DELIVERED, datetime.now().strftime("%Y-%m-%d"))
     return meta
 
@@ -276,8 +286,9 @@ async def _daily_forever(time_key: str, sent_key: str, send: Any, what: str) -> 
                     tries[today] = tries.get(today, 0) + 1
                     if tries[today] >= MORNING_TRIES:
                         _memory.kv_set(sent_key, today)
-                    await send()
-                    _memory.kv_set(sent_key, today)
+                    # Faux : arrivé sur aucun appareil, retenté au tour suivant (trois fois au plus, ci-dessus).
+                    if await send() is not False:
+                        _memory.kv_set(sent_key, today)
         except Exception:  # noqa: BLE001 - un envoi raté ne doit pas tuer la boucle
             log.exception(what)
         await asyncio.sleep(30)

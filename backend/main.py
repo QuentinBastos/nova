@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import html
 import ipaddress
 import json
@@ -2873,6 +2874,8 @@ class TicketPatch(BaseModel):
 
 
 _reminder_tries: dict[int, int] = {}
+# Canaux déjà réussis pour un rappel retenté (machine, Studio, push) : ils ne repartent pas.
+_reminder_channels: dict[int, set[str]] = {}
 
 
 async def reminders_forever() -> None:
@@ -2887,31 +2890,37 @@ async def reminders_forever() -> None:
         try:
             for t in await asyncio.to_thread(work.todo_pending_reminders):
                 # Chaque rappel et chaque canal à part : une notification de la machine qui échoue ne doit
-                # priver ni le téléphone de ce rappel, ni les rappels suivants de la même minute.
-                delivered = False
+                # priver ni le téléphone de ce rappel, ni les rappels suivants de la même minute. Au nouvel essai,
+                # seuls les canaux pas encore réussis repartent (pas une bannière de plus sur la machine).
+                done = _reminder_channels.setdefault(t["id"], set())
                 where = f"Ticket #{t['ticket']} · " if t.get("ticket") else ""
-                for label, send in (
-                    ("machine", oskit.notify("Rappel Nova", f"{where}{t['title']}",
-                                             url=f"/?ticket={t['ticket']}" if t.get("ticket") else "/?view=work")),
-                    ("Studio", _broadcast_all({"type": "work", "kind": "reminder", "todo": t})),
-                    ("push", push.send_all(
-                        "Rappel", f"{where}{t['title']}",
-                        url=f"/?ticket={t['ticket']}" if t.get("ticket") else "/?view=work",
-                        tag=f"todo-{t['id']}",
-                        todo_id=t["id"],
-                        badge=work.attention_count(),
-                    )),
+                url = f"/?ticket={t['ticket']}" if t.get("ticket") else "/?view=work"
+                for label, make in (
+                    ("machine", functools.partial(oskit.notify, "Rappel Nova", f"{where}{t['title']}", url=url)),
+                    ("Studio", functools.partial(_broadcast_all, {"type": "work", "kind": "reminder", "todo": t})),
+                    ("push", functools.partial(push.send_all, "Rappel", f"{where}{t['title']}", url=url,
+                                               tag=f"todo-{t['id']}", todo_id=t["id"],
+                                               badge=work.attention_count())),
                 ):
+                    if label in done:
+                        continue
                     try:
-                        await asyncio.wait_for(send, 20)
-                        delivered = True
+                        res = await asyncio.wait_for(make(), 20)
+                        # Réussi : la machine l'a affiché (vrai), au moins un appareil l'a reçu (nombre > 0) ; le
+                        # Studio ne dit rien (aucun onglet ouvert la nuit), il compte comme fait.
+                        if label == "Studio" or res:
+                            done.add(label)
                     except Exception:  # noqa: BLE001
                         log.exception("rappel %s (%s)", t.get("id"), label)
-                # Marqué une fois parti (au moins un canal) : un redémarrage pendant l'envoi le renvoie au lieu
-                # de le perdre. Aucun canal : nouvel essai au prochain tour, abandonné après quelques échecs.
+                # Livré : sur un téléphone, ou sur la machine s'il n'y a aucun téléphone. Une bannière du Mac au réveil,
+                # Wi-Fi pas encore revenu, ne suffit pas : envoi refusé sur tous les appareils (0), nouvel essai.
+                # Marqué une fois livré : un redémarrage pendant l'envoi le renvoie au lieu de le perdre. Rien de
+                # livré : nouvel essai au prochain tour, abandonné après quelques échecs.
+                delivered = "push" in done or ("machine" in done and push.active_count() == 0)
                 tries = _reminder_tries.get(t["id"], 0) + 1
                 if delivered or tries >= 5:
                     _reminder_tries.pop(t["id"], None)
+                    _reminder_channels.pop(t["id"], None)
                     await asyncio.to_thread(work.todo_mark_reminded, t["id"], t["remind_at"], t.get("remind_ts"))
                 else:
                     _reminder_tries[t["id"]] = tries

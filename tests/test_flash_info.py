@@ -465,3 +465,46 @@ def test_une_seule_notification_le_matin(sources, monkeypatch):
     assert asyncio.run(alerts.send_morning_unless_flash()) is None           # flash parti : sauté
     asyncio.run(alerts.send_morning())                                       # « Essayer maintenant »
     assert sent == ["morning", "flash", "morning"]
+
+
+def test_resume_du_matin_arrive_nulle_part_retente(sources, monkeypatch):
+    """Téléphone injoignable à l'heure du résumé (Wi-Fi pas revenu) : pas marqué envoyé, il repart au tour
+    suivant ; et un flash arrivé nulle part ne supprime plus le résumé du jour."""
+    alerts.setup(main.memory)
+    main.memory.kv_set("morning_time", time.strftime("%H:%M"))
+    main.memory.kv_set("morning_sent", "")
+    main.memory.kv_set(alerts.FLASH_DELIVERED, "")
+    arrived = iter([False, True])
+    calls = []
+
+    async def notify(*_a, **_k):
+        calls.append(1)
+        return next(arrived)
+
+    async def summary():
+        return {"title": "Bonjour", "body": "rien"}
+
+    async def stop(_s):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(alerts, "_notify", notify)
+    monkeypatch.setattr(alerts, "morning_summary", summary)
+    monkeypatch.setattr(alerts.asyncio, "sleep", stop)
+    for _ in range(3):
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(alerts._daily_forever("morning_time", "morning_sent", alerts.send_morning_unless_flash,
+                                              "résumé du matin"))
+    assert len(calls) == 2                                   # raté, retenté, puis plus rien (marqué)
+    assert main.memory.kv_get("morning_sent") == time.strftime("%Y-%m-%d")
+
+    async def nowhere(*_a, **_k):
+        return False
+
+    async def build(*_a, **_k):
+        return {"id": "f1", "at": time.strftime("%Y-%m-%dT07:00"), "seconds": 60, "contains": "météo"}
+
+    monkeypatch.setattr(alerts, "_notify", nowhere)
+    monkeypatch.setattr(flash, "build", build)
+    asyncio.run(alerts.send_flash())
+    assert main.memory.kv_get(alerts.FLASH_DELIVERED) == ""   # le résumé garde sa chance
+    main.memory.kv_set("morning_time", "")
