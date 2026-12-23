@@ -12,6 +12,8 @@ import pytest
 
 from backend import mcp_hub, morning_extras
 
+pytestmark = pytest.mark.skipif(not hasattr(time, "tzset"), reason="time.tzset absent (Windows)")
+
 
 @pytest.fixture
 def paris():
