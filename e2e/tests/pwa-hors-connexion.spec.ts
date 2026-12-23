@@ -277,7 +277,7 @@ test("tâches ajoutées pendant que Nova est arrêté : en attente, puis envoyé
     await expect(pending.getByText(a, { exact: true })).toBeVisible();
     await expect(pending.getByText(b, { exact: true })).toBeVisible();
     await expect(
-      pending.getByText(/Envoyée dès que Nova répond · rappel .*09h00/),
+      pending.getByText(/Envoyée dès que Nova répond · rappel .* à\s9\sh/),
     ).toBeVisible();
 
     // Rechargée pendant la coupure : la file et le bandeau sont là.

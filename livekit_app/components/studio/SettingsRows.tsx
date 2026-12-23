@@ -19,18 +19,23 @@ export function Group({
   note,
   children,
   label,
+  clip = true,
 }: {
   title?: string;
   /** Explication sous le groupe. */
   note?: React.ReactNode;
   /** Nom du groupe pour les lecteurs d'écran, s'il n'a pas de titre. */
   label?: string;
+  /** Faux si un menu s'ouvre depuis une ligne : la carte le couperait. */
+  clip?: boolean;
   children: React.ReactNode;
 }) {
   return (
     <div role="group" aria-label={title ?? label}>
       {title && <SectionHeader>{title}</SectionHeader>}
-      <div className="cell rounded-card divide-inset overflow-hidden">{children}</div>
+      <div className={cx('cell rounded-card divide-inset', clip && 'overflow-hidden')}>
+        {children}
+      </div>
       {note && <p className="text-label-2 text-footnote mt-2 px-4">{note}</p>}
     </div>
   );

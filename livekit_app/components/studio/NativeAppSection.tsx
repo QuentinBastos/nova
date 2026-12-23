@@ -715,7 +715,7 @@ function pushText(p: PushState): { tone: string; text: string } | null {
         };
       }
       const twice =
-        ' Si la PWA est aussi installée sur ce téléphone, coupe ses notifications (Todo > Notifs dans la PWA) pour ne pas les recevoir en double.';
+        ' Si la PWA est aussi installée sur ce téléphone, coupe ses notifications (Todo > « … » > Notifications dans la PWA) pour ne pas les recevoir en double.';
       if (p.poll === 'windows-tray') {
         return {
           tone: 'text-sys-green',

@@ -158,3 +158,12 @@ export function extractScreenshotUrl(preview?: string): string | undefined {
   const match = preview.match(/\/api\/screenshots\/[A-Za-z0-9_.-]+\.png/);
   return match ? `/backend${match[0]}` : undefined;
 }
+
+/** Marge sous un bandeau posé en bas d'une vue (téléphone) : au-dessus des onglets, et du champ d'ajout dans la Todo
+ *  (TodoRail publie --toast-bottom). */
+export const aboveTabs = (view: View) =>
+  view === 'chat'
+    ? 'pb-2'
+    : view === 'todo'
+      ? 'pb-[var(--toast-bottom,calc(env(safe-area-inset-bottom)+5.5rem))]'
+      : 'pb-[calc(env(safe-area-inset-bottom)+5.5rem)]';

@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronRight } from 'lucide-react';
-import type { View } from './studioOptions';
+import { type View, aboveTabs } from './studioOptions';
 import type { ConfirmRequest } from './types';
 import { cx, openLayer, trapTab } from './ui';
 
@@ -246,14 +246,5 @@ export function ConfirmPanel({
       </div>,
       document.body
     );
-  return (
-    <div
-      className={cx(
-        'px-4 lg:px-8 lg:pb-2',
-        view === 'chat' ? 'pb-2' : 'pb-[calc(env(safe-area-inset-bottom)+5.5rem)]'
-      )}
-    >
-      {card}
-    </div>
-  );
+  return <div className={cx('px-4 lg:px-8 lg:pb-2', aboveTabs(view))}>{card}</div>;
 }

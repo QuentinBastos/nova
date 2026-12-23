@@ -1,10 +1,10 @@
 'use client';
 
 // Agenda de la Todo : les quatorze prochains jours, jour par jour, avec chaque fois d'une tâche répétée (le loyer
-// du 5, le sport du lundi). Les tâches en retard d'abord ; une ligne touchée ouvre la tâche dans la liste.
+// du 5, le sport du lundi). Les tâches en retard d'abord ; une ligne touchée ouvre la fiche de la tâche.
 import { useMemo } from 'react';
-import { Bell, CalendarDays, Repeat, Ticket } from 'lucide-react';
-import { SectionHeader, cx } from '../ui';
+import { CalendarDays, Repeat } from 'lucide-react';
+import { SectionHeader } from '../ui';
 import { type Todo, todoBucket } from './api';
 import { macNow } from './clock';
 import { RECUR_LABELS, type Recur, isWorkingDay } from './when';
@@ -131,15 +131,15 @@ export function AgendaView({ todos, onOpen }: { todos: Todo[]; onOpen: (id: numb
       </p>
     );
 
-  const row = (key: string, todo: Todo, detail: React.ReactNode, tone?: string) => (
+  const row = (key: string, todo: Todo, when: string) => (
     <li key={key}>
       <button
         type="button"
         onClick={() => onOpen(todo.id)}
-        className="hover:bg-fill-3 flex w-full min-w-0 items-center gap-3 px-4 py-2.5 text-left"
+        className="hover:bg-cell-hover flex min-h-11 w-full min-w-0 items-center gap-3 px-4 py-2 text-left transition-colors lg:min-h-10"
       >
-        <span className={cx('text-footnote w-16 shrink-0 tabular-nums', tone ?? 'text-label-2')}>
-          {detail}
+        <span className="text-label-2 text-subhead lg:text-footnote w-14 shrink-0 tabular-nums">
+          {when}
         </span>
         <span className="text-label text-body lg:text-subhead min-w-0 flex-1 truncate">
           {todo.title}
@@ -151,51 +151,42 @@ export function AgendaView({ todos, onOpen }: { todos: Todo[]; onOpen: (id: numb
           />
         )}
         {todo.ticket && (
-          <span className="text-label-2 text-caption flex shrink-0 items-center gap-0.5">
-            <Ticket className="h-3 w-3" aria-hidden />#{todo.ticket}
-          </span>
+          <span className="text-label-2 text-footnote shrink-0 tabular-nums">#{todo.ticket}</span>
         )}
       </button>
     </li>
   );
+  const hour = (d: Date) =>
+    `${d.getHours()}\u00a0h${d.getMinutes() ? `\u00a0${pad(d.getMinutes())}` : ''}`;
+  /** Jour d'une tâche en retard : « hier », sinon « 18 déc. ». */
+  const lateDay = (t: Todo) => {
+    const d = parseLocal(t.due && t.due < dayKey(now) ? t.due : t.remind_at || t.due);
+    if (!d) return '';
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (dayKey(d) === dayKey(yesterday)) return 'hier';
+    if (dayKey(d) === dayKey(now)) return hour(d);
+    return d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+  };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       {late.length > 0 && (
         <section aria-label="En retard">
           <SectionHeader>
-            <span className="text-sys-red text-footnote lg:text-caption font-semibold">
-              En retard
-            </span>
+            <span className="text-footnote lg:text-caption">En retard</span>
           </SectionHeader>
           <ul className="cell rounded-card divide-inset overflow-hidden">
-            {late.map((t) =>
-              row(`late-${t.id}`, t, <Bell className="h-3.5 w-3.5" aria-hidden />, 'text-sys-red')
-            )}
+            {late.map((t) => row(`late-${t.id}`, t, lateDay(t)))}
           </ul>
         </section>
       )}
       {days.map(({ key, list }) => (
         <section key={key} aria-label={dayTitle(key, now)}>
-          <SectionHeader
-            aside={
-              <span className="text-label-2 text-footnote lg:text-caption tabular-nums">
-                {list.length}
-              </span>
-            }
-          >
-            <span className="text-label text-footnote lg:text-caption font-semibold">
-              {dayTitle(key, now)}
-            </span>
+          <SectionHeader>
+            <span className="text-footnote lg:text-caption">{dayTitle(key, now)}</span>
           </SectionHeader>
           <ul className="cell rounded-card divide-inset overflow-hidden">
-            {list.map((e) =>
-              row(
-                `${key}-${e.todo.id}`,
-                e.todo,
-                e.timed ? `${pad(e.at.getHours())}h${pad(e.at.getMinutes())}` : 'Échéance'
-              )
-            )}
+            {list.map((e) => row(`${key}-${e.todo.id}`, e.todo, e.timed ? hour(e.at) : ''))}
           </ul>
         </section>
       ))}

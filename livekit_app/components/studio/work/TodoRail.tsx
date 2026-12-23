@@ -2,11 +2,15 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUp,
   Bell,
   CalendarClock,
+  CalendarDays,
   Check,
   CloudOff,
+  FileText,
   Loader2,
+  MessageSquare,
   Plus,
   Repeat,
   Ticket,
@@ -14,7 +18,10 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { SectionHeader, Segmented, cx } from '../ui';
+import { SwipeRow } from '../SwipeRow';
+import { SectionHeader, cx } from '../ui';
+import { AgendaView } from './AgendaView';
+import { TodoSheet } from './TodoSheet';
 import {
   HttpError,
   NovaOfflineError,
@@ -25,38 +32,32 @@ import {
   type WorkData,
   call,
   compareTodoWhen,
-  localStamp,
   newClientId,
   pendingDeletes,
   pendingTodos,
   queueTodo,
-  reminderPresets,
   shortDate,
   takeTodoFocus,
   todoBucket,
   todoWhenLabel,
 } from './api';
 import { macNow } from './clock';
-import { LinkChip, PageLinkPicker, type PageLite, gotoConversation, gotoNote } from './links';
+import { PageLinkPicker, type PageLite, gotoConversation, gotoNote } from './links';
 import { RECUR_LABELS, type Recur, parseWhen, stripWhen, whenInstant } from './when';
 
-// Liste de todo et de rappels, en listes groupées façon Rappels d'iOS. Occupe une page entière
-// (le parent pose le titre) : une colonne d'environ 720 px au bureau, toute la largeur sur téléphone.
+// Todo et rappels, en listes groupées façon Rappels d'iOS : la liste ou l'agenda, un champ toujours sous le pouce (en
+// haut sur grand écran), et la fiche d'une tâche au toucher (TodoSheet.tsx). Une ligne ne montre que son échéance ;
+// balayée, elle découvre « Supprimer ».
 
-const BUCKETS: { id: TodoBucket; label: string; tone: string }[] = [
-  { id: 'retard', label: 'En retard', tone: 'text-sys-red' },
-  { id: 'aujourdhui', label: "Aujourd'hui", tone: 'text-sys-orange' },
-  { id: 'bientot', label: '7 prochains jours', tone: 'text-label-2' },
-  { id: 'plustard', label: 'Plus tard', tone: 'text-label-2' },
-  { id: 'fait', label: 'Fait', tone: 'text-label-2' },
+const BUCKETS: { id: TodoBucket; label: string }[] = [
+  { id: 'retard', label: 'En retard' },
+  { id: 'aujourdhui', label: "Aujourd'hui" },
+  { id: 'bientot', label: '7 prochains jours' },
+  { id: 'plustard', label: 'Plus tard' },
+  { id: 'fait', label: 'Fait' },
 ];
-const PRIO_DOT: Record<Todo['priority'], string> = {
-  haute: 'bg-sys-red',
-  normale: 'bg-sys-gray',
-  basse: 'bg-label-3',
-};
-const PRIORITIES = (['haute', 'normale', 'basse'] as const).map((p) => ({ id: p, label: p }));
-/** Délai pendant lequel une suppression reste annulable ; le DELETE ne part qu'ensuite. */
+/** Temps pendant lequel une tâche cochée reste à sa place, barrée, avant de rejoindre « Fait ». */
+const LEAVE_MS = 1200;
 
 /** Case ronde façon Rappels : un cercle, plein et coché une fois fait. */
 function RoundCheck({
@@ -92,9 +93,14 @@ function RoundCheck({
 export function TodoRail({
   data,
   onOpenTicket,
+  mode,
+  project,
 }: {
   data: WorkData;
   onOpenTicket: (n: number) => void;
+  mode: 'liste' | 'agenda';
+  /** Projet affiché (vide : tous) ; une tâche ajoutée y entre. */
+  project: string;
 }) {
   const { todos, setTodos, loadTodos } = data;
   const [draft, setDraft] = useState('');
@@ -102,7 +108,21 @@ export function TodoRail({
   const dateRef = useRef<HTMLInputElement | null>(null);
   const [page, setPage] = useState<PageLite | null>(null);
   const [ignored, setIgnored] = useState<string | null>(null);
-  const [project, setProject] = useState('');
+  const [showDone, setShowDone] = useState(false);
+  // Tâches cochées ici : encore à leur place, le temps de voir la coche.
+  const [leaving, setLeaving] = useState<Map<number, TodoBucket>>(() => new Map());
+  const leave = (t: Todo) => {
+    setLeaving((m) => new Map(m).set(t.id, todoBucket(t)));
+    window.setTimeout(
+      () =>
+        setLeaving((m) => {
+          const next = new Map(m);
+          next.delete(t.id);
+          return next;
+        }),
+      LEAVE_MS
+    );
+  };
   const [open, setOpen] = useState<number | null>(() => takeTodoFocus());
   // Tâches ajoutées hors connexion, pas encore reçues par Nova (relues à chaque rechargement de la liste).
   const [pending, setPending] = useState<PendingTodo[]>([]);
@@ -151,13 +171,12 @@ export function TodoRail({
     return found && found.match !== ignored ? found : null;
   }, [draft, when, ignored]);
 
-  const projects = useMemo(() => [...new Set((todos ?? []).map((t) => t.project))].sort(), [todos]);
   const shown = (todos ?? []).filter(
     (t) => !pendingDeletes.has(t.id) && (!project || t.project === project)
   );
   const groups = BUCKETS.map((b) => ({
     ...b,
-    items: shown.filter((t) => todoBucket(t) === b.id).sort(compareTodoWhen),
+    items: shown.filter((t) => (leaving.get(t.id) ?? todoBucket(t)) === b.id).sort(compareTodoWhen),
   })).filter((g) => g.items.length);
 
   // Écritures en cours : la liste n'est relue qu'après la dernière (cocher vite deux tâches ne fait pas
@@ -245,6 +264,7 @@ export function TodoRail({
       }
       return;
     }
+    if (!t.done) leave(t);
     const saved = await patch(t.id, { done: !t.done });
     if (saved && !t.done)
       toast.success(`Fait : ${t.title}`, {
@@ -291,6 +311,8 @@ export function TodoRail({
         toast.success(
           `Rappel posé : ${shortDate(item.remind_at)}${recur ? `, puis ${RECUR_LABELS[recur as Recur]}` : ''}`
         );
+      // L'agenda ne montre que ce qui a une date : sans ce mot, la tâche semblerait perdue.
+      else if (mode === 'agenda') toast.success('Ajoutée à la liste, sans date');
     } catch (e) {
       if (e instanceof NovaOfflineError) {
         // Nova injoignable : la tâche attend sur l'appareil et part toute seule quand il répond.
@@ -363,128 +385,182 @@ export function TodoRail({
     });
   };
 
+  // Champ d'ajout : ses réglages (rappel reconnu, date, page) ne s'affichent que pendant qu'on écrit.
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [writing, setWriting] = useState(false);
+  const blurTimer = useRef<number | undefined>(undefined);
+  const details = writing || Boolean(draft.trim() || when || page);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  // Au téléphone, il flotte au-dessus des onglets : les messages passagers (« Annuler ») se posent plus haut que lui.
+  useEffect(() => {
+    const el = formRef.current;
+    if (!el) return;
+    const root = document.documentElement;
+    const place = () => {
+      if (getComputedStyle(el).position !== 'fixed') root.style.removeProperty('--toast-bottom');
+      else
+        root.style.setProperty(
+          '--toast-bottom',
+          `${Math.round(root.clientHeight - el.getBoundingClientRect().top) + 8}px`
+        );
+    };
+    place();
+    const watch = new ResizeObserver(place);
+    watch.observe(el);
+    // Le mini-lecteur ou le flash info arrive : le champ monte sans changer de taille, la marge de la page, si.
+    const pageEl = el.closest('.todo-page');
+    if (pageEl) watch.observe(pageEl, { box: 'border-box' });
+    window.addEventListener('resize', place);
+    return () => {
+      watch.disconnect();
+      window.removeEventListener('resize', place);
+      root.style.removeProperty('--toast-bottom');
+    };
+  }, []);
+  const chip =
+    'glass-thick text-label text-footnote hit-44 relative inline-flex h-[34px] shrink-0 items-center gap-1.5 rounded-full px-3 font-medium whitespace-nowrap';
+
+  const current = open === null ? undefined : (todos ?? []).find((t) => t.id === open);
   return (
     <div className="flex w-full flex-col">
       <form
+        ref={formRef}
         onSubmit={(e) => {
           e.preventDefault();
           void add();
         }}
+        onFocus={() => {
+          window.clearTimeout(blurTimer.current);
+          setWriting(true);
+        }}
+        // Un peu plus tard : toucher une pastille retire d'abord le focus au champ, elle ne doit pas partir avant.
+        onBlur={() => {
+          blurTimer.current = window.setTimeout(() => setWriting(false), 250);
+        }}
+        className="todo-add fixed inset-x-4 z-[18] flex flex-col-reverse gap-2.5 lg:static lg:mb-5 lg:flex-col"
       >
-        <div className="glass focus-within:ring-sys-blue/50 flex items-center gap-2 rounded-full py-1.5 pr-1.5 pl-4 transition-shadow focus-within:ring-2">
+        <div className="glass-thick flex items-center gap-1 rounded-[26px] p-1.5 pl-4 transition-[border-color] focus-within:border-white/25">
           <input
+            ref={inputRef}
             value={draft}
             onChange={(e) => {
               setDraft(e.target.value);
               if (!e.target.value.trim()) setIgnored(null);
             }}
-            placeholder={project ? `Ajouter à ${project}…` : 'Ajouter une tâche, un rappel…'}
+            placeholder={project ? `Ajouter à ${project}…` : 'Une tâche, un rappel…'}
             aria-label="Nouvelle tâche"
             data-new-todo
-            className="text-label placeholder:text-label-3 text-body lg:text-subhead h-9 min-w-0 flex-1 bg-transparent outline-none"
+            enterKeyHint="done"
+            autoComplete="off"
+            className="text-label placeholder:text-label-3 h-[38px] min-w-0 flex-1 bg-transparent text-[16px] outline-none lg:h-9 lg:text-[15px]"
           />
-          <button
-            type="submit"
-            disabled={!draft.trim()}
-            aria-label="Ajouter"
-            className="btn-tint hit-44 relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
-          >
-            <Plus className="h-[18px] w-[18px]" strokeWidth={2.5} />
-          </button>
-        </div>
-
-        <div className="mt-2 ml-1 flex flex-wrap items-center gap-2">
-          {detected && (
+          {draft.trim() ? (
+            <button
+              type="submit"
+              aria-label="Ajouter"
+              className="btn-tint hit-44 relative flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full lg:h-9 lg:w-9"
+            >
+              <ArrowUp className="h-[18px] w-[18px]" strokeWidth={2.5} aria-hidden />
+            </button>
+          ) : (
             <button
               type="button"
-              onClick={(e) => {
-                setIgnored(detected.match);
-                e.currentTarget.closest('form')?.querySelector<HTMLInputElement>('input')?.focus();
-              }}
-              title="Ignorer cette date"
-              aria-label={`Rappel détecté : ${shortDate(detected.remindAt)}. Toucher pour l'ignorer`}
-              className="bg-sys-orange/15 text-sys-orange hover:bg-sys-orange/25 text-footnote lg:text-caption inline-flex h-9 items-center gap-1.5 rounded-full pr-2.5 pl-3 font-medium transition-colors lg:h-8"
+              aria-label="Écrire une tâche"
+              onClick={() => inputRef.current?.focus()}
+              className="text-label hit-44 relative flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full lg:h-9 lg:w-9"
             >
-              <Bell className="h-3.5 w-3.5 shrink-0" />
-              Rappel : {shortDate(detected.remindAt)}
-              {detected.recur && `, puis ${RECUR_LABELS[detected.recur]}`}
-              <X className="h-3.5 w-3.5 shrink-0 opacity-80" />
+              <Plus className="h-5 w-5" aria-hidden />
             </button>
           )}
-          <PageLinkPicker value={page} onChange={setPage} />
-          {/* Date choisie dans le sélecteur du système (roue sur iPhone, calendrier ailleurs) : la pastille
-              montre la date en clair plutôt que le champ brut « jj/mm/aaaa --:-- ». */}
-          <span
-            className={cx(
-              'text-footnote lg:text-caption relative inline-flex h-9 max-w-full items-center rounded-full transition-colors lg:h-8',
-              when ? 'bg-sys-orange/15 text-sys-orange' : 'text-label-2 hover:bg-fill-3'
-            )}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                const input = dateRef.current;
-                if (!input) return;
-                try {
-                  input.showPicker();
-                } catch {
-                  input.focus();
-                }
-              }}
-              className={cx('inline-flex h-full items-center gap-1.5 pl-3', when ? 'pr-1' : 'pr-3')}
-            >
-              <CalendarClock className="h-3.5 w-3.5 shrink-0" />
-              {when ? `Rappel : ${shortDate(when)}` : 'Date précise'}
-            </button>
-            {when && (
+        </div>
+
+        {details && (
+          <div className="flex flex-wrap items-center gap-2">
+            {/* En premier : son menu, large, part du bord gauche et tient sur tous les téléphones. */}
+            <PageLinkPicker
+              value={page}
+              onChange={setPage}
+              side="auto"
+              className="glass-thick !text-label font-medium"
+            />
+            {detected && (
               <button
                 type="button"
-                onClick={() => setWhen('')}
-                aria-label="Retirer la date"
-                className="flex h-full w-8 items-center justify-center"
+                onClick={() => {
+                  setIgnored(detected.match);
+                  inputRef.current?.focus();
+                }}
+                title="Ignorer cette date"
+                aria-label={`Rappel détecté : ${shortDate(detected.remindAt)}. Toucher pour l'ignorer`}
+                className={chip}
               >
-                <X className="h-3.5 w-3.5 opacity-80" />
+                <Bell className="text-sys-blue h-[15px] w-[15px] shrink-0" aria-hidden />
+                {shortDate(detected.remindAt)}
+                {detected.recur && `, puis ${RECUR_LABELS[detected.recur]}`}
+                <X className="text-label-2 h-3.5 w-3.5 shrink-0" aria-hidden />
               </button>
             )}
-            <input
-              ref={dateRef}
-              type="datetime-local"
-              lang="fr"
-              value={when}
-              onChange={(e) => setWhen(e.target.value)}
-              aria-label="Date du rappel"
-              tabIndex={-1}
-              className="pointer-events-none absolute bottom-0 left-3 h-px w-px [color-scheme:dark] opacity-0"
-            />
-          </span>
-        </div>
+            {/* Date choisie dans le sélecteur du système (roue sur iPhone, calendrier ailleurs) : la pastille
+                montre la date en clair plutôt que le champ brut « jj/mm/aaaa --:-- ». */}
+            <span className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  const input = dateRef.current;
+                  if (!input) return;
+                  // Safari ne donne pas le focus à un bouton touché : sans lui, ces pastilles s'en iraient, et le
+                  // sélecteur avec elles.
+                  input.focus();
+                  try {
+                    input.showPicker();
+                  } catch {
+                    /* pas de sélecteur : le champ a le focus */
+                  }
+                }}
+                className={cx(chip, when && 'pr-9')}
+              >
+                <CalendarClock
+                  className={cx('h-[15px] w-[15px] shrink-0', when && 'text-sys-blue')}
+                  aria-hidden
+                />
+                {when ? shortDate(when) : 'Date'}
+              </button>
+              {when && (
+                <button
+                  type="button"
+                  onClick={() => setWhen('')}
+                  aria-label="Retirer la date"
+                  className="text-label-2 absolute inset-y-0 right-0 flex w-9 items-center justify-center"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden />
+                </button>
+              )}
+              <input
+                ref={dateRef}
+                type="datetime-local"
+                lang="fr"
+                value={when}
+                onChange={(e) => setWhen(e.target.value)}
+                aria-label="Date du rappel"
+                tabIndex={-1}
+                className="pointer-events-none absolute bottom-0 left-3 h-px w-px [color-scheme:dark] opacity-0"
+              />
+            </span>
+          </div>
+        )}
       </form>
 
-      {projects.length > 1 && (
-        <div className="mt-3 scrollbar-none overflow-x-auto">
-          <Segmented
-            label="Projet"
-            size="sm"
-            value={project}
-            onChange={setProject}
-            options={['', ...projects].map((p) => ({ id: p, label: p || 'Tout' }))}
-            className="w-max"
-          />
-        </div>
-      )}
-
-      <div className="mt-5 space-y-6 pb-6">
+      <div className="space-y-6">
         {pending.length > 0 && (
           <section>
-            <SectionHeader>
-              <span className="text-label-2 text-footnote lg:text-caption font-semibold">
-                En attente d&apos;envoi
-              </span>
-            </SectionHeader>
-            <ul className="cell rounded-card divide-separator divide-y overflow-hidden">
+            <SectionHeader>En attente d&apos;envoi</SectionHeader>
+            <ul className="cell rounded-card divide-inset overflow-hidden [--sep-inset:52px]">
               {pending.map((p) => (
                 <li key={p.client_id} className="flex items-start gap-3 px-3.5 py-3 lg:py-2.5">
-                  <CloudOff className="text-label-3 mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                  <CloudOff
+                    className="text-label-3 mt-0.5 h-[22px] w-[22px] shrink-0 p-0.5"
+                    aria-hidden
+                  />
                   <div className="min-w-0 flex-1">
                     <p className="text-label-2 text-body lg:text-subhead">{p.title}</p>
                     <p className="text-label-3 text-footnote lg:text-caption">
@@ -519,145 +595,171 @@ export function TodoRail({
             )}
           </div>
         )}
-        {todos !== null && groups.length === 0 && pending.length === 0 && (
-          <p className="text-label-2 text-subhead pt-10 text-center">Rien à faire. Profites-en.</p>
-        )}
-        {groups.map((g) => (
-          <section key={g.id}>
-            <SectionHeader
-              aside={
-                <span className="text-label-2 text-footnote lg:text-caption tabular-nums">
-                  {g.items.length}
-                </span>
-              }
-            >
-              <span className={cx('text-footnote lg:text-caption font-semibold', g.tone)}>
-                {g.label}
-              </span>
-            </SectionHeader>
-            <ul className="cell rounded-card overflow-hidden">
-              {g.items.map((t, i) => {
-                const { text: whenTxt, byDue } = todoWhenLabel(t);
-                return (
-                  <li key={t.id} data-todo={t.id} className="group relative">
-                    {i > 0 && (
-                      <span className="bg-separator pointer-events-none absolute top-0 right-0 left-[52px] h-px lg:left-12" />
-                    )}
-                    <div className="cell-press hover:bg-cell-hover flex items-start gap-3 px-3.5 py-3 lg:py-2.5">
-                      <span className="pt-px">
-                        <RoundCheck
-                          done={t.done}
-                          onClick={() => void toggleDone(t)}
-                          label={t.title}
-                        />
-                      </span>
-                      {/* Le bouton du titre couvre toute la colonne (after:inset-0) : un tap
-                          n'importe où sur la ligne la déplie, la pastille du ticket passe au-dessus. */}
-                      <div className="relative min-w-0 flex-1">
+        {todos !== null && mode === 'agenda' && <AgendaView todos={shown} onOpen={setOpen} />}
+        {todos !== null && mode === 'liste' && (
+          <>
+            {!groups.some((g) => g.id !== 'fait') && pending.length === 0 && (
+              <p className="text-label-2 text-subhead py-10 text-center">
+                Rien à faire{project ? ` dans ${project}` : ''}. Profites-en.
+              </p>
+            )}
+            {groups.map((g) => {
+              const folded = g.id === 'fait' && !showDone;
+              return (
+                <section key={g.id} aria-label={g.label}>
+                  <SectionHeader
+                    aside={
+                      g.id === 'fait' ? (
                         <button
                           type="button"
-                          onClick={() => setOpen(open === t.id ? null : t.id)}
-                          aria-expanded={open === t.id}
-                          className={cx(
-                            'text-body lg:text-subhead focus-visible:after:ring-sys-blue/60 block w-full min-w-0 rounded-[8px] text-left [overflow-wrap:anywhere] outline-none after:absolute after:inset-0 focus-visible:after:rounded-[8px] focus-visible:after:ring-2',
-                            t.done ? 'text-label-3 line-through' : 'text-label'
-                          )}
+                          onClick={() => setShowDone((v) => !v)}
+                          aria-expanded={!folded}
+                          className="text-sys-blue text-footnote lg:text-caption hit-44 relative"
                         >
-                          {t.title}
+                          {folded ? `Afficher ${g.items.length}` : 'Masquer'}
                         </button>
-                        <div className="text-label-2 text-footnote lg:text-caption mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 lg:mt-0.5">
-                          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                            <span
-                              className={cx('h-1.5 w-1.5 rounded-full', PRIO_DOT[t.priority])}
-                            />
-                            {t.project}
-                          </span>
-                          {whenTxt && (
-                            <span
-                              className={cx(
-                                'inline-flex items-center gap-1 whitespace-nowrap',
-                                g.id === 'retard'
-                                  ? 'text-sys-red'
-                                  : t.remind_at
-                                    ? 'text-sys-orange'
-                                    : ''
-                              )}
-                            >
-                              {t.remind_at && !byDue && <Bell className="h-3 w-3" />}
-                              {whenTxt}
-                            </span>
-                          )}
-                          {t.recur && t.recur in RECUR_LABELS && (
-                            <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                              <Repeat className="h-3 w-3" aria-hidden />
-                              {RECUR_LABELS[t.recur as Recur]}
-                            </span>
-                          )}
-                          {t.notes && <span className="whitespace-nowrap">note</span>}
-                          {t.note && t.note_title && (
-                            <LinkChip
-                              kind="note"
-                              label={t.note_title}
-                              icon={t.note_icon}
-                              onOpen={() => gotoNote(t.note!)}
-                            />
-                          )}
-                          {t.conversation && t.conversation_title && (
-                            <LinkChip
-                              kind="conversation"
-                              label={t.conversation_title}
-                              onOpen={() => gotoConversation(t.conversation!)}
-                            />
-                          )}
-                          {t.ticket && (
-                            <TicketChip
-                              n={t.ticket}
-                              onOpen={onOpenTicket}
-                              className="inline-flex lg:hidden"
-                            />
-                          )}
-                          {/* Ticket d'un autre dépôt (réglage changé) : affiché, jamais ouvert ici. */}
-                          {!t.ticket && t.ticket_elsewhere && (
-                            <span
-                              className="text-label-3 text-footnote lg:text-caption tabular-nums"
-                              title="Ticket d'un autre dépôt que celui des tickets actuel"
-                            >
-                              {t.ticket_elsewhere}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      {t.ticket && (
-                        <TicketChip
-                          n={t.ticket}
-                          onOpen={onOpenTicket}
-                          className="hidden lg:inline-flex"
+                      ) : (
+                        <span className="text-label-2 text-footnote lg:text-caption tabular-nums">
+                          {g.items.length}
+                        </span>
+                      )
+                    }
+                  >
+                    <span className="text-footnote lg:text-caption">{g.label}</span>
+                  </SectionHeader>
+                  {!folded && (
+                    <ul className="cell rounded-card divide-inset overflow-hidden [--sep-inset:52px] [&>li+li]:before:z-10">
+                      {g.items.map((t) => (
+                        <TodoRow
+                          key={t.id}
+                          t={t}
+                          late={g.id === 'retard'}
+                          onToggle={() => void toggleDone(t)}
+                          onOpen={() => setOpen(t.id)}
+                          onDelete={() => remove(t.id)}
+                          onOpenTicket={onOpenTicket}
                         />
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => remove(t.id)}
-                        className="text-label-2 hover:bg-sys-red/15 hover:text-sys-red hit-44 relative -mr-1.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 lg:mr-0 lg:h-6 lg:w-6 [@media(hover:none)]:opacity-100"
-                        aria-label={`Supprimer ${t.title}`}
-                      >
-                        <Trash2 className="h-[15px] w-[15px] lg:h-3.5 lg:w-3.5" />
-                      </button>
-                    </div>
-                    {open === t.id && (
-                      <TodoEditor
-                        todo={t}
-                        onSave={(b) => patch(t.id, b)}
-                        onClose={() => setOpen(null)}
-                      />
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-        ))}
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              );
+            })}
+          </>
+        )}
       </div>
+
+      {current && (
+        <TodoSheet
+          key={current.id}
+          todo={current}
+          onSave={(b) => patch(current.id, b)}
+          onToggle={() => void toggleDone(current)}
+          onDelete={() => remove(current.id)}
+          onClose={() => setOpen(null)}
+          onOpenTicket={onOpenTicket}
+          onOpenNote={gotoNote}
+          onOpenConversation={gotoConversation}
+        />
+      )}
     </div>
+  );
+}
+
+/** Une tâche : sa case, son titre, et dessous seulement son échéance (et le ticket lié, qui s'ouvre d'ici). */
+function TodoRow({
+  t,
+  late,
+  onToggle,
+  onOpen,
+  onDelete,
+  onOpenTicket,
+}: {
+  t: Todo;
+  late: boolean;
+  onToggle: () => void;
+  onOpen: () => void;
+  onDelete: () => void;
+  onOpenTicket: (n: number) => void;
+}) {
+  const { text: when, byDue } = todoWhenLabel(t);
+  const recur = t.recur && t.recur in RECUR_LABELS ? RECUR_LABELS[t.recur as Recur] : '';
+  const WhenIcon = recur ? Repeat : t.remind_at && !byDue ? Bell : CalendarDays;
+  return (
+    <li data-todo={t.id} className="group scroll-my-24">
+      <SwipeRow label={`Supprimer ${t.title}`} onDelete={onDelete} className="cell">
+        <div className="hover:bg-cell-hover flex items-start gap-3 px-3.5 py-3 transition-colors lg:py-2.5">
+          <span className="pt-px">
+            <RoundCheck done={t.done} onClick={onToggle} label={t.title} />
+          </span>
+          {/* Le bouton du titre couvre toute la colonne (after:inset-0) : un toucher n'importe où sur la ligne ouvre
+              la tâche, la pastille du ticket passe au-dessus. */}
+          <div className="relative min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={onOpen}
+              aria-haspopup="dialog"
+              className={cx(
+                'text-body lg:text-subhead focus-visible:after:ring-sys-blue/60 block w-full min-w-0 rounded-[8px] text-left [overflow-wrap:anywhere] outline-none after:absolute after:inset-0 focus-visible:after:rounded-[8px] focus-visible:after:ring-2',
+                t.done ? 'text-label-3 line-through' : 'text-label'
+              )}
+            >
+              {t.title}
+            </button>
+            {(when ||
+              recur ||
+              t.ticket ||
+              t.ticket_elsewhere ||
+              t.note ||
+              t.conversation ||
+              t.priority === 'haute') && (
+              <div className="text-label-2 text-footnote lg:text-caption mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 lg:mt-0.5">
+                {(when || recur) && (
+                  <span
+                    className={cx(
+                      'inline-flex items-center gap-1.5',
+                      late && !t.done && 'text-sys-red'
+                    )}
+                  >
+                    <WhenIcon className="h-3 w-3 shrink-0" aria-hidden />
+                    {[when, recur].filter(Boolean).join(', ')}
+                  </span>
+                )}
+                {t.priority === 'haute' && !t.done && <span>priorité haute</span>}
+                {t.note && t.note_title && (
+                  <FileText className="h-3 w-3" aria-label={`Page liée : ${t.note_title}`} />
+                )}
+                {t.conversation && t.conversation_title && (
+                  <MessageSquare
+                    className="h-3 w-3"
+                    aria-label={`Conversation liée : ${t.conversation_title}`}
+                  />
+                )}
+                {t.ticket && <TicketChip n={t.ticket} onOpen={onOpenTicket} />}
+                {/* Ticket d'un autre dépôt (réglage changé) : affiché, jamais ouvert ici. */}
+                {!t.ticket && t.ticket_elsewhere && (
+                  <span
+                    className="tabular-nums"
+                    title="Ticket d'un autre dépôt que celui des tickets actuel"
+                  >
+                    {t.ticket_elsewhere}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+          {/* À la souris : la corbeille au survol. Au doigt, la ligne se balaie (SwipeRow). */}
+          <button
+            type="button"
+            onClick={onDelete}
+            className="text-label-2 hover:bg-sys-red/15 hover:text-sys-red hit-44 relative hidden h-7 w-7 shrink-0 items-center justify-center rounded-full opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:hover)]:flex"
+            aria-label={`Supprimer ${t.title}`}
+          >
+            <Trash2 className="h-4 w-4" aria-hidden />
+          </button>
+        </div>
+      </SwipeRow>
+    </li>
   );
 }
 
@@ -683,291 +785,5 @@ function TicketChip({
     >
       <Ticket className="h-3.5 w-3.5 lg:h-3 lg:w-3" />#{n}
     </button>
-  );
-}
-
-/**
- * Champ date ou date et heure enregistré quand on le quitte (ou sur Entrée), ou 1,5 s après le dernier
- * changement (sélecteurs du téléphone, qui gardent le champ actif), jamais à chaque frappe : en tapant l'année,
- * le navigateur passe par 0002, 0020, 0202… qui partaient chacune au serveur (et remettaient le rappel à « pas
- * encore donné »). Une valeur incomplète ou hors des années 2000 à 2100 est abandonnée. Non contrôlé, avec la
- * valeur du serveur pour clé : un changement venu d'ailleurs le remet à jour.
- */
-function DateField({
-  type,
-  value,
-  onCommit,
-  className,
-}: {
-  type: 'date' | 'datetime-local';
-  value: string;
-  onCommit: (v: string) => void;
-  className: string;
-}) {
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const sent = useRef(value);
-  // Valeur changée d'ailleurs (raccourci « Ce soir 18h », autre appareil) : c'est elle qui est enregistrée
-  // désormais, sinon revenir à l'ancienne ou vider le champ ne partirait jamais.
-  useEffect(() => {
-    sent.current = value;
-  }, [value]);
-  const ok = (el: HTMLInputElement) => {
-    const year = Number(el.value.slice(0, 4));
-    // Champ à moitié effacé : sa valeur est vide aussi, mais badInput le distingue d'un champ vidé exprès.
-    if (el.value === '') return !el.validity.badInput;
-    return el.validity.valid && year >= 2000 && year <= 2100;
-  };
-  const commit = (el: HTMLInputElement, final: boolean) => {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = null;
-    if (!ok(el)) {
-      if (final) el.value = value;
-      return;
-    }
-    if (el.value === sent.current) return;
-    sent.current = el.value;
-    onCommit(el.value);
-  };
-  useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current);
-    },
-    []
-  );
-  return (
-    <input
-      key={value}
-      type={type}
-      lang="fr"
-      defaultValue={value}
-      onChange={(e) => {
-        const el = e.currentTarget;
-        if (timer.current) clearTimeout(timer.current);
-        timer.current = setTimeout(() => commit(el, false), 1500);
-      }}
-      onBlur={(e) => commit(e.currentTarget, true)}
-      onKeyDown={(e) => e.key === 'Enter' && commit(e.currentTarget, true)}
-      className={className}
-    />
-  );
-}
-
-// Reports en un geste, comme dans Rappels d'iOS : dans 1 h, puis les mêmes choix que le menu d'un ticket.
-// « Dans 1 h » porte aussi l'instant exact (une heure réelle) : au changement d'heure, l'heure affichée seule
-// désignerait parfois l'heure déjà passée et le rappel partirait aussitôt.
-function quickTimes(): { label: string; value: string; ts?: number }[] {
-  const now = macNow();
-  return [
-    {
-      label: 'Dans 1 h',
-      value: localStamp(new Date(now.getTime() + 3600_000)),
-      ts: Math.floor(Date.now() / 1000) + 3600,
-    },
-    ...reminderPresets(now).map((p) => ({ label: p.label, value: p.at })),
-  ];
-}
-
-function TodoEditor({
-  todo,
-  onSave,
-  onClose,
-}: {
-  todo: Todo;
-  /** Vrai une fois enregistré (un message de réussite ne part qu'à ce moment-là). */
-  onSave: (b: Partial<Todo>) => Promise<boolean>;
-  /** Échap : la tâche se replie (les champs s'enregistrent en perdant le focus). */
-  onClose: () => void;
-}) {
-  const [notes, setNotes] = useState(todo.notes);
-  // Enregistrées en tapant (après une courte pause) et à la sortie du champ : un rechargement ou une fermeture
-  // de l'onglet sans clic ailleurs les perdait.
-  const savedNotes = useRef(todo.notes);
-  const saveNotes = (value: string) => {
-    if (value === savedNotes.current) return;
-    savedNotes.current = value;
-    onSave({ notes: value });
-  };
-  const saveRef = useRef(saveNotes);
-  saveRef.current = saveNotes;
-  useEffect(() => {
-    const timer = window.setTimeout(() => saveRef.current(notes), 700);
-    return () => window.clearTimeout(timer);
-  }, [notes]);
-  const notesRef = useRef(notes);
-  notesRef.current = notes;
-  useEffect(() => {
-    const flush = () => saveRef.current(notesRef.current);
-    window.addEventListener('pagehide', flush);
-    return () => {
-      window.removeEventListener('pagehide', flush);
-      flush();
-    };
-  }, []);
-  // 16 px au téléphone : en dessous, iOS zoome sur le champ touché.
-  const field =
-    'bg-fill-3 text-label text-callout lg:text-footnote h-9 rounded-[10px] px-2.5 outline-none focus:ring-2 focus:ring-sys-blue/50 lg:h-7';
-  const label = 'text-label-2 text-footnote lg:text-caption flex items-center gap-2';
-  return (
-    <div
-      className="animate-rise space-y-2.5 pr-3.5 pb-3.5 pl-[52px] lg:pl-12"
-      onKeyDown={(e) => {
-        if (e.key !== 'Escape' || e.defaultPrevented || e.nativeEvent.isComposing) return;
-        (document.activeElement as HTMLElement | null)?.blur(); // enregistre le champ en cours
-        onClose();
-      }}
-    >
-      <input
-        // Titre modifiable ici (le titre de la ligne déplie la tâche) ; Entrée ou sortie du champ enregistre.
-        key={`title-${todo.title}`}
-        defaultValue={todo.title}
-        aria-label="Titre de la tâche"
-        maxLength={500}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            e.currentTarget.blur();
-          } else if (e.key === 'Escape') {
-            // Titre changé : Échap l'annule seulement ; inchangé, Échap replie la tâche.
-            if (e.currentTarget.value !== todo.title) e.preventDefault();
-            e.currentTarget.value = todo.title;
-            e.currentTarget.blur();
-          }
-        }}
-        onBlur={(e) => {
-          const v = e.target.value.trim();
-          if (!v) e.target.value = todo.title;
-          else if (v !== todo.title) onSave({ title: v });
-        }}
-        className="bg-fill-3 text-label focus:ring-sys-blue/50 text-callout lg:text-footnote h-10 w-full rounded-[12px] px-3 font-medium outline-none focus:ring-2 lg:h-8"
-      />
-      <textarea
-        value={notes}
-        onChange={(e) => setNotes(e.target.value)}
-        onBlur={() => saveNotes(notes)}
-        rows={2}
-        placeholder="Notes…"
-        aria-label="Notes"
-        className="bg-fill-3 text-label placeholder:text-label-3 focus:ring-sys-blue/50 text-callout lg:text-footnote w-full resize-none rounded-[12px] px-3 py-2 outline-none focus:ring-2"
-      />
-      <Segmented
-        label="Priorité"
-        size="sm"
-        value={todo.priority}
-        onChange={(p) => onSave({ priority: p })}
-        options={PRIORITIES}
-        className="w-max"
-      />
-      {!todo.done && (
-        <div
-          className="flex flex-wrap items-center gap-1.5"
-          role="group"
-          aria-label="Reporter le rappel"
-        >
-          <span className={cx(label, 'mr-1')}>Me le rappeler</span>
-          {quickTimes().map((q) => (
-            <button
-              key={q.label}
-              type="button"
-              onClick={() => {
-                void onSave(
-                  q.ts ? { remind_at: q.value, remind_ts: q.ts } : { remind_at: q.value }
-                ).then((ok) => ok && toast.success(`Rappel : ${shortDate(q.value)}`));
-              }}
-              className="bg-fill-3 text-label hover:bg-fill-2 text-footnote lg:text-caption h-8 rounded-full px-3 font-medium lg:h-7"
-            >
-              {q.label}
-            </button>
-          ))}
-        </div>
-      )}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <label className={label}>
-          <Bell className="h-3.5 w-3.5 lg:h-3 lg:w-3" /> Rappel
-          <DateField
-            type="datetime-local"
-            value={todo.remind_at}
-            onCommit={(v) => onSave({ remind_at: v })}
-            className={field + ' [color-scheme:dark]'}
-          />
-        </label>
-        <label className={label}>
-          <Repeat className="h-3.5 w-3.5 lg:h-3 lg:w-3" /> Répéter
-          <select
-            value={todo.recur ?? ''}
-            onChange={(e) => {
-              if (e.target.value && !todo.remind_at) {
-                toast.error("Pose d'abord un rappel : c'est la première fois de la répétition");
-                return;
-              }
-              onSave({ recur: e.target.value });
-            }}
-            className={field + ' [color-scheme:dark]'}
-            aria-label="Répéter le rappel"
-          >
-            <option value="">Jamais</option>
-            {(Object.keys(RECUR_LABELS) as Recur[]).map((r) => (
-              <option key={r} value={r}>
-                {RECUR_LABELS[r]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className={label}>
-          Échéance
-          <DateField
-            type="date"
-            value={todo.due}
-            onCommit={(v) => onSave({ due: v })}
-            className={field + ' [color-scheme:dark]'}
-          />
-        </label>
-      </div>
-      <div className={cx(label, 'flex-wrap')}>
-        Projet
-        <input
-          key={`p-${todo.project}`}
-          defaultValue={todo.project}
-          onBlur={(e) =>
-            e.target.value &&
-            e.target.value !== todo.project &&
-            onSave({ project: e.target.value.toLowerCase() })
-          }
-          className={field + ' w-28'}
-          aria-label="Projet"
-        />
-        Ticket #
-        <input
-          // Valeur refusée (ticket introuvable) : le champ revient à celle enregistrée.
-          key={`t-${todo.ticket ?? ''}`}
-          defaultValue={todo.ticket ?? ''}
-          inputMode="numeric"
-          onBlur={(e) => {
-            const n = Number(e.target.value.replace('#', '')) || 0;
-            if (n !== (todo.ticket ?? 0)) onSave({ ticket: n });
-          }}
-          className={field + ' w-20'}
-          aria-label="Ticket lié"
-        />
-      </div>
-      <div className={label}>
-        Page liée
-        <PageLinkPicker
-          value={
-            todo.note
-              ? {
-                  id: todo.note,
-                  title: todo.note_title ?? 'Page supprimée',
-                  icon: todo.note_icon ?? '',
-                  parent: null,
-                }
-              : null
-          }
-          onChange={(p) =>
-            onSave({ note: p?.id ?? '', note_title: p?.title ?? null, note_icon: p?.icon ?? '' })
-          }
-          side="top"
-        />
-      </div>
-    </div>
   );
 }

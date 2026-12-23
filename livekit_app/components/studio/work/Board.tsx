@@ -4,22 +4,28 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlarmClock,
   ArrowRight,
-  Bell,
   ChevronLeft,
   ChevronRight,
   CornerDownRight,
   ExternalLink,
-  Layers,
   Link2,
+  Lock,
   PanelRightOpen,
-  Paperclip,
   Sparkles,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { profileNow, ticketPrompt } from '../profile';
-import { ContextMenu, MenuGrid, MenuItem, MenuLabel, MenuSeparator, cx } from '../ui';
-import { PrPill, prSpoken } from './PullRequests';
-import { RECENT_EXTERNAL_S, agentActionLabel, agentState, ago } from './agent';
+import {
+  ContextMenu,
+  MenuGrid,
+  MenuItem,
+  MenuLabel,
+  MenuSeparator,
+  SectionHeader,
+  cx,
+} from '../ui';
+import { prSpoken } from './PullRequests';
+import { agentActionLabel, agentState, ago } from './agent';
 import {
   LABEL_NAME,
   STATUSES,
@@ -33,7 +39,8 @@ import {
 
 // Kanban des tickets. Au bureau : une colonne par statut, glisser une carte change son statut.
 // Sur téléphone : une seule liste en sections (En cours, Bloqué, À faire, puis Fait replié) ;
-// on change le statut d'un ticket depuis sa fiche. Les familles restent groupées : un
+// on change le statut d'un ticket depuis sa fiche ou par un appui long. Un ticket ne montre qu'une
+// ligne de détail, la plus utile (TicketDetail) ; le reste est dans sa fiche. Les familles restent groupées : un
 // sous-ticket (« partie 2 ») suit son parent.
 
 // Un parent d'un autre dépôt ne regroupe rien : son numéro désignerait un autre ticket d'ici.
@@ -141,8 +148,55 @@ export function LabelChip({ name }: { name: string }) {
   );
 }
 
+/** La ligne sous le titre : ce qui bloque, sinon qui y travaille, sinon la prochaine étape. */
+function TicketDetail({
+  t,
+  working,
+  nested,
+}: {
+  t: TicketCard;
+  working: boolean;
+  nested: boolean;
+}) {
+  const agent = agentState(t, null);
+  if (t.blocked_by.length > 0 && t.status !== 'fait')
+    return (
+      <span
+        className="text-sys-red flex items-center gap-1.5"
+        title={t.blocked_by.map((b) => `${refLabel(b)} ${b.title}`).join('\n')}
+      >
+        <Lock className="h-3 w-3 shrink-0" aria-hidden />
+        <span className="min-w-0 truncate">Attend {t.blocked_by.map(refLabel).join(', ')}</span>
+      </span>
+    );
+  if (working || (agent.kind === 'external' && t.status !== 'fait'))
+    return (
+      <span className="text-label flex items-center gap-1.5">
+        <span
+          aria-hidden
+          className="bg-sys-blue h-1.5 w-1.5 shrink-0 animate-pulse rounded-full motion-reduce:animate-none"
+        />
+        <span className="min-w-0 truncate">
+          {working || agent.kind !== 'external' ? 'Claude' : agent.activity.actor_label} y travaille
+        </span>
+      </span>
+    );
+  if (agent.kind === 'awaiting')
+    return <span className="text-sys-orange block truncate">Claude attend ta réponse</span>;
+  return (
+    <span className="flex items-center gap-1.5">
+      {nested && <CornerDownRight className="h-3 w-3 shrink-0" aria-hidden />}
+      <span className="min-w-0 truncate tabular-nums">
+        #{t.number}
+        {t.next_step && t.status !== 'fait' && `\u2002${t.next_step}`}
+      </span>
+    </span>
+  );
+}
+
 function Card({
   t,
+  row = false,
   nested = false,
   onOpen,
   dragging,
@@ -152,6 +206,8 @@ function Card({
   working = false,
 }: {
   t: TicketCard;
+  /** Ligne d'une liste groupée (téléphone) ; sinon carte d'une colonne. */
+  row?: boolean;
   working?: boolean;
   nested?: boolean;
   onOpen: (n: number) => void;
@@ -274,90 +330,32 @@ function Card({
         onOpen(t.number);
       }}
       className={cx(
-        'cell cell-press group rounded-card relative block px-4 py-3 text-left select-none [-webkit-touch-callout:none] lg:px-3.5',
-        nested ? 'ml-4 w-[calc(100%-1rem)]' : 'w-full',
+        'cell-press relative block text-left select-none [-webkit-touch-callout:none]',
+        row
+          ? cx('w-full py-3 pr-4', nested ? 'pl-9' : 'pl-4')
+          : cx('cell rounded-card px-3.5 py-3', nested ? 'ml-4 w-[calc(100%-1rem)]' : 'w-full'),
         dragging && 'opacity-40',
         draggable && 'cursor-grab active:cursor-grabbing'
       )}
     >
-      {nested && (
-        <span className="bg-separator absolute top-3 -left-2.5 h-[calc(100%-1.5rem)] w-px" />
-      )}
-      <span
-        className={cx(
-          'text-headline lg:text-subhead line-clamp-2 block font-semibold',
-          t.status === 'fait' ? 'text-label-2' : 'text-label'
-        )}
-      >
-        {t.title}
-      </span>
-      <span className="text-footnote text-label-2 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
-        <span className="tabular-nums">#{t.number}</span>
-        {working && (
-          <span
-            className="text-sys-blue flex items-center gap-1 font-medium"
-            title="Claude travaille dessus"
-          >
-            <span
-              aria-hidden
-              className="bg-sys-blue h-1.5 w-1.5 animate-pulse rounded-full motion-reduce:animate-none"
-            />
-            Claude
-          </span>
-        )}
-        {!working && <ActivityLine t={t} />}
-        {t.labels.slice(0, 2).map((l) => (
-          <span key={l} className="flex items-center gap-1.5">
-            <LabelChip name={l} />
-          </span>
-        ))}
-        {t.parent && (
-          <span className="flex min-w-0 items-center gap-1" title={t.parent.title}>
-            <CornerDownRight className="h-3 w-3 shrink-0" />
-            partie de {refLabel(t.parent)}
-          </span>
-        )}
-        {t.children_total > 0 && (
-          <span className="flex items-center gap-1" title="Parties terminées">
-            <Layers className="h-3 w-3" />
-            {t.children_done}/{t.children_total} parties
-          </span>
-        )}
-        {t.pr && <PrPill pr={t.pr} />}
-        {t.blocked_by.length > 0 && (
-          <span
-            className="text-sys-red flex items-center gap-1"
-            title={t.blocked_by.map((b) => `${refLabel(b)} ${b.title}`).join('\n')}
-          >
-            attend {t.blocked_by.map(refLabel).join(', ')}
-          </span>
-        )}
-        {t.files > 0 && (
-          <span
-            className="flex items-center gap-1"
-            title="Fichiers joints"
-            aria-label={`${t.files} fichier${t.files > 1 ? 's' : ''} joint${t.files > 1 ? 's' : ''}`}
-          >
-            <Paperclip className="h-3 w-3" />
-            {t.files}
-          </span>
-        )}
-        {t.todos > 0 && (
-          <span
-            className="text-sys-orange flex items-center gap-1"
-            title="Rappels"
-            aria-label={`${t.todos} rappel${t.todos > 1 ? 's' : ''}`}
-          >
-            <Bell className="h-3 w-3" />
-            {t.todos}
-          </span>
-        )}
-      </span>
-      {t.steps_total > 0 && (
-        <span className="mt-2.5 block">
-          <Progress done={t.steps_done} total={t.steps_total} wide />
+      <span className="flex items-start gap-3">
+        <span
+          className={cx(
+            'line-clamp-2 min-w-0 flex-1 [overflow-wrap:anywhere]',
+            row ? 'text-body' : 'text-subhead font-medium',
+            t.status === 'fait' ? 'text-label-2' : 'text-label'
+          )}
+        >
+          {t.title}
         </span>
-      )}
+        {t.steps_total > 0 && t.status !== 'fait' && (
+          <StepRing done={t.steps_done} total={t.steps_total} />
+        )}
+      </span>
+      {/* Sur toute la largeur : dans une colonne étroite, l'anneau ne lui prend pas sa place. */}
+      <span className="text-footnote text-label-2 mt-0.5 block">
+        <TicketDetail t={t} working={working} nested={nested} />
+      </span>
     </button>
   );
 }
@@ -370,6 +368,8 @@ function isNested(t: TicketCard, column: TicketCard[]): boolean {
 }
 
 const MOBILE_ORDER: TicketStatus[] = ['en cours', 'bloqué', 'à faire', 'fait'];
+/** À faire, au téléphone : les premiers, puis « 7 autres ». */
+const TODO_SHOWN = 6;
 
 function Empty({ text }: { text: string }) {
   return <p className="text-label-2 text-subhead px-2 py-10 text-center">{text}</p>;
@@ -384,8 +384,14 @@ export function Board({
   liveCids,
   onResume,
   onOpenConversation,
+  filtered = false,
+  footer,
 }: {
   rows: TicketCard[];
+  /** Recherche ou filtre en cours : tout ce qui correspond se voit, rien de replié. */
+  filtered?: boolean;
+  /** Sous la liste du téléphone (« Actualiser »). */
+  footer?: React.ReactNode;
   /** Tickets sur lesquels une session Claude travaille en ce moment. */
   working?: ReadonlySet<number>;
   /** Conversation de la session Claude en cours, par ticket. */
@@ -416,7 +422,14 @@ export function Board({
       })),
     [rows]
   );
-  const [showDone, setShowDone] = useState(false);
+  // Sections dépliées au téléphone (« 7 autres », « Fait »).
+  const [whole, setWhole] = useState<ReadonlySet<TicketStatus>>(() => new Set());
+  const toggleWhole = (s: TicketStatus) =>
+    setWhole((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(s)) next.add(s);
+      return next;
+    });
 
   // Colonnes hors champ (1024 à 1280 px) : on sait de quel côté il en reste.
   const colsRef = useRef<HTMLDivElement | null>(null);
@@ -437,55 +450,76 @@ export function Board({
     colsRef.current?.scrollBy({ left: dir * 300, behavior: 'smooth' });
 
   return (
-    <div className="relative h-full min-h-0">
-      {/* Téléphone : une liste en sections, comme Rappels. Fait se replie en bas. */}
-      <div className="h-full min-h-0 space-y-6 overflow-y-auto pb-28 lg:hidden">
+    <div className="relative lg:h-full lg:min-h-0">
+      {/* Téléphone : une liste en sections, comme Rappels, qui défile avec la page. Fait se replie en bas. */}
+      <div className="space-y-6 pb-28 lg:hidden">
         {MOBILE_ORDER.map((status) => {
           const cards = columns.find((c) => c.status === status)?.cards ?? [];
-          if (!cards.length && status !== 'en cours') return null;
+          if (!cards.length && (status !== 'en cours' || filtered || !rows.length)) return null;
           const meta = STATUS_META[status];
-          const folded = status === 'fait' && !showDone;
+          const open = filtered || whole.has(status);
+          const folded = status === 'fait' && !open;
+          // Une seule de plus se montre, plutôt que « 1 autre ».
+          const cut = status === 'à faire' && !open && cards.length > TODO_SHOWN + 1;
+          const shown = cut ? cards.slice(0, TODO_SHOWN) : cards;
           return (
-            <section key={status}>
-              <button
-                type="button"
-                onClick={() => status === 'fait' && setShowDone((v) => !v)}
-                aria-expanded={status === 'fait' ? !folded : undefined}
-                disabled={status !== 'fait'}
-                className="text-footnote mb-2 flex min-h-11 w-full items-center gap-2 px-1 font-semibold disabled:cursor-default lg:min-h-0"
+            <section key={status} aria-label={meta.label}>
+              <SectionHeader
+                aside={
+                  status === 'fait' && !filtered ? (
+                    <button
+                      type="button"
+                      onClick={() => toggleWhole('fait')}
+                      aria-expanded={!folded}
+                      className="text-sys-blue text-footnote hit-44 relative"
+                    >
+                      {folded ? `Afficher ${cards.length}` : 'Masquer'}
+                    </button>
+                  ) : (
+                    <span className="text-label-2 text-footnote tabular-nums">{cards.length}</span>
+                  )
+                }
               >
-                <span className={cx('h-2 w-2 rounded-full', meta.dot)} />
-                <span className="text-label">{meta.label}</span>
-                <span className="text-label-2 tabular-nums">{cards.length}</span>
-                {status === 'fait' && (
-                  <span className="text-sys-blue ml-auto font-normal">
-                    {folded ? 'Afficher' : 'Masquer'}
-                  </span>
-                )}
-              </button>
+                <span className="text-footnote flex items-center gap-2">
+                  <span aria-hidden className={cx('h-2 w-2 rounded-full', meta.dot)} />
+                  {meta.label}
+                </span>
+              </SectionHeader>
               {!folded && (
-                <div className="grid gap-2 md:grid-cols-2">
-                  {cards.map((t) => (
-                    <Card
-                      key={t.number}
-                      t={t}
-                      nested={isNested(t, cards)}
-                      onOpen={onOpen}
-                      onMenu={menuFor(t)}
-                      working={working?.has(t.number)}
-                    />
+                <ul className="cell rounded-card divide-inset overflow-hidden">
+                  {shown.map((t) => (
+                    <li key={t.number}>
+                      <Card
+                        t={t}
+                        row
+                        nested={isNested(t, shown)}
+                        onOpen={onOpen}
+                        onMenu={menuFor(t)}
+                        working={working?.has(t.number)}
+                      />
+                    </li>
                   ))}
                   {cards.length === 0 && (
-                    <p className="cell rounded-card text-label-2 text-subhead px-4 py-3">
-                      Aucun ticket en cours.
-                    </p>
+                    <li className="text-label-2 text-subhead px-4 py-3">Aucun ticket en cours.</li>
                   )}
-                </div>
+                  {cut && (
+                    <li>
+                      <button
+                        type="button"
+                        onClick={() => toggleWhole(status)}
+                        className="cell-press text-sys-blue text-body flex min-h-11 w-full items-center px-4 text-left"
+                      >
+                        {cards.length - TODO_SHOWN} autres
+                      </button>
+                    </li>
+                  )}
+                </ul>
               )}
             </section>
           );
         })}
         {rows.length === 0 && <Empty text="Aucun ticket ne correspond." />}
+        {footer}
       </div>
 
       {/* Bureau : quatre colonnes, glisser-déposer */}
@@ -734,25 +768,5 @@ function CardMenu({
         }}
       />
     </>
-  );
-}
-
-/** « Claude Code (terminal) · il y a 4 min » : dernière action d'un autre que toi, depuis moins d'une semaine. */
-function ActivityLine({ t }: { t: TicketCard }) {
-  const a = t.last_activity;
-  if (!a || a.actor === 'studio') return null;
-  const age = Date.now() / 1000 - a.at;
-  if (age > 7 * 86400) return null;
-  const active = a.external && age < RECENT_EXTERNAL_S;
-  return (
-    <span
-      className={cx('flex min-w-0 items-center gap-1', active ? 'text-sys-green font-medium' : '')}
-      title={`${a.actor_label} : ${a.action}`}
-    >
-      {active && <span aria-hidden className="bg-sys-green h-1.5 w-1.5 shrink-0 rounded-full" />}
-      <span className="truncate">
-        {a.actor_label} · {ago(a.at)}
-      </span>
-    </span>
   );
 }

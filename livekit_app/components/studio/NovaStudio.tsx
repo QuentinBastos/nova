@@ -44,6 +44,7 @@ import { BarActions, DrawerContext, TopBar } from './PageHeader';
 import { type SearchHit, SearchPalette } from './SearchPalette';
 import { SessionPanel } from './SessionPanel';
 import { SettingsSheet } from './SettingsSheet';
+import { useSheetOpen } from './Sheet';
 import { ShortcutsDialog, useShortcuts } from './Shortcuts';
 import { SidebarConversations } from './SidebarConversations';
 /** Question d'une IA de code en attente (événement agent_question du backend). */
@@ -60,7 +61,14 @@ import { refreshProfile, useProfile } from './profile';
 import { onReopen } from './reopen';
 import { expectsAnswer, speak, stopSpeaking } from './speak';
 import { installStreamdownFr } from './streamdownFr';
-import { AGENT_MODE_OF, VIEWS, type View, extractScreenshotUrl, isView } from './studioOptions';
+import {
+  AGENT_MODE_OF,
+  VIEWS,
+  type View,
+  aboveTabs,
+  extractScreenshotUrl,
+  isView,
+} from './studioOptions';
 import type {
   ChatMessage,
   ConfirmRequest,
@@ -77,7 +85,13 @@ import { useVoiceTalk } from './useVoiceTalk';
 import { type AiLimit, type AiProvider, AiSessionsView, LimitCard } from './work/AiSessions';
 import { TicketSheet } from './work/TicketSheet';
 import { TodayView } from './work/TodayView';
-import { StaleBanner, TicketsView, TodoView, requestNewTicket } from './work/Workspace';
+import {
+  StaleBanner,
+  TicketsView,
+  TodoView,
+  requestNewTicket,
+  requestTicketSearch,
+} from './work/Workspace';
 import { resumePrompt } from './work/agent';
 import {
   type TicketCard,
@@ -108,6 +122,7 @@ export function NovaStudio() {
   // Sans dépôt de tickets configuré, la vue Tickets disparaît (rien n'est masqué avant de le savoir).
   const ticketsOn = profile.tickets_enabled || !profile.known;
   const ticketsOnRef = useRef(ticketsOn);
+  const sheetOpen = useSheetOpen();
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Recherche globale (⌘K / Ctrl+K, loupe de la barre latérale).
   const [searchOpen, setSearchOpen] = useState(false);
@@ -417,13 +432,13 @@ export function NovaStudio() {
         setOpenTicket(ticket);
       } else if (v === 'work') setView('todo');
       else if (isView(v)) setView(v);
-      if (ticket && !ticketsOnRef.current) {
+      if ((ticket || v === 'tickets') && !ticketsOnRef.current) {
         // Le profil gardé sur cet appareil dit « pas de tickets », mais il peut dater d'avant leur activation : on le
         // relit avant de laisser tomber le lien (notification touchée sur un téléphone pas rouvert depuis).
         void refreshProfile().then((p) => {
           if (!p.tickets_enabled) return;
           setView('tickets');
-          setOpenTicket(ticket);
+          if (ticket) setOpenTicket(ticket);
         });
       }
       // Notification d'une tâche longue finie ou d'une session qui attend ta réponse : ouvre sa conversation,
@@ -1599,14 +1614,7 @@ export function NovaStudio() {
     search: () => {
       if (!ticketsOnRef.current) return;
       if (viewRef.current !== 'tickets') setView('tickets');
-      // La vue Tickets peut ne pas être encore montée : on retente quelques images.
-      let tries = 0;
-      const focus = () => {
-        const el = document.querySelector<HTMLInputElement>('main input[type="search"]');
-        if (el) el.focus();
-        else if (tries++ < 20) requestAnimationFrame(focus);
-      };
-      requestAnimationFrame(focus);
+      requestTicketSearch();
     },
     help: () => setShowShortcuts(true),
     newTicket: () => {
@@ -1967,21 +1975,13 @@ export function NovaStudio() {
         {!pendingConfirm && (
           <UpdateBanner
             available={updateCount > 0}
-            className={cx(
-              'px-4 lg:hidden',
-              view === 'chat' ? 'pb-2' : 'pb-[calc(env(safe-area-inset-bottom)+5.5rem)]'
-            )}
+            className={cx('px-4 lg:hidden', aboveTabs(view))}
           />
         )}
 
         {/* Demande de validation, visible sur toutes les vues (au-dessus de la barre d'onglets) */}
         {!pendingConfirm && floatingQuestion && (
-          <div
-            className={cx(
-              'px-4 lg:px-8 lg:pb-2',
-              view === 'chat' ? 'pb-2' : 'pb-[calc(env(safe-area-inset-bottom)+5.5rem)]'
-            )}
-          >
+          <div className={cx('px-4 lg:px-8 lg:pb-2', aboveTabs(view))}>
             <div
               role="region"
               aria-label="Question de Claude Code"
@@ -2022,7 +2022,7 @@ export function NovaStudio() {
         {pendingConfirm && (
           <ConfirmPanel
             key={pendingConfirm.id}
-            over={settingsOpen || openTicket !== null}
+            over={settingsOpen || openTicket !== null || sheetOpen}
             confirmValues={confirmValues}
             pendingConfirm={pendingConfirm}
             pendingConfirms={pendingConfirms}

@@ -158,17 +158,24 @@ export function PageLinkPicker({
   onChange,
   className,
   side = 'bottom',
+  align = 'start',
+  empty = 'Page',
 }: {
   value: PageLite | null;
   onChange: (p: PageLite | null) => void;
   className?: string;
-  side?: 'top' | 'bottom';
+  /** « auto » : vers le haut au téléphone (le champ est en bas), vers le bas sur grand écran (il est en haut). */
+  side?: 'top' | 'bottom' | 'auto';
+  align?: 'start' | 'end';
+  /** Texte sans page liée. */
+  empty?: string;
 }) {
   return (
     <GlassMenu
       label="Lier à une page de notes"
       className="w-72"
       side={side}
+      align={align}
       trigger={(isOpen, toggle) => (
         <span
           className={cx(
@@ -192,7 +199,7 @@ export function PageLinkPicker({
             ) : (
               <Link2 className="h-3.5 w-3.5 shrink-0" />
             )}
-            <span className="truncate">{value ? value.title : 'Page'}</span>
+            <span className="truncate">{value ? value.title : empty}</span>
           </button>
           {value && (
             <button

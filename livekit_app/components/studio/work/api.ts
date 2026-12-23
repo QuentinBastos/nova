@@ -7,6 +7,7 @@ import { shellSnapshot } from '../NativeAppSection';
 import { httpMessage } from '../http';
 import { profileNow } from '../profile';
 import { macNow } from './clock';
+import { localStamp } from './reminders';
 import {
   type TodoBucket,
   boardCacheKey,
@@ -314,9 +315,14 @@ export function shortDate(iso: string): string {
   const tomorrow = macNow();
   tomorrow.setDate(tomorrow.getDate() + 1);
   const tIso = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
-  const time = iso.length > 10 ? ` ${iso.slice(11, 16).replace(':', 'h')}` : '';
+  // « hier à 18 h », « demain à 9 h 30 »
+  const [h, m] = [Number(iso.slice(11, 13)), iso.slice(14, 16)];
+  const time = iso.length > 10 ? ` à\u00a0${h}\u00a0h${m && m !== '00' ? `\u00a0${m}` : ''}` : '';
   if (day === today) return `aujourd'hui${time}`;
   if (day === tIso) return `demain${time}`;
+  const yesterday = macNow();
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (day === localStamp(yesterday).slice(0, 10)) return `hier${time}`;
   // L'année n'apparaît que si elle n'est pas l'année en cours (« 1 janv. 2026 », pas « 1 janv. »).
   // Et aussi pour une date à plus de six mois : « 1 janv. » en décembre se lirait « le mois prochain ».
   const far = Math.abs(new Date(day + 'T12:00:00').getTime() - Date.now()) > 182 * 86400000;

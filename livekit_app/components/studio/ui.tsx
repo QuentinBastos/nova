@@ -159,6 +159,8 @@ export function IconButton({
   expanded,
   buttonRef,
   bare = false,
+  popup,
+  pressed,
 }: {
   icon: LucideIcon;
   label: string;
@@ -167,6 +169,10 @@ export function IconButton({
   spin?: boolean;
   expanded?: boolean;
   buttonRef?: React.Ref<HTMLButtonElement>;
+  /** Ce que le bouton ouvre (menu), pour les lecteurs d'écran. */
+  popup?: 'menu';
+  /** Bouton à deux états (agenda affiché ou non) : bleu quand il est actif. */
+  pressed?: boolean;
   /** Sans son propre verre : dans une capsule qui réunit plusieurs actions (BarActions). */
   bare?: boolean;
 }) {
@@ -176,10 +182,13 @@ export function IconButton({
       type="button"
       onClick={onClick}
       aria-expanded={expanded}
+      aria-haspopup={popup}
+      aria-pressed={pressed}
       aria-label={label}
       title={label}
       className={cx(
-        'text-label hit-44 relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full lg:h-9 lg:w-9',
+        pressed ? 'text-sys-blue' : 'text-label',
+        'hit-44 relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full lg:h-9 lg:w-9',
         bare ? 'hover:bg-white/[0.08] active:bg-white/[0.12]' : 'glass glass-press',
         className
       )}
@@ -260,7 +269,7 @@ export function GlassMenu({
 }: {
   trigger: (open: boolean, toggle: () => void) => React.ReactNode;
   children: (close: () => void) => React.ReactNode;
-  side?: 'top' | 'bottom';
+  side?: 'top' | 'bottom' | 'auto';
   align?: 'start' | 'end';
   className?: string;
   /** Nom du menu pour les lecteurs d'écran. */
@@ -322,7 +331,11 @@ export function GlassMenu({
           aria-label={label}
           className={cx(
             'glass-menu animate-rise absolute z-50 min-w-60 rounded-[18px] p-1.5',
-            side === 'top' ? 'bottom-full mb-2' : 'top-full mt-2',
+            side === 'top'
+              ? 'bottom-full mb-2'
+              : side === 'bottom'
+                ? 'top-full mt-2'
+                : 'bottom-full mb-2 lg:top-full lg:bottom-auto lg:mt-2 lg:mb-0',
             align === 'start' ? 'left-0' : 'right-0',
             className
           )}

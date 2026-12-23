@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { addTodo, isoDay, toast, unique } from "./aide";
+import { addTodo, carte, isoDay, ticketsSimules, toast, unique } from "./aide";
 
 // Téléphone (412 × 915) : rien ne déborde en largeur, la barre d'onglets mène aux vues, une tâche s'ajoute.
 for (const view of ["today", "todo", "notes", "chat"]) {
@@ -184,6 +184,199 @@ test("pastille de la Todo : seulement ce qui est en retard", async ({
   jours = [0, -1];
   await page.reload();
   await expect(todo).toHaveAccessibleName(/1 en retard/);
+});
+
+// Balayage au doigt, comme un vrai toucher (Playwright n'en a pas).
+async function balayer(
+  page: Page,
+  cible: import("@playwright/test").Locator,
+  dx: number,
+  dy = 0,
+) {
+  const b = (await cible.boundingBox())!;
+  const [x, y] = [b.x + b.width * 0.7, b.y + b.height / 2];
+  const cdp = await page.context().newCDPSession(page);
+  const point = (type: string, k: number) =>
+    cdp.send("Input.dispatchTouchEvent", {
+      type: type as "touchStart",
+      touchPoints:
+        type === "touchEnd" ? [] : [{ x: x + dx * k, y: y + dy * k }],
+    });
+  await point("touchStart", 0);
+  for (let k = 1; k <= 6; k++) await point("touchMove", k / 6);
+  await point("touchEnd", 1);
+}
+
+test("Todo au téléphone : balayer découvre « Supprimer », un petit geste ou un défilement non", async ({
+  page,
+}) => {
+  await page.goto("/?view=todo");
+  const title = unique("À balayer");
+  await addTodo(page, title);
+  const ligne = page
+    .getByRole("listitem")
+    .filter({ has: page.getByRole("checkbox", { name: title, exact: true }) });
+  const supprimer = page.getByRole("button", {
+    name: `Supprimer ${title}`,
+    exact: true,
+  });
+  const titre = page.getByRole("button", { name: title, exact: true });
+  await titre.scrollIntoViewIfNeeded();
+  const decouvert = () =>
+    supprimer.evaluate((b) => {
+      const r = b.getBoundingClientRect();
+      const top = document.elementFromPoint(
+        r.x + r.width / 2,
+        r.y + r.height / 2,
+      );
+      return b.contains(top);
+    });
+  await balayer(page, ligne, -30);
+  await page.waitForTimeout(350);
+  expect(await decouvert()).toBe(false);
+  await balayer(page, ligne, -160);
+  await expect.poll(decouvert).toBe(true);
+  // Ce geste n'a pas ouvert la fiche ; toucher la ligne la referme seulement.
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await titre.click({ position: { x: 5, y: 5 }, force: true });
+  await expect.poll(decouvert).toBe(false);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await balayer(page, ligne, -160);
+  await expect.poll(decouvert).toBe(true);
+  await supprimer.click();
+  await expect(ligne).toHaveCount(0);
+  await expect(toast(page, "Tâche supprimée")).toBeVisible();
+});
+
+test("fiche d’une tâche au téléphone : elle suit le doigt, et le menu des pages tient dans l’écran", async ({
+  page,
+}) => {
+  await page.goto("/?view=todo");
+  const title = unique("À tirer");
+  await addTodo(page, title);
+  const titre = page.getByRole("button", { name: title, exact: true });
+  await titre.click();
+  const fiche = page.getByRole("dialog");
+  await expect(fiche).toBeVisible();
+  await page.waitForTimeout(600);
+  const champ = fiche.getByRole("textbox", { name: "Titre de la tâche" });
+  const repos = (await champ.boundingBox())!.y;
+  const [x, y] = [195, repos - 60];
+  const cdp = await page.context().newCDPSession(page);
+  const point = (type: "touchStart" | "touchMove" | "touchEnd", dy: number) =>
+    cdp.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: type === "touchEnd" ? [] : [{ x, y: y + dy }],
+    });
+  await point("touchStart", 0);
+  for (const dy of [15, 30, 45, 60]) await point("touchMove", dy);
+  await expect
+    .poll(async () => (await champ.boundingBox())!.y - repos)
+    .toBeGreaterThan(25);
+  for (const dy of [120, 200, 280]) await point("touchMove", dy);
+  await point("touchEnd", 280);
+  await expect(fiche).toHaveCount(0);
+  // « Page » dans les réglages d'ajout : son menu tient dans la largeur.
+  await page
+    .getByRole("textbox", { name: "Nouvelle tâche" })
+    .fill("Appeler demain 9h");
+  await page.getByRole("button", { name: "Page", exact: true }).click();
+  const menu = (await page.getByRole("menu").boundingBox())!;
+  expect(menu.x).toBeGreaterThanOrEqual(0);
+  expect(menu.x + menu.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+});
+
+test("Todo au téléphone : le champ reste sous le pouce, rien ne se cache dessous", async ({
+  page,
+}) => {
+  for (let i = 0; i < 14; i++)
+    await page.request.post("/backend/api/todos", {
+      data: { title: unique("Longue liste") },
+    });
+  await page.goto("/?view=todo");
+  const champ = page.getByRole("textbox", { name: "Nouvelle tâche" });
+  const nav = (await page
+    .getByRole("navigation", { name: "Navigation" })
+    .boundingBox())!;
+  const b = (await champ.boundingBox())!;
+  expect(b.y + b.height).toBeLessThan(nav.y);
+  expect(nav.y - (b.y + b.height)).toBeLessThan(40);
+  // Tout en bas de la liste, la dernière ligne se lit au-dessus du champ.
+  await page.mouse.move(200, 400);
+  await page.mouse.wheel(0, 20000);
+  await page.waitForTimeout(400);
+  const derniere = (await page.locator("section").last().boundingBox())!;
+  expect(derniere.y + derniere.height).toBeLessThan(b.y);
+  // Le message « Annuler » se pose au-dessus du champ.
+  const title = unique("Message");
+  await addTodo(page, title);
+  await page.getByRole("checkbox", { name: title, exact: true }).click();
+  const message = toast(page, `Fait : ${title}`);
+  await expect(message).toBeVisible();
+  await page.waitForTimeout(600);
+  const m = (await message.boundingBox())!;
+  expect(m.y + m.height).toBeLessThanOrEqual((await champ.boundingBox())!.y);
+});
+
+test("Tickets au téléphone : six à faire puis « autres », « Fait » replié, tout se déplie en cherchant", async ({
+  page,
+}) => {
+  await ticketsSimules(page, [
+    carte(1, "Bloquant", { status: "en cours" }),
+    ...Array.from({ length: 9 }, (_, i) => carte(10 + i, `Sujet ${i + 1}`)),
+    carte(30, "Sujet terminé", { status: "fait" }),
+  ]);
+  await page.goto("/?view=tickets");
+  const aFaire = page.getByRole("region", { name: "À faire" });
+  await expect(aFaire.getByRole("listitem")).toHaveCount(7);
+  await aFaire.getByRole("button", { name: "3 autres" }).click();
+  await expect(aFaire.getByRole("listitem")).toHaveCount(9);
+  await expect(page.getByText("Sujet terminé")).toBeHidden();
+  // La recherche est derrière la loupe, clavier prêt ; la refermer rend toute la liste.
+  const champ = page.getByRole("searchbox", { name: "Rechercher un ticket" });
+  await expect(champ).toBeHidden();
+  const loupe = page.getByRole("button", { name: "Chercher un ticket" });
+  await loupe.click();
+  await expect(champ).toBeFocused();
+  await champ.fill("termine");
+  await expect(
+    page.getByRole("region", { name: "Fait" }).getByRole("listitem"),
+  ).toHaveCount(1);
+  await expect(aFaire).toHaveCount(0);
+  await loupe.click();
+  await expect(champ).toBeHidden();
+  await expect(aFaire).toBeVisible();
+});
+
+test("Tickets au téléphone : la page défile d'un bloc, le titre passe dans la barre, Actualiser est en bas", async ({
+  page,
+}) => {
+  await ticketsSimules(
+    page,
+    Array.from({ length: 14 }, (_, i) =>
+      carte(10 + i, `Sujet ${i + 1}`, { status: "en cours" }),
+    ),
+  );
+  await page.goto("/?view=tickets");
+  await expect(page.getByRole("region", { name: "En cours" })).toBeVisible();
+  await page.mouse.move(200, 400);
+  await page.mouse.wheel(0, 20000);
+  await expect(
+    page.locator("[data-topbar]").filter({ visible: true }),
+  ).toHaveAttribute("data-solid", "true");
+  const actualiser = page.getByRole("button", { name: "Actualiser" });
+  const nav = (await page
+    .getByRole("navigation", { name: "Navigation" })
+    .boundingBox())!;
+  await expect
+    .poll(async () => {
+      const b = (await actualiser.boundingBox())!;
+      return b.y + b.height;
+    })
+    .toBeLessThanOrEqual(nav.y);
+  const relu = page.waitForRequest("**/backend/api/tickets/board*");
+  await actualiser.click();
+  await relu;
 });
 
 test("puce du moteur : le modèle ne se lit qu’au toucher", async ({ page }) => {
@@ -474,7 +667,7 @@ test("séparateurs en retrait dans l’agenda, comme sur iOS", async ({
       data: { title, remind_at: `${isoDay(1)}T${at}`, recur: "jour" },
     });
   await page.reload();
-  await page.getByRole("radio", { name: "Agenda" }).click();
+  await page.getByRole("button", { name: "Agenda", exact: true }).click();
   await expect(
     page.getByRole("button", { name: new RegExp(title) }).first(),
   ).toBeVisible();

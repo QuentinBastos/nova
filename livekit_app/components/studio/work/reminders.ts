@@ -17,12 +17,12 @@ export function reminderPresets(now = macNow()): { label: string; at: string }[]
   };
   const out: { label: string; at: string }[] = [];
   const night = now.getHours() < 5;
-  if (night) out.push({ label: 'Ce matin 9h', at: localStamp(at(0, 9)) });
-  if (now < at(0, 18)) out.push({ label: 'Ce soir 18h', at: localStamp(at(0, 18)) });
-  if (!night) out.push({ label: 'Demain 9h', at: localStamp(at(1, 9)) });
+  if (night) out.push({ label: 'Ce matin 9\u00a0h', at: localStamp(at(0, 9)) });
+  if (now < at(0, 18)) out.push({ label: 'Ce soir 18\u00a0h', at: localStamp(at(0, 18)) });
+  if (!night) out.push({ label: 'Demain 9\u00a0h', at: localStamp(at(1, 9)) });
   const dow = now.getDay();
   const monday = dow === 1 && now.getHours() < 9 ? at(0, 9) : at((1 - dow + 7) % 7 || 7, 9);
   if (!out.some((o) => o.at === localStamp(monday)))
-    out.push({ label: 'Lundi 9h', at: localStamp(monday) });
+    out.push({ label: 'Lundi 9\u00a0h', at: localStamp(monday) });
   return out.sort((a, b) => a.at.localeCompare(b.at));
 }

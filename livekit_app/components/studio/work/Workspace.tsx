@@ -1,10 +1,12 @@
 'use client';
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   Bell,
   BellOff,
-  ListFilter,
+  CalendarDays,
+  Ellipsis,
   Loader2,
   Plus,
   RefreshCw,
@@ -13,12 +15,11 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { PageHeader } from '../PageHeader';
+import { BarActions, PageHeader } from '../PageHeader';
 import { errorText } from '../http';
 import { TAILSCALE_ANDROID, canOpenTailscale } from '../offline';
 import { useProfile } from '../profile';
-import { GlassMenu, IconButton, MenuItem, Segmented, cx } from '../ui';
-import { AgendaView } from './AgendaView';
+import { GlassMenu, IconButton, MenuItem, MenuLabel, MenuSeparator, Segmented, cx } from '../ui';
 import { Board } from './Board';
 import { TodoRail } from './TodoRail';
 import {
@@ -28,7 +29,6 @@ import {
   type WorkData,
   call,
   fold,
-  requestTodoFocus,
   ticketBlocked,
   ticketRunning,
   todoBucket,
@@ -47,7 +47,6 @@ const KINDS = [
   { id: 'plan', label: 'Plans' },
 ];
 
-/** Grand titre d'iOS, avec un sous-titre et des actions à droite. */
 // Raccourci « N » : la vue Tickets peut ne pas être montée quand on le demande. La demande attend
 // qu'elle le soit (montage), ou arrive par l'événement si elle l'est déjà.
 let pendingNewTicket = false;
@@ -55,6 +54,13 @@ const NEW_TICKET_EVENT = 'nova:new-ticket';
 export function requestNewTicket() {
   pendingNewTicket = true;
   window.dispatchEvent(new Event(NEW_TICKET_EVENT));
+}
+// Raccourci « / » : même attente ; au téléphone le champ est fermé, il s'ouvre d'abord.
+let pendingSearch = false;
+const SEARCH_EVENT = 'nova:ticket-search';
+export function requestTicketSearch() {
+  pendingSearch = true;
+  window.dispatchEvent(new Event(SEARCH_EVENT));
 }
 
 /**
@@ -147,7 +153,38 @@ function TicketsViewInner({
     window.addEventListener(NEW_TICKET_EVENT, take);
     return () => window.removeEventListener(NEW_TICKET_EVENT, take);
   }, []);
+  // Recherche : derrière la loupe au téléphone, toujours là sur grand écran.
+  const [searching, setSearching] = useState(false);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const openSearch = useCallback(() => {
+    // Rendu tout de suite : iOS n'ouvre le clavier que si le champ prend le focus dans le geste même.
+    flushSync(() => setSearching(true));
+    searchRef.current?.focus();
+  }, []);
+  const closeSearch = () => {
+    setSearching(false);
+    setQ('');
+  };
+  useEffect(() => {
+    const take = () => {
+      if (!pendingSearch) return;
+      pendingSearch = false;
+      openSearch();
+    };
+    // Hors de l'effet de montage : flushSync y est refusé.
+    const raf = requestAnimationFrame(take);
+    window.addEventListener(SEARCH_EVENT, take);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener(SEARCH_EVENT, take);
+    };
+  }, [openSearch]);
   const [spin, setSpin] = useState(false);
+  const refresh = async () => {
+    setSpin(true);
+    await reload();
+    setSpin(false);
+  };
   // Le tableau ne garde que 14 jours de tickets fermés : une recherche va aussi chercher les plus
   // anciens sur GitHub (par numéro ou par texte), après une courte pause de frappe.
   const [older, setOlder] = useState<{ number: number; title: string }[]>([]);
@@ -203,164 +240,149 @@ function TicketsViewInner({
   const blocked = board?.filter(ticketBlocked).length ?? 0;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col px-4 lg:px-7 lg:pt-6">
-      <PageHeader
-        title="Tickets"
-        subtitle={
-          board ? (
-            <>
-              {/* Téléphone : le nom du dépôt tombe, « 1 en cours · 1 bloqué » tient sur une ligne. */}
-              {profile.tickets_label && (
-                <span className="hidden sm:inline">{profile.tickets_label} · </span>
-              )}
-              <span className="whitespace-nowrap">{running} en cours</span>
-              {blocked > 0 && (
-                <span className="text-sys-red whitespace-nowrap">
-                  {' '}
-                  · {blocked} bloqué{blocked > 1 ? 's' : ''}
+    <div className="flex min-h-0 flex-1 scroll-pt-16 scroll-pb-28 flex-col overflow-y-auto px-4 lg:scroll-p-0 lg:overflow-visible lg:px-7 lg:pt-6">
+      {/* Téléphone : toute la page défile, le grand titre se réduit dans la barre. Grand écran : ce sont les colonnes. */}
+      <div className="flex w-full flex-col lg:min-h-0 lg:flex-1">
+        <PageHeader
+          title="Tickets"
+          subtitle={
+            board ? (
+              <>
+                {/* Téléphone : le nom du dépôt tombe, « 1 en cours, 1 bloqué » tient sur une ligne. */}
+                {profile.tickets_label && (
+                  <span className="hidden sm:inline">{profile.tickets_label} · </span>
+                )}
+                <span className="whitespace-nowrap">
+                  {running} en cours
+                  {blocked > 0 && `, ${blocked} bloqué${blocked > 1 ? 's' : ''}`}
                 </span>
-              )}
-            </>
-          ) : (
-            profile.tickets_label
-          )
-        }
-        actions={
-          <>
-            <IconButton
-              icon={RefreshCw}
-              label="Actualiser"
-              spin={spin}
-              onClick={async () => {
-                setSpin(true);
-                await reload();
-                setSpin(false);
-              }}
-            />
-            <button
-              type="button"
-              onClick={() => setCreating(true)}
-              className="btn-tint flex h-9 items-center gap-1.5 rounded-full pr-4 pl-3 text-[14px] font-semibold lg:text-[13px]"
-            >
-              <Plus className="h-4 w-4" />
-              Ticket
-            </button>
-          </>
-        }
-      />
-      <StaleBanner data={data} source="board" />
+              </>
+            ) : (
+              profile.tickets_label
+            )
+          }
+          actions={
+            <BarActions>
+              <IconButton
+                bare
+                icon={Search}
+                label="Chercher un ticket"
+                pressed={searching}
+                className="lg:hidden"
+                onClick={() => (searching ? closeSearch() : openSearch())}
+              />
+              <IconButton
+                bare
+                icon={RefreshCw}
+                label="Actualiser"
+                spin={spin}
+                className="hidden lg:flex"
+                onClick={() => void refresh()}
+              />
+              <IconButton
+                bare
+                icon={Plus}
+                label="Nouveau ticket"
+                onClick={() => setCreating(true)}
+              />
+            </BarActions>
+          }
+        />
+        <StaleBanner data={data} source="board" />
 
-      <div className="flex shrink-0 flex-col gap-2.5 pb-4 sm:flex-row sm:items-center">
-        <div className="flex items-center gap-2">
-          <label className="glass focus-within:ring-sys-blue/60 flex h-11 min-w-0 flex-1 items-center gap-2 rounded-full px-3.5 focus-within:ring-2 sm:w-72 sm:flex-none lg:h-9">
-            <Search className="text-label-3 h-4 w-4 shrink-0" />
+        <div className="flex shrink-0 flex-col gap-3 pb-6 lg:flex-row lg:items-center lg:pb-4">
+          <label
+            className={cx(
+              'bg-fill-3 focus-within:ring-sys-blue/60 h-11 min-w-0 items-center gap-2 rounded-full px-3.5 focus-within:ring-2 lg:flex lg:h-9 lg:w-72',
+              searching ? 'flex' : 'hidden'
+            )}
+          >
+            <Search className="text-label-3 h-4 w-4 shrink-0" aria-hidden />
             <input
+              ref={searchRef}
               type="search"
               aria-label="Rechercher un ticket"
               value={q}
               onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') closeSearch();
+              }}
               placeholder="Chercher un ticket, #123…"
               className="placeholder:text-label-3 min-w-0 flex-1 appearance-none bg-transparent text-[16px] outline-none lg:text-[13px] [&::-webkit-search-cancel-button]:hidden"
             />
             {q && (
               <button
                 type="button"
-                onClick={(e) => {
+                onClick={() => {
                   setQ('');
                   // Le bouton disparaît avec le texte : le focus revient au champ.
-                  (
-                    e.currentTarget.parentElement?.querySelector('input') as HTMLInputElement | null
-                  )?.focus();
+                  searchRef.current?.focus();
                 }}
                 aria-label="Effacer"
-                className="bg-fill flex h-5 w-5 items-center justify-center rounded-full"
+                className="bg-fill hit-44 relative flex h-5 w-5 items-center justify-center rounded-full"
               >
                 <X className="h-3 w-3" />
               </button>
             )}
           </label>
-          <div className="sm:hidden">
-            <GlassMenu
-              align="end"
-              trigger={(open, toggle) => (
-                <button
-                  onClick={toggle}
-                  type="button"
-                  aria-expanded={open}
-                  aria-haspopup="menu"
-                  aria-label="Filtrer par type"
-                  className={cx(
-                    'glass flex h-10 w-10 shrink-0 items-center justify-center rounded-full',
-                    kind ? 'text-sys-blue' : 'text-label-2'
-                  )}
-                >
-                  <ListFilter className="h-[18px] w-[18px]" />
-                </button>
-              )}
-            >
-              {(close) =>
-                KINDS.map((k) => (
-                  <MenuItem
-                    key={k.id || 'all'}
-                    label={k.label}
-                    checked={kind === k.id}
-                    onClick={() => {
-                      setKind(k.id);
-                      close();
-                    }}
-                  />
-                ))
-              }
-            </GlassMenu>
-          </div>
-        </div>
-        <div className="hidden sm:block">
           <Segmented
             label="Type de ticket"
             value={kind}
             onChange={setKind}
             options={KINDS}
-            size="sm"
+            stretch
+            className="lg:w-auto"
           />
         </div>
-      </div>
 
-      {q.trim() && older.length > 0 && (
-        <div className="text-footnote mb-3 flex flex-wrap items-center gap-2">
-          <span className="text-label-2">Fermés depuis plus de 14 jours :</span>
-          {older.map((o) => (
-            <button
-              key={o.number}
-              type="button"
-              onClick={() => onOpen(o.number)}
-              className="bg-fill-3 hover:bg-fill-2 text-label hit-44 relative flex h-7 max-w-[260px] items-center gap-1.5 rounded-full px-2.5"
-            >
-              <span className="text-label-2 tabular-nums">#{o.number}</span>
-              <span className="truncate">{o.title}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      <div className="min-h-0 flex-1 lg:pb-5">
-        {error && !board ? (
-          <p className="text-sys-red text-subhead mt-16 text-center">
-            {data.boardOffline ? 'Hors connexion' : 'GitHub injoignable'} : {error}
-          </p>
-        ) : !board ? (
-          <Loader2 className="text-label-3 mx-auto mt-16 h-6 w-6 animate-spin" />
-        ) : (
-          <Board
-            rows={rows}
-            onOpen={onOpen}
-            onMove={(n, s) => void move(n, s)}
-            onAsk={onAsk}
-            working={working}
-            liveCids={liveCids}
-            onResume={onResume}
-            onOpenConversation={onOpenConversation}
-          />
+        {q.trim() && older.length > 0 && (
+          <div className="text-footnote mb-3 flex flex-wrap items-center gap-2">
+            <span className="text-label-2">Fermés depuis plus de 14 jours :</span>
+            {older.map((o) => (
+              <button
+                key={o.number}
+                type="button"
+                onClick={() => onOpen(o.number)}
+                className="bg-fill-3 hover:bg-fill-2 text-label hit-44 relative flex h-7 max-w-[260px] items-center gap-1.5 rounded-full px-2.5"
+              >
+                <span className="text-label-2 tabular-nums">#{o.number}</span>
+                <span className="truncate">{o.title}</span>
+              </button>
+            ))}
+          </div>
         )}
+
+        <div className="lg:min-h-0 lg:flex-1 lg:pb-5">
+          {error && !board ? (
+            <p className="text-sys-red text-subhead mt-16 text-center">
+              {data.boardOffline ? 'Hors connexion' : 'GitHub injoignable'} : {error}
+            </p>
+          ) : !board ? (
+            <Loader2 className="text-label-3 mx-auto mt-16 h-6 w-6 animate-spin" />
+          ) : (
+            <Board
+              rows={rows}
+              onOpen={onOpen}
+              onMove={(n, s) => void move(n, s)}
+              onAsk={onAsk}
+              working={working}
+              liveCids={liveCids}
+              onResume={onResume}
+              onOpenConversation={onOpenConversation}
+              filtered={Boolean(q.trim() || kind)}
+              footer={
+                <button
+                  type="button"
+                  disabled={spin}
+                  onClick={() => void refresh()}
+                  className="text-sys-blue text-subhead mx-auto flex min-h-11 items-center px-4 disabled:opacity-50"
+                >
+                  {spin ? 'Actualisation…' : 'Actualiser'}
+                </button>
+              }
+            />
+          )}
+        </div>
       </div>
 
       {creating && (
@@ -382,7 +404,7 @@ function TodoViewInner({ data, onOpen }: { data: WorkData; onOpen: (n: number) =
   const todos = data.todos ?? [];
   const late = todos.filter((t) => todoBucket(t) === 'retard').length;
   const today = todos.filter((t) => todoBucket(t) === 'aujourdhui').length;
-  // Liste (à cocher, modifier) ou agenda (les quatorze prochains jours) ; le choix reste sur cet appareil.
+  // Liste (à cocher) ou agenda (les quatorze prochains jours) ; le choix reste sur cet appareil.
   const [mode, setModeState] = useState<'liste' | 'agenda'>('liste');
   useEffect(() => {
     // Lu après le premier rendu (celui du serveur n'a pas le stockage de l'appareil).
@@ -396,8 +418,14 @@ function TodoViewInner({ data, onOpen }: { data: WorkData; onOpen: (n: number) =
       /* stockage indisponible : le choix ne dure que le temps de la page */
     }
   };
+  // Projet affiché (vide : tous). Il se choisit dans le menu, et se lit sous le titre tant qu'il filtre.
+  const projects = [...new Set(todos.map((t) => t.project))].sort();
+  const [picked, setPicked] = useState('');
+  const project = projects.includes(picked) ? picked : '';
+  const push = usePushSwitch();
+  const agenda = mode === 'agenda';
   return (
-    <div className="flex min-h-0 flex-1 scroll-pt-16 flex-col overflow-y-auto px-4 lg:scroll-pt-0 lg:px-7 lg:pt-6">
+    <div className="flex min-h-0 flex-1 scroll-pt-16 scroll-pb-48 flex-col overflow-y-auto px-4 lg:scroll-p-0 lg:px-7 lg:pt-6">
       {/* Colonne qui grandit avec son contenu : c'est le conteneur au-dessus qui défile, et la marge
           du bas passe sous la barre d'onglets du téléphone au lieu d'être coupée. */}
       <div className="mx-auto flex w-full max-w-3xl flex-col">
@@ -406,110 +434,138 @@ function TodoViewInner({ data, onOpen }: { data: WorkData; onOpen: (n: number) =
           subtitle={
             <>
               {today > 0 ? `${today} aujourd'hui` : "Rien pour aujourd'hui"}
-              {late > 0 && <span className="text-sys-red"> · {late} en retard</span>}
+              {late > 0 && `, ${late} en retard`}
             </>
           }
-          actions={<PushToggle />}
+          actions={
+            <BarActions>
+              <IconButton
+                bare
+                icon={CalendarDays}
+                label="Agenda"
+                pressed={agenda}
+                onClick={() => setMode(agenda ? 'liste' : 'agenda')}
+              />
+              {(projects.length > 1 || push) && (
+                <GlassMenu
+                  align="end"
+                  label="Projets et notifications"
+                  className="max-h-[calc(100dvh-9.5rem)] w-64 overflow-y-auto overscroll-contain"
+                  trigger={(open, toggle) => (
+                    <IconButton
+                      bare
+                      icon={Ellipsis}
+                      label="Projets et notifications"
+                      popup="menu"
+                      expanded={open}
+                      onClick={toggle}
+                    />
+                  )}
+                >
+                  {(close) => (
+                    <>
+                      {projects.length > 1 && (
+                        <>
+                          <MenuLabel>Projet</MenuLabel>
+                          {['', ...projects].map((p) => (
+                            <MenuItem
+                              key={p}
+                              label={p || 'Tous'}
+                              checked={project === p}
+                              onClick={() => {
+                                setPicked(p);
+                                close();
+                              }}
+                            />
+                          ))}
+                        </>
+                      )}
+                      {projects.length > 1 && push && <MenuSeparator />}
+                      {push && (
+                        <MenuItem
+                          action
+                          icon={push.on ? Bell : BellOff}
+                          label="Notifications"
+                          aside={push.text}
+                          title={push.title}
+                          onClick={() => {
+                            close();
+                            void push.toggle();
+                          }}
+                        />
+                      )}
+                    </>
+                  )}
+                </GlassMenu>
+              )}
+            </BarActions>
+          }
         />
         <StaleBanner data={data} source="todos" />
-        <div
-          role="radiogroup"
-          aria-label="Affichage de la Todo"
-          className="bg-fill-3 mb-3 flex w-fit gap-0.5 rounded-full p-0.5"
-        >
-          {(['liste', 'agenda'] as const).map((m) => (
-            <button
-              key={m}
-              type="button"
-              role="radio"
-              aria-checked={mode === m}
-              onClick={() => setMode(m)}
-              className={cx(
-                'text-footnote h-8 rounded-full px-3.5 font-semibold transition-colors',
-                mode === m ? 'bg-fill text-label shadow-sm' : 'text-label-2'
-              )}
-            >
-              {m === 'liste' ? 'Liste' : 'Agenda'}
-            </button>
-          ))}
-        </div>
-        <div className="pb-28 lg:pb-8">
-          {mode === 'liste' ? (
-            <TodoRail data={data} onOpenTicket={onOpen} />
-          ) : (
-            <AgendaView
-              todos={todos}
-              onOpen={(id) => {
-                requestTodoFocus(id);
-                setMode('liste');
-              }}
-            />
-          )}
+        {project && (
+          <button
+            type="button"
+            onClick={() => setPicked('')}
+            aria-label={`Projet ${project}. Toucher pour tout afficher`}
+            className="bg-fill-2 text-label text-footnote hit-44 relative mb-4 flex h-[34px] w-fit items-center gap-1.5 rounded-full px-3 font-medium"
+          >
+            {project}
+            <X className="text-label-2 h-3.5 w-3.5" aria-hidden />
+          </button>
+        )}
+        <div className="todo-page lg:pb-8">
+          <TodoRail data={data} onOpenTicket={onOpen} mode={mode} project={project} />
         </div>
       </div>
     </div>
   );
 }
 
-/** Active les notifications des rappels sur cet appareil (le téléphone, le navigateur de la machine maison). */
-function PushToggle() {
+/** Notifications des rappels sur cet appareil (le téléphone, le navigateur de la machine maison) : leur état et de quoi
+ *  les activer ou les couper. null : ce navigateur n'en est pas capable. */
+function usePushSwitch() {
   const { state, enable, disable } = usePushNotifications();
   if (state === 'unsupported') return null;
   const on = state === 'on';
-  return (
-    <span className="flex items-center gap-1.5">
-      <button
-        disabled={state === 'busy'}
-        onClick={async () => {
-          if (state === 'denied') {
-            // Bloquées : le navigateur ne redemandera pas, il faut passer par ses réglages.
-            toast(
-              'Notifications bloquées pour ce site : autorise-les dans les réglages du navigateur, puis recharge la page.'
-            );
-            return;
-          }
-          try {
-            if (on) {
-              await disable();
-              toast('Notifications coupées sur cet appareil');
-            } else if (await enable()) {
-              toast.success('Les rappels arriveront sur cet appareil');
-            }
-          } catch (e) {
-            // Refus du service de notifications du navigateur (DOMException en anglais : « Registration
-            // failed - push service error », Brave ou navigateur sans les services Google) : dit en français.
-            toast.error(
-              `Activation impossible : ${
-                e instanceof DOMException
-                  ? 'le navigateur n’a pas pu s’abonner aux notifications'
-                  : errorText(e)
-              }`
-            );
-          }
-        }}
-        title={
-          state === 'denied'
-            ? 'Notifications bloquées dans les réglages du navigateur pour ce site'
-            : on
-              ? 'Couper les notifications sur cet appareil'
-              : 'Recevoir les rappels en notification sur cet appareil'
-        }
-        className={cx(
-          'glass glass-press hit-44 relative flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[14px] font-medium disabled:opacity-50 lg:text-[13px]',
-          on ? 'text-sys-orange' : 'text-label-2'
-        )}
-      >
-        {state === 'busy' ? (
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-        ) : on ? (
-          <Bell className="h-4 w-4" />
-        ) : (
-          <BellOff className="h-4 w-4" />
-        )}
-        {state === 'denied' ? 'Notifs bloquées' : on ? 'Notifs activées' : 'Notifs'}
-      </button>
-    </span>
-  );
+  const toggle = async () => {
+    if (state === 'busy') return;
+    if (state === 'denied') {
+      // Bloquées : le navigateur ne redemandera pas, il faut passer par ses réglages.
+      toast(
+        'Notifications bloquées pour ce site : autorise-les dans les réglages du navigateur, puis recharge la page.'
+      );
+      return;
+    }
+    try {
+      if (on) {
+        await disable();
+        toast('Notifications coupées sur cet appareil');
+      } else if (await enable()) {
+        toast.success('Les rappels arriveront sur cet appareil');
+      }
+    } catch (e) {
+      // Refus du service de notifications du navigateur (DOMException en anglais : « Registration
+      // failed - push service error », Brave ou navigateur sans les services Google) : dit en français.
+      toast.error(
+        `Activation impossible : ${
+          e instanceof DOMException
+            ? 'le navigateur n’a pas pu s’abonner aux notifications'
+            : errorText(e)
+        }`
+      );
+    }
+  };
+  return {
+    on,
+    toggle,
+    text: state === 'busy' ? '…' : state === 'denied' ? 'Bloquées' : on ? 'Activées' : 'Coupées',
+    title:
+      state === 'denied'
+        ? 'Notifications bloquées dans les réglages du navigateur pour ce site'
+        : on
+          ? 'Couper les notifications sur cet appareil'
+          : 'Recevoir les rappels en notification sur cet appareil',
+  };
 }
 
 function TicketCreate({ onDone }: { onDone: (n?: number) => void }) {

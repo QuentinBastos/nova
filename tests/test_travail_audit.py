@@ -456,13 +456,13 @@ console.log(JSON.stringify({
         pytest.skip("Node trop ancien pour --experimental-strip-types")
     assert p.returncode == 0, p.stderr
     out = json.loads(p.stdout.strip().splitlines()[-1])
-    assert out["nuit"] == ["Ce matin 9h=2026-12-15T09:00", "Ce soir 18h=2026-12-15T18:00", "Lundi 9h=2026-12-21T09:00"]
-    assert out["apresMidi"] == ["Ce soir 18h=2026-12-15T18:00", "Demain 9h=2026-12-16T09:00",
-                                "Lundi 9h=2026-12-21T09:00"]
-    assert out["soir"] == ["Demain 9h=2026-12-16T09:00", "Lundi 9h=2026-12-21T09:00"]
-    assert out["dimanche"] == ["Ce soir 18h=2026-12-20T18:00", "Demain 9h=2026-12-21T09:00"]
-    assert out["lundiTot"] == ["Lundi 9h=2026-12-21T09:00", "Ce soir 18h=2026-12-21T18:00",
-                               "Demain 9h=2026-12-22T09:00"]   # dans l'ordre du temps
+    assert out["nuit"] == ["Ce matin 9\u00a0h=2026-12-15T09:00", "Ce soir 18\u00a0h=2026-12-15T18:00", "Lundi 9\u00a0h=2026-12-21T09:00"]
+    assert out["apresMidi"] == ["Ce soir 18\u00a0h=2026-12-15T18:00", "Demain 9\u00a0h=2026-12-16T09:00",
+                                "Lundi 9\u00a0h=2026-12-21T09:00"]
+    assert out["soir"] == ["Demain 9\u00a0h=2026-12-16T09:00", "Lundi 9\u00a0h=2026-12-21T09:00"]
+    assert out["dimanche"] == ["Ce soir 18\u00a0h=2026-12-20T18:00", "Demain 9\u00a0h=2026-12-21T09:00"]
+    assert out["lundiTot"] == ["Lundi 9\u00a0h=2026-12-21T09:00", "Ce soir 18\u00a0h=2026-12-21T18:00",
+                               "Demain 9\u00a0h=2026-12-22T09:00"]   # dans l'ordre du temps
 
 
 @needs_node

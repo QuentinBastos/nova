@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
-import { addTodo, isoDay, unique } from "./aide";
+import { addTodo, isoDay, toast, unique } from "./aide";
 
-test("l’agenda montre chaque fois d’une tâche répétée, et une ligne rouvre la liste", async ({
+test("l’agenda montre chaque fois d’une tâche répétée, et une ligne ouvre la fiche", async ({
   page,
 }) => {
   await page.goto("/?view=todo");
@@ -16,18 +16,25 @@ test("l’agenda montre chaque fois d’une tâche répétée, et une ligne rouv
     },
   );
   await addTodo(page, `${title} tous les ${jour}s 18h`);
-  await page.getByRole("radio", { name: "Agenda" }).click();
+  await page.getByRole("button", { name: "Agenda", exact: true }).click();
   const rows = page.getByRole("button", { name: new RegExp(title) });
   await expect(rows.first()).toBeVisible();
   expect(await rows.count()).toBeGreaterThanOrEqual(2);
-  await expect(rows.first()).toContainText("18h00");
+  await expect(rows.first()).toContainText(/18\sh/);
   await rows.first().click();
-  await expect(page.getByRole("radio", { name: "Liste" })).toHaveAttribute(
-    "aria-checked",
-    "true",
-  );
+  // Sa fiche s'ouvre par-dessus l'agenda, qui reste là.
+  const fiche = page.getByRole("dialog");
   await expect(
-    page.getByRole("checkbox", { name: title, exact: true }),
+    fiche.getByRole("textbox", { name: "Titre de la tâche" }),
+  ).toHaveValue(title);
+  await page.keyboard.press("Escape");
+  await expect(fiche).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Agenda", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  // Le champ d'ajout reste là aussi.
+  await expect(
+    page.getByRole("textbox", { name: "Nouvelle tâche" }),
   ).toBeVisible();
 });
 
@@ -48,11 +55,11 @@ test("l’agenda garde l’heure de la série quand une fois est reportée", asy
   expect(r.ok()).toBeTruthy();
   expect((await r.json()).series_start).toBe(`${isoDay(1)}T18:00`);
   await page.reload();
-  await page.getByRole("radio", { name: "Agenda" }).click();
+  await page.getByRole("button", { name: "Agenda", exact: true }).click();
   const rows = page.getByRole("button", { name: new RegExp(title) });
-  await expect(rows.first()).toContainText("19h00");
+  await expect(rows.first()).toContainText(/19\sh/);
   expect(await rows.count()).toBeGreaterThanOrEqual(3);
-  for (const i of [1, 2]) await expect(rows.nth(i)).toContainText("18h00");
+  for (const i of [1, 2]) await expect(rows.nth(i)).toContainText(/18\sh/);
 });
 
 test("l’agenda montre les prochaines fois d’une tâche répétée en retard", async ({
@@ -71,7 +78,7 @@ test("l’agenda montre les prochaines fois d’une tâche répétée en retard"
   );
   expect(late.ok()).toBeTruthy();
   await page.reload();
-  await page.getByRole("radio", { name: "Agenda" }).click();
+  await page.getByRole("button", { name: "Agenda", exact: true }).click();
   await expect(
     page
       .getByRole("region", { name: "En retard" })
@@ -79,4 +86,13 @@ test("l’agenda montre les prochaines fois d’une tâche répétée en retard"
   ).toBeVisible();
   const rows = page.getByRole("button", { name: new RegExp(title) });
   expect(await rows.count()).toBeGreaterThanOrEqual(2);
+});
+
+test("ajoutée depuis l’agenda sans date : on dit où elle est", async ({
+  page,
+}) => {
+  await page.goto("/?view=todo");
+  await page.getByRole("button", { name: "Agenda", exact: true }).click();
+  await addTodo(page, unique("Sans date"));
+  await expect(toast(page, "Ajoutée à la liste, sans date")).toBeVisible();
 });

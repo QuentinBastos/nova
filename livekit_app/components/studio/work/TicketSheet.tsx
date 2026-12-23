@@ -5,9 +5,11 @@ import {
   Bell,
   Check,
   ChevronDown,
+  ChevronRight,
   Circle,
   Copy,
   CornerDownRight,
+  Ellipsis,
   ExternalLink,
   FileText,
   Layers,
@@ -15,11 +17,11 @@ import {
   ListChecks,
   Loader2,
   Lock,
-  MoreHorizontal,
   Paperclip,
   Pencil,
   Plus,
   Send,
+  Sparkles,
   Trash2,
   Upload,
   X,
@@ -27,16 +29,18 @@ import {
 import { toast } from 'sonner';
 import { Streamdown } from 'streamdown';
 import type { Activity } from '../ActivityBar';
+import { BarActions } from '../PageHeader';
 import { profileNow, ticketPrompt } from '../profile';
 import { ticketRehypePlugins } from '../safeMarkdown';
-import { GlassMenu, MenuItem, SectionHeader, cx } from '../ui';
+import { GlassMenu, IconButton, MenuItem, MenuSeparator, SectionHeader, cx } from '../ui';
 import { LabelChip, Progress } from './Board';
 import { ClaudeSessionList, useClaudeSessions, useElsewhereSessions } from './ClaudeSessions';
-import { PullRequestList } from './PullRequests';
+import { PullRequestList, ciLabel } from './PullRequests';
 import { agentActionLabel, agentState, ago } from './agent';
 import {
   API,
   HttpError,
+  LABEL_NAME,
   STATUSES,
   STATUS_META,
   type TicketCard,
@@ -69,6 +73,9 @@ const STATUS_TONE: Record<TicketStatus, string> = {
 };
 
 type AddKind = 'step' | 'part' | 'link' | 'file' | 'reminder';
+type FoldId = 'sessions' | 'parts' | 'prs' | 'attached' | 'journal';
+/** Plan : au-delà, seules les dernières étapes faites et la suivante se montrent, le reste au toucher. */
+const STEPS_SHOWN = 5;
 
 // Feuille : courbe et durée des feuilles d'iOS.
 const SHEET_MS = 420;
@@ -125,9 +132,75 @@ function Section({
   );
 }
 
-/** Groupe d'une liste iOS : cellule opaque arrondie. */
-function Group({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <div className={cx('cell rounded-card overflow-hidden', className)}>{children}</div>;
+/** Rubrique d'une ligne dépliée qui en réunit plusieurs (fichiers, liens, rappels). */
+function Sub({
+  title,
+  aside,
+  children,
+  sectionRef,
+}: {
+  title: string;
+  aside?: React.ReactNode;
+  children: React.ReactNode;
+  sectionRef?: React.Ref<HTMLElement>;
+}) {
+  return (
+    <section ref={sectionRef} className="scroll-mt-4">
+      <div className="flex min-h-9 items-center px-4 pt-2">
+        <h4 className="text-label-2 text-footnote flex-1 font-semibold">{title}</h4>
+        {aside}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** Ligne de la fiche qui se déplie sur place : son nom, ce qu'il faut en savoir à droite, un chevron. */
+function Fold({
+  title,
+  value,
+  open,
+  onToggle,
+  children,
+  sectionRef,
+}: {
+  title: string;
+  value?: React.ReactNode;
+  open: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+  sectionRef?: React.Ref<HTMLElement>;
+}) {
+  return (
+    <section ref={sectionRef} className={cx(SEP, 'scroll-mt-4 before:left-4')}>
+      <h3>
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={open}
+          className={cx(
+            'flex min-h-[50px] w-full items-center gap-3 px-4 text-left lg:min-h-10',
+            ROW_HOVER
+          )}
+        >
+          <span className="text-label text-body lg:text-subhead flex-1">{title}</span>
+          {value && (
+            <span className="text-label-2 text-body lg:text-subhead shrink-0 tabular-nums">
+              {value}
+            </span>
+          )}
+          <ChevronRight
+            aria-hidden
+            className={cx(
+              'text-label-3 h-4 w-4 shrink-0 transition-transform duration-200 motion-reduce:transition-none',
+              open && 'rotate-90'
+            )}
+          />
+        </button>
+      </h3>
+      {open && <div className={cx(SEP, 'pb-1 before:left-4')}>{children}</div>}
+    </section>
+  );
 }
 
 /** Ligne d'ajout en bas d'un groupe : plus bleu, champ nu. */
@@ -390,6 +463,10 @@ export function TicketSheet({
   const [savingDesc, setSavingDesc] = useState(false);
   const [adding, setAdding] = useState<AddKind | null>(null);
   const [hiddenFiles, setHiddenFiles] = useState<Set<string>>(() => new Set());
+  const [folds, setFolds] = useState<ReadonlySet<FoldId>>(() => new Set());
+  const [allSteps, setAllSteps] = useState(false);
+  // Début de la fenêtre du plan, figé au premier appui : l'étape cochée reste sous le doigt.
+  const [stepsPin, setStepsPin] = useState<number | null>(null);
   const [descOpen, setDescOpen] = useState(false);
   const [descLong, setDescLong] = useState(false);
   const [dropping, setDropping] = useState(false);
@@ -743,6 +820,9 @@ export function TicketSheet({
     setEditDesc(null);
     setAdding(null);
     setDescOpen(false);
+    setFolds(new Set());
+    setAllSteps(false);
+    setStepsPin(null);
     // Brouillons du ticket d'avant : jamais envoyés sur celui-ci.
     setComment('');
     setNewStep('');
@@ -998,7 +1078,7 @@ export function TicketSheet({
     );
   };
 
-  // Description repliée au-delà de six lignes.
+  // Description repliée au-delà de quatre lignes.
   useEffect(() => {
     const el = descRef.current;
     if (!el) return;
@@ -1017,6 +1097,9 @@ export function TicketSheet({
 
   const startAdding = (kind: AddKind) => {
     setAdding(kind);
+    // La rubrique reste ouverte après l'ajout (il s'y voit), et le plan déplié : rien ne bouge sous un clic en cours.
+    if (kind === 'step') setAllSteps(true);
+    else setFolds((prev) => new Set(prev).add(kind === 'part' ? 'parts' : 'attached'));
     requestAnimationFrame(() =>
       sectionRefs.current[kind]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
     );
@@ -1057,6 +1140,51 @@ export function TicketSheet({
   const showLinks = hasLinks || adding === 'link';
   const showFiles = files.length > 0 || adding === 'file';
   const showReminders = t ? t.todo_list.length > 0 || adding === 'reminder' : false;
+  const attached = t
+    ? files.length + t.blocked_by_all.length + t.blocking.length + t.todo_list.length
+    : 0;
+
+  /** Rubrique où s'ajoute `adding` : dépliée tant qu'on y écrit. */
+  const addingFold: FoldId | null =
+    adding === 'part' ? 'parts' : adding && adding !== 'step' ? 'attached' : null;
+  // Un texte en cours ne se cache pas : la fermeture de la fiche le demanderait sans rien montrer.
+  const isOpen = (id: FoldId) =>
+    folds.has(id) || addingFold === id || (id === 'journal' && comment.trim() !== '');
+  const toggleFold = (id: FoldId) => {
+    if (id === 'journal' && comment.trim()) return;
+    if (addingFold === id) cancelAdding();
+    const open = isOpen(id);
+    setFolds((prev) => {
+      const next = new Set(prev);
+      if (open) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const showActivity = () => {
+    setFolds((prev) => new Set(prev).add('journal'));
+    requestAnimationFrame(() =>
+      activityRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    );
+  };
+
+  const steps = t?.steps ?? [];
+  const stepsDone = steps.filter((s) => s.done).length;
+  const nextStep = steps.findIndex((s) => !s.done);
+  const stepsFrom = stepsPin ?? (nextStep < 0 ? steps.length : nextStep) - 2;
+  const stepsTo = Math.max(stepsFrom + 2, nextStep);
+  const shownSteps =
+    steps.length <= STEPS_SHOWN || allSteps || adding === 'step'
+      ? steps
+      : steps.filter((_, i) => i >= stepsFrom && i <= stepsTo);
+  const hiddenSteps = steps.length - shownSteps.length;
+
+  const runningSessions = sessions.filter(
+    (s) => s.state === 'running' || live.some((a) => a.conversation_id === s.conversation_id)
+  ).length;
+  const sessionCount = sessions.length + elsewhere.length;
+  const confide = () =>
+    requestClose(() => leaveHistoryThen(() => onAsk(ticketPrompt(number, t?.title ?? ''), number)));
 
   return (
     <div
@@ -1102,90 +1230,126 @@ export function TicketSheet({
           void upload(e.dataTransfer.files);
         }}
         className={cx(
-          'glass-thick rounded-t-glass lg:rounded-glass relative flex h-[calc(100dvh-env(safe-area-inset-top)-12px)] w-full flex-col overflow-hidden outline-none lg:h-full lg:w-[560px]',
+          'glass-thick settings-sheet rounded-t-glass lg:rounded-glass relative flex h-[calc(100dvh-env(safe-area-inset-top)-12px)] w-full flex-col overflow-hidden outline-none lg:h-full lg:w-[560px]',
           dropping && 'ring-sys-blue/70 ring-2'
         )}
       >
-        <div data-sheet-grip className="shrink-0 touch-none lg:touch-auto">
+        {/* Au-dessus du contenu qui défile : le menu « … » descend dessus. */}
+        <div data-sheet-grip className="relative z-10 shrink-0 touch-none lg:touch-auto">
           <span
             aria-hidden
             className="bg-label-3 mx-auto mt-2 block h-[5px] w-9 rounded-full lg:hidden"
           />
-          <header className="grid grid-cols-[1fr_auto_1fr] items-center px-2 pt-1 pb-1 lg:px-3 lg:pt-3">
-            <button
-              ref={closeBtnRef}
-              type="button"
-              onClick={() => requestClose()}
-              className="text-sys-blue text-body lg:text-subhead flex h-11 items-center justify-self-start rounded-full px-2 transition-opacity hover:opacity-80"
-            >
-              Fermer
-            </button>
-            <span className="text-label-2 text-footnote flex items-center gap-1.5 font-semibold tabular-nums">
+          <header className="grid grid-cols-[1fr_auto_1fr] items-center px-4 pt-2 pb-2 lg:px-3.5 lg:pt-3.5">
+            <span />
+            <span className="text-label-2 text-body lg:text-subhead flex items-center gap-1.5 tabular-nums">
               #{number}
               {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-label="Enregistrement" />}
             </span>
-            <span className="justify-self-end">
-              {t && (
-                <GlassMenu
-                  align="end"
-                  label="Plus d'actions"
-                  trigger={(open, toggle) => (
-                    <button
-                      type="button"
-                      onClick={toggle}
-                      aria-label="Plus d'actions"
-                      aria-haspopup="menu"
-                      aria-expanded={open}
-                      className="glass glass-press text-label-2 hover:text-label flex h-11 w-11 items-center justify-center rounded-full lg:h-9 lg:w-9"
-                    >
-                      <MoreHorizontal className="h-5 w-5 lg:h-4 lg:w-4" />
-                    </button>
-                  )}
-                >
-                  {(close) => (
-                    <>
-                      <MenuItem
-                        icon={ExternalLink}
-                        label="Ouvrir sur GitHub"
-                        action
-                        onClick={() => {
-                          close();
-                          window.open(t.url, '_blank', 'noopener,noreferrer');
-                        }}
+            <div className="justify-self-end">
+              <BarActions>
+                {t && (
+                  <GlassMenu
+                    align="end"
+                    className="w-72"
+                    label="Plus d'actions"
+                    trigger={(open, toggle) => (
+                      <IconButton
+                        bare
+                        icon={Ellipsis}
+                        label="Plus d'actions"
+                        popup="menu"
+                        expanded={open}
+                        onClick={toggle}
                       />
-                      <MenuItem
-                        icon={Copy}
-                        label="Copier le lien"
-                        action
-                        onClick={() => {
-                          close();
-                          copyLink();
-                        }}
-                      />
-                      <MenuItem
-                        icon={Pencil}
-                        label="Renommer"
-                        action
-                        onClick={() => {
-                          close();
-                          cancelEdit.current = false;
-                          setEditTitle(t.title);
-                        }}
-                      />
-                      <MenuItem
-                        icon={Paperclip}
-                        label="Joindre un fichier"
-                        action
-                        onClick={() => {
-                          close();
-                          fileInput.current?.click();
-                        }}
-                      />
-                    </>
-                  )}
-                </GlassMenu>
-              )}
-            </span>
+                    )}
+                  >
+                    {(close) => (
+                      <>
+                        {/* Le bouton du bas suit la situation ; repartir de zéro reste possible d'ici. */}
+                        {(agent.kind === 'external' ||
+                          agent.kind === 'resume' ||
+                          agent.kind === 'awaiting') && (
+                          <>
+                            <MenuItem
+                              icon={Sparkles}
+                              label={
+                                agent.kind === 'external'
+                                  ? 'Confier à Claude quand même'
+                                  : 'Nouvelle session Claude'
+                              }
+                              action
+                              onClick={() => {
+                                close();
+                                confide();
+                              }}
+                            />
+                            <MenuSeparator />
+                          </>
+                        )}
+                        <MenuItem
+                          icon={Pencil}
+                          label="Renommer"
+                          action
+                          onClick={() => {
+                            close();
+                            cancelEdit.current = false;
+                            setEditTitle(t.title);
+                          }}
+                        />
+                        <MenuItem
+                          icon={FileText}
+                          label={
+                            description ? 'Modifier la description' : 'Ajouter une description'
+                          }
+                          action
+                          onClick={() => {
+                            close();
+                            // Déjà en cours d'écriture : le texte tapé reste.
+                            setEditDesc((cur) => cur ?? description);
+                          }}
+                        />
+                        <MenuItem
+                          icon={Paperclip}
+                          label="Joindre un fichier"
+                          action
+                          onClick={() => {
+                            close();
+                            fileInput.current?.click();
+                          }}
+                        />
+                        <MenuSeparator />
+                        <MenuItem
+                          icon={Copy}
+                          label="Copier le lien"
+                          action
+                          onClick={() => {
+                            close();
+                            copyLink();
+                          }}
+                        />
+                        <MenuItem
+                          icon={ExternalLink}
+                          label="Ouvrir sur GitHub"
+                          action
+                          onClick={() => {
+                            close();
+                            window.open(t.url, '_blank', 'noopener,noreferrer');
+                          }}
+                        />
+                      </>
+                    )}
+                  </GlassMenu>
+                )}
+                <IconButton
+                  bare
+                  icon={X}
+                  label="Fermer"
+                  buttonRef={closeBtnRef}
+                  onClick={() => requestClose()}
+                />
+              </BarActions>
+            </div>
           </header>
         </div>
 
@@ -1202,11 +1366,11 @@ export function TicketSheet({
 
         <div
           ref={scrollRef}
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 pb-[calc(env(safe-area-inset-bottom)+100px)] lg:px-5 lg:pb-24"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-1 pb-[calc(env(safe-area-inset-bottom)+124px)] lg:px-5 lg:pb-28"
         >
           {!t && preview ? (
             <div aria-busy={!loadError}>
-              <h2 className="text-label text-title2 font-bold tracking-[-0.01em]">
+              <h2 className="text-label text-title2 font-semibold tracking-[-0.01em]">
                 {preview.title}
               </h2>
               {preview.labels.length > 0 && (
@@ -1275,7 +1439,7 @@ export function TicketSheet({
                     cancelEdit.current = false;
                     setEditTitle(t.title);
                   }}
-                  className="text-label text-title2 cursor-text font-bold tracking-[-0.01em]"
+                  className="text-label text-title2 cursor-text font-semibold tracking-[-0.01em]"
                   title="Toucher pour renommer"
                 >
                   {t.title}
@@ -1313,18 +1477,10 @@ export function TicketSheet({
                       e.currentTarget.blur();
                     }
                   }}
-                  className="bg-fill-3 text-label text-title2 focus:ring-sys-blue/50 -mx-2 w-[calc(100%+16px)] rounded-[12px] px-2 py-1 font-bold outline-none focus:ring-2"
+                  className="bg-fill-3 text-label text-title2 focus:ring-sys-blue/50 -mx-2 w-[calc(100%+16px)] rounded-[12px] px-2 py-1 font-semibold outline-none focus:ring-2"
                 />
               )}
-              {t.labels.length > 0 && (
-                <div className="text-footnote mt-2 flex flex-wrap gap-x-3 gap-y-1">
-                  {t.labels.map((l) => (
-                    <LabelChip key={l} name={l} />
-                  ))}
-                </div>
-              )}
-
-              <div className="mt-3">
+              <div className="mt-3 flex flex-wrap items-center gap-2">
                 <GlassMenu
                   label="Statut"
                   trigger={(open, toggle) => (
@@ -1334,7 +1490,7 @@ export function TicketSheet({
                       aria-haspopup="menu"
                       aria-expanded={open}
                       aria-label={`Statut : ${STATUS_META[t.status].label}`}
-                      className="bg-fill-2 hover:bg-fill text-label text-subhead lg:text-footnote flex h-11 items-center gap-2 rounded-full pr-3 pl-3.5 font-semibold transition-colors active:scale-[0.97] lg:h-8"
+                      className="bg-fill-2 hover:bg-fill text-label text-footnote hit-44 relative flex h-[34px] items-center gap-2 rounded-full pr-2.5 pl-3.5 font-medium transition-colors active:scale-[0.97] lg:h-8"
                     >
                       <span className={cx('h-2 w-2 rounded-full', STATUS_TONE[t.status])} />
                       {STATUS_META[t.status].label}
@@ -1359,10 +1515,18 @@ export function TicketSheet({
                     ))
                   }
                 </GlassMenu>
+                {t.labels.map((l) => (
+                  <span
+                    key={l}
+                    className="bg-fill-3 text-label-2 text-footnote flex h-[34px] items-center rounded-full px-3.5 lg:h-8"
+                  >
+                    {LABEL_NAME[l] ?? l}
+                  </span>
+                ))}
               </div>
 
               {t.blocked_by.length > 0 && (
-                <p className="bg-sys-red/12 text-sys-red rounded-card text-subhead lg:text-footnote mt-3 flex items-center gap-2.5 px-4 py-3">
+                <p className="text-sys-red text-subhead lg:text-footnote mt-3 flex items-center gap-2">
                   <Lock className="h-4 w-4 shrink-0 lg:h-3.5 lg:w-3.5" />
                   Attend {t.blocked_by.map(refLabel).join(', ')} avant de pouvoir avancer.
                 </p>
@@ -1422,7 +1586,7 @@ export function TicketSheet({
                     className={cx(
                       MARKDOWN,
                       !descOpen &&
-                        'max-h-[6lh] overflow-hidden [&_:is(p,ul,ol)]:my-0 [&_:is(p,ul,ol)+:is(p,ul,ol)]:mt-[1lh]'
+                        'max-h-[4lh] overflow-hidden [&_:is(p,ul,ol)]:my-0 [&_:is(p,ul,ol)+:is(p,ul,ol)]:mt-[1lh]'
                     )}
                   >
                     <Streamdown rehypePlugins={ticketRehypePlugins}>{description}</Streamdown>
@@ -1438,24 +1602,9 @@ export function TicketSheet({
                         {descOpen ? 'Moins' : 'Plus'}
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => setEditDesc(description)}
-                      className="text-sys-blue text-body lg:text-subhead -ml-1 flex min-h-11 items-center px-1 lg:min-h-8"
-                    >
-                      Modifier la description
-                    </button>
                   </div>
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setEditDesc('')}
-                  className="text-sys-blue text-body lg:text-subhead mt-4 -ml-1 flex min-h-11 items-center px-1 lg:min-h-8"
-                >
-                  Ajouter une description
-                </button>
-              )}
+              ) : null}
 
               <Section
                 title="Plan"
@@ -1463,14 +1612,19 @@ export function TicketSheet({
                   sectionRefs.current.step = el;
                 }}
                 aside={
-                  <Progress done={t.steps.filter((s) => s.done).length} total={t.steps.length} />
+                  steps.length > 0 && (
+                    <span className="text-label-2 text-footnote tabular-nums">
+                      {stepsDone} sur {steps.length}
+                    </span>
+                  )
                 }
               >
-                {(t.steps.length > 0 || adding === 'step') && (
-                  <Group>
-                    {t.steps.length > 0 && (
+                {/* Sans overflow-hidden : le menu « Ajouter… » de la dernière ligne en sort. */}
+                <div className="cell rounded-card">
+                  <div className="rounded-t-card overflow-hidden">
+                    {steps.length > 0 && (
                       <ul>
-                        {t.steps.map((s) => (
+                        {shownSteps.map((s) => (
                           <li key={s.index} className={cx(SEP, 'before:left-12')}>
                             <button
                               type="button"
@@ -1478,7 +1632,8 @@ export function TicketSheet({
                               aria-checked={s.done}
                               aria-label={s.text}
                               // Cochée tout de suite ; les enregistrements passent dans l'ordre (patch).
-                              onClick={() =>
+                              onClick={() => {
+                                setStepsPin(stepsFrom);
                                 // Le texte accompagne l'index : si le plan a changé ailleurs entre-temps,
                                 // le serveur refuse au lieu de cocher une autre étape.
                                 void patch(
@@ -1489,20 +1644,20 @@ export function TicketSheet({
                                       y.index === s.index ? { ...y, done: !s.done } : y
                                     ),
                                   })
-                                )
-                              }
+                                );
+                              }}
                               className={cx(
                                 'flex min-h-11 w-full items-start gap-3 px-4 py-3 text-left lg:min-h-9 lg:py-2',
                                 ROW_HOVER
                               )}
                             >
                               <span className="pt-px">
-                                <RoundCheck done={s.done} />
+                                <RoundCheck done={s.done} tone="green" />
                               </span>
                               <span
                                 className={cx(
                                   'text-body lg:text-subhead',
-                                  s.done ? 'text-label-2 line-through' : 'text-label'
+                                  s.done ? 'text-label-2' : 'text-label'
                                 )}
                               >
                                 {s.text}
@@ -1512,6 +1667,27 @@ export function TicketSheet({
                         ))}
                       </ul>
                     )}
+                    {steps.length > STEPS_SHOWN &&
+                      (hiddenSteps > 0 || allSteps) &&
+                      adding !== 'step' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStepsPin(null);
+                            setAllSteps((v) => !v);
+                          }}
+                          aria-expanded={allSteps}
+                          className={cx(
+                            'text-sys-blue text-body lg:text-subhead flex min-h-11 w-full items-center px-4 text-left before:left-12 lg:min-h-9',
+                            SEP,
+                            ROW_HOVER
+                          )}
+                        >
+                          {allSteps
+                            ? 'Réduire le plan'
+                            : `${hiddenSteps} autre${hiddenSteps > 1 ? 's' : ''} étape${hiddenSteps > 1 ? 's' : ''}`}
+                        </button>
+                      )}
                     {adding === 'step' && (
                       <AddRow
                         sep={t.steps.length > 0}
@@ -1549,9 +1725,7 @@ export function TicketSheet({
                         />
                       </AddRow>
                     )}
-                  </Group>
-                )}
-                <div className={cx(t.steps.length > 0 || adding === 'step' ? 'mt-2' : '')}>
+                  </div>
                   <GlassMenu
                     label="Ajouter"
                     trigger={(open, toggle) => (
@@ -1560,9 +1734,14 @@ export function TicketSheet({
                         onClick={toggle}
                         aria-haspopup="menu"
                         aria-expanded={open}
-                        className="cell cell-press rounded-card text-sys-blue text-body lg:text-subhead flex min-h-11 w-full items-center gap-3 px-4 lg:min-h-9"
+                        className={cx(
+                          'text-sys-blue text-body lg:text-subhead rounded-b-card flex min-h-11 w-full items-center px-4 text-left lg:min-h-9',
+                          steps.length > 0 || adding === 'step'
+                            ? 'before:bg-separator relative before:absolute before:top-0 before:right-0 before:left-4 before:h-px'
+                            : 'rounded-t-card',
+                          ROW_HOVER
+                        )}
                       >
-                        <Plus className="h-5 w-5 shrink-0 lg:h-4 lg:w-4" strokeWidth={2.25} />
                         Ajouter…
                       </button>
                     )}
@@ -1624,441 +1803,473 @@ export function TicketSheet({
                 </div>
               </Section>
 
-              {showParts && (
-                <Section
-                  title="Parties"
-                  sectionRef={(el) => {
-                    sectionRefs.current.part = el;
-                  }}
-                  aside={
-                    t.children.length > 0 ? (
-                      <Progress
-                        done={t.children.filter((c) => c.status === 'fait').length}
-                        total={t.children.length}
-                      />
-                    ) : null
-                  }
-                >
-                  <Group>
-                    {t.children.length > 0 && (
-                      <ul>
-                        {t.children.map((c) => (
-                          <RefRow
-                            key={refLabel(c)}
-                            r={c}
-                            onOpen={openTicket}
-                            onRemove={() => unlink(c, 'enfant')}
-                          />
-                        ))}
-                      </ul>
-                    )}
-                    {adding === 'part' && (
-                      <AddRow sep={t.children.length > 0} onSubmit={() => void createPart()}>
-                        <input
-                          autoFocus
-                          value={newPart}
-                          onChange={(e) => setNewPart(e.target.value)}
-                          onKeyDown={stopOnEscape}
-                          onBlur={() => !newPart.trim() && setAdding(null)}
-                          placeholder={`Nouvelle partie (sous-ticket de #${number})`}
-                          aria-label="Nouvelle partie"
-                          className={INPUT}
-                        />
-                      </AddRow>
-                    )}
-                  </Group>
-                </Section>
-              )}
-
-              {showLinks && (
-                <Section
-                  title="Liens"
-                  sectionRef={(el) => {
-                    sectionRefs.current.link = el;
-                  }}
-                >
-                  <Group>
-                    {hasLinks && (
-                      <ul>
-                        {t.blocked_by_all.map((r) => (
-                          <RefRow
-                            key={`b${refLabel(r)}`}
-                            r={r}
-                            kind="Bloqué par"
-                            onOpen={openTicket}
-                            onRemove={() => unlink(r, 'bloqué par')}
-                          />
-                        ))}
-                        {t.blocking.map((r) => (
-                          <RefRow
-                            key={`k${refLabel(r)}`}
-                            r={r}
-                            kind="Bloque"
-                            onOpen={openTicket}
-                            onRemove={() => unlink(r, 'bloque')}
-                          />
-                        ))}
-                      </ul>
-                    )}
-                    {adding === 'link' && (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const target = parseLinkTarget(linkNum);
-                          if (target === null) {
-                            toast.error('Numéro attendu : 12, #12 ou propriétaire/dépôt#12');
-                            return;
-                          }
-                          if (target === number) {
-                            toast.error('Un ticket ne se lie pas à lui-même');
-                            return;
-                          }
-                          // Boucle visible depuis la fiche (#7 attend déjà ce ticket) : refusée tout de suite.
-                          // Les boucles plus longues, le backend les refuse avec le chemin complet.
-                          if (linkWouldCycle(t, target, linkKind)) {
-                            toast.error(
-                              `Lien refusé : il créerait une boucle de blocages avec #${target}. Retire d'abord l'autre lien.`
-                            );
-                            return;
-                          }
-                          setLinkNum('');
-                          void patch({ link: target, link_kind: linkKind });
-                        }}
-                        onKeyDown={stopOnEscape}
-                        className={cx(
-                          'flex flex-wrap items-center gap-2 px-3 py-2',
-                          hasLinks && cx(SEP, 'before:left-4')
-                        )}
-                      >
-                        <select
-                          value={linkKind}
-                          onChange={(e) => setLinkKind(e.target.value as typeof linkKind)}
-                          aria-label="Type de lien"
-                          className={cx(FIELD, 'shrink-0')}
-                        >
-                          {LINK_KINDS.map(([id, label]) => (
-                            <option key={id} value={id}>
-                              {label}
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          autoFocus
-                          value={linkNum}
-                          onChange={(e) => setLinkNum(e.target.value)}
-                          placeholder="#123 ou dépôt#12"
-                          aria-label="Numéro du ticket"
-                          className={cx(FIELD, 'w-24 flex-1 lg:w-44 lg:flex-none')}
-                        />
-                        <button type="submit" className={PILL_BTN}>
-                          Lier
-                        </button>
-                        <button type="button" onClick={cancelAdding} className={TEXT_BTN}>
-                          Annuler
-                        </button>
-                      </form>
-                    )}
-                  </Group>
-                </Section>
-              )}
-
-              {showFiles && (
-                <Section
-                  title="Fichiers"
-                  sectionRef={(el) => {
-                    sectionRefs.current.file = el;
-                  }}
-                  aside={
-                    <button
-                      type="button"
-                      onClick={() => fileInput.current?.click()}
-                      className={PILL_BTN}
-                    >
-                      <Upload className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
-                      Joindre
-                    </button>
-                  }
-                >
-                  {files.length === 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => fileInput.current?.click()}
-                      className="rounded-card border-label-3 text-label-2 hover:text-label text-subhead lg:text-footnote w-full border border-dashed px-4 py-5 text-center transition-colors"
-                    >
-                      Dépose une capture, un log, une maquette… (gardé sur la machine maison,
-                      lisible par Claude)
-                    </button>
-                  ) : (
-                    <ul className="grid grid-cols-2 gap-2">
-                      {files.map((f) => {
-                        const href = `${API}/tickets/${number}/files/${encodeURIComponent(f.name)}`;
-                        return (
-                          <li key={f.name} className="cell rounded-card overflow-hidden">
-                            <a
-                              href={href}
-                              target="_blank"
-                              rel="noreferrer"
-                              aria-label={`Ouvrir ${f.name}`}
-                              className="cell-press block"
-                            >
-                              {isImage(f.name) ? (
-                                // eslint-disable-next-line @next/next/no-img-element
-                                <img src={href} alt={f.name} className="h-24 w-full object-cover" />
-                              ) : (
-                                <span className="bg-cell-2 flex h-24 items-center justify-center">
-                                  <FileText className="text-label-2 h-7 w-7" />
-                                </span>
-                              )}
-                            </a>
-                            <div className="flex items-center gap-1 py-1 pr-1 pl-3">
-                              <span className="min-w-0 flex-1">
-                                <span className="text-label text-footnote block truncate">
-                                  {f.name}
-                                </span>
-                                <span className="text-label-2 text-caption tabular-nums">
-                                  {fmtSize(f.size)}
-                                </span>
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => removeFile(f.name)}
-                                className="text-label-2 hover:bg-sys-red/15 hover:text-sys-red flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition lg:h-7 lg:w-7"
-                                aria-label={`Supprimer ${f.name}`}
-                              >
-                                <Trash2 className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
-                              </button>
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                </Section>
-              )}
-
-              {showReminders && (
-                <Section
-                  title="Rappels"
-                  sectionRef={(el) => {
-                    sectionRefs.current.reminder = el;
-                  }}
-                >
-                  <Group>
-                    {t.todo_list.length > 0 && (
-                      <ul>
-                        {t.todo_list.map((td) => (
-                          <li
-                            key={td.id}
-                            className={cx(
-                              'flex min-h-11 items-center gap-1 pr-4 pl-1.5 lg:min-h-9',
-                              SEP,
-                              'before:left-12',
-                              ROW_HOVER
-                            )}
-                          >
-                            <button
-                              type="button"
-                              role="checkbox"
-                              aria-checked={td.done}
-                              onClick={() => void toggleTodo(td.id, !td.done)}
-                              className="flex h-11 w-11 shrink-0 items-center justify-center active:scale-90 lg:h-9 lg:w-9"
-                              aria-label={td.title}
-                            >
-                              <RoundCheck done={td.done} tone="green" />
-                            </button>
-                            {/* Téléphone : la date passe sous le titre, qui garde toute la largeur. */}
-                            <span className="min-w-0 flex-1 py-2.5">
-                              <span
-                                className={cx(
-                                  'text-body lg:text-subhead block',
-                                  td.done ? 'text-label-2 line-through' : 'text-label'
-                                )}
-                              >
-                                {td.title}
-                              </span>
-                              {(td.remind_at || td.due) && (
-                                <span className="text-sys-orange text-footnote mt-0.5 flex items-center gap-1 tabular-nums lg:hidden">
-                                  <Bell className="h-3 w-3" />
-                                  {todoWhenLabel(td).text}
-                                </span>
-                              )}
-                            </span>
-                            {(td.remind_at || td.due) && (
-                              <span className="text-sys-orange text-footnote hidden shrink-0 items-center gap-1 tabular-nums lg:flex">
-                                <Bell className="h-3 w-3" />
-                                {todoWhenLabel(td).text}
-                              </span>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    {adding === 'reminder' && (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void addReminder();
-                        }}
-                        onKeyDown={stopOnEscape}
-                        className={cx(
-                          'flex flex-wrap items-center gap-2 px-3 py-2',
-                          t.todo_list.length > 0 && cx(SEP, 'before:left-4')
-                        )}
-                      >
-                        <input
-                          autoFocus
-                          value={remTitle}
-                          onChange={(e) => setRemTitle(e.target.value)}
-                          placeholder="Me rappeler de…"
-                          aria-label="Rappel"
-                          className={cx(INPUT, 'min-h-11 basis-full px-1 sm:basis-auto lg:min-h-8')}
-                        />
-                        <input
-                          type="datetime-local"
-                          lang="fr"
-                          value={remAt}
-                          onChange={(e) => setRemAt(e.target.value)}
-                          aria-label="Date du rappel"
-                          className={cx(
-                            FIELD,
-                            'flex-1 sm:flex-none',
-                            remAt ? 'text-sys-orange' : 'text-label-2'
-                          )}
-                        />
-                        <button type="submit" className={PILL_BTN}>
-                          Ajouter
-                        </button>
-                        <button type="button" onClick={cancelAdding} className={TEXT_BTN}>
-                          Annuler
-                        </button>
-                      </form>
-                    )}
-                  </Group>
-                </Section>
-              )}
-
-              {sessions.length > 0 && onOpenConversation && (
-                <Section title="Claude">
-                  <ClaudeSessionList
-                    sessions={sessions}
-                    live={live}
-                    onStop={onStopSession}
-                    onOpen={(cid) =>
-                      requestClose(() => leaveHistoryThen(() => onOpenConversation(cid)))
-                    }
-                  />
-                </Section>
-              )}
-
-              {elsewhere.length > 0 && onOpenConversation && (
-                <Section title="Autres dépôts">
-                  <ClaudeSessionList
-                    sessions={elsewhere}
-                    live={[]}
-                    showRepo
-                    onOpen={(cid) =>
-                      requestClose(() => leaveHistoryThen(() => onOpenConversation(cid)))
-                    }
-                  />
-                </Section>
-              )}
-
-              {(t.prs?.length ?? 0) > 0 && (
-                <Section title="Pull requests">
-                  <PullRequestList prs={t.prs} />
-                </Section>
-              )}
-
-              {(t.activity?.length ?? 0) > 0 && (
-                <div ref={activityRef}>
-                  <Section title="Activité">
-                    <Group>
-                      {t.activity!.slice(0, 8).map((a, i) => (
-                        <div key={i} className={cx('px-4 py-2.5', SEP, 'before:left-4')}>
-                          <p className="text-subhead text-label">
-                            <span className={cx('font-semibold', a.external && 'text-sys-green')}>
-                              {a.actor_label}
-                            </span>
-                            {' · '}
-                            {a.action}
-                          </p>
-                          <p className="text-label-2 text-footnote">{ago(a.at)}</p>
-                        </div>
-                      ))}
-                    </Group>
-                  </Section>
-                </div>
-              )}
-
-              <Section title="Journal">
-                {t.comments.length > 0 && (
-                  <Group>
-                    {t.comments.map((c, i) => (
-                      <div key={i} className={cx('px-4 py-3', SEP, 'before:left-4')}>
-                        <p className="text-label-2 text-footnote">
-                          {c.author && <span className="font-semibold">{c.author}</span>}
-                          {c.author && ' · '}
-                          {new Date(c.at).toLocaleString('fr-FR', {
-                            day: 'numeric',
-                            month: 'short',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </p>
-                        <div className={cx(MARKDOWN, 'mt-1')}>
-                          <Streamdown rehypePlugins={ticketRehypePlugins}>{c.body}</Streamdown>
-                        </div>
-                      </div>
-                    ))}
-                  </Group>
-                )}
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (!comment.trim()) return;
-                    const text = comment.trim();
-                    const forNumber = number;
-                    setComment('');
-                    // Échec : la note revient dans le champ (si rien d'autre n'y a été tapé entre-temps).
-                    void patch({ comment: text }).then((ok) => {
-                      if (!ok && numberRef.current === forNumber) setComment((cur) => cur || text);
-                    });
-                  }}
-                  className="bg-fill-3 focus-within:ring-sys-blue/40 mt-2 flex items-end gap-2 rounded-[22px] py-1 pr-1 pl-4 transition-shadow focus-within:ring-2"
-                >
-                  <textarea
-                    value={comment}
-                    onChange={(e) => setComment(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey))
-                        e.currentTarget.form?.requestSubmit();
-                    }}
-                    rows={2}
-                    placeholder={`Note d'avancement, décision…${canHover ? ' (⌘ Entrée)' : ''}`}
-                    aria-label="Note au journal"
-                    className={cx(INPUT, 'resize-none py-2')}
-                  />
-                  <button
-                    type="submit"
-                    disabled={!comment.trim()}
-                    className="btn-tint flex h-11 w-11 shrink-0 items-center justify-center rounded-full lg:h-8 lg:w-8"
-                    aria-label="Ajouter au journal"
+              <div className="cell rounded-card mt-7 overflow-hidden">
+                {sessionCount > 0 && onOpenConversation && (
+                  <Fold
+                    title="Sessions Claude"
+                    value={runningSessions > 0 ? `${runningSessions} en cours` : sessionCount}
+                    open={isOpen('sessions')}
+                    onToggle={() => toggleFold('sessions')}
                   >
-                    <Send className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
-                  </button>
-                </form>
-              </Section>
+                    {sessions.length > 0 && (
+                      <ClaudeSessionList
+                        sessions={sessions}
+                        live={live}
+                        onStop={onStopSession}
+                        onOpen={(cid) =>
+                          requestClose(() => leaveHistoryThen(() => onOpenConversation(cid)))
+                        }
+                      />
+                    )}
+                    {elsewhere.length > 0 && onOpenConversation && (
+                      <Sub title="Autres dépôts">
+                        <ClaudeSessionList
+                          sessions={elsewhere}
+                          live={[]}
+                          showRepo
+                          onOpen={(cid) =>
+                            requestClose(() => leaveHistoryThen(() => onOpenConversation(cid)))
+                          }
+                        />
+                      </Sub>
+                    )}
+                  </Fold>
+                )}
+                {showParts && (
+                  <Fold
+                    title="Parties"
+                    value={
+                      t.children.length > 0 &&
+                      `${t.children.filter((c) => c.status === 'fait').length} sur ${t.children.length}`
+                    }
+                    open={isOpen('parts')}
+                    onToggle={() => toggleFold('parts')}
+                    sectionRef={(el) => {
+                      sectionRefs.current.part = el;
+                    }}
+                  >
+                    <div>
+                      {t.children.length > 0 && (
+                        <ul>
+                          {t.children.map((c) => (
+                            <RefRow
+                              key={refLabel(c)}
+                              r={c}
+                              onOpen={openTicket}
+                              onRemove={() => unlink(c, 'enfant')}
+                            />
+                          ))}
+                        </ul>
+                      )}
+                      {adding === 'part' && (
+                        <AddRow sep={t.children.length > 0} onSubmit={() => void createPart()}>
+                          <input
+                            autoFocus
+                            value={newPart}
+                            onChange={(e) => setNewPart(e.target.value)}
+                            onKeyDown={stopOnEscape}
+                            onBlur={() => !newPart.trim() && setAdding(null)}
+                            placeholder={`Nouvelle partie (sous-ticket de #${number})`}
+                            aria-label="Nouvelle partie"
+                            className={INPUT}
+                          />
+                        </AddRow>
+                      )}
+                    </div>
+                  </Fold>
+                )}
+                {(t.prs?.length ?? 0) > 0 && (
+                  <Fold
+                    title="Pull requests"
+                    value={[t.prs.length, ciLabel(t.prs)].filter(Boolean).join(', ')}
+                    open={isOpen('prs')}
+                    onToggle={() => toggleFold('prs')}
+                  >
+                    <PullRequestList prs={t.prs} />
+                  </Fold>
+                )}
+                {(showLinks || showFiles || showReminders) && (
+                  <Fold
+                    title="Fichiers, liens et rappels"
+                    value={attached > 0 && attached}
+                    open={isOpen('attached')}
+                    onToggle={() => toggleFold('attached')}
+                  >
+                    {showFiles && (
+                      <Sub
+                        title="Fichiers"
+                        sectionRef={(el) => {
+                          sectionRefs.current.file = el;
+                        }}
+                        aside={
+                          <button
+                            type="button"
+                            onClick={() => fileInput.current?.click()}
+                            className={PILL_BTN}
+                          >
+                            <Upload className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+                            Joindre
+                          </button>
+                        }
+                      >
+                        {files.length === 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => fileInput.current?.click()}
+                            className="rounded-card border-label-3 text-label-2 hover:text-label text-subhead lg:text-footnote mx-4 mb-3 w-[calc(100%-2rem)] border border-dashed px-4 py-5 text-center transition-colors"
+                          >
+                            Dépose une capture, un log, une maquette… (gardé sur la machine maison,
+                            lisible par Claude)
+                          </button>
+                        ) : (
+                          <ul className="grid grid-cols-2 gap-2 px-4 pt-1 pb-3">
+                            {files.map((f) => {
+                              const href = `${API}/tickets/${number}/files/${encodeURIComponent(f.name)}`;
+                              return (
+                                <li
+                                  key={f.name}
+                                  className="bg-cell-2 overflow-hidden rounded-[14px]"
+                                >
+                                  <a
+                                    href={href}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    aria-label={`Ouvrir ${f.name}`}
+                                    className="cell-press block"
+                                  >
+                                    {isImage(f.name) ? (
+                                      // eslint-disable-next-line @next/next/no-img-element
+                                      <img
+                                        src={href}
+                                        alt={f.name}
+                                        className="h-24 w-full object-cover"
+                                      />
+                                    ) : (
+                                      <span className="bg-fill-3 flex h-24 items-center justify-center">
+                                        <FileText className="text-label-2 h-7 w-7" />
+                                      </span>
+                                    )}
+                                  </a>
+                                  <div className="flex items-center gap-1 py-1 pr-1 pl-3">
+                                    <span className="min-w-0 flex-1">
+                                      <span className="text-label text-footnote block truncate">
+                                        {f.name}
+                                      </span>
+                                      <span className="text-label-2 text-caption tabular-nums">
+                                        {fmtSize(f.size)}
+                                      </span>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => removeFile(f.name)}
+                                      className="text-label-2 hover:bg-sys-red/15 hover:text-sys-red flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition lg:h-7 lg:w-7"
+                                      aria-label={`Supprimer ${f.name}`}
+                                    >
+                                      <Trash2 className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+                                    </button>
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </Sub>
+                    )}
+                    {showLinks && (
+                      <Sub
+                        title="Liens"
+                        sectionRef={(el) => {
+                          sectionRefs.current.link = el;
+                        }}
+                      >
+                        <div>
+                          {hasLinks && (
+                            <ul>
+                              {t.blocked_by_all.map((r) => (
+                                <RefRow
+                                  key={`b${refLabel(r)}`}
+                                  r={r}
+                                  kind="Bloqué par"
+                                  onOpen={openTicket}
+                                  onRemove={() => unlink(r, 'bloqué par')}
+                                />
+                              ))}
+                              {t.blocking.map((r) => (
+                                <RefRow
+                                  key={`k${refLabel(r)}`}
+                                  r={r}
+                                  kind="Bloque"
+                                  onOpen={openTicket}
+                                  onRemove={() => unlink(r, 'bloque')}
+                                />
+                              ))}
+                            </ul>
+                          )}
+                          {adding === 'link' && (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                const target = parseLinkTarget(linkNum);
+                                if (target === null) {
+                                  toast.error('Numéro attendu : 12, #12 ou propriétaire/dépôt#12');
+                                  return;
+                                }
+                                if (target === number) {
+                                  toast.error('Un ticket ne se lie pas à lui-même');
+                                  return;
+                                }
+                                // Boucle visible depuis la fiche (#7 attend déjà ce ticket) : refusée tout de suite.
+                                // Les boucles plus longues, le backend les refuse avec le chemin complet.
+                                if (linkWouldCycle(t, target, linkKind)) {
+                                  toast.error(
+                                    `Lien refusé : il créerait une boucle de blocages avec #${target}. Retire d'abord l'autre lien.`
+                                  );
+                                  return;
+                                }
+                                setLinkNum('');
+                                void patch({ link: target, link_kind: linkKind });
+                              }}
+                              onKeyDown={stopOnEscape}
+                              className={cx(
+                                'flex flex-wrap items-center gap-2 px-3 py-2',
+                                hasLinks && cx(SEP, 'before:left-4')
+                              )}
+                            >
+                              <select
+                                value={linkKind}
+                                onChange={(e) => setLinkKind(e.target.value as typeof linkKind)}
+                                aria-label="Type de lien"
+                                className={cx(FIELD, 'shrink-0')}
+                              >
+                                {LINK_KINDS.map(([id, label]) => (
+                                  <option key={id} value={id}>
+                                    {label}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                autoFocus
+                                value={linkNum}
+                                onChange={(e) => setLinkNum(e.target.value)}
+                                placeholder="#123 ou dépôt#12"
+                                aria-label="Numéro du ticket"
+                                className={cx(FIELD, 'w-24 flex-1 lg:w-44 lg:flex-none')}
+                              />
+                              <button type="submit" className={PILL_BTN}>
+                                Lier
+                              </button>
+                              <button type="button" onClick={cancelAdding} className={TEXT_BTN}>
+                                Annuler
+                              </button>
+                            </form>
+                          )}
+                        </div>
+                      </Sub>
+                    )}
+                    {showReminders && (
+                      <Sub
+                        title="Rappels"
+                        sectionRef={(el) => {
+                          sectionRefs.current.reminder = el;
+                        }}
+                      >
+                        <div>
+                          {t.todo_list.length > 0 && (
+                            <ul>
+                              {t.todo_list.map((td) => (
+                                <li
+                                  key={td.id}
+                                  className={cx(
+                                    'flex min-h-11 items-center gap-1 pr-4 pl-1.5 lg:min-h-9',
+                                    SEP,
+                                    'before:left-12',
+                                    ROW_HOVER
+                                  )}
+                                >
+                                  <button
+                                    type="button"
+                                    role="checkbox"
+                                    aria-checked={td.done}
+                                    onClick={() => void toggleTodo(td.id, !td.done)}
+                                    className="flex h-11 w-11 shrink-0 items-center justify-center active:scale-90 lg:h-9 lg:w-9"
+                                    aria-label={td.title}
+                                  >
+                                    <RoundCheck done={td.done} tone="green" />
+                                  </button>
+                                  {/* Téléphone : la date passe sous le titre, qui garde toute la largeur. */}
+                                  <span className="min-w-0 flex-1 py-2.5">
+                                    <span
+                                      className={cx(
+                                        'text-body lg:text-subhead block',
+                                        td.done ? 'text-label-2 line-through' : 'text-label'
+                                      )}
+                                    >
+                                      {td.title}
+                                    </span>
+                                    {(td.remind_at || td.due) && (
+                                      <span className="text-label-2 text-footnote mt-0.5 flex items-center gap-1 tabular-nums lg:hidden">
+                                        <Bell className="h-3 w-3" />
+                                        {todoWhenLabel(td).text}
+                                      </span>
+                                    )}
+                                  </span>
+                                  {(td.remind_at || td.due) && (
+                                    <span className="text-label-2 text-footnote hidden shrink-0 items-center gap-1 tabular-nums lg:flex">
+                                      <Bell className="h-3 w-3" />
+                                      {todoWhenLabel(td).text}
+                                    </span>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          {adding === 'reminder' && (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void addReminder();
+                              }}
+                              onKeyDown={stopOnEscape}
+                              className={cx(
+                                'flex flex-wrap items-center gap-2 px-3 py-2',
+                                t.todo_list.length > 0 && cx(SEP, 'before:left-4')
+                              )}
+                            >
+                              <input
+                                autoFocus
+                                value={remTitle}
+                                onChange={(e) => setRemTitle(e.target.value)}
+                                placeholder="Me rappeler de…"
+                                aria-label="Rappel"
+                                className={cx(
+                                  INPUT,
+                                  'min-h-11 basis-full px-1 sm:basis-auto lg:min-h-8'
+                                )}
+                              />
+                              <input
+                                type="datetime-local"
+                                lang="fr"
+                                value={remAt}
+                                onChange={(e) => setRemAt(e.target.value)}
+                                aria-label="Date du rappel"
+                                className={cx(
+                                  FIELD,
+                                  'flex-1 sm:flex-none',
+                                  remAt ? 'text-label' : 'text-label-2'
+                                )}
+                              />
+                              <button type="submit" className={PILL_BTN}>
+                                Ajouter
+                              </button>
+                              <button type="button" onClick={cancelAdding} className={TEXT_BTN}>
+                                Annuler
+                              </button>
+                            </form>
+                          )}
+                        </div>
+                      </Sub>
+                    )}
+                  </Fold>
+                )}
+                <Fold
+                  title="Activité et journal"
+                  value={
+                    t.comments.length > 0 &&
+                    `${t.comments.length} note${t.comments.length > 1 ? 's' : ''}`
+                  }
+                  open={isOpen('journal')}
+                  onToggle={() => toggleFold('journal')}
+                >
+                  {(t.activity?.length ?? 0) > 0 && (
+                    <div ref={activityRef}>
+                      <Sub title="Activité">
+                        <div>
+                          {t.activity!.slice(0, 8).map((a, i) => (
+                            <div key={i} className={cx('px-4 py-2.5', SEP, 'before:left-4')}>
+                              <p className="text-subhead text-label">
+                                <span className="font-semibold">{a.actor_label}</span>
+                                {' · '}
+                                {a.action}
+                              </p>
+                              <p className="text-label-2 text-footnote">{ago(a.at)}</p>
+                            </div>
+                          ))}
+                        </div>
+                      </Sub>
+                    </div>
+                  )}
+                  <Sub title="Journal">
+                    {t.comments.length > 0 && (
+                      <div>
+                        {t.comments.map((c, i) => (
+                          <div key={i} className={cx('px-4 py-3', SEP, 'before:left-4')}>
+                            <p className="text-label-2 text-footnote">
+                              {c.author && <span className="font-semibold">{c.author}</span>}
+                              {c.author && ' · '}
+                              {new Date(c.at).toLocaleString('fr-FR', {
+                                day: 'numeric',
+                                month: 'short',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </p>
+                            <div className={cx(MARKDOWN, 'mt-1')}>
+                              <Streamdown rehypePlugins={ticketRehypePlugins}>{c.body}</Streamdown>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!comment.trim()) return;
+                        const text = comment.trim();
+                        const forNumber = number;
+                        setComment('');
+                        // Échec : la note revient dans le champ (si rien d'autre n'y a été tapé entre-temps).
+                        void patch({ comment: text }).then((ok) => {
+                          if (!ok && numberRef.current === forNumber)
+                            setComment((cur) => cur || text);
+                        });
+                      }}
+                      className="bg-fill-3 focus-within:ring-sys-blue/40 mx-3 mt-2 mb-2 flex items-end gap-2 rounded-[22px] py-1 pr-1 pl-4 transition-shadow focus-within:ring-2"
+                    >
+                      <textarea
+                        value={comment}
+                        onChange={(e) => setComment(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey))
+                            e.currentTarget.form?.requestSubmit();
+                        }}
+                        rows={2}
+                        placeholder={`Note d'avancement, décision…${canHover ? ' (⌘ Entrée)' : ''}`}
+                        aria-label="Note au journal"
+                        className={cx(INPUT, 'resize-none py-2')}
+                      />
+                      <button
+                        type="submit"
+                        disabled={!comment.trim()}
+                        className="btn-tint flex h-11 w-11 shrink-0 items-center justify-center rounded-full lg:h-8 lg:w-8"
+                        aria-label="Ajouter au journal"
+                      >
+                        <Send className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+                      </button>
+                    </form>
+                  </Sub>
+                </Fold>
+              </div>
             </>
           )}
         </div>
 
         {t && (
-          <div className="glass-thick absolute inset-x-0 bottom-0 rounded-none border-x-0! border-b-0! px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+12px)] lg:px-5 lg:pb-4">
+          <div className="border-separator absolute inset-x-0 bottom-0 border-t bg-[#0b0b0d] px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+12px)] lg:px-5 lg:pb-4">
             {/* Le geste suit la situation : suivre la session en cours, voir l'activité d'un agent hors de
                 l'appli (pas de doublon), reprendre la dernière session, ou confier le ticket à Claude. */}
             {agent.kind === 'external' && (
               <p className="text-footnote text-label-2 mb-2 text-center">
-                <span className="text-sys-green font-semibold">{agent.activity.actor_label}</span>
+                <span className="text-label font-medium">{agent.activity.actor_label}</span>
                 {' · '}
                 {agent.activity.action} · {ago(agent.activity.at)}
               </p>
@@ -2069,16 +2280,11 @@ export function TicketSheet({
                 {agent.session.ended_at ? ` · ${ago(agent.session.ended_at)}` : ''}
               </p>
             )}
-            {agent.kind === 'resume' && agent.session.ended_at && (
-              <p className="text-footnote text-label-2 mb-2 text-center">
-                Dernière session Claude {ago(agent.session.ended_at)}
-              </p>
-            )}
             <button
               type="button"
               onClick={() => {
                 if (agent.kind === 'external') {
-                  activityRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  showActivity();
                   return;
                 }
                 requestClose(() =>
@@ -2097,23 +2303,6 @@ export function TicketSheet({
             >
               {agentActionLabel(agent)}
             </button>
-            {(agent.kind === 'external' ||
-              agent.kind === 'resume' ||
-              agent.kind === 'awaiting') && (
-              <button
-                type="button"
-                onClick={() =>
-                  requestClose(() =>
-                    leaveHistoryThen(() => onAsk(ticketPrompt(number, t.title), number))
-                  )
-                }
-                className="text-label-2 text-footnote hit-44 relative mx-auto mt-1.5 block"
-              >
-                {agent.kind === 'external'
-                  ? 'Confier à Claude quand même'
-                  : 'Nouvelle session Claude'}
-              </button>
-            )}
           </div>
         )}
 
