@@ -502,3 +502,29 @@ def test_boucle_par_des_tickets_hors_du_tableau_refusee(depot, monkeypatch):
         asyncio.run(work.ticket_link(1, 2, "bloqué par"))
     assert "#1 attendrait #2, qui attend #3, qui attend #1" in str(err.value)
     assert not any(q.startswith("mutation") for q in asked)
+
+
+def test_boucle_par_un_ancien_ticket_quand_le_bloqueur_est_au_tableau(depot, monkeypatch):
+    """Relecture : #1 et #2 au tableau, #2 attend #3 (ancien, hors tableau), #3 attend #1 : « #1 bloqué par #2 »
+    fermerait la boucle, et #3 doit être lu pour la voir."""
+    def ref(n):
+        return {"number": n, "state": "OPEN", "repository": {"nameWithOwner": "moi/nova"}}
+
+    asked: list[str] = []
+
+    async def fake(query, **variables):
+        asked.append(query)
+        if query.startswith("mutation"):
+            return {}
+        if "i3:issue" in query:
+            return {"repository": {"i3": {"number": 3, "state": "OPEN", "blockedBy": {"nodes": [ref(1)]}}}}
+        return {"repository": {f"i{n}": {"id": f"ID{n}"} for n in range(1, 50)}}
+
+    async def nodes(closed_days):
+        return [_node(1), {**_node(2), "blockedBy": {"nodes": [ref(3)]}}]
+    monkeypatch.setattr(work, "_graphql", fake)
+    monkeypatch.setattr(work, "_board_nodes", nodes)
+    with pytest.raises(ValueError, match="boucle de blocages") as err:
+        asyncio.run(work.ticket_link(1, 2, "bloqué par"))
+    assert "#1 attendrait #2, qui attend #3, qui attend #1" in str(err.value)
+    assert not any(q.startswith("mutation") for q in asked)

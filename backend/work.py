@@ -1576,34 +1576,52 @@ _CHAIN_MAX = 200
 
 
 async def _with_missing_blockers(nodes: list[dict[str, Any]], start: int) -> list[dict[str, Any]]:
-    """Tableau complété des tickets ouverts d'une chaîne d'attente qui n'y sont pas : il ne porte que les 60
-    ouverts les plus récents, et une boucle passant par un ticket plus ancien passait inaperçue. Lus par paquets,
-    au plus _CHAIN_MAX ; un échec (quota, délai) laisse la vérification sur ce qui est connu."""
-    known = {int(n["number"]) for n in nodes if n.get("number") is not None}
-    wanted = {start} - known
-    fetched = 0
-    while wanted and fetched < _CHAIN_MAX:
-        batch = sorted(wanted)[:50]
-        fetched += len(batch)
-        owner, name = _owner_name()
-        q = "query($o:String!,$n:String!){repository(owner:$o,name:$n){" + "".join(
-            f"i{n}:issue(number:{n}){{{_CHAIN_FIELDS}}}" for n in batch) + "}}"
-        try:
-            repo = (await _graphql(q, o=owner, n=name)).get("repository") or {}
-        except (RuntimeError, ValueError):
-            break
-        known.update(batch)
-        wanted -= set(batch)
-        for n in batch:
-            node = repo.get(f"i{n}")
-            if not node:
+    """Tableau complété des tickets ouverts d'une chaîne d'attente partant de `start` qui n'y sont pas : il ne porte
+    que les 60 ouverts les plus récents, et une boucle passant par un ticket plus ancien passait inaperçue. Parcours
+    de proche en proche ; les tickets inconnus atteints sont lus par paquets, au plus _CHAIN_MAX en tout. Un échec
+    (quota, délai) laisse la vérification sur ce qui est connu."""
+    by_number = {int(n["number"]): n for n in nodes if n.get("number") is not None}
+
+    def blockers(node: dict[str, Any]) -> list[int]:
+        out = []
+        for b in (node.get("blockedBy") or {}).get("nodes", []) or []:
+            if b and str(b.get("state", "")).upper() == "OPEN" and \
+                    same_repo((b.get("repository") or {}).get("nameWithOwner") or REPO):
+                out.append(int(b["number"]))
+        return out
+
+    seen, frontier, fetched = {start}, [start], 0
+    while frontier:
+        missing = [n for n in frontier if n not in by_number]
+        if missing and fetched < _CHAIN_MAX:
+            batch = missing[:min(50, _CHAIN_MAX - fetched)]
+            fetched += len(batch)
+            owner, name = _owner_name()
+            q = "query($o:String!,$n:String!){repository(owner:$o,name:$n){" + "".join(
+                f"i{n}:issue(number:{n}){{{_CHAIN_FIELDS}}}" for n in batch) + "}}"
+            try:
+                repo = (await _graphql(q, o=owner, n=name)).get("repository") or {}
+            except (RuntimeError, ValueError):
+                repo = None
+            if repo is None:
+                fetched = _CHAIN_MAX   # plus de lecture : on finit le parcours sur le connu
+            else:
+                for n in batch:
+                    node = repo.get(f"i{n}")
+                    by_number[n] = node or {"number": n, "state": "CLOSED"}
+                    if node:
+                        nodes.append(node)
+            continue   # le même front, maintenant lu (ou laissé de côté au-delà du plafond)
+        nxt = []
+        for n in frontier:
+            node = by_number.get(n)
+            if not node or str(node.get("state", "")).upper() != "OPEN":
                 continue
-            nodes.append(node)
-            for b in (node.get("blockedBy") or {}).get("nodes", []) or []:
-                if b and str(b.get("state", "")).upper() == "OPEN" and \
-                        same_repo((b.get("repository") or {}).get("nameWithOwner") or REPO) and \
-                        int(b["number"]) not in known:
-                    wanted.add(int(b["number"]))
+            for b in blockers(node):
+                if b not in seen:
+                    seen.add(b)
+                    nxt.append(b)
+        frontier = nxt
     return nodes
 
 
