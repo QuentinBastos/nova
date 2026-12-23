@@ -2,7 +2,7 @@
 
 // Zone de saisie du Chat : message, pièces jointes, dictée, choix du cerveau et des permissions.
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUp, Square } from 'lucide-react';
+import { ArrowUp, Globe, Square } from 'lucide-react';
 import { ActivityBar } from './ActivityBar';
 import type { Activity } from './ActivityBar';
 import { DictateButton } from './DictateButton';
@@ -102,6 +102,34 @@ export function Composer({
   // le remplace.
   const [dictating, setDictating] = useState(false);
   const [stopKey, setStopKey] = useState(0);
+  // Quelque chose à envoyer : le bouton Envoyer apparaît, celui du cerveau se réduit à son icône (téléphone).
+  const writing = Boolean(input.trim()) || dictating;
+  // Conversation vocale : les mots entendus se lisent à la place de la consigne.
+  const [heard, setHeard] = useState('');
+  // Dictée lancée sur un champ vide : le micro garde sa place tout à droite, et Envoyer se met à sa gauche. Sinon
+  // Envoyer apparaissait sous le doigt, et le second appui envoyait le message au lieu d'arrêter la dictée.
+  const [micLast, setMicLast] = useState(false);
+  // La réponse vient de finir : le micro prend la place d'Arrêter, un appui un peu tardif ne l'ouvre pas.
+  const [justEnded, setJustEnded] = useState(false);
+  const wasStreaming = useRef(false);
+  useEffect(() => {
+    const ended = wasStreaming.current && !streamingHere;
+    wasStreaming.current = streamingHere;
+    if (!ended) return;
+    setJustEnded(true);
+    const timer = window.setTimeout(() => setJustEnded(false), 600);
+    return () => window.clearTimeout(timer);
+  }, [streamingHere]);
+  /** Rend le focus au champ quand un bouton touché va disparaître ; pas au doigt, où cela ouvrirait le clavier. */
+  const focusField = () => {
+    if (!window.matchMedia('(pointer: coarse)').matches) textareaRef.current?.focus();
+  };
+  const wasTalking = useRef(false);
+  useEffect(() => {
+    if (wasTalking.current && !talk && document.activeElement === document.body && view === 'chat')
+      focusField();
+    wasTalking.current = talk !== null;
+  }, [talk]); // eslint-disable-line react-hooks/exhaustive-deps
   const before = useRef<string | null>(null);
   const write = (heard: string, final: boolean) => {
     const start = before.current ?? input;
@@ -135,89 +163,59 @@ export function Composer({
   return (
     <div
       className={cx(
-        'px-3 pb-[calc(env(safe-area-inset-bottom)+5.5rem)] lg:px-8 lg:pb-5',
+        'px-4 pb-[calc(env(safe-area-inset-bottom)+4.75rem)] lg:px-8 lg:pb-5',
         view !== 'chat' && 'hidden'
       )}
     >
       <div className="mx-auto max-w-3xl">
         {!limitMsgId && limitCard}
-        {continueWith && (
-          <div className="glass-thin text-footnote text-label-2 mb-2 flex w-fit max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-[14px] px-3 py-1.5">
-            <span>Cette conversation est avec {continueWith.label}.</span>
-            <button
-              type="button"
-              onClick={() => void changeMode(continueWith.mode)}
-              className="text-sys-blue hit-44 relative font-medium"
-            >
-              Continuer avec {continueWith.label}
-            </button>
-          </div>
-        )}
-        <ActivityBar
-          activity={activeCid ? activity[activeCid] : undefined}
-          waitingConfirm={Boolean(pendingConfirm)}
-        />
-        {talk && (
-          <div
-            role="status"
-            className="glass-thin text-footnote text-label-2 mb-2 flex items-center gap-3 rounded-[14px] px-3 py-2"
+        {continueWith && !pendingConfirm && !(activeCid && activity[activeCid]) && (
+          <button
+            type="button"
+            onClick={() => void changeMode(continueWith.mode)}
+            className="glass glass-press text-label text-footnote hit-44 relative mb-2.5 flex h-[34px] items-center gap-1.5 rounded-full px-3 font-medium"
           >
-            <span
-              aria-hidden
-              className={cx(
-                'h-2 w-2 shrink-0 rounded-full motion-safe:animate-pulse',
-                talk === 'listening'
-                  ? 'bg-sys-red'
-                  : talk === 'speaking'
-                    ? 'bg-sys-green'
-                    : 'bg-sys-blue'
-              )}
-            />
-            <span className="min-w-0 flex-1">
-              <span className="text-label font-medium">Conversation vocale</span> ·{' '}
-              {talk === 'listening'
-                ? 'je t’écoute, le message part quand tu te tais'
-                : talk === 'thinking'
-                  ? 'Nova réfléchit'
-                  : 'Nova te répond'}
-            </span>
-            <button
-              type="button"
-              onClick={() => endTalk()}
-              className="text-sys-blue hit-44 relative shrink-0 font-semibold"
-            >
-              Terminer
-            </button>
-          </div>
+            <Globe className="h-[15px] w-[15px]" aria-hidden />
+            Continuer avec {continueWith.label}
+          </button>
         )}
-        <div className="glass rounded-[26px] p-2 transition-shadow focus-within:shadow-[0_0_0_2px_rgb(10_132_255/0.5),0_12px_40px_-12px_rgb(0_0_0/0.55)]">
-          <textarea
-            ref={textareaRef}
-            aria-label="Message à Nova"
-            rows={1}
-            value={input}
-            readOnly={dictating}
-            onChange={(e) => {
-              setInput(e.target.value);
-            }}
-            onKeyDown={(e) => {
-              // Entrée qui valide un caractère composé (accents de macOS, japonais, chinois) : pas un envoi.
-              // Sur un écran tactile, Entrée va à la ligne ; on envoie avec le bouton.
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (
-                e.key === 'Enter' &&
-                !e.shiftKey &&
-                !window.matchMedia('(pointer: coarse)').matches
-              ) {
-                e.preventDefault();
-                send();
-              }
-            }}
-            placeholder={dictating ? 'Je t’écoute…' : "Demande n'importe quoi à Nova…"}
-            className="placeholder:text-label-3 max-h-44 w-full resize-none bg-transparent px-3 pt-2 pb-1 text-[16px] outline-none lg:text-[15px]"
+        <div className="glass rounded-[26px] transition-[border-color] focus-within:border-white/25">
+          <ActivityBar
+            activity={activeCid ? activity[activeCid] : undefined}
+            waitingConfirm={Boolean(pendingConfirm)}
           />
-          <div className="flex items-center gap-1.5 px-1 pt-1">
+          {talk && (
+            <div className="flex items-center gap-3 py-2.5 pr-2 pl-5">
+              <div className="min-w-0 flex-1">
+                <p role="status" className="text-label text-callout">
+                  <span className="sr-only">Conversation vocale : </span>
+                  {talk === 'listening'
+                    ? 'Je t’écoute'
+                    : talk === 'thinking'
+                      ? 'Nova réfléchit'
+                      : 'Nova te répond'}
+                </p>
+                {/* Hors de la zone annoncée : un lecteur d'écran relirait les mots pendant que le micro écoute. */}
+                {talk === 'listening' && (
+                  <p className="text-label-2 text-footnote line-clamp-3">
+                    {heard || 'Le message part quand tu te tais'}
+                  </p>
+                )}
+              </div>
+              {/* Au téléphone, le bouton central de la barre du bas arrête la conversation. */}
+              <button
+                type="button"
+                onClick={() => endTalk()}
+                className="bg-fill-2 text-label text-footnote hit-44 relative hidden h-9 shrink-0 items-center rounded-full px-3.5 font-medium lg:flex"
+              >
+                Terminer
+              </button>
+            </div>
+          )}
+          {/* Pendant la conversation vocale, la rangée est cachée mais reste montée : c'est sa dictée qui écoute. */}
+          <div className={cx('items-end gap-1 p-1.5', talk ? 'hidden' : 'flex')}>
             <EngineControl
+              compact={writing}
               mode={mode}
               permMode={permMode}
               confirmCritical={confirmCritical}
@@ -231,40 +229,69 @@ export function Composer({
               changeMode={changeMode}
               changePermission={changePermission}
             />
-
-            <span className="flex-1" />
-            <DictateButton
-              disabled={streaming}
-              autoStart={dictateNow}
-              onAutoStart={() => setDictateNow(false)}
-              handsFree={talk !== null}
-              cancelKey={talkCancel}
-              onNothing={() => endTalk('Conversation vocale terminée')}
-              stopKey={stopKey}
-              onBusy={(busy) => {
-                setDictating(busy);
-                // Rien d'entendu ou dictée ratée : rien ne part.
-                if (!busy) sendAfter.current = false;
+            <textarea
+              ref={textareaRef}
+              aria-label="Message à Nova"
+              rows={1}
+              value={input}
+              readOnly={dictating}
+              onChange={(e) => {
+                setInput(e.target.value);
               }}
-              onLive={(t) => {
-                if (t !== null) write(t, false);
-                else if (before.current !== null) {
-                  setInput(before.current);
-                  before.current = null;
+              onKeyDown={(e) => {
+                // Entrée qui valide un caractère composé (accents de macOS, japonais, chinois) : pas un envoi.
+                // Sur un écran tactile, Entrée va à la ligne ; on envoie avec le bouton.
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (
+                  e.key === 'Enter' &&
+                  !e.shiftKey &&
+                  !window.matchMedia('(pointer: coarse)').matches
+                ) {
+                  e.preventDefault();
+                  send();
                 }
               }}
-              onText={(t, sure) => {
-                if (talkRef.current) {
-                  if (before.current !== null) setInput(before.current);
-                  before.current = null;
-                  void talkTurn(t);
-                  return;
-                }
-                const text = write(t, true);
-                if (sendAfter.current && sure) setToSend(text);
-                else requestAnimationFrame(() => textareaRef.current?.focus());
-              }}
+              placeholder={dictating ? 'Je t’écoute…' : 'Demande à Nova…'}
+              className="placeholder:text-label-3 max-h-44 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-[16px] leading-[22px] outline-none placeholder:whitespace-nowrap lg:py-[7px] lg:text-[15px]"
             />
+            <span className={cx('flex shrink-0', dictating && micLast && 'order-last')}>
+              <DictateButton
+                disabled={streaming || justEnded}
+                autoStart={dictateNow}
+                onAutoStart={() => setDictateNow(false)}
+                handsFree={talk !== null}
+                cancelKey={talkCancel}
+                onNothing={() => endTalk('Conversation vocale terminée')}
+                onFail={() => endTalk()}
+                stopKey={stopKey}
+                onBusy={(busy) => {
+                  if (busy && !dictating) setMicLast(!input.trim());
+                  setDictating(busy);
+                  // Rien d'entendu ou dictée ratée : rien ne part.
+                  if (!busy) sendAfter.current = false;
+                }}
+                onLive={(t) => {
+                  setHeard(t ?? '');
+                  if (t !== null) write(t, false);
+                  else if (before.current !== null) {
+                    setInput(before.current);
+                    before.current = null;
+                  }
+                }}
+                onText={(t, sure) => {
+                  setHeard('');
+                  if (talkRef.current) {
+                    if (before.current !== null) setInput(before.current);
+                    before.current = null;
+                    void talkTurn(t);
+                    return;
+                  }
+                  const text = write(t, true);
+                  if (sendAfter.current && sure) setToSend(text);
+                  else requestAnimationFrame(() => textareaRef.current?.focus());
+                }}
+              />
+            </span>
             {streamingHere ? (
               <button
                 onClick={() => {
@@ -274,18 +301,22 @@ export function Composer({
                   if (target) void stopConversation(target);
                   stoppingRef.current = true;
                   abortRef.current?.abort();
+                  focusField();
                 }}
-                className="bg-sys-red/20 text-sys-red hit-44 relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+                className="bg-sys-red/20 text-sys-red hit-44 relative flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full lg:h-9 lg:w-9"
                 title="Arrêter"
                 aria-label="Arrêter"
               >
                 <Square className="h-3.5 w-3.5 fill-current" />
               </button>
-            ) : (
+            ) : writing ? (
               <button
-                onClick={send}
-                disabled={(!input.trim() && !dictating) || streaming}
-                className="btn-tint hit-44 relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full"
+                onClick={() => {
+                  send();
+                  focusField();
+                }}
+                disabled={streaming}
+                className="btn-tint hit-44 relative flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full lg:h-9 lg:w-9"
                 title={
                   streaming
                     ? 'Une réponse s’écrit dans une autre conversation : envoi possible à sa fin'
@@ -295,7 +326,7 @@ export function Composer({
               >
                 <ArrowUp className="h-4.5 w-4.5" strokeWidth={2.5} />
               </button>
-            )}
+            ) : null}
           </div>
         </div>
       </div>

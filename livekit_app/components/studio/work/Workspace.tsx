@@ -4,10 +4,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   BellOff,
-  ChevronRight,
   ListFilter,
   Loader2,
-  Lock,
   Plus,
   RefreshCw,
   Search,
@@ -21,22 +19,19 @@ import { TAILSCALE_ANDROID, canOpenTailscale } from '../offline';
 import { useProfile } from '../profile';
 import { GlassMenu, IconButton, MenuItem, Segmented, cx } from '../ui';
 import { AgendaView } from './AgendaView';
-import { Board, Progress } from './Board';
+import { Board } from './Board';
 import { TodoRail } from './TodoRail';
 import {
-  STATUS_META,
   type TicketCard,
   type TicketFull,
   type TicketStatus,
   type WorkData,
   call,
-  compareTodoWhen,
   fold,
   requestTodoFocus,
   ticketBlocked,
   ticketRunning,
   todoBucket,
-  todoWhenLabel,
 } from './api';
 import { usePushNotifications } from './push';
 import { whenRead } from './when';
@@ -716,123 +711,6 @@ function TicketCreate({ onDone }: { onDone: (n?: number) => void }) {
           Créer le ticket
         </button>
       </form>
-    </div>
-  );
-}
-
-/** Bandeau de l'accueil du chat : ce qui est en cours, bloqué, et les rappels du jour. */
-export function WorkStrip({
-  data,
-  onOpen,
-  onShowTickets,
-  onShowTodo,
-}: {
-  data: WorkData;
-  onOpen: (n: number) => void;
-  onShowTickets: () => void;
-  onShowTodo: () => void;
-}) {
-  const { board, todos } = data;
-  // En cours d'abord, bloqués ensuite (le titre le dit).
-  const active = (board ?? [])
-    .filter((t) => ticketRunning(t) || ticketBlocked(t))
-    .sort((a, z) => Number(ticketBlocked(a)) - Number(ticketBlocked(z)));
-  // En retard d'abord, puis du jour, chacun par heure : comme la vue Aujourd'hui.
-  const due = (todos ?? [])
-    .filter((t) => ['retard', 'aujourdhui'].includes(todoBucket(t)))
-    .sort(
-      (a, z) =>
-        Number(todoBucket(a) !== 'retard') - Number(todoBucket(z) !== 'retard') ||
-        compareTodoWhen(a, z)
-    );
-  if (!board && !todos) return null;
-
-  return (
-    <div className="mb-6 space-y-4">
-      {active.length > 0 && (
-        <div>
-          <button
-            onClick={onShowTickets}
-            className="text-label-2 hover:text-label hit-44 relative mb-2 flex items-center gap-1 px-1 text-[13px] font-semibold"
-          >
-            En cours et bloqués <ChevronRight className="h-3.5 w-3.5" />
-          </button>
-          <div className="grid gap-2.5 sm:grid-cols-2">
-            {active.slice(0, 4).map((t) => (
-              <button
-                key={t.number}
-                onClick={() => onOpen(t.number)}
-                className="cell cell-press rounded-card px-4 py-3 text-left"
-              >
-                <span className="text-label-2 text-footnote flex items-center gap-1.5">
-                  <span className={cx('h-2 w-2 rounded-full', STATUS_META[t.status].dot)} />
-                  {STATUS_META[t.status].label} · #{t.number}
-                  {t.blocked_by.length > 0 && <Lock className="text-sys-red h-3 w-3" />}
-                </span>
-                <span className="text-label text-headline lg:text-subhead mt-1 line-clamp-2 block font-semibold">
-                  {t.title}
-                </span>
-                {t.steps_total > 0 && (
-                  <span className="mt-2 block">
-                    <Progress done={t.steps_done} total={t.steps_total} wide />
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-      {due.length > 0 && (
-        <div>
-          <button
-            onClick={onShowTodo}
-            className="text-label-2 hover:text-label hit-44 relative mb-2 flex items-center gap-1 px-1 text-[13px] font-semibold"
-          >
-            Rappels du jour <ChevronRight className="h-3.5 w-3.5" />
-          </button>
-          <div className="cell divide-separator rounded-card divide-y overflow-hidden">
-            {due.slice(0, 4).map((t) => (
-              <button
-                key={`t${t.id}`}
-                onClick={() => {
-                  if (t.ticket) return onOpen(t.ticket);
-                  requestTodoFocus(t.id);
-                  onShowTodo();
-                }}
-                className="hover:bg-cell-hover flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors"
-              >
-                <span className="bg-sys-orange/20 text-sys-orange flex h-7 w-7 shrink-0 items-center justify-center rounded-full">
-                  <Bell className="h-3.5 w-3.5" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="text-label text-body lg:text-subhead line-clamp-2 block">
-                    {t.title}
-                  </span>
-                  <span
-                    className={cx(
-                      'text-[12px]',
-                      todoBucket(t) === 'retard' ? 'text-sys-red' : 'text-label-2'
-                    )}
-                  >
-                    {todoBucket(t) === 'retard' ? 'En retard · ' : ''}
-                    {todoWhenLabel(t).text}
-                    {t.ticket ? ` · #${t.ticket}` : ''}
-                  </span>
-                </span>
-                <ChevronRight className="text-label-4 h-4 w-4 shrink-0" />
-              </button>
-            ))}
-            {due.length > 4 && (
-              <button
-                onClick={onShowTodo}
-                className="text-sys-blue hover:bg-cell-hover text-footnote flex min-h-11 w-full items-center px-3.5 text-left font-medium transition-colors"
-              >
-                {due.length - 4} autre{due.length - 4 > 1 ? 's' : ''} dans la Todo
-              </button>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

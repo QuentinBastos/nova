@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { cx } from './ui';
 
-// Barre d'état au-dessus du champ de saisie : quel cerveau travaille, sur quelle étape, depuis quand.
+// Ligne d'état en haut de la capsule de saisie : sur quelle étape Nova travaille, depuis quand.
 // Alimentée par les événements « activity » du backend (diffusés à toutes les fenêtres, machine maison et téléphone).
 
 export type Activity = {
@@ -25,13 +25,13 @@ function elapsed(since?: number): string {
 }
 
 /** Trois points bleus dont l'opacité varie doucement, décalés : « en cours », sans halo. */
-function WorkingDots() {
+export function WorkingDots() {
   return (
     <span aria-hidden className="flex shrink-0 items-center gap-[3px]">
       {[0, 200, 400].map((delay) => (
         <span
           key={delay}
-          className="bg-sys-blue h-1.5 w-1.5 animate-pulse rounded-full motion-reduce:animate-none"
+          className="bg-sys-blue h-[5px] w-[5px] animate-pulse rounded-full motion-reduce:animate-none"
           style={{ animationDelay: `${delay}ms` }}
         />
       ))}
@@ -58,20 +58,16 @@ export function ActivityBar({
 
   return (
     <div
+      title={activity?.engine || undefined}
       className={cx(
-        'glass animate-rise text-footnote lg:text-caption mb-2 flex min-h-9 items-center gap-2.5 rounded-full py-1.5 pr-3.5 pl-3',
+        'text-footnote flex items-center gap-2.5 px-4 pt-3 pb-0.5',
         waiting ? 'text-sys-orange' : 'text-label-2'
       )}
     >
-      {waiting ? <ShieldAlert className="text-sys-orange h-4 w-4 shrink-0" /> : <WorkingDots />}
-      {activity?.engine && (
-        <span className="bg-fill-2 text-label text-caption shrink-0 rounded-full px-2 py-0.5 font-medium">
-          {activity.engine}
-        </span>
-      )}
+      {waiting ? <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden /> : <WorkingDots />}
       <span className="min-w-0 flex-1 truncate">
         {waitingConfirm
-          ? 'Attend ta validation (bandeau ci-dessus)'
+          ? 'Attend ta réponse, juste au-dessus'
           : activity?.label || 'Nova travaille'}
       </span>
       {activity?.since && (

@@ -157,6 +157,8 @@ export interface ConfirmRequest {
   reason: string;
   risk: string;
   timeout_s: number;
+  /** Perte de données possible. */
+  destructive?: boolean;
   /** Saisie demandée par un serveur MCP (mot de passe maître Bitwarden…). */
   fields?: { name: string; label: string; secret: boolean }[];
 }

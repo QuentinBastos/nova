@@ -1,51 +1,51 @@
 'use client';
 
-// Carte d'un outil appelé par l'agent dans le fil du Chat : état, durée, arguments, capture.
+// Ligne d'un outil appelé par Nova, dans la liste dépliée au-dessus de sa réponse : ce qu'il a fait, son état ; au
+// toucher, ses arguments, son résultat, sa durée et la capture du navigateur.
 import { useState } from 'react';
-import { Check, ChevronRight, Loader2, X } from 'lucide-react';
+import { Check, Loader2, Minus } from 'lucide-react';
+import { toolTitle } from './toolNames';
 import type { ToolInvocation } from './types';
-import { cx } from './ui';
 
-export const RISK_LABEL: Record<string, string> = {
-  write_local: 'Modifie la machine maison',
-  external_critical: 'Action externe',
-  secret: 'Secret',
-};
+export const isRunning = (t: ToolInvocation) =>
+  t.state === 'pending' || t.state === 'running' || t.state === 'progress';
 
 export function ToolCard({ tool }: { tool: ToolInvocation }) {
   const [open, setOpen] = useState(Boolean(tool.screenshotUrl));
-  const running = tool.state === 'pending' || tool.state === 'running' || tool.state === 'progress';
-  const denied = tool.state === 'denied';
-  const cut = tool.state === 'interrupted';
+  const { label, icon: Icon, detail } = toolTitle(tool.name, tool.args);
+  const facts = [tool.name, tool.ms ? `${tool.ms.toLocaleString('fr-FR')} ms` : ''].filter(Boolean);
   return (
-    <div className="cell rounded-[12px] px-3 py-2">
+    <div>
       <button
+        type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="flex min-h-8 w-full items-center justify-between gap-2 text-left"
+        className="hover:bg-cell-hover text-subhead flex min-h-11 w-full items-center gap-3 px-4 py-2 text-left transition-colors lg:min-h-9 lg:text-[13px]"
       >
-        <span className="flex min-w-0 items-center gap-2">
-          {running ? (
-            <Loader2 className="text-sys-blue h-3.5 w-3.5 shrink-0 animate-spin" />
-          ) : denied ? (
-            <X className="text-sys-red h-3.5 w-3.5 shrink-0" />
-          ) : cut ? (
-            <X className="text-label-3 h-3.5 w-3.5 shrink-0" />
-          ) : (
-            <Check className="text-sys-green h-3.5 w-3.5 shrink-0" />
+        <Icon className="text-label-2 h-4 w-4 shrink-0" aria-hidden />
+        <span className="text-label min-w-0 flex-1 truncate">
+          {label}
+          {(tool.text || detail) && (
+            <span className="text-label-2">
+              {' : '}
+              {isRunning(tool) && tool.text ? tool.text : detail || tool.text}
+            </span>
           )}
-          <span className="text-label truncate font-mono text-[12px]">{tool.name}</span>
-          {tool.text && <span className="text-label-2 text-footnote truncate">{tool.text}</span>}
         </span>
-        <span className="text-label-2 text-caption flex shrink-0 items-center gap-1 tabular-nums">
-          {denied ? 'refusé' : cut ? 'interrompu' : running ? 'en cours' : `${tool.ms ?? 0} ms`}
-          <ChevronRight className={cx('h-3.5 w-3.5 transition-transform', open && 'rotate-90')} />
-        </span>
+        {isRunning(tool) ? (
+          <Loader2 className="text-sys-blue h-4 w-4 shrink-0 animate-spin" aria-label="en cours" />
+        ) : tool.state === 'denied' ? (
+          <span className="text-sys-red text-footnote shrink-0">Refusé</span>
+        ) : tool.state === 'interrupted' ? (
+          <Minus className="text-label-2 h-4 w-4 shrink-0" aria-label="interrompu" />
+        ) : (
+          <Check className="text-label-2 h-4 w-4 shrink-0" aria-label="fait" />
+        )}
       </button>
       {open && (
-        <div className="border-separator mt-2 space-y-2 border-t pt-2">
-          {tool.args && (
-            <pre className="bg-fill-3 text-label-2 max-h-32 overflow-auto rounded-[8px] p-2 font-mono text-[12px]">
+        <div className="space-y-2 px-4 pb-3">
+          {tool.args && Object.keys(tool.args).length > 0 && (
+            <pre className="bg-fill-3 text-label-2 max-h-32 overflow-auto rounded-[10px] p-2.5 font-mono text-[12px] [overflow-wrap:anywhere] whitespace-pre-wrap">
               {JSON.stringify(tool.args, null, 2)}
             </pre>
           )}
@@ -58,10 +58,11 @@ export function ToolCard({ tool }: { tool: ToolInvocation }) {
             />
           )}
           {tool.preview && !tool.screenshotUrl && (
-            <pre className="bg-fill-3 text-label-2 max-h-32 overflow-auto rounded-[8px] p-2 font-mono text-[12px]">
+            <pre className="bg-fill-3 text-label-2 max-h-32 overflow-auto rounded-[10px] p-2.5 font-mono text-[12px] [overflow-wrap:anywhere] whitespace-pre-wrap">
               {tool.preview}
             </pre>
           )}
+          <p className="text-label-2 text-caption tabular-nums">{facts.join(', ')}</p>
         </div>
       )}
     </div>

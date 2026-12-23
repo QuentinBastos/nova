@@ -51,7 +51,10 @@ export function EngineControl({
           className="bg-fill-2 text-label hit-44 text-footnote relative flex h-[38px] shrink-0 items-center gap-1.5 rounded-full px-3 font-medium whitespace-nowrap transition-colors lg:h-9"
         >
           <current.icon className="h-4 w-4 shrink-0" aria-hidden />
-          <span className={cx(compact && 'hidden lg:inline')}>{current.label}</span>
+          {/* Écran très étroit : l'icône seule, la consigne du champ garde sa place. */}
+          <span className={compact ? 'hidden lg:inline' : 'max-[359px]:hidden'}>
+            {current.label}
+          </span>
           {free && <ShieldOff className="text-sys-red h-4 w-4 shrink-0" aria-hidden />}
         </button>
       )}

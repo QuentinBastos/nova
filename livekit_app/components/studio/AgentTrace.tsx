@@ -21,9 +21,9 @@ import {
   type AgentState,
   type QuestionEvent,
   type TaskEvent,
+  type TimelineItem,
   type ToolEvent,
   groupSummary,
-  timeline,
 } from './agentEvents';
 import { chatRehypePlugins } from './safeMarkdown';
 import { cx } from './ui';
@@ -394,22 +394,22 @@ function FilesLine({ files }: { files: { path: string; action: string }[] }) {
   );
 }
 
-/** Fil du récit, au-dessus de la réponse. `limitCard` : carte d'action de la limite d'utilisation (dernière
- *  réponse seulement) ; sinon la limite est rappelée en une ligne. */
+/** Une part du récit, déjà choisie par AnswerHead : le travail (replié) ou ce qui attend l'utilisateur. `limitCard` :
+ *  carte d'action de la limite d'utilisation (dernière réponse seulement) ; sinon la limite est rappelée en une ligne. */
 export function AgentTimeline({
-  events,
-  answer,
+  items,
+  files: events = [],
   live,
   onAnswer,
   limitCard,
 }: {
-  events: AgentEvent[];
-  answer: string;
+  items: TimelineItem[];
+  /** Événements où trouver les fichiers modifiés. */
+  files?: AgentEvent[];
   live: boolean;
   onAnswer?: AnswerQuestion;
   limitCard?: React.ReactNode;
 }) {
-  const items = timeline(events, answer);
   const files = events.find((e) => e.kind === 'files');
   if (!items.length && !files) return null;
   return (

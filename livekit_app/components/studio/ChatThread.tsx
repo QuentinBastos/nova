@@ -3,20 +3,15 @@
 // Fil de la conversation : messages, récit des agents, outils, questions, limite d'une IA, accueil et raccourcis.
 import { Loader2, Monitor } from 'lucide-react';
 import { Streamdown } from 'streamdown';
-import { AgentTimeline, AgentTodos } from './AgentTrace';
+import { AgentTodos } from './AgentTrace';
 import type { AnswerQuestion } from './AgentTrace';
-import { EnginePill } from './EnginePill';
+import { AnswerHead } from './AnswerHead';
 import { LocalModelCard } from './LocalModelCard';
-import { ToolCard } from './ToolCard';
 import type { DesktopNode } from './desktopNode';
-import type { Profile } from './profile';
 import { chatRehypePlugins } from './safeMarkdown';
-import { AGENT_PROGRESS, QUICK_PROMPTS } from './studioOptions';
-import type { View } from './studioOptions';
+import { QUICK_PROMPTS } from './studioOptions';
 import type { ChatMessage, Mode, StatusPayload } from './types';
 import { cx } from './ui';
-import { WorkStrip } from './work/Workspace';
-import type { WorkData } from './work/api';
 
 export function ChatThread({
   activeCid,
@@ -31,19 +26,16 @@ export function ChatThread({
   localModelMissing,
   messages,
   onChatScroll,
-  profile,
   scrollRef,
   sendMessage,
   setDesktopPower,
   setInput,
   setMessages,
-  setOpenTicket,
-  setView,
   status,
   streaming,
   streamingHere,
+  talking,
   textareaRef,
-  work,
 }: {
   activeCid: string | null;
   /** Un tour tourne dans la conversation affichée, suivi par ce client ou non. */
@@ -58,7 +50,6 @@ export function ChatThread({
   localModelMissing: boolean;
   messages: ChatMessage[];
   onChatScroll: () => void;
-  profile: Profile;
   scrollRef: React.RefObject<HTMLDivElement | null>;
   sendMessage: (
     overrideText?: string | undefined,
@@ -75,41 +66,39 @@ export function ChatThread({
   setDesktopPower: (turnOn: boolean) => Promise<void>;
   setInput: React.Dispatch<React.SetStateAction<string>>;
   setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
-  setOpenTicket: React.Dispatch<React.SetStateAction<number | null>>;
-  setView: (v: View, fromHistory?: boolean) => void;
   status: StatusPayload | null;
   streaming: boolean;
   streamingHere: boolean;
+  /** Conversation vocale en cours : l'écran vide ne propose plus rien, Nova écoute. */
+  talking: boolean;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
-  work: WorkData;
 }) {
   return (
     <div
       ref={scrollRef}
       onScroll={onChatScroll}
-      className="flex-1 overflow-y-auto px-4 pt-4 pb-4 lg:px-8 lg:pt-10"
+      className="flex flex-1 flex-col overflow-y-auto px-4 pt-4 pb-4 lg:px-8 lg:pt-10"
     >
       <div
         role="log"
         aria-live="off"
         aria-label="Conversation"
-        className="mx-auto max-w-3xl space-y-6"
+        className={cx(
+          'mx-auto w-full max-w-3xl space-y-7',
+          messages.length === 0 && 'flex flex-1 flex-col'
+        )}
       >
         {messages.length === 0 && (
-          <div className="pb-6">
-            <div className="mb-8 text-center lg:mb-10">
+          <>
+            <div className="flex flex-1 flex-col items-center justify-center gap-5 py-6 text-center">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src="/icons/nova-mark.svg" alt="" className="mx-auto mb-4 h-14 w-14" />
-              <h1 className="text-label text-title1 font-bold tracking-tight">
-                Que veux-tu que je fasse ?
-              </h1>
-              <p className="text-label-2 text-subhead mx-auto mt-2 max-w-md">
-                Fichiers, mails, Bitwarden, navigateur
-                {profile.tickets_label ? `, ${profile.tickets_label}` : ''}. Synchronisé entre tous
-                tes appareils.
-              </p>
+              <img src="/icons/nova-mark.svg" alt="" className="h-14 w-14" />
+              {!talking && (
+                <h1 className="text-label text-title1 font-bold tracking-tight">
+                  Que veux-tu que je fasse ?
+                </h1>
+              )}
             </div>
-
             {localModelMissing && status && (
               <LocalModelCard
                 model={status.nodes.mac.model}
@@ -118,42 +107,34 @@ export function ChatThread({
                 embedMissing={status.nodes.mac.embed_installed === false}
               />
             )}
-
-            <WorkStrip
-              data={work}
-              onOpen={setOpenTicket}
-              onShowTickets={() => setView('tickets')}
-              onShowTodo={() => setView('todo')}
-            />
-
-            <p className="text-label-2 text-footnote mb-2 px-4 font-semibold">Raccourcis</p>
-            <div className="cell rounded-card divide-inset overflow-hidden [--sep-inset:60px]">
-              {QUICK_PROMPTS.map((q) => {
-                const Icon = q.icon;
-                return (
+            {/* Des idées sous le pouce : une rangée qui défile au téléphone, plusieurs lignes sur grand écran. */}
+            {!talking && (
+              <div
+                role="group"
+                aria-label="Raccourcis"
+                className="-mx-4 flex shrink-0 scrollbar-none gap-2 overflow-x-auto px-4 lg:mx-0 lg:flex-wrap lg:justify-center lg:px-0"
+              >
+                {QUICK_PROMPTS.map(({ icon: Icon, title, prompt }) => (
                   <button
-                    key={q.title}
+                    key={title}
+                    type="button"
+                    title={prompt}
                     onClick={() => {
                       // Raccourci à compléter (« …le sujet : ») : il attend dans le champ, pas envoyé vide.
-                      if (q.prompt.trimEnd().endsWith(':')) {
-                        setInput(q.prompt);
+                      if (prompt.trimEnd().endsWith(':')) {
+                        setInput(prompt);
                         requestAnimationFrame(() => textareaRef.current?.focus());
-                      } else void sendMessage(q.prompt);
+                      } else void sendMessage(prompt);
                     }}
-                    className="hover:bg-cell-hover flex w-full items-center gap-3 px-4 py-3 text-left transition-colors"
+                    className="glass glass-press text-label text-subhead lg:text-footnote hit-44 relative flex h-11 shrink-0 items-center gap-2 rounded-full px-4 font-medium whitespace-nowrap lg:h-9 lg:px-3.5"
                   >
-                    <span className="bg-sys-blue/15 text-sys-blue flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
-                      <Icon className="h-4 w-4" />
-                    </span>
-                    <span className="min-w-0">
-                      <span className="text-label text-body lg:text-subhead block">{q.title}</span>
-                      <span className="text-label-2 text-footnote block truncate">{q.prompt}</span>
-                    </span>
+                    <Icon className="h-4 w-4" aria-hidden />
+                    {title}
                   </button>
-                );
-              })}
-            </div>
-          </div>
+                ))}
+              </div>
+            )}
+          </>
         )}
 
         {messages.map((msg) => (
@@ -162,12 +143,17 @@ export function ChatThread({
             className={cx('flex flex-col', msg.role === 'user' ? 'items-end' : 'items-start')}
           >
             {msg.role === 'user' ? (
-              <div className="bg-sys-blue-fill max-w-[85%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-[15px] leading-snug [overflow-wrap:anywhere] whitespace-pre-wrap text-white">
+              <div className="bg-sys-blue-fill max-w-[85%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-[16px] leading-[22px] text-pretty [overflow-wrap:anywhere] whitespace-pre-wrap text-white lg:text-[15px]">
                 {msg.content}
               </div>
             ) : (
               <div className="w-full space-y-3">
-                <EnginePill msg={msg} />
+                <AnswerHead
+                  msg={msg}
+                  live={isLive(msg)}
+                  onAnswer={answerQuestion(activeCid, msg.engine)}
+                  limitCard={msg.id === limitMsgId ? limitCard : null}
+                />
 
                 {msg.fallback && (
                   <div className="text-footnote text-label-2 bg-fill-3 rounded-[12px] px-3 py-2">
@@ -192,27 +178,6 @@ export function ChatThread({
                   </div>
                 )}
 
-                {msg.tools && msg.tools.length > 0 && (
-                  <div className="space-y-1.5">
-                    {msg.tools
-                      // Avec un récit détaillé, la ligne de progression de l'IA de code fait doublon.
-                      .filter((t) => !(msg.agent?.length && AGENT_PROGRESS.has(t.name)))
-                      .map((t) => (
-                        <ToolCard key={t.id} tool={t} />
-                      ))}
-                  </div>
-                )}
-
-                {msg.agent && (
-                  <AgentTimeline
-                    events={msg.agent}
-                    answer={msg.content}
-                    live={isLive(msg)}
-                    onAnswer={answerQuestion(activeCid, msg.engine)}
-                    limitCard={msg.id === limitMsgId ? limitCard : null}
-                  />
-                )}
-
                 {!msg.content &&
                   !msg.tools?.length &&
                   !msg.agent?.length &&
@@ -226,12 +191,13 @@ export function ChatThread({
                   )}
 
                 {msg.content && (
-                  <div className="text-label [&_:is(h1,h2,h3,h4)]:text-label [&_a]:text-sys-blue [&_code]:bg-fill-3 max-w-none text-[15px] leading-relaxed [overflow-wrap:anywhere] lg:text-[14.5px] [&_:is(h1,h2,h3,h4)]:mt-5 [&_:is(h1,h2,h3,h4)]:mb-1.5 [&_:is(h1,h2,h3,h4)]:font-semibold [&_:is(h1,h2,h3,h4):first-child]:mt-0 [&_:is(h3,h4)]:text-[16px] [&_code]:rounded-md [&_code]:px-1 [&_h1]:text-[20px] [&_h2]:text-[18px] [&_li_ol]:pl-5 [&_li_ul]:pl-5 [&_strong]:text-white">
+                  <div className="text-label [&_:is(h1,h2,h3,h4)]:text-label [&_a]:text-sys-blue [&_code]:bg-fill-3 max-w-none text-[16px] leading-[25px] [overflow-wrap:anywhere] lg:text-[15px] lg:leading-6 [&_:is(h1,h2,h3,h4)]:mt-5 [&_:is(h1,h2,h3,h4)]:mb-1.5 [&_:is(h1,h2,h3,h4)]:font-semibold [&_:is(h1,h2,h3,h4):first-child]:mt-0 [&_:is(h3,h4)]:text-[17px] [&_code]:rounded-md [&_code]:px-1 [&_h1]:text-[20px] [&_h2]:text-[18px] [&_li_ol]:pl-5 [&_li_ul]:pl-5 [&_strong]:text-white">
                     <Streamdown rehypePlugins={chatRehypePlugins}>{msg.content}</Streamdown>
                   </div>
                 )}
 
-                {msg.agent && <AgentTodos events={msg.agent} live={isLive(msg)} />}
+                {/* Pendant le tour, la liste des tâches reste sous la réponse ; ensuite, elle rejoint le travail replié. */}
+                {msg.agent && isLive(msg) && <AgentTodos events={msg.agent} live />}
 
                 {/* Modes Privé et PC à GPU, PC en veille : rien n'est parti ailleurs, on propose de le réveiller. */}
                 {msg.offerWake && desk?.configured && !desk.online && (

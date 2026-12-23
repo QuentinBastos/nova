@@ -1,8 +1,9 @@
 import { type Page, expect } from "@playwright/test";
 
-/** Titre unique : les tests partagent le même Nova jetable. */
+/** Titre unique : les tests partagent le même Nova jetable. Des consonnes seulement : un suffixe tiré au hasard comme
+ *  « 7h50 » ou « midi » était lu comme une heure par la Todo, qui le retirait du titre. */
 export const unique = (base: string) =>
-  `${base} ${Math.random().toString(36).slice(2, 6)}`;
+  `${base} ${Array.from({ length: 5 }, () => "bcdfgjkmnpqrstvwxz"[Math.floor(Math.random() * 18)]).join("")}`;
 
 /** Ajoute une tâche depuis le champ de la Todo et attend qu'elle soit enregistrée. */
 export async function addTodo(page: Page, text: string) {

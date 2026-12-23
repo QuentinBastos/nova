@@ -18,7 +18,7 @@ import type { Mode, PermissionMode } from './types';
 export type View = 'today' | 'chat' | 'tickets' | 'todo' | 'notes' | 'sessions' | 'music';
 // Ligne de progression envoyée par chaque IA de code (outil « claude », « gemini ») : masquée quand la réponse a
 // un récit détaillé (agentEvents.ts), qui dit la même chose en mieux.
-export const AGENT_PROGRESS = new Set(['claude', 'gemini']);
+export const AGENT_PROGRESS = new Set(['claude', 'gemini', 'codex', 'antigravity']);
 // Moteur d'une réponse -> mode qui reprend sa session (réponse à une question envoyée comme message suivant).
 export const AGENT_MODE_OF: Record<string, Mode | undefined> = {
   'Claude Code': 'claude',

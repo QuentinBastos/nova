@@ -30,7 +30,7 @@ test("musique baissée pendant la conversation vocale, rendue à la fin", async 
   });
   const asked = await simuler(page);
   await page.goto("/?new=chat&voice=1");
-  await expect(bandeau(page)).toContainText("je t’écoute");
+  await expect(bandeau(page)).toContainText("Je t’écoute");
   await expect.poll(() => duck, { timeout: 10_000 }).toEqual(["1"]);
   // La conversation va à son terme (une question, puis une réponse simple), puis se coupe seule.
   await expect.poll(() => asked.tts.length, { timeout: 45_000 }).toBe(2);

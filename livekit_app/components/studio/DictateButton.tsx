@@ -76,6 +76,7 @@ export function DictateButton({
   onAutoStart,
   handsFree,
   onNothing,
+  onFail,
   cancelKey,
 }: {
   /** Texte final de la dictée : il remplace celui écrit en direct. `sure` faux : relecture ratée, c'est le texte
@@ -95,6 +96,8 @@ export function DictateButton({
   handsFree?: boolean;
   /** Mains libres : rien entendu (silence au départ, ou transcription vide). */
   onNothing?: () => void;
+  /** Mains libres : l'écoute n'a pas pu se faire (micro refusé, transcription en panne) ; l'erreur est déjà dite. */
+  onFail?: () => void;
   /** Change : l'enregistrement en cours est jeté (« Terminer » la conversation vocale). */
   cancelKey?: number;
 }) {
@@ -114,12 +117,14 @@ export function DictateButton({
   const discard = useRef(false);
   const handsFreeRef = useRef(handsFree);
   const onNothingRef = useRef(onNothing);
+  const onFailRef = useRef(onFail);
   const onTextRef = useRef(onText);
   const onLiveRef = useRef(onLive);
   const onBusyRef = useRef(onBusy);
   useEffect(() => {
     handsFreeRef.current = handsFree;
     onNothingRef.current = onNothing;
+    onFailRef.current = onFail;
     onTextRef.current = onText;
     onLiveRef.current = onLive;
     onBusyRef.current = onBusy;
@@ -284,6 +289,7 @@ export function DictateButton({
     } else {
       onLiveRef.current?.(null);
       toast.error(`Dictée impossible : ${why}`);
+      if (handsFreeRef.current) onFailRef.current?.();
     }
   };
 
@@ -382,7 +388,10 @@ export function DictateButton({
           onLiveRef.current?.(null);
           if (silent) onNothingRef.current?.();
         } else if (blob.size > 0) void transcribe(blob, heard);
-        else setState('idle');
+        else {
+          setState('idle');
+          if (handsFreeRef.current) onFailRef.current?.();
+        }
       };
       rec.current = r;
       discard.current = false;
@@ -399,6 +408,7 @@ export function DictateButton({
       if (unmounted.current) return;
       toast.error('Micro refusé ou indisponible (autorise-le dans le navigateur)');
       setState('idle');
+      if (handsFreeRef.current) onFailRef.current?.();
     } finally {
       starting.current = false;
     }
@@ -431,7 +441,11 @@ export function DictateButton({
   useEffect(() => {
     if (!autoStart) return;
     onAutoStart?.();
-    if (supported && !phone.current && rec.current?.state !== 'recording') void startRef.current();
+    if (!supported) {
+      if (!handsFreeRef.current) return;
+      toast.error('Ce navigateur ne donne pas accès au micro');
+      onFailRef.current?.();
+    } else if (!phone.current && rec.current?.state !== 'recording') void startRef.current();
   }, [autoStart, onAutoStart, supported]);
 
   // « Terminer » la conversation vocale : l'enregistrement en cours part à la poubelle, sans rien envoyer.
@@ -472,8 +486,8 @@ export function DictateButton({
       aria-label={label}
       aria-pressed={state === 'recording'}
       className={cx(
-        'hit-44 relative flex h-9 shrink-0 items-center justify-center gap-1 rounded-full px-2.5 transition-colors',
-        state === 'recording' ? 'bg-sys-red text-white' : 'bg-fill-2 text-label-2 hover:text-label'
+        'hit-44 relative flex h-[38px] min-w-[38px] shrink-0 items-center justify-center gap-1 rounded-full px-2.5 transition-colors lg:h-9',
+        state === 'recording' ? 'bg-[#d70015] text-white' : 'text-label hover:bg-white/[0.08]'
       )}
     >
       {state === 'recording' ? (

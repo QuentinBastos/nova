@@ -368,7 +368,12 @@ export function NovaStudio() {
         `${Math.round(root.clientHeight - el.getBoundingClientRect().bottom) + 8}px`
       );
     place();
-    const watch = new ResizeObserver(place);
+    // Le bas grandit (demande d'accord, message sur plusieurs lignes) : si on lisait la fin du fil, elle reste visible.
+    const watch = new ResizeObserver(() => {
+      place();
+      const fil = scrollRef.current;
+      if (fil && pinnedRef.current) fil.scrollTop = fil.scrollHeight;
+    });
     watch.observe(el);
     return () => {
       watch.disconnect();
@@ -514,12 +519,27 @@ export function NovaStudio() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   // Hauteur de la zone de saisie suivie à chaque changement du texte, d'où qu'il vienne (frappe, dictée,
   // texte partagé, message rendu après une erreur, effacement après l'envoi) : jamais de ligne cachée.
-  useLayoutEffect(() => {
+  const fitField = useCallback(() => {
     const el = textareaRef.current;
-    if (!el) return;
+    // Champ caché (autre vue, conversation vocale) : il ne se mesure pas, sa hauteur est relue quand il revient.
+    if (!el || !el.offsetParent) return;
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-  }, [input]);
+  }, []);
+  useLayoutEffect(fitField, [input, fitField]);
+  // Le champ partage sa rangée avec des boutons qui changent de largeur (cerveau, dictée) : relu avec la sienne.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    let width = el.clientWidth;
+    const watch = new ResizeObserver(() => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      fitField();
+    });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [fitField]);
 
   // Collé au bas du fil : vrai tant qu'on y est (à 120 px près). Remonter pour relire le décolle, la
   // réponse en cours ne ramène alors plus en bas ; redescendre le recolle.
@@ -1884,19 +1904,16 @@ export function NovaStudio() {
               localModelMissing={localModelMissing}
               messages={messages}
               onChatScroll={onChatScroll}
-              profile={profile}
               scrollRef={scrollRef}
               sendMessage={sendMessage}
               setDesktopPower={setDesktopPower}
               setInput={setInput}
               setMessages={setMessages}
-              setOpenTicket={setOpenTicket}
-              setView={setView}
               status={status}
               streaming={streaming}
               streamingHere={streamingHere}
+              talking={talk !== null}
               textareaRef={textareaRef}
-              work={work}
             />
           </>
         </div>
@@ -1907,7 +1924,7 @@ export function NovaStudio() {
           <UpdateBanner
             available={updateCount > 0}
             className={cx(
-              'px-3 lg:hidden',
+              'px-4 lg:hidden',
               view === 'chat' ? 'pb-2' : 'pb-[calc(env(safe-area-inset-bottom)+5.5rem)]'
             )}
           />
@@ -1917,14 +1934,14 @@ export function NovaStudio() {
         {!pendingConfirm && floatingQuestion && (
           <div
             className={cx(
-              'px-3 lg:px-8 lg:pb-2',
+              'px-4 lg:px-8 lg:pb-2',
               view === 'chat' ? 'pb-2' : 'pb-[calc(env(safe-area-inset-bottom)+5.5rem)]'
             )}
           >
             <div
               role="region"
               aria-label="Question de Claude Code"
-              className="glass-thick animate-rise mx-auto max-h-[60vh] max-w-3xl overflow-y-auto rounded-[22px] p-4"
+              className="glass-thick animate-rise mx-auto max-h-[60vh] max-w-3xl overflow-y-auto rounded-[28px] p-4"
             >
               <p className="text-label-2 text-footnote mb-2 flex items-center gap-2">
                 <span className="min-w-0 flex-1 truncate">
@@ -1960,6 +1977,7 @@ export function NovaStudio() {
         )}
         {pendingConfirm && (
           <ConfirmPanel
+            key={pendingConfirm.id}
             confirmValues={confirmValues}
             pendingConfirm={pendingConfirm}
             pendingConfirms={pendingConfirms}

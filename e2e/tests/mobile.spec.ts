@@ -464,7 +464,7 @@ test("titres de section au téléphone alignés sur le contenu des cellules, com
   expect(gap).toBe(16);
 });
 
-test("séparateurs en retrait dans l’agenda et les raccourcis de la conversation, comme sur iOS", async ({
+test("séparateurs en retrait dans l’agenda, comme sur iOS", async ({
   page,
 }) => {
   const title = unique("Séparateur");
@@ -492,13 +492,6 @@ test("séparateurs en retrait dans l’agenda et les raccourcis de la conversati
   expect(await sep("section ul:has(> :nth-child(2))")).toEqual({
     border: "0px",
     left: "16px",
-  });
-  await page.goto("/?view=chat");
-  const raccourcis = page.locator("p:text-is('Raccourcis') + div.cell");
-  await expect(raccourcis.first()).toBeVisible();
-  expect(await sep("p:text-is('Raccourcis') + div.cell")).toEqual({
-    border: "0px",
-    left: "60px",
   });
 });
 
@@ -644,6 +637,95 @@ test("ouvrir une conversation depuis le Chat : reste dans le Chat", async ({
   await expect(
     page.getByRole("textbox", { name: "Nouvelle tâche" }),
   ).toBeVisible();
+});
+
+test("conversation vide au téléphone : les raccourcis tiennent sur une rangée, juste au-dessus de la saisie", async ({
+  page,
+}) => {
+  await page.goto("/?view=chat");
+  const rangee = page.getByRole("group", { name: "Raccourcis" });
+  await expect(rangee).toBeVisible();
+  const boites = await rangee
+    .getByRole("button")
+    .evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON()));
+  expect(new Set(boites.map((b) => Math.round(b.y))).size).toBe(1);
+  for (const b of boites) expect(b.height).toBeGreaterThanOrEqual(44);
+  const champ = (await page
+    .getByRole("textbox", { name: "Message à Nova" })
+    .boundingBox())!;
+  const ecart = champ.y - (boites[0].y + boites[0].height);
+  expect(ecart).toBeGreaterThanOrEqual(0);
+  expect(ecart).toBeLessThan(60);
+  // Tout tient dans l'écran, sans défiler.
+  const titre = page.getByRole("heading", {
+    name: "Que veux-tu que je fasse ?",
+  });
+  await expect(titre).toBeInViewport();
+});
+
+test("le bas du Chat grandit : la fin de la conversation reste visible", async ({
+  page,
+}) => {
+  await conversations(page);
+  await page.route("**/backend/api/conversations/conv-essai", (route) =>
+    route.fulfill({
+      json: {
+        messages: [
+          { role: "user", content: "Une question" },
+          {
+            role: "assistant",
+            content: `${"Un paragraphe.\n\n".repeat(30)}La toute fin.`,
+            engine: "Mac",
+          },
+        ],
+        meta: {},
+      },
+    }),
+  );
+  await page.goto("/?view=chat");
+  await ouvrirConversation(page);
+  const fin = page.getByText("La toute fin.");
+  await expect(fin).toBeInViewport();
+  const champ = page.getByRole("textbox", { name: "Message à Nova" });
+  await champ.fill("un\ndeux\ntrois\nquatre\ncinq");
+  const bas = async () => {
+    const b = (await fin.boundingBox())!;
+    return (await champ.boundingBox())!.y - (b.y + b.height);
+  };
+  await expect.poll(bas).toBeGreaterThan(0);
+  // Remonté pour relire : rien ne bouge quand le champ se vide.
+  const fil = page.getByRole("log", { name: "Conversation" }).locator("..");
+  await fil.evaluate((e) => (e.scrollTop = 0));
+  await page.waitForTimeout(200);
+  await champ.fill("");
+  await page.waitForTimeout(200);
+  expect(await fil.evaluate((e) => e.scrollTop)).toBe(0);
+});
+
+test("très petit écran (320 px) : la consigne du champ tient sur une ligne", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto("/?view=chat");
+  const champ = page.getByRole("textbox", { name: "Message à Nova" });
+  await expect(champ).toBeVisible();
+  const box = (await champ.boundingBox())!;
+  expect(box.height).toBeLessThan(45);
+  expect(box.width).toBeGreaterThan(140);
+  const width = await page.evaluate(() => document.documentElement.scrollWidth);
+  expect(width).toBeLessThanOrEqual(320);
+});
+
+test("champ du Chat au téléphone : le bouton du cerveau laisse la place au texte", async ({
+  page,
+}) => {
+  await page.goto("/?view=chat");
+  const champ = page.getByRole("textbox", { name: "Message à Nova" });
+  const cerveau = page.getByRole("button", { name: /^Cerveau :/ });
+  await expect(cerveau.getByText("IA locale")).toBeVisible();
+  await champ.fill("Un message");
+  await expect(cerveau.getByText("IA locale")).toBeHidden();
+  expect((await champ.boundingBox())!.width).toBeGreaterThan(200);
 });
 
 test("message passager dans le Chat : au-dessus du champ et du bouton Envoyer", async ({

@@ -115,3 +115,19 @@ test("rien d’entendu à la relecture : le champ retrouve ce qu’il contenait"
   await expect(toast(page, "Rien entendu")).toBeVisible();
   await expect(champ(page)).toHaveValue("Brouillon");
 });
+
+test("un second appui au même endroit arrête la dictée, il n’envoie rien", async ({
+  page,
+}) => {
+  const asked = await dicter(page);
+  const box = (await page
+    .getByRole("button", { name: "Dicter un message" })
+    .boundingBox())!;
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  await page.mouse.click(x, y);
+  await expect(champ(page)).toHaveValue(/^Rappelle-moi/);
+  await page.mouse.click(x, y);
+  await expect(champ(page)).toHaveValue("Rappelle-moi demain matin à 9 h.");
+  await page.waitForTimeout(500);
+  expect(asked.chat).toEqual([]);
+});
