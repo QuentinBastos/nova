@@ -21,7 +21,7 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from backend import ai_sessions
-from backend.agent_events import ClaudeStreamAdapter, feed
+from backend.agent_events import _TASK_END, ClaudeStreamAdapter, feed
 from backend.config import expand, settings
 from backend.events import current_conversation, current_permission_mode, report_progress, waiting_for_user
 from mcp_servers.registry import build_fastmcp, tool
@@ -149,25 +149,40 @@ async def _stop_tree(proc: asyncio.subprocess.Process, grace_s: float = 3.0) -> 
         _save_running()
 
 
-async def read_lines(proc: asyncio.subprocess.Process, silence_s: float) -> AsyncIterator[bytes]:
+# Outils qui réveillent la session plus tard : en -p, le programme reste ouvert jusqu'au réveil, et Nova attendait
+# 20 min une réponse déjà écrite. Une tâche de fond finie relance Claude toute seule, sans eux.
+_WAKE_TOOLS = "ScheduleWakeup,CronCreate"
+# Réponse rendue, aucune tâche de fond, plus rien d'écrit : le programme qui ne se ferme pas est arrêté après ce délai.
+FINISHED_GRACE_S = 120.0
+
+
+async def read_lines(proc: asyncio.subprocess.Process, silence_s: float,
+                     finished: Callable[[], bool] | None = None) -> AsyncIterator[bytes]:
     """Lignes de la sortie d'une IA de code. TimeoutError après `silence_s` sans aucune ligne : une IA qui enchaîne
-    les commandes n'est jamais coupée parce que sa tâche est longue, seulement si elle ne donne plus signe de vie."""
+    les commandes n'est jamais coupée parce que sa tâche est longue, seulement si elle ne donne plus signe de vie.
+    `finished` : elle a rendu sa réponse et n'a plus rien en cours ; la lecture s'arrête après FINISHED_GRACE_S."""
     assert proc.stdout is not None
     conversation = current_conversation.get()
-    deadline = time.monotonic() + silence_s
+    last = time.monotonic()
+    deadline = last + silence_s
     while True:
         try:
-            raw = await asyncio.wait_for(proc.stdout.readline(), max(0.01, min(15, deadline - time.monotonic())))
+            raw = await asyncio.wait_for(proc.stdout.readline(),
+                                         max(0.01, min(15, FINISHED_GRACE_S, deadline - time.monotonic())))
         except TimeoutError:
             if waiting_for_user[conversation] > 0:
-                deadline = time.monotonic() + silence_s   # elle attend ton accord : ce silence ne compte pas
+                last = time.monotonic()
+                deadline = last + silence_s   # elle attend ton accord : ce silence ne compte pas
+            elif finished is not None and finished() and time.monotonic() - last >= FINISHED_GRACE_S:
+                return
             elif time.monotonic() >= deadline:
                 raise
             continue
         if not raw:
             return
         yield raw
-        deadline = time.monotonic() + silence_s
+        last = time.monotonic()
+        deadline = last + silence_s
 
 
 def _claude_binary() -> str:
@@ -294,6 +309,7 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
         allowed = [t for t in allowed if t.startswith(("Bash(git status", "Bash(ls"))]
     if allowed:
         argv += ["--allowedTools", ",".join(allowed)]
+    argv += ["--disallowedTools", _WAKE_TOOLS]
     # Claude Code lit sans demander les fichiers de son dossier de travail : la lecture d'un secret lui est
     # signalée comme à demander, et passe ainsi par nova-permission (validation du Studio, même en Auto).
     argv += ["--settings", str(_secret_settings_file())]
@@ -347,10 +363,15 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
     # Récit détaillé (tâches, outils, sous-agents, questions) pour le chat : backend/agent_events.py.
     adapter = ClaudeStreamAdapter(str(cwd)) if streaming else None
     resets_at: float | None = None   # heure de retour d'une limite d'utilisation, donnée par l'API
+    open_tasks: set[str] = set()     # tâches de fond et sous-agents en cours : Claude reprendra à leur fin
+    answered = False                 # réponse rendue, rien d'écrit depuis
+
+    def all_done() -> bool:
+        return answered and not open_tasks
 
     async def consume() -> None:
-        nonlocal final, resets_at
-        async for raw in read_lines(proc, settings.claude.timeout_s):
+        nonlocal final, resets_at, answered
+        async for raw in read_lines(proc, settings.claude.timeout_s, all_done):
             line = raw.decode("utf-8", errors="replace").strip()
             if not line:
                 continue
@@ -361,6 +382,14 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
                 continue
             if not isinstance(data, dict):
                 continue
+            if data.get("type") in {"assistant", "user", "result"}:
+                answered = data["type"] == "result"
+            if data.get("type") == "system" and (task_id := str(data.get("task_id") or "")):
+                status = data.get("status") or (data.get("patch") or {}).get("status")
+                if data.get("subtype") == "task_started":
+                    open_tasks.add(task_id)
+                elif status in _TASK_END:
+                    open_tasks.discard(task_id)
             if "resetsAt" in line:
                 resets_at = ai_sessions.find_resets_at(data) or resets_at
             if data.get("type") == "result" and final is not None and streaming:
@@ -384,6 +413,10 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
 
     try:
         await consume()
+        # Réponse rendue mais programme resté ouvert (serveur MCP qui ne se ferme pas) : arrêté, la réponse compte.
+        lingering = answered and proc.stdout is not None and not proc.stdout.at_eof()
+        if lingering:
+            await _stop_tree(proc)
         await proc.wait()
     except TimeoutError:
         await _stop_tree(proc)
@@ -409,7 +442,7 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
         if (limit := ai_sessions.usage_limit(error, resets_at)):
             out["limit"] = limit
         return out
-    ok = not final.get("is_error", False) and proc.returncode == 0
+    ok = not final.get("is_error", False) and (lingering or proc.returncode == 0)
     result = {
         "ok": ok,
         "result": final.get("result", ""),
@@ -440,7 +473,8 @@ async def delegate_to_claude_code(
 
     async def forward(event: dict[str, Any]) -> None:
         if event.get("text"):  # les événements « session » et « agent » n'ont pas de texte à montrer
-            await report_progress({"type": "tool_progress", "text": event["text"]})
+            await report_progress({"type": "tool", "name": "delegate_to_claude_code", "state": "progress",
+                                   "text": event["text"]})
 
     # Mode du Studio au moment de l'appel (agent.py le pose) : en Demander, Claude Code ne modifie rien sans
     # validation, même lancé par l'assistant local.

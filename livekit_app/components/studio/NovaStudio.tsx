@@ -359,6 +359,27 @@ export function NovaStudio() {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
+  // Dans le Chat, les messages passagers s'affichent au-dessus de tout ce qui est en bas (saisie, activité, demande
+  // d'accord) : posés dessus, ils cachaient le champ et « Envoyer ». Ailleurs : au-dessus de la barre d'onglets.
+  const threadRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = threadRef.current;
+    if (!el || view !== 'chat') return;
+    const root = document.documentElement;
+    const place = () =>
+      root.style.setProperty(
+        '--toast-bottom',
+        `${Math.round(root.clientHeight - el.getBoundingClientRect().bottom) + 8}px`
+      );
+    place();
+    const watch = new ResizeObserver(place);
+    watch.observe(el);
+    return () => {
+      watch.disconnect();
+      root.style.removeProperty('--toast-bottom');
+    };
+  }, [view, ready]);
+
   // Liens des notifications et des raccourcis de l'icône : /?ticket=12 ouvre la fiche,
   // /?view=today|chat|tickets|todo une vue (work = ancien nom de la todo), /?new=chat une conversation
   // (&voice=1 : « Parler à Nova », dictée lancée), /?settings=maintenance les Réglages, /?flash=<id> le flash info
@@ -565,14 +586,14 @@ export function NovaStudio() {
             ? { cid, limit: data.meta.limit, resumeAt: data.resume_at ?? null }
             : null
         );
-        if (window.history.state?.drawer) closeDrawer();
-        else setSidebarOpen(false);
+        // setView a déjà fermé le tiroir et repris son entrée d'historique : un second retour arrière menait à la
+        // vue d'avant le Chat (Tickets, Todo…) au lieu de la conversation.
         scrollToBottom();
       } catch {
         toast.error('Impossible de charger la conversation');
       }
     },
-    [scrollToBottom, setView, closeDrawer, setConvResults, setConversations]
+    [scrollToBottom, setView, setConvResults, setConversations]
   );
 
   // Pastilles des tâches (page de notes, conversation) : ouvrent la page ou la conversation d'où qu'on soit.
@@ -1811,7 +1832,10 @@ export function NovaStudio() {
         )}
 
         {/* Le chat reste monté quand on change de vue : une réponse en cours continue de s'écrire. */}
-        <div className={cx('relative flex min-h-0 flex-1 flex-col', view !== 'chat' && 'hidden')}>
+        <div
+          ref={threadRef}
+          className={cx('relative flex min-h-0 flex-1 flex-col', view !== 'chat' && 'hidden')}
+        >
           <>
             {/* Barre du haut, téléphone */}
             <div className="flex items-center gap-2 px-4 pt-2 pb-1 lg:hidden">
@@ -1858,6 +1882,7 @@ export function NovaStudio() {
             {/* Flux de conversation */}
             <ChatThread
               activeCid={activeCid}
+              activeRunning={activeRunning}
               answerQuestion={answerQuestion}
               busyService={busyService}
               desk={desk}

@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
-import { addTodo, isoDay, unique } from "./aide";
+import { expect, test, type Page } from "@playwright/test";
+import { addTodo, isoDay, toast, unique } from "./aide";
 
 // Téléphone (412 × 915) : rien ne déborde en largeur, la barre d'onglets mène aux vues, une tâche s'ajoute.
 for (const view of ["today", "todo", "notes", "chat"]) {
@@ -414,4 +414,92 @@ test("Tailles d'iOS au téléphone : lignes d'Entretien à 17 px, explications p
   expect(
     await taille(page.getByText(/^À venir dans les 7 jours/).first()),
   ).toBe("15px");
+});
+
+// Deux conversations servies par une fausse API : le Nova jetable n'a pas de modèle pour en écrire.
+async function conversations(page: Page, enCours = false) {
+  const id = "conv-essai";
+  await page.route("**/backend/api/conversations?**", (route) =>
+    route.fulfill({
+      json: {
+        conversations: [
+          { id, title: "Conversation d'essai", updated_at: Date.now() / 1000 },
+        ],
+        next: null,
+      },
+    }),
+  );
+  await page.route(`**/backend/api/conversations/${id}`, (route) =>
+    route.fulfill({
+      json: {
+        messages: [
+          { role: "user", content: "Une question" },
+          { role: "assistant", content: "La réponse d'essai", engine: "Mac" },
+        ],
+        meta: {},
+      },
+    }),
+  );
+  if (enCours)
+    await page.route("**/backend/api/activity", (route) =>
+      route.fulfill({
+        json: [
+          {
+            active: true,
+            conversation_id: id,
+            since: Date.now() / 1000 - 60,
+            engine: "Mac",
+            label: "Claude : npm audit",
+            stage: "tool",
+          },
+        ],
+      }),
+    );
+}
+
+const ouvrirConversation = async (page: Page) => {
+  await page
+    .getByRole("button", { name: "Conversations et machines" })
+    .filter({ visible: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Conversation d'essai", exact: true })
+    .click();
+};
+
+test("ouvrir une conversation depuis le Chat : reste dans le Chat", async ({
+  page,
+}) => {
+  await conversations(page);
+  await page.goto("/?view=todo");
+  const nav = page.getByRole("navigation", { name: "Navigation" });
+  await nav.getByRole("button", { name: /^Chat/ }).click();
+  await ouvrirConversation(page);
+  await expect(page.getByText("La réponse d'essai")).toBeVisible();
+  await page.waitForTimeout(500); // les retours arrière du navigateur sont différés
+  await expect(page.getByText("La réponse d'essai")).toBeVisible();
+  // Le retour arrière suivant mène bien à la vue d'avant.
+  await page.goBack();
+  await expect(
+    page.getByRole("textbox", { name: "Nouvelle tâche" }),
+  ).toBeVisible();
+});
+
+test("message passager dans le Chat : au-dessus du champ et du bouton Envoyer", async ({
+  page,
+}) => {
+  await conversations(page, true);
+  await page.goto("/?view=chat");
+  await ouvrirConversation(page);
+  await expect(page.getByText("Claude : npm audit")).toBeVisible();
+  const champ = page.getByRole("textbox", { name: "Message à Nova" });
+  await champ.fill("Continue");
+  await page.getByRole("button", { name: "Envoyer", exact: true }).click();
+  const message = toast(page, "Une réponse est encore en cours");
+  await expect(message).toBeVisible();
+  await page.waitForTimeout(600); // fin de l'animation d'entrée
+  const bas = (await message.boundingBox())!;
+  const activite = (await page.getByText("Claude : npm audit").boundingBox())!;
+  expect(bas.y + bas.height).toBeLessThanOrEqual(activite.y);
+  await expect(champ).toHaveValue("Continue");
 });

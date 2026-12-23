@@ -19,6 +19,7 @@ import type { WorkData } from './work/api';
 
 export function ChatThread({
   activeCid,
+  activeRunning,
   answerQuestion,
   busyService,
   desk,
@@ -44,6 +45,8 @@ export function ChatThread({
   work,
 }: {
   activeCid: string | null;
+  /** Un tour tourne dans la conversation affichée, suivi par ce client ou non. */
+  activeRunning: boolean;
   answerQuestion: (cid: string | null, engine?: string | undefined) => AnswerQuestion;
   busyService: string | null;
   desk: DesktopNode | undefined;
@@ -293,7 +296,9 @@ export function ChatThread({
                         ? `Réponse impossible : ${msg.errorText ?? 'erreur'}`
                         : msg.status === 'stopped'
                           ? 'Réponse arrêtée'
-                          : 'Réponse interrompue (connexion perdue)'}
+                          : activeRunning
+                            ? 'Connexion perdue : Nova continue, sa réponse s’affichera ici'
+                            : 'Réponse interrompue (connexion perdue)'}
                     </span>
                     {msg.status === 'error' && msg.retryText && !streaming && (
                       <button

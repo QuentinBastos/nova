@@ -7,6 +7,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -131,6 +132,50 @@ def test_claude_pas_coupe_pendant_qu_il_attend_ton_accord(tmp_path, monkeypatch)
 
     assert asyncio.run(with_request())["ok"]
     assert "signe de vie" in asyncio.run(run())["error"]   # sans demande ouverte, le silence compte
+
+
+@pytest.mark.skipif(os.name != "posix", reason="fausse CLI exécutable")
+def test_claude_qui_a_repondu_ne_bloque_pas_nova(tmp_path, monkeypatch):
+    """Réponse rendue, programme resté ouvert (réveil programmé, serveur MCP) : la réponse arrive quand même. Tant
+    qu'une tâche de fond tourne, on l'attend."""
+    monkeypatch.setattr(claude_delegate, "FINISHED_GRACE_S", 0.5)
+    say = "def say(**d): print(json.dumps(d), flush=True)\n"
+    run = _fake_claude(tmp_path, monkeypatch, say + "say(type='result', result=' '.join(sys.argv))\ntime.sleep(60)")
+    started = time.monotonic()
+    result = asyncio.run(run())
+    assert result["ok"] and time.monotonic() - started < 20
+    assert "--disallowedTools ScheduleWakeup,CronCreate" in result["result"]
+
+    run = _fake_claude(tmp_path, monkeypatch, say + (
+        "say(type='system', subtype='task_started', task_id='t1')\nsay(type='result', result='en attente')\n"
+        "time.sleep(2)\nsay(type='system', subtype='task_notification', task_id='t1', status='completed')\n"
+        "say(type='result', result='rapport')\ntime.sleep(60)"))
+    result = asyncio.run(run())
+    assert result["ok"] and result["result"] == "rapport"
+
+
+def test_progression_de_claude_delegue_visible(tmp_path, monkeypatch):
+    """« passe la main à Claude » restait figé tout le long : sa progression s'affiche."""
+    seen = []
+
+    async def fake_run(_path, _task, *, on_event, **_kw):
+        await on_event({"kind": "tool", "text": "Bash · npm audit"})
+        return {"ok": True}
+
+    async def sink(ev):
+        seen.append(ev)
+
+    monkeypatch.setattr(claude_delegate, "run_claude", fake_run)
+
+    async def main():
+        token = events.progress_sink.set(sink)
+        try:
+            await claude_delegate.delegate_to_claude_code(str(tmp_path), "audit")
+        finally:
+            events.progress_sink.reset(token)
+
+    asyncio.run(main())
+    assert seen == [{"type": "tool", "name": "delegate_to_claude_code", "state": "progress", "text": "Bash · npm audit"}]
 
 
 # ---------------------------------------------------------------- demandes d'accord

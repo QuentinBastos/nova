@@ -812,7 +812,8 @@ class Agent:
                 await self._set_activity(cid, {"label": _tool_label(ev.get("name", ""), ev.get("args") or {}), "stage": "tool"})
             elif state == "progress" and ev.get("text"):
                 # run_shell n'est pas une IA de code : sa progression s'affiche sans nom devant.
-                who = "" if ev.get("name") == "run_shell" else ai_sessions.NAMES.get(str(ev.get("name") or ""), "Claude")
+                name = str(ev.get("name") or "").removeprefix("delegate_to_")
+                who = "" if name == "run_shell" else ai_sessions.NAMES.get(name, "Claude")
                 await self._set_activity(cid, {"label": f"{who} : {ev['text'][:120]}" if who else ev["text"][:120],
                                                "stage": "tool"})
             elif state in {"done", "denied"}:

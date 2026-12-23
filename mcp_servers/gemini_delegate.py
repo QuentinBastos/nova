@@ -240,7 +240,8 @@ async def delegate_to_gemini(
 
     async def forward(event: dict[str, Any]) -> None:
         if event.get("kind") == "tool":   # les événements « session » et « agent » n'ont pas de texte à montrer
-            await report_progress({"type": "tool_progress", "text": event["text"]})
+            await report_progress({"type": "tool", "name": "delegate_to_gemini", "state": "progress",
+                                   "text": event["text"]})
 
     # Mode du Studio au moment de l'appel (agent.py le pose) : Sans limite passe Gemini en yolo. En Demander, la
     # délégation a déjà été validée (_confirm_delegation).
