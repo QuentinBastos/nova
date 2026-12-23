@@ -14,8 +14,16 @@ const session = (id: string, repo: string, excerpt: string) => ({
 });
 
 async function ticket12(page: Page, ailleurs: unknown[]) {
+  // Un seul départ, partout : profil gardé d'avant (« pas de tickets »), relu lentement, comme sur un appareil pas
+  // rouvert depuis que les tickets sont activés. Le lien /?ticket=12 ne doit pas se perdre en attendant.
+  await page.addInitScript(
+    (key) =>
+      localStorage.setItem(key, JSON.stringify({ tickets_enabled: false })),
+    "nova.profile",
+  );
   await page.route(`**${API}/profile`, async (route) => {
     const res = await route.fetch();
+    await new Promise((r) => setTimeout(r, 1500));
     await route.fulfill({
       response: res,
       json: {

@@ -389,6 +389,15 @@ export function NovaStudio() {
         setOpenTicket(ticket);
       } else if (v === 'work') setView('todo');
       else if (isView(v)) setView(v);
+      if (ticket && !ticketsOnRef.current) {
+        // Le profil gardé sur cet appareil dit « pas de tickets », mais il peut dater d'avant leur activation : on le
+        // relit avant de laisser tomber le lien (notification touchée sur un téléphone pas rouvert depuis).
+        void refreshProfile().then((p) => {
+          if (!p.tickets_enabled) return;
+          setView('tickets');
+          setOpenTicket(ticket);
+        });
+      }
       // Notification d'une tâche longue finie ou d'une session qui attend ta réponse : ouvre sa conversation,
       // devant une fiche ou des Réglages restés ouverts.
       if (conv) {
