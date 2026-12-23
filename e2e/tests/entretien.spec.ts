@@ -73,14 +73,22 @@ test("ce qui cloche se lit sans rien ouvrir", async ({ page }) => {
     {
       logs_found: true,
       errors: [],
-      services: { studio: { running: true }, voice: { running: false } },
+      services: {
+        studio: { running: true },
+        ollama: { running: false },
+        voice: { running: false },
+      },
       disk: { free_gb: 4.2, total_gb: 500 },
       backup_error: { error: "disque plein", at: Date.now() / 1000 },
       backup_mirror: { path: "/Volumes/Copie", at: 1, error: "absent" },
     },
     { check_error: "dépôt injoignable", check_error_at: Date.now() / 1000 },
   );
-  await expect(dialog.getByText("Voix éteinte")).toBeVisible();
+  // Sur une seule ligne, même au téléphone : les services éteints seulement.
+  await page.setViewportSize({ width: 375, height: 812 });
+  const services = dialog.getByText("IA locale, voix à l’arrêt");
+  await expect(services).toBeVisible();
+  expect((await services.boundingBox())!.height).toBeLessThan(30);
   await expect(dialog.getByText("4,2 Go libres")).toBeVisible();
   await expect(dialog.getByText(/disque plein/)).toBeVisible();
   await expect(dialog.getByText(/dépôt injoignable/)).toBeVisible();

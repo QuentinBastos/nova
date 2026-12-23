@@ -592,7 +592,8 @@ test("Tailles d'iOS au téléphone : lignes d'Entretien à 17 px, explications p
   const dialog = page.getByRole("dialog");
   for (const ligne of [
     dialog.getByText(/^Version /),
-    dialog.getByText(/^Studio, /),
+    // « Studio, IA locale, voix », ou « Services » si l'un d'eux est arrêté sur la machine qui lance les tests.
+    dialog.getByText(/^(Studio, .*|Services)$/),
     dialog.getByText("Disque", { exact: true }),
     dialog.getByText("Dernière", { exact: true }),
     dialog.getByText("Copie ailleurs", { exact: true }),

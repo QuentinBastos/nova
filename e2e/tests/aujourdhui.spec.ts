@@ -71,12 +71,10 @@ test("deux tâches au plus, le reste compté dans « Tout voir »", async ({
 test("tickets : celui qui avance et sa prochaine étape, puis les comptes", async ({
   page,
 }) => {
-  await page.route("**/backend/api/profile", async (route) => {
-    const response = await route.fetch();
-    await route.fulfill({
-      json: { ...(await response.json()), tickets_enabled: true },
-    });
-  });
+  const profil = await (await page.request.get("/backend/api/profile")).json();
+  await page.route("**/backend/api/profile", (route) =>
+    route.fulfill({ json: { ...profil, tickets_enabled: true } }),
+  );
   const ticket = (number: number, more: object) => ({
     number,
     title: `Ticket ${number}`,

@@ -78,8 +78,6 @@ const SERVICE_NAMES: Record<string, string> = {
   ollama: 'IA locale',
   voice: 'Voix',
 };
-// « IA locale éteinte », « Studio éteint » : l'état s'accorde avec le service.
-const FEMININE = new Set(['ollama', 'voice']);
 
 /** Nombre à la française (virgule décimale) : « 994,6 ». */
 const nombre = (n: number) => n.toLocaleString('fr-FR', { maximumFractionDigits: 1 });
@@ -425,15 +423,15 @@ export function MaintenanceSection({
           {health && (
             <>
               <InfoRow
-                label={names}
+                label={off.length ? 'Services' : names}
                 value={
                   off.length
-                    ? off
-                        .map(
-                          ([k]) =>
-                            `${SERVICE_NAMES[k] ?? k} ${FEMININE.has(k) ? 'éteinte' : 'éteint'}`
-                        )
-                        .join(', ')
+                    ? `${off
+                        .map(([k], i) => {
+                          const n = SERVICE_NAMES[k] ?? k;
+                          return i ? n.replace(/^Voix/, 'voix') : n;
+                        })
+                        .join(', ')} à l’arrêt`
                     : unknown
                       ? 'Gérés hors de Nova'
                       : 'Tout fonctionne'
