@@ -199,10 +199,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
     if (r.status >= 500 && typeof detail !== 'string') {
       throw new NovaOfflineError('Nova ne répond pas pour l’instant, réessaie dans un moment');
     }
-    throw new HttpError(
-      typeof detail === 'string' ? detail : httpMessage(r.status, true),
-      r.status
-    );
+    throw new HttpError(typeof detail === 'string' ? detail : httpMessage(r.status), r.status);
   }
   return r;
 }

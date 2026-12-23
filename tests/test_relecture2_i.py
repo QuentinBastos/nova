@@ -143,5 +143,5 @@ console.log(JSON.stringify(res));
     for nom in ("reseau", "next500", "serve502", "serve504"):
         assert out[nom]["offline"], nom
     assert out["github502"] == {"offline": False, "message": "GitHub : quota"}
-    assert out["introuvable404"] == {"offline": False, "message": "Introuvable sur la machine maison (404)"}
+    assert out["introuvable404"] == {"offline": False, "message": "introuvable sur la machine maison (404)"}
     assert out["refus400"] == {"offline": False, "message": "Titre manquant"}

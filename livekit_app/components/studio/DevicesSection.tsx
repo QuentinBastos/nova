@@ -123,7 +123,7 @@ export function DevicesSection({ open }: { open: boolean }) {
     setPending('code');
     try {
       const r = await fetch('/backend/api/pair/code', { method: 'POST' });
-      if (!r.ok) throw new Error(httpMessage(r.status, true));
+      if (!r.ok) throw new Error(httpMessage(r.status));
       const data = (await r.json()) as {
         code: string;
         expires_in: number;

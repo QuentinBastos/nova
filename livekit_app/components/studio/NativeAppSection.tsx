@@ -355,7 +355,7 @@ export function NativePushRegister({ onOfflineSent }: { onOfflineSent?: () => vo
         });
         if (!r.ok) {
           const body = (await r.json().catch(() => null)) as { detail?: string } | null;
-          setPushState({ state: 'error', message: body?.detail ?? httpMessage(r.status, true) });
+          setPushState({ state: 'error', message: body?.detail ?? httpMessage(r.status) });
           return;
         }
         setPushState({ state: 'on', permission: data.permission !== false, poll });
@@ -605,7 +605,7 @@ function useWindowsNotifications(shell: Shell | null) {
           });
           if (!r.ok) {
             const body = (await r.json().catch(() => null)) as { detail?: string } | null;
-            setPushState({ state: 'error', message: body?.detail ?? httpMessage(r.status, true) });
+            setPushState({ state: 'error', message: body?.detail ?? httpMessage(r.status) });
             return;
           }
           registered = true;

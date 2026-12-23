@@ -56,7 +56,7 @@ export function useSystemInfo(open: boolean) {
   const load = useCallback(async () => {
     try {
       const r = await fetch('/backend/api/system', { cache: 'no-store' });
-      if (!r.ok) throw new Error(httpMessage(r.status, true));
+      if (!r.ok) throw new Error(httpMessage(r.status));
       setInfo((await r.json()) as SystemInfo);
       setError(null);
     } catch (e) {
@@ -181,7 +181,7 @@ export function SettingsSheet({
       </section>
     ) : (
       <p className="cell rounded-card text-label-2 text-subhead px-4 py-3.5">
-        {error ? `Machine maison injoignable : ${error}` : 'Lecture…'}
+        {error ? `Lecture impossible : ${error}` : 'Lecture…'}
       </p>
     ),
   };
