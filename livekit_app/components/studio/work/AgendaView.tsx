@@ -166,7 +166,7 @@ export function AgendaView({ todos, onOpen }: { todos: Todo[]; onOpen: (id: numb
               En retard
             </span>
           </SectionHeader>
-          <ul className="cell rounded-card divide-separator divide-y overflow-hidden">
+          <ul className="cell rounded-card divide-inset overflow-hidden">
             {late.map((t) =>
               row(`late-${t.id}`, t, <Bell className="h-3.5 w-3.5" aria-hidden />, 'text-sys-red')
             )}
@@ -186,7 +186,7 @@ export function AgendaView({ todos, onOpen }: { todos: Todo[]; onOpen: (id: numb
               {dayTitle(key, now)}
             </span>
           </SectionHeader>
-          <ul className="cell rounded-card divide-separator divide-y overflow-hidden">
+          <ul className="cell rounded-card divide-inset overflow-hidden">
             {list.map((e) =>
               row(
                 `${key}-${e.todo.id}`,

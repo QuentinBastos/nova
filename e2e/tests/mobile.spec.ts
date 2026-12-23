@@ -293,3 +293,41 @@ test("titres de section au téléphone alignés sur le contenu des cellules, com
   });
   expect(gap).toBe(16);
 });
+
+test("séparateurs en retrait dans l’agenda et les raccourcis de la conversation, comme sur iOS", async ({
+  page,
+}) => {
+  const title = unique("Séparateur");
+  await page.goto("/?view=todo");
+  for (const at of ["10:00", "11:00"])
+    await page.request.post("/backend/api/todos", {
+      data: { title, remind_at: `${isoDay(1)}T${at}`, recur: "jour" },
+    });
+  await page.reload();
+  await page.getByRole("radio", { name: "Agenda" }).click();
+  await expect(
+    page.getByRole("button", { name: new RegExp(title) }).first(),
+  ).toBeVisible();
+  const sep = (sel: string) =>
+    page
+      .locator(sel)
+      .first()
+      .evaluate((list) => {
+        const second = list.children[1] as HTMLElement;
+        return {
+          border: getComputedStyle(second).borderTopWidth,
+          left: getComputedStyle(second, "::before").left,
+        };
+      });
+  expect(await sep("section ul:has(> :nth-child(2))")).toEqual({
+    border: "0px",
+    left: "16px",
+  });
+  await page.goto("/?view=chat");
+  const raccourcis = page.locator("p:text-is('Raccourcis') + div.cell");
+  await expect(raccourcis.first()).toBeVisible();
+  expect(await sep("p:text-is('Raccourcis') + div.cell")).toEqual({
+    border: "0px",
+    left: "60px",
+  });
+});

@@ -122,8 +122,8 @@ export function ChatThread({
               onShowTodo={() => setView('todo')}
             />
 
-            <p className="text-label-2 text-footnote mb-2 px-1 font-semibold">Raccourcis</p>
-            <div className="cell divide-separator rounded-card divide-y overflow-hidden">
+            <p className="text-label-2 text-footnote mb-2 px-4 font-semibold">Raccourcis</p>
+            <div className="cell rounded-card divide-inset overflow-hidden [--sep-inset:60px]">
               {QUICK_PROMPTS.map((q) => {
                 const Icon = q.icon;
                 return (
