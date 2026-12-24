@@ -433,8 +433,9 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
 - **Barre du bas** (téléphone) : cinq boutons, Nova au milieu. Toucher Nova ouvre le Chat ; dans le Chat, il fait
   parler à Nova ; un appui long, partout, fait parler à Nova ; il est rouge pendant l'écoute, et le toucher l'arrête.
   Sans les tickets, la Musique prend leur place.
-- **Musique** (compte Spotify relié) : ce qui joue, pochette, lecture et pause, morceau suivant ou précédent,
-  recherche et playlists, sur l'appareil Spotify choisi ; un mini-lecteur reste au-dessus de la barre du bas dans
+- **Musique** (compte Spotify relié) : ce qui joue (podcasts compris), pochette, lecture et pause, morceau suivant ou
+  précédent, recherche et playlists, sur l'appareil Spotify choisi ; rien ne joue : « Reprendre » relance le dernier
+  morceau vu sur cet appareil ; un mini-lecteur reste au-dessus de la barre du bas dans
   les autres vues.
 - **Spotify à la voix** (Réglages > Spotify) : « mets-moi du Zutomayo », « pause », « suivant », « monte le volume » ; Nova pilote le Spotify ouvert sur le téléphone par l'API Web de Spotify (compte Premium). Une fois : une appli « Nova » créée sur developer.spotify.com (Client ID, sans secret ; adresse de retour : celle du Studio + `/backend/api/spotify/callback`), puis « Relier mon compte » ; le jeton reste sur la machine maison (`<données>/spotify.json`).
 - **Notifications** (Réglages > Notifications) : alertes quand une session « Confier à Claude » finit, échoue

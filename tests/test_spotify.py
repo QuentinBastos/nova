@@ -211,6 +211,20 @@ def test_etat_du_lecteur(fake):
                             "volume_ok": False}
 
 
+def test_podcast_en_lecture(fake):
+    """Sans `additional_types`, Spotify rend un morceau vide pendant un podcast : la vue disait « Rien ne joue »."""
+    _link(fake)
+    fake.state = {"is_playing": True, "progress_ms": 1000,
+                  "item": {"name": "Épisode 12", "uri": "spotify:episode:e", "duration_ms": 1800000, "images": [],
+                           "show": {"name": "Le Podcast", "images": [{"url": "https://i.scdn.co/p", "width": 300}]}}}
+    st = asyncio.run(spotify.player())
+    assert fake.calls[-1][2] == {"additional_types": "track,episode"}
+    assert (st["item"]["name"], st["item"]["artists"], st["item"]["image"]) == \
+        ("Épisode 12", "Le Podcast", "https://i.scdn.co/p")
+    fake.state = {"is_playing": True, "item": None}   # publicité : rien à montrer, mais ça joue
+    assert asyncio.run(spotify.player())["playing"] is True
+
+
 def test_recherche_playlists_et_lecture_touchee(fake):
     _link(fake)
     found = asyncio.run(spotify.search_all("zutomayo"))

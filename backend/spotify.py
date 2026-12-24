@@ -314,18 +314,21 @@ def _artists(item: dict[str, Any]) -> str:
 
 async def player() -> dict[str, Any]:
     """Ce qui joue : morceau, pochette, avancée, appareil, volume, aléatoire ; {} si rien."""
-    data = await _api("GET", "/me/player")
+    # Sans `additional_types`, Spotify rend un morceau vide pendant un podcast : « Rien ne joue », sans pause.
+    data = await _api("GET", "/me/player", params={"additional_types": "track,episode"})
     if not data:
         return {}
     item = data.get("item") or {}
+    show = item.get("show") or {}   # épisode de podcast : le nom et l'image de l'émission
+    images = (item.get("album") or {}).get("images") or item.get("images") or show.get("images")
     device = data.get("device") or {}
     return {
         "playing": bool(data.get("is_playing")),
         "progress_ms": int(data.get("progress_ms") or 0),
         "shuffle": bool(data.get("shuffle_state")),
-        "item": {"name": item.get("name", ""), "artists": _artists(item), "uri": item.get("uri", ""),
+        "item": {"name": item.get("name", ""), "artists": _artists(item) or show.get("name", ""), "uri": item.get("uri", ""),
                  "album": (item.get("album") or {}).get("name", ""),
-                 "image": _image((item.get("album") or {}).get("images")),
+                 "image": _image(images),
                  "duration_ms": int(item.get("duration_ms") or 0)} if item else None,
         "device": {"id": device.get("id"), "name": device.get("name", ""), "type": device.get("type", ""),
                    "volume": device.get("volume_percent"),

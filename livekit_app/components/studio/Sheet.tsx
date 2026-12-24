@@ -97,7 +97,8 @@ export function Sheet({
     typeof document === 'undefined' ? null : (document.activeElement as HTMLElement | null)
   );
   useEffect(() => {
-    panel.current?.focus();
+    // Un champ qui a déjà pris le focus (recherche) le garde.
+    if (!panel.current?.contains(document.activeElement)) panel.current?.focus();
     const layer = openLayer();
     // Pas en capture : un champ peut garder Échap pour lui (titre modifié : le premier Échap l'annule).
     const onKey = (e: KeyboardEvent) => {
@@ -117,10 +118,21 @@ export function Sheet({
     };
   }, [close, opener]);
 
+  const mounted = useRef(0);
   useEffect(() => {
     countSheet(1);
-    return () => countSheet(-1);
-  }, []);
+    mounted.current++;
+    return () => {
+      countSheet(-1);
+      mounted.current--;
+      // Retirée par l'action choisie (un morceau lancé), sans passer par `close` : son entrée d'historique part aussi.
+      // Différé : un remontage immédiat (mode strict) la garde.
+      setTimeout(() => {
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        if (mounted.current === 0 && !closing.current && owns()) window.history.back();
+      }, 0);
+    };
+  }, [owns]);
 
   const drag = useSheetDrag(panel, close);
   return (
