@@ -286,10 +286,18 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   Taper « / » dans le champ ouvre les **commandes**, avec les noms de Claude Code : `/clear` (nouvelle conversation),
   `/compact` (résume la conversation pour libérer du contexte ; `/compact garde les dates` dit quoi garder),
   `/context` (ce que l'IA relit avant chaque réponse, et la place qui reste), `/model`, `/permissions`, `/resume`,
-  `/session`, `/copy`, `/stop`, `/help`. Un résumé n'efface rien : les messages restent, un repère marque l'endroit et
+  `/session`, `/worktree`, `/copy`, `/stop`, `/help`. Un résumé n'efface rien : les messages restent, un repère marque l'endroit et
   s'ouvre pour le lire. L'IA locale résume les conversations locales (le modèle Privé, celles du mode Privé), Claude
   Code sa propre session ; Codex, Antigravity et Gemini gèrent leur contexte seuls. Un texte qui commence par « / »
   sans être une de ces commandes part comme un message.
+  **Plusieurs tâches à la fois** : on peut écrire dans une autre conversation pendant qu'une réponse s'écrit ; Nova
+  finit la première seule, et sa réponse est là quand on y revient. `/worktree` (suivi d'un projet connu ou de son
+  dossier) ouvre une conversation dans une **copie du projet** : un worktree git sur sa propre branche, rangé dans
+  `~/.nova-worktrees`. L'original ne change qu'à la fusion. Le panneau Session montre ce que la copie a changé depuis son
+  départ, et propose de la fusionner (jamais à moitié : en cas de conflit rien n'est fait, et l'IA peut s'en charger) ou
+  de la jeter (son travail reste dans git, « Annuler » le remet). Rien n'est effacé tout de suite : le dossier d'une
+  copie fusionnée ou jetée reste 14 jours dans `~/.nova-worktrees/rangees`. Les fichiers ignorés par git n'y sont pas, sauf ceux
+  que liste `.worktreeinclude`. Deux conversations sur la même carte graphique répondent l'une après l'autre.
   Pendant que Claude Code (ou Gemini CLI) travaille, le chat montre ce qu'il fait, comme dans son terminal : sa
   liste de tâches épinglée sous la réponse (faite, en cours, à faire ; Nova lui active ses outils de tâches, absents par
   défaut en mode non interactif), ses actions groupées en une ligne dépliable (« Exécuté

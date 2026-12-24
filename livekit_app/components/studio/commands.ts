@@ -4,6 +4,7 @@ import {
   Brain,
   CircleHelp,
   Copy,
+  FolderGit2,
   Gauge,
   History,
   type LucideIcon,
@@ -24,6 +25,7 @@ export type CommandId =
   | 'permissions'
   | 'resume'
   | 'session'
+  | 'worktree'
   | 'copy'
   | 'stop'
   | 'help';
@@ -37,7 +39,7 @@ export interface Command {
   /** Mots qui la font trouver. */
   words: string;
   /** Ce qui peut suivre : un choix dans une liste, ou un texte libre. */
-  arg?: 'mode' | 'permission' | 'text';
+  arg?: 'mode' | 'permission' | 'project' | 'text';
   /** Montré à droite du nom. */
   argHint?: string;
 }
@@ -92,6 +94,14 @@ export const COMMANDS: Command[] = [
     aliases: ['status'],
     words: 'panneau fichiers',
   },
+  {
+    id: 'worktree',
+    label: 'Travailler dans une copie du projet, sans toucher à l’original',
+    icon: FolderGit2,
+    aliases: ['branch', 'fork'],
+    words: 'copie projet branche parallele',
+    arg: 'project',
+  },
   { id: 'copy', label: 'Copier la dernière réponse', icon: Copy, words: 'copier' },
   { id: 'stop', label: 'Arrêter la réponse en cours', icon: Square, words: 'arreter' },
   { id: 'help', label: 'Commandes et raccourcis', icon: CircleHelp, words: 'aide raccourcis' },
@@ -119,7 +129,20 @@ export const plain = (s: string) =>
 const named = (name: string) =>
   COMMANDS.find((c) => c.id === name || c.aliases?.includes(name)) ?? null;
 
+export interface Project {
+  name: string;
+  path: string;
+  /** Chemin montré (« ~/app »). */
+  short: string;
+}
+
+/** Commandes dont la suite se choisit dans une liste. */
+const chooses = (c: Command | null): c is Command & { arg: 'mode' | 'permission' | 'project' } =>
+  c?.arg === 'mode' || c?.arg === 'permission' || c?.arg === 'project';
+
 export interface CommandState {
+  /** Projets connus (« /worktree »), null tant qu'ils se chargent. */
+  projects: Project[] | null;
   mode: Mode;
   permission: PermissionMode;
   available: (m: Mode) => boolean;
@@ -127,41 +150,63 @@ export interface CommandState {
   busy: boolean;
 }
 
-const options = (kind: 'mode' | 'permission', s: CommandState) =>
-  kind === 'mode'
-    ? MODE_OPTIONS.filter((o) => s.available(o.id)).map((o) => ({
-        id: o.id as string,
-        name: o.label,
-        label: o.hint,
-        icon: o.icon,
-        checked: o.id === s.mode,
+const options = (kind: 'mode' | 'permission' | 'project', s: CommandState) =>
+  kind === 'project'
+    ? (s.projects ?? []).map((p) => ({
+        id: p.path,
+        name: p.name,
+        label: p.short,
+        icon: FolderGit2,
+        checked: false,
       }))
-    : PERM_OPTIONS.map((o) => ({
-        id: o.id as string,
-        name: o.label,
-        label: o.desc,
-        icon: Shield,
-        checked: o.id === s.permission,
-      }));
+    : kind === 'mode'
+      ? MODE_OPTIONS.filter((o) => s.available(o.id)).map((o) => ({
+          id: o.id as string,
+          name: o.label,
+          label: o.hint,
+          icon: o.icon,
+          checked: o.id === s.mode,
+        }))
+      : PERM_OPTIONS.map((o) => ({
+          id: o.id as string,
+          name: o.label,
+          label: o.desc,
+          icon: Shield,
+          checked: o.id === s.permission,
+        }));
 
 /** Lignes du menu pour ce qui est écrit dans le champ ; vide : pas de menu. */
 export function menuRows(input: string, s: CommandState): MenuRow[] {
   const choice = /^\/([a-z]+) +([^\n]*)$/i.exec(input);
   if (choice) {
     const cmd = named(choice[1].toLowerCase());
-    if (cmd?.arg !== 'mode' && cmd?.arg !== 'permission') return [];
+    if (!chooses(cmd)) return [];
     const q = plain(choice[2].trim());
-    return options(cmd.arg, s)
-      .filter((o) => plain(o.name).startsWith(q) || o.id.startsWith(q))
-      .map((o) => ({
-        key: o.id,
-        name: o.name,
-        label: o.label,
-        icon: o.icon,
-        checked: o.checked,
-        fill: `/${cmd.id} ${o.name}`,
-        run: { id: cmd.id, arg: o.id },
-      }));
+    if (cmd.arg === 'project' && !q && s.projects?.length === 0)
+      return [
+        {
+          key: 'dossier',
+          name: 'Écris son dossier',
+          label: 'par exemple ~/mon-projet',
+          icon: FolderGit2,
+          fill: '/worktree ~/',
+        },
+      ];
+    return (
+      options(cmd.arg, s)
+        .filter((o) => plain(o.name).startsWith(q) || o.id.startsWith(q))
+        // Le nom écrit en entier passe devant ceux qu'il commence (« nova » avant « nova-site »).
+        .sort((a, b) => Number(plain(b.name) === q) - Number(plain(a.name) === q))
+        .map((o) => ({
+          key: o.id,
+          name: o.name,
+          label: o.label,
+          icon: o.icon,
+          checked: o.checked,
+          fill: `/${cmd.id} ${cmd.arg === 'project' ? o.label : o.name}`,
+          run: { id: cmd.id, arg: o.id },
+        }))
+    );
   }
   const typed = /^\/([\p{L}]*)$/u.exec(input);
   if (!typed) return [];
@@ -172,7 +217,6 @@ export function menuRows(input: string, s: CommandState): MenuRow[] {
     (c) => !byName.includes(c) && q && c.words.split(' ').some((w) => w.startsWith(q))
   );
   return [...byName, ...byWord].map((c) => {
-    const chooses = c.arg === 'mode' || c.arg === 'permission';
     return {
       key: c.id,
       name: `/${c.id}`,
@@ -180,10 +224,14 @@ export function menuRows(input: string, s: CommandState): MenuRow[] {
       icon: c.icon,
       argHint: c.argHint,
       fill: c.arg ? `/${c.id} ` : `/${c.id}`,
-      run: chooses ? undefined : { id: c.id, arg: '' },
+      run: chooses(c) ? undefined : { id: c.id, arg: '' },
     };
   });
 }
+
+/** « /model » seul : la suite reste à choisir. */
+export const needsChoice = (cmd: { id: CommandId; arg: string }) =>
+  !cmd.arg && chooses(named(cmd.id));
 
 /** Commande écrite en entier dans le champ, ou null (le texte part alors comme un message). */
 export function parseCommand(
@@ -195,8 +243,12 @@ export function parseCommand(
   if (!cmd) return null;
   const arg = (m[2] ?? '').trim();
   if (!arg || cmd.arg === 'text') return { id: cmd.id, arg };
-  if (cmd.arg !== 'mode' && cmd.arg !== 'permission') return null;
+  if (!chooses(cmd)) return null;
+  // Un projet peut aussi se donner par son dossier.
+  if (cmd.arg === 'project' && /^[~/]|^[A-Za-z]:\\/.test(arg)) return { id: cmd.id, arg };
   const q = plain(arg);
   const hit = options(cmd.arg, s).find((o) => plain(o.name) === q || o.id === q);
-  return hit ? { id: cmd.id, arg: hit.id } : null;
+  if (hit) return { id: cmd.id, arg: hit.id };
+  // Projet inconnu, ou liste pas encore lue : « /worktree » ne part jamais comme une demande à l'IA.
+  return cmd.arg === 'project' ? { id: cmd.id, arg } : null;
 }

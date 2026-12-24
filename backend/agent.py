@@ -34,12 +34,12 @@ from mcp_servers.claude_delegate import _SHELL_RC_FILES, DATA_RULE
 from mcp_servers.registry import _OVERWRITE_TOOLS, REGISTRY, _is_destructive_shell, parse_args
 from mcp_servers.registry import call as call_tool
 
-from . import agent_events, ai_sessions, awaiting, compaction, llm, oskit, session_info, work
+from . import agent_events, ai_sessions, awaiting, compaction, llm, oskit, session_info, work, worktrees
 from .config import Settings, expand, settings
 from .events import Sender, current_conversation, current_permission_mode, progress_sink, waiting_for_user
 from .llm import EngineError
 from .mcp_hub import _CRITICAL, _READ, INPUT_TIMEOUT_S, McpToolSpec, mcp_hub
-from .memory import MemoryStore
+from .memory import MemoryStore, conversation_title
 from .router import Mode, Router
 from .spoken import plain
 
@@ -709,6 +709,9 @@ class Agent:
             mode = Mode(asked)
         # ai_ok : écrit par Claude, Gemini, Codex et Antigravity à la fin de leur tâche (False = échec).
         self.memory.set_meta(cid, ai_ok=None)
+        if meta.get("untitled"):   # conversation ouverte avec sa copie de travail : son premier message la nomme
+            self.memory.set_title(cid, conversation_title(text))
+            self.memory.set_meta(cid, untitled=None)
         # Suite d'une session de ticket : reprise seulement si elle est du dépôt actuel. Le n° 12 d'un autre dépôt
         # (réglage changé depuis) est un autre ticket : la conversation continue sans s'y rattacher.
         if ticket is None:
@@ -973,6 +976,16 @@ class Agent:
             await finish(reply, "Privé")
             return cid
 
+        wt = self.memory.get_meta(cid).get("worktree")
+        if isinstance(wt, dict) and wt.get("state") == "open" and not worktrees.is_open(wt):
+            # Jamais dans le projet d'origine à sa place : il ne doit pas changer.
+            reply = ("La copie de travail de cette conversation n'existe plus sur la machine. Rien n'a été fait : "
+                     "jette-la dans le panneau Session pour continuer dans le projet lui-même.")
+            await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Nova"})
+            await send({"type": "token", "message_id": msg_id, "text": reply})
+            await finish(reply, "Nova")
+            return cid
+
         # Étape A : règles locales rapides.
         if mode not in {Mode.CLAUDE, Mode.GEMINI, Mode.CODEX, Mode.ANTIGRAVITY}:
             # Mode Demander : la mise en veille passe par l'outil du modèle, qui demande la validation.
@@ -1206,10 +1219,14 @@ class Agent:
         meta = self.memory.get_meta(cid)
         # Session rattachée à un ticket : le projet de la première session tient ; un chemin cité dans une suite
         # (« regarde ~/Desktop/x ») ne la fait plus repartir ailleurs sans son historique.
-        if isinstance(meta.get("ticket"), int) and meta.get("claude_project"):
+        wt = self._copy_of(meta)
+        if wt:
+            project, text = str(worktrees.workdir(wt)), worktrees.localize(wt, text)
+        elif isinstance(meta.get("ticket"), int) and meta.get("claude_project"):
             project = meta["claude_project"]
         else:
-            project = _pick_project(project_path_in(text), meta.get("claude_project"), self.s.claude.default_project)
+            project = _pick_project(project_path_in(text), meta.get("claude_project"),
+                                    _after_copy(meta) or self.s.claude.default_project)
         await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Claude Code", "model": self.s.claude.model or "claude"})
         if not explicit and self.permission_mode != "unrestricted":
             dec = await self.broker.ask(
@@ -1252,7 +1269,7 @@ class Agent:
         try:
             result = await claude_delegate.run_claude(
                 project, task, session_id=resume_id, on_event=on_event,
-                studio_mode=self.permission_mode,
+                studio_mode=self.permission_mode, **({"hint": worktrees.note(wt)} if wt else {}),
             )
         finally:
             if self._agent_emit.get(cid) is emit:
@@ -1352,6 +1369,8 @@ class Agent:
     def _limit_reached(self, cid: str, limit: dict[str, Any], task: str, project: str) -> str:
         """Limite d'utilisation de Claude ou de Gemini : gardée dans la conversation (le Studio propose de reprendre
         à l'heure dite ou de passer la main à l'autre IA) et dite en clair."""
+        if (wt := self._copy_in(cid)):   # l'explication de la copie sera redite si elle existe encore
+            task = task.removeprefix(worktrees.note(wt)).lstrip()
         if ai_sessions.generated(task):   # relance de Nova : la vraie demande reste celle d'avant
             task = (self.memory.get_meta(cid).get("limit") or {}).get("task") or task
         info = {**limit, "task": task[:4000], "project": project, "at": time.time()}
@@ -1370,7 +1389,12 @@ class Agent:
     # ------------------------------------------------------------------ Gemini CLI
     async def _run_gemini(self, text: str, cid: str, msg_id: str, explicit: bool, send: Sender, finish: Any) -> None:
         meta = self.memory.get_meta(cid)
-        workdir = _pick_project(project_path_in(text), meta.get("gemini_dir"), self.s.gemini.default_project)
+        wt = self._copy_of(meta)
+        if wt:
+            workdir, text = str(worktrees.workdir(wt)), self._told(wt, text, meta.get("gemini_session") and meta.get("gemini_dir"))
+        else:
+            workdir = _pick_project(project_path_in(text), meta.get("gemini_dir"),
+                                    _after_copy(meta) or self.s.gemini.default_project)
         await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Gemini CLI", "model": self.s.gemini.model or "gemini"})
         # Demander : Gemini CLI garde son mode configuré (gemini.approval_mode ; en headless, « default » ne le
         # laisserait rien modifier) et ses actions ne passent pas une à une par le Studio : c'est la délégation
@@ -1461,6 +1485,22 @@ class Agent:
         cfg = getattr(self.s, provider)
         return bool(cfg.enabled and shutil.which(cfg.binary, path=oskit.tool_path()))
 
+    @staticmethod
+    def _copy_of(meta: dict[str, Any]) -> dict[str, Any] | None:
+        """Copie de travail de la conversation (worktrees.py), si elle en a une encore ouverte."""
+        wt = meta.get("worktree")
+        return wt if worktrees.is_open(wt) else None
+
+    def _copy_in(self, cid: str) -> dict[str, Any] | None:
+        return self._copy_of(self.memory.get_meta(cid))
+
+    @staticmethod
+    def _told(wt: dict[str, Any], text: str, known: str | None) -> str:
+        """Consigne d'une IA sans consigne à part : le dossier est expliqué au premier message de sa session (`known` :
+        dossier de la session reprise, s'il y en a une)."""
+        text = worktrees.localize(wt, text)
+        return text if known == str(worktrees.workdir(wt)) else f"{worktrees.note(wt)}\n\n{text}"
+
     async def _run_cli_ai(self, provider: str, text: str, cid: str, msg_id: str, explicit: bool, send: Sender,
                           finish: Any) -> None:
         """Tâche confiée à Codex ou à Antigravity : même déroulé que pour Claude (session gardée et reprise,
@@ -1471,7 +1511,11 @@ class Agent:
         explicit_re = _EXPLICIT_CODEX if provider == "codex" else _EXPLICIT_ANTIGRAVITY
         skey, dkey = f"{provider}_session", f"{provider}_dir"
         meta = self.memory.get_meta(cid)
-        workdir = project_path_in(text) or meta.get(dkey) or cfg.default_project
+        wt = self._copy_of(meta)
+        if wt:
+            workdir, text = str(worktrees.workdir(wt)), self._told(wt, text, meta.get(skey) and meta.get(dkey))
+        else:
+            workdir = project_path_in(text) or meta.get(dkey) or _after_copy(meta) or cfg.default_project
         await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": name,
                     "model": cfg.model or provider})
         if not explicit and self.permission_mode == "ask":
@@ -1671,6 +1715,8 @@ class Agent:
         spoken: bool = False,
     ) -> list[dict[str, Any]]:
         system = system_prompt(engine_label, self.permission_mode) + (SPOKEN_STYLE if spoken else "")
+        if (wt := self._copy_of(self.memory.get_meta(cid))):
+            system += f"\n{worktrees.note(wt)}\n"
         if history is None:
             summary, history = self._past(cid)
             system += summary
@@ -1732,6 +1778,7 @@ class Agent:
             "permission_mode": self.permission_mode,
             "confirm_critical_external": self.confirm_critical_external,
             "session_allowed_tools": self._session_allowed.setdefault(cid, set()),
+            "worktree": self._copy_in(cid),
         }
         engine = None
         content, tps = "", None
@@ -1796,6 +1843,9 @@ class Agent:
                                 # Le moteur suivant reprend l'étape de zéro : les appels d'outils du moteur tombé
                                 # en route ne sont ni exécutés ni gardés (ils s'ajouteraient aux siens).
                                 content, tool_calls, tps = "", [], None
+                            elif ev.kind == "waiting" and ev.engine:
+                                await self._set_activity(cid, {"label": f"Attend que {ev.engine.label} ait fini ailleurs",
+                                                               "stage": "waiting"})
                             elif ev.kind == "engine":
                                 engine = ev.engine
                                 await send({"type": "engine", "message_id": msg_id, "engine": engine.label, "model": engine.model})
@@ -1878,6 +1928,8 @@ class Agent:
         spec = REGISTRY.get(name) or mcp_hub.specs.get(name)
         if spec is None:
             return json.dumps({"error": f"Outil inconnu : {name}"})
+        if (wt := ctx.get("worktree")) and isinstance(raw_args, dict):
+            raw_args = _in_copy(wt, name, raw_args)
         try:
             args = parse_args(spec, raw_args)
         except Exception as exc:  # noqa: BLE001
@@ -2005,6 +2057,39 @@ class Agent:
         if dec.approved and getattr(dec, "always_session", False) and lasting and conversation_id:
             allowed.add(key)
         return dec.approved, "" if dec.approved else "Refusé depuis Nova."
+
+
+def _after_copy(meta: dict[str, Any]) -> str | None:
+    """Projet d'une copie fusionnée ou jetée : la suite de la conversation y travaille, avec n'importe quelle IA."""
+    wt = meta.get("worktree")
+    if not isinstance(wt, dict) or wt.get("state") == "open":
+        return None
+    here = Path(wt["repo"]) / wt.get("sub", "")
+    return str(here) if here.is_dir() else None
+
+
+_PATH_ARG = re.compile(r"path|dir|file|folder|root|cwd|^(?:src|dst|source|destination)$", re.IGNORECASE)
+
+
+def _in_copy(wt: dict[str, Any], name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Commande du modèle local dans une conversation qui a sa copie de travail : elle part de la copie, et un chemin
+    du projet d'origine y est traduit."""
+    here = str(worktrees.workdir(wt))
+    if name == "run_shell":
+        cwd = str(args.get("cwd") or "").strip()
+        return {**args, "cwd": here if cwd in {"", "~", "."} else worktrees.translate(wt, cwd),
+                "command": worktrees.localize(wt, str(args.get("command") or ""))}
+    if name in {"delegate_to_claude_code", "delegate_to_gemini"}:
+        key = "project_path" if name == "delegate_to_claude_code" else "working_dir"
+        return {**args, key: here, "task": worktrees.localize(wt, str(args.get("task") or ""))}
+    def moved(v: Any, key: str) -> Any:
+        if isinstance(v, str):   # un texte libre qui commence par un chemin n'en est pas un
+            return worktrees.translate(wt, v) if _PATH_ARG.search(key) and v.startswith(("/", "~")) else v
+        if isinstance(v, list):
+            return [moved(x, key) for x in v]
+        return {k: moved(x, k) for k, x in v.items()} if isinstance(v, dict) else v
+
+    return {k: moved(v, k) for k, v in args.items()}
 
 
 def _pick_project(cited: str | None, saved: str | None, default: str) -> str:

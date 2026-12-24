@@ -53,10 +53,11 @@ from . import (
     spotify,
     updater,
     work,
+    worktrees,
 )
 from . import config as config_module
 from .agent import Agent, ConfirmBroker
-from .config import settings
+from .config import expand, settings
 from .desktop import DesktopPower
 from .events import hub
 from .mcp_hub import CONFIG_FILE as _MCP_FILE
@@ -1514,8 +1515,7 @@ async def chat_sse(body: ChatBody, request: Request) -> StreamingResponse:
 
     # La conversation existe avant le tour : « Arrêter » la retrouve dès le premier instant, et un
     # second tour ne peut pas démarrer pendant qu'un premier tourne encore (session détachée).
-    running = _runs.get(body.conversation_id or "")
-    if running is not None and not running.done():
+    if _running(body.conversation_id):
         raise HTTPException(409, "Un tour est déjà en cours dans cette conversation")
     cid = memory.ensure_conversation(body.conversation_id, text)
     ticket_bound = body.ticket is not None or work.session_ticket(memory.get_meta(cid)) is not None
@@ -1594,8 +1594,7 @@ async def chat_reply(cid: str, body: ReplyBody) -> dict[str, Any]:
     if not memory.has_conversation(cid):
         raise HTTPException(404, "Conversation introuvable")
     _refuse_while_updating()
-    running = _runs.get(cid)
-    if running is not None and not running.done():
+    if _running(cid):
         raise HTTPException(409, "Un tour est déjà en cours dans cette conversation")
 
     # Conversation du mode Privé : la réponse y reste, quel que soit le mode choisi depuis.
@@ -1789,7 +1788,7 @@ def _busy(voice_counts: bool = True) -> dict[str, Any]:
     `voice_counts` : faux pour « quand même », qui coupe l'appel. Relu aussi depuis le fil qui lance update.sh :
     copies d'abord (sans itérer sur des dictionnaires que la boucle modifie)."""
     runs, activity = list(_runs.items()), dict(agent.activity)
-    live = {cid for cid, t in runs if not t.done()} | set(activity)
+    live = {cid for cid, t in runs if not t.done()} | set(activity) | set(_moving)
     work_cids = {cid for cid in live if not cid.startswith("livekit-")}
     voice = voice_counts and (len(live) > len(work_cids) or voice_live())
     # Sessions d'IA de code seulement : un tour de ticket sur un autre moteur (routeur, modèle local) reste une
@@ -2317,6 +2316,124 @@ async def compact_conversation(cid: str, body: CompactBody) -> dict[str, bool]:
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- copies de travail (commande /worktree)
+def _projects() -> list[dict[str, str]]:
+    """Projets git où une IA de code a déjà travaillé depuis Nova, les plus récents d'abord."""
+    found: dict[str, dict[str, str]] = {}
+    for meta in memory.recent_metas(300):
+        wt = meta.get("worktree")
+        for raw in ([wt["repo"]] if isinstance(wt, dict) else [meta.get(k) for k in session_info.DIR_KEY.values()]):
+            if not isinstance(raw, str) or not raw.strip() or raw in found:
+                continue
+            repo = worktrees.repo_of(expand(raw)) if expand(raw).is_dir() else None
+            if repo and repo != Path.home() and str(repo) not in found:
+                found[str(repo)] = {"name": repo.name, "path": str(repo), "short": session_info.short(repo)}
+        if len(found) >= 20:
+            break
+    return list(found.values())
+
+
+@app.get("/api/projects")
+async def projects(request: Request) -> list[dict[str, str]]:
+    if not _paired(request):
+        raise HTTPException(403, _PAIRED_ONLY)
+    return await asyncio.to_thread(_projects)
+
+
+class WorktreeNew(BaseModel):
+    project: str = Field(min_length=1, max_length=1000)
+
+
+@app.post("/api/worktrees")
+async def worktree_new(body: WorktreeNew, request: Request) -> dict[str, Any]:
+    """Nouvelle conversation, dans une copie du projet sur sa propre branche."""
+    if not _paired(request):
+        raise HTTPException(403, _PAIRED_ONLY)
+    _refuse_while_updating()
+    project = expand(body.project.strip())
+    if not project.is_dir():
+        raise HTTPException(404, "Dossier introuvable sur la machine maison")
+    name = project.resolve().name
+    cid = memory.create_conversation(f"Copie de {name}")
+    try:
+        wt = await asyncio.to_thread(worktrees.create, project, worktrees.root(settings.data_path), cid)
+    except worktrees.WorktreeError as exc:
+        memory.delete_conversation(cid)
+        raise HTTPException(409, str(exc)) from exc
+    memory.set_meta(cid, worktree=wt, untitled=True)
+    await broker.broadcast({"type": "worktree", "conversation_id": cid, "state": "open"})
+    return {"conversation_id": cid, "branch": wt["branch"], "project": Path(wt["repo"]).name,
+            "left_out": wt["left_out"]}
+
+
+# Copies en train d'être fusionnées, jetées ou reprises : aucune IA n'y démarre, aucune mise à jour ne les coupe.
+_moving: set[str] = set()
+
+
+class WorktreeAction(BaseModel):
+    action: Literal["merge", "discard", "restore"]
+
+
+@app.post("/api/conversations/{cid}/worktree")
+async def worktree_action(cid: str, body: WorktreeAction, request: Request) -> dict[str, Any]:
+    """Fusionner la copie de travail dans le projet, la jeter (son travail reste dans git), ou reprendre une copie
+    jetée. 409 avec la raison (et les fichiers en conflit) quand rien n'a été fait."""
+    wt = _session_conversation(cid, request).get("worktree")
+    _refuse_while_updating()
+    wanted = "discarded" if body.action == "restore" else "open"
+    if not isinstance(wt, dict) or wt.get("state") != wanted:
+        raise HTTPException(409, "Cette conversation n'a pas de copie de travail à cet état")
+    if _running(cid) or cid in agent.activity:
+        raise HTTPException(409, "Nova travaille dans cette copie : réessaie quand elle aura fini")
+    _moving.add(cid)
+    try:
+        return await _move_worktree(cid, wt, body.action)
+    finally:
+        _moving.discard(cid)
+
+
+async def _move_worktree(cid: str, wt: dict[str, Any], action: str) -> dict[str, Any]:
+    title = memory.conversation_head(cid).get("title", "")
+    await asyncio.to_thread(worktrees.purge, worktrees.root(settings.data_path))
+    out: dict[str, Any] = {}
+    try:
+        if action == "merge":
+            out = await asyncio.to_thread(worktrees.merge, wt, title)
+            state, said = "merged", f"Travail fusionné dans **{wt['from']}**." if out["merged"] else \
+                f"Rien de nouveau à fusionner dans **{wt['from']}** : la copie est retirée."
+            if out.get("ignored"):
+                names = ", ".join(f"`{x}`" for x in out["ignored"][:5])
+                said += (f"\n\nPas fusionnés, car git les ignore : {names}. Ils restent {worktrees.KEPT_DAYS} jours dans "
+                         f"`{out['aside']}`.")
+        elif action == "discard":
+            kept = await asyncio.to_thread(worktrees.discard, wt, cid)
+            # Une relance prévue referait seule, dans le projet lui-même, la tâche qu'on vient de jeter.
+            memory.kv_set(_RESUME_KEY, [e for e in _resume_queue() if e["cid"] != cid])
+            state, said = "discarded", "Copie de travail jetée. Son travail reste dans git, tu peux la reprendre."
+            if not kept:
+                said = "Copie de travail oubliée : elle, ou son projet, n'était plus à sa place."
+                if Path(wt["path"]).is_dir():
+                    said += f" Son dossier reste ici : `{wt['path']}`."
+        else:
+            await asyncio.to_thread(worktrees.restore, wt, cid)
+            state, said = "open", f"Copie de travail reprise, sur la branche `{wt['branch']}`."
+    except worktrees.WorktreeError as exc:
+        raise HTTPException(409, {"message": str(exc), "files": exc.files} if exc.files else str(exc)) from exc
+    # La session de l'IA vit dans le dossier où elle a travaillé : la suite repart du bon, avec une session neuve.
+    here = str(worktrees.workdir(wt) if state == "open" else Path(wt["repo"]) / wt.get("sub", ""))
+    limit = memory.get_meta(cid).get("limit")
+    if isinstance(limit, dict):   # relance ou relais prévus : ils repartent du bon dossier, eux aussi
+        task = str(limit.get("task") or "")
+        task = worktrees.localize(wt, task) if state == "open" else task.replace(wt["path"], wt["repo"])
+        memory.set_meta(cid, limit={**limit, "project": here, "task": task})
+    moved = {k: here for k in session_info.DIR_KEY.values() if memory.get_meta(cid).get(k)}
+    memory.set_meta(cid, worktree={**wt, "state": state}, **moved, **dict.fromkeys(moved and session_info.SESSION_KEY.values()))
+    memory.add_message(cid, "assistant", said, "Nova")
+    session_info.clear_cache()
+    await broker.broadcast({"type": "worktree", "conversation_id": cid, "state": state})
+    return {"ok": True, "state": state, **out}
+
+
 # ---------------------------------------------------------------- panneau Session du Studio (lecture seule)
 def _session_conversation(cid: str, request: Request) -> dict[str, Any]:
     if not _paired(request):
@@ -2341,7 +2458,8 @@ async def conversation_diff(cid: str, request: Request, file: str = "") -> dict[
     if project is None:
         raise HTTPException(404, "Cette conversation n'a pas de dossier de projet")
     try:
-        return await asyncio.to_thread(session_info.file_diff, project, file)
+        since = session_info.base_of(memory.get_meta(cid))
+        return await asyncio.to_thread(session_info.file_diff, project, file, since)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -2387,7 +2505,7 @@ def _resume_at(cid: str) -> float | None:
 
 def _running(cid: str | None) -> bool:
     task = _runs.get(cid or "")
-    return task is not None and not task.done()
+    return (task is not None and not task.done()) or cid in _moving
 
 
 @app.get("/api/ai-sessions")
@@ -2519,7 +2637,7 @@ async def _resume_due(now: float | None = None) -> None:
     if updater.blocking():
         return   # le redémarrage de la fin couperait la relance : elle attend la nouvelle version
     queue = _resume_queue()
-    due = [e for e in queue if e.get("at", 0) <= now and e["cid"] not in _compacting]
+    due = [e for e in queue if e.get("at", 0) <= now and e["cid"] not in _compacting | _moving]
     if not due:
         return
     memory.kv_set(_RESUME_KEY, [e for e in queue if e not in due])
@@ -2582,6 +2700,21 @@ def _launch_turn(text: str, cid: str, mode: Mode, label: str) -> None:
 
 @app.delete("/api/conversations/{cid}")
 async def delete_conversation(cid: str) -> dict[str, Any]:
+    wt = memory.get_meta(cid).get("worktree")
+    if cid in _moving:
+        raise HTTPException(409, "Sa copie de travail est en train d'être fusionnée ou rangée")
+    if worktrees.is_open(wt):
+        # Supprimer la conversation ne doit pas emporter un travail jamais fusionné.
+        try:
+            at = await asyncio.to_thread(worktrees.status, wt)
+            if at["missing"]:
+                raise HTTPException(409, f"Le projet de sa copie de travail n'est plus à sa place ({wt['repo']}) : "
+                                         "remets-le, ou jette la copie dans le panneau Session")
+            if at["commits"] or at["uncommitted"] or await asyncio.to_thread(worktrees.only_here, wt):
+                raise HTTPException(409, "Sa copie de travail contient des modifications : fusionne-la ou jette-la "
+                                         "d'abord, dans le panneau Session")
+        except worktrees.WorktreeError as exc:
+            raise HTTPException(409, str(exc)) from exc
     # Une session encore en cours dans cette conversation s'arrête avec elle, et ses validations en attente.
     broker.deny_conversation(cid)
     running = _runs.get(cid)
@@ -2589,6 +2722,12 @@ async def delete_conversation(cid: str) -> dict[str, Any]:
         running.cancel()
     if not memory.delete_conversation(cid):
         raise HTTPException(404, "Conversation introuvable")
+    if worktrees.is_open(wt):   # copie vide : retirée avec elle
+        try:
+            busy = running is not None and not running.done()
+            await asyncio.to_thread(worktrees.discard, wt, cid, busy)
+        except worktrees.WorktreeError as exc:
+            log.warning("Copie de travail non retirée : %s", exc)
     return {"ok": True}
 
 

@@ -102,7 +102,7 @@ test("« / » ouvre le menu, on le filtre, on le parcourt au clavier, Échap le 
 }) => {
   const { envoyes } = await ouvrir(page);
   await champ(page).fill("/");
-  await expect(menu(page).getByRole("option")).toHaveCount(9); // « /stop » : seulement pendant une réponse
+  await expect(menu(page).getByRole("option")).toHaveCount(10); // « /stop » : seulement pendant une réponse
   await expect(choix(page, /\/clear/)).toHaveAttribute("aria-selected", "true");
   await champ(page).press("ArrowDown");
   await expect(choix(page, /\/compact/)).toHaveAttribute(

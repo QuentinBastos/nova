@@ -308,7 +308,7 @@ async def compact_session(project_path: str, session_id: str, focus: str = "", *
 
 
 async def run_claude(project_path: str, task: str, *, session_id: str | None = None,
-                     on_event: OnEvent | None = None, studio_mode: str = "auto") -> dict[str, Any]:
+                     on_event: OnEvent | None = None, studio_mode: str = "auto", hint: str = "") -> dict[str, Any]:
     cwd = expand(project_path or settings.claude.default_project)
     if not cwd.is_dir():
         return {"ok": False, "error": f"Projet introuvable : {cwd}"}
@@ -321,7 +321,7 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
     # devant suffit à en faire un texte.
     prompt = f" {task}" if task.startswith("-") else task
     argv = [_claude_binary(), "-p", prompt, "--output-format", "stream-json" if streaming else "json",
-            "--permission-mode", perm, *claude_mcp_args(), "--append-system-prompt", nova_hint()]
+            "--permission-mode", perm, *claude_mcp_args(), "--append-system-prompt", f"{nova_hint()} {hint}".strip()]
     if streaming:
         argv.append("--verbose")
     # Claude Code lit une règle « Bash(git diff:*) » comme un préfixe, options comprises : « git diff --output=F »

@@ -51,7 +51,7 @@ class Route:
 
 @dataclass
 class StreamEvent:
-    kind: str                      # "engine" | "chunk" | "fallback"
+    kind: str                      # "waiting" | "engine" | "chunk" | "fallback"
     engine: Engine | None = None
     chunk: ChatChunk | None = None
     reason: str = ""
@@ -100,6 +100,9 @@ class Router:
         self._status: dict[str, NodeStatus] = {"mac": NodeStatus(), "desktop": NodeStatus()}
         self._locks = {"mac": asyncio.Lock(), "desktop": asyncio.Lock()}
         self._desktop_active = 0
+        # Une carte graphique répond à une demande à la fois : la seconde conversation attend ici son tour, au lieu de
+        # voir son délai de premier mot passer dans la file d'Ollama. Rendu entre deux étapes : elles alternent.
+        self._turn = {"mac": asyncio.Lock(), "desktop": asyncio.Lock()}
         # PC allumé par Nova (réveil réussi depuis la veille, par une tâche, l'interrupteur du Studio ou « réveille
         # le PC ») : seule condition pour qu'il le rendorme tout seul, et l'éteindre ne demande pas confirmation.
         # Faux quand le PC tournait déjà (quelqu'un joue dessus, peut-être) ; remis à faux à chaque veille.
@@ -476,36 +479,49 @@ class Router:
         for engine in route.engines:
             if previous is not None:
                 yield StreamEvent("fallback", engine=engine, previous=previous, reason=str(last_error))
-            yield StreamEvent("engine", engine=engine)
-            started = time.perf_counter()
-            desktop = engine.key == "desktop"
-            # Les délais courts servent à basculer vite. Sans autre moteur, couper n'avance à rien : une longue lecture
-            # ou un long appel d'outil (qu'Ollama n'envoie qu'une fois fini) a le temps d'aboutir.
-            wait = patience * (3 if engine is route.engines[-1] else 1)
-            if desktop:
-                self._desktop_begin()
-            # Le PC est rendu « libre » quoi qu'il arrive : fin normale, bascule, tour annulé
-            # (« Arrêter », client parti) ou exception inattendue. Sinon « occupé » restait vrai et
-            # la veille automatique ne se déclenchait plus jusqu'au redémarrage.
-            finished: float | None = None
+            turn = self._turn.get(engine.key) or asyncio.Lock()
+            if turn.locked():
+                yield StreamEvent("waiting", engine=engine)
             try:
-                async for chunk in llm.stream_chat(
-                    engine, messages, tools,
-                    first_token_timeout_s=self.s.router.first_token_timeout_s * wait,
-                    idle_timeout_s=self.s.router.stream_idle_timeout_s * wait,
-                ):
-                    yield StreamEvent("chunk", engine=engine, chunk=chunk)
-                finished = time.perf_counter() - started
-                return
-            except ModelMissingError as exc:
-                last_error = exc
-            except EngineError as exc:
-                last_error = exc
-                self.mark_offline(engine.key, str(exc))
-                log.warning("Bascule : %s", exc)
-            finally:
+                # Un autre moteur peut prendre la suite : l'attente ne dépasse pas celle d'un premier mot.
+                await asyncio.wait_for(turn.acquire(), None if engine is route.engines[-1]
+                                       else self.s.router.first_token_timeout_s)
+            except TimeoutError:
+                last_error, previous = EngineError(f"{engine.label} est occupé par une autre conversation"), engine
+                continue
+            try:
+                yield StreamEvent("engine", engine=engine)
+                started = time.perf_counter()
+                desktop = engine.key == "desktop"
+                # Les délais courts servent à basculer vite. Sans autre moteur, couper n'avance à rien : une longue lecture
+                # ou un long appel d'outil (qu'Ollama n'envoie qu'une fois fini) a le temps d'aboutir.
+                wait = patience * (3 if engine is route.engines[-1] else 1)
                 if desktop:
-                    self._desktop_end(finished or 0)
+                    self._desktop_begin()
+                # Le PC est rendu « libre » quoi qu'il arrive : fin normale, bascule, tour annulé
+                # (« Arrêter », client parti) ou exception inattendue. Sinon « occupé » restait vrai et
+                # la veille automatique ne se déclenchait plus jusqu'au redémarrage.
+                finished: float | None = None
+                try:
+                    async for chunk in llm.stream_chat(
+                        engine, messages, tools,
+                        first_token_timeout_s=self.s.router.first_token_timeout_s * wait,
+                        idle_timeout_s=self.s.router.stream_idle_timeout_s * wait,
+                    ):
+                        yield StreamEvent("chunk", engine=engine, chunk=chunk)
+                    finished = time.perf_counter() - started
+                    return
+                except ModelMissingError as exc:
+                    last_error = exc
+                except EngineError as exc:
+                    last_error = exc
+                    self.mark_offline(engine.key, str(exc))
+                    log.warning("Bascule : %s", exc)
+                finally:
+                    if desktop:
+                        self._desktop_end(finished or 0)
+            finally:
+                turn.release()
             previous = engine
         error = EngineError(str(last_error) if last_error else "Aucun moteur disponible (allume Ollama Mac ou choisis Claude/Gemini)")
         error.stalled = bool(getattr(last_error, "stalled", False))

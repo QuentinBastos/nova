@@ -19,7 +19,7 @@ import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
-from . import ai_sessions
+from . import ai_sessions, worktrees
 from .config import expand, settings
 
 # Clés de la conversation qui portent la session et le dossier de chaque IA (main.py s'en sert aussi).
@@ -71,7 +71,9 @@ def conversation_ai(meta: dict[str, Any]) -> str | None:
 
 
 def project_of(meta: dict[str, Any]) -> Path | None:
-    """Dossier de travail de l'IA de code de la conversation, s'il existe encore."""
+    """Dossier de travail de l'IA de code de la conversation, s'il existe encore ; sa copie, si elle en a une."""
+    if worktrees.is_open(meta.get("worktree")):
+        return worktrees.workdir(meta["worktree"]).resolve()
     provider = conversation_ai(meta)
     raw = meta.get(DIR_KEY[provider]) if provider else None
     if not isinstance(raw, str) or not raw.strip():
@@ -156,12 +158,18 @@ def _count_lines(path: Path) -> tuple[int | None, bool]:
     return data.count(b"\n") + (0 if not data or data.endswith(b"\n") else 1), False
 
 
-def changes(project: Path) -> dict[str, Any] | None:
-    """Fichiers modifiés depuis le dernier commit (suivis et nouveaux) : chemin relatif au projet, +/−. None hors
-    d'un dépôt git."""
+def base_of(meta: dict[str, Any]) -> str | None:
+    """Copie de travail : ses modifications se comptent depuis son départ, commits compris."""
+    wt = meta.get("worktree")
+    return str(wt["base"]) if worktrees.is_open(wt) else None
+
+
+def changes(project: Path, since: str | None = None) -> dict[str, Any] | None:
+    """Fichiers modifiés depuis le dernier commit, ou depuis le commit `since` (suivis et nouveaux) : chemin relatif au
+    projet, +/−. None hors d'un dépôt git."""
     if not _is_repo(project):
         return None
-    base = _base(project)
+    base = since or _base(project)
     files: dict[str, dict[str, Any]] = {}
     code, out = _git(project, "diff", "--relative", "--numstat", "-z", "--no-renames", "--no-ext-diff",
                      "--no-textconv", base, "--")
@@ -213,11 +221,11 @@ def _cap(text: str) -> tuple[str, bool]:
     return out, truncated
 
 
-def file_diff(project: Path, rel: str) -> dict[str, Any]:
+def file_diff(project: Path, rel: str, since: str | None = None) -> dict[str, Any]:
     """Diff d'un fichier modifié du projet (lecture seule, taille bornée). ValueError pour un chemin refusé ou
     un fichier qui n'a pas changé."""
     target = safe_relative(project, rel)
-    summary = changes(project)
+    summary = changes(project, since)
     entry = next((f for f in (summary or {}).get("files", []) if f["path"] == rel), None)
     if entry is None:
         raise ValueError("Ce fichier n'a pas de modification")
@@ -236,7 +244,7 @@ def file_diff(project: Path, rel: str) -> dict[str, Any]:
         diff = f"--- /dev/null\n+++ b/{rel}\n" + body
     else:
         code, diff = _git(project, "diff", "--relative", "--no-color", "--no-ext-diff", "--no-textconv",
-                          "--no-renames", _base(project), "--", rel, limit=MAX_DIFF_BYTES * 2)
+                          "--no-renames", since or _base(project), "--", rel, limit=MAX_DIFF_BYTES * 2)
         if code != 0:
             diff = ""
     out["diff"], out["truncated"] = _cap(diff)
@@ -314,7 +322,22 @@ def build(meta: dict[str, Any], db_path: Path, nova_mode: str) -> dict[str, Any]
     if provider and (session := _session_file(provider, meta)):
         stores.append(_entry(f"Session de {ENGINES[provider]}", session, "file"))
     stores.append(_entry("Conversations de Nova", db_path, "file"))
-    return {"environment": env, "memory": stores, "changes": changes(project) if project else None}
+    return {"environment": env, "memory": stores, "changes": changes(project, base_of(meta)) if project else None,
+            "worktree": _worktree(meta)}
+
+
+def _worktree(meta: dict[str, Any]) -> dict[str, Any] | None:
+    """Copie de travail de la conversation, pour le panneau : où elle en est, et ce qu'on peut en faire."""
+    wt = meta.get("worktree")
+    if not isinstance(wt, dict):
+        return None
+    out = {k: wt.get(k) for k in ("branch", "from", "state", "left_out")} | {"project": Path(wt["repo"]).name}
+    if wt.get("state") != "open":
+        return out
+    try:
+        return {**out, **worktrees.status(wt)}
+    except worktrees.WorktreeError:
+        return {**out, "missing": True}
 
 
 async def session_info(cid: str, meta: dict[str, Any], db_path: Path, nova_mode: str,

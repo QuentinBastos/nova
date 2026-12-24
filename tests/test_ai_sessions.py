@@ -152,7 +152,7 @@ def test_limite_gardee_et_dite_en_clair(tmp_path):
 
     store = MemoryStore(tmp_path / "m.sqlite3", tmp_path, "http://127.0.0.1:1", "x")
     cid = store.create_conversation("x")
-    fake = SimpleNamespace(memory=store, _available_ais=lambda: ["claude", "codex"])
+    fake = SimpleNamespace(memory=store, _available_ais=lambda: ["claude", "codex"], _copy_in=lambda _cid: None)
     resets = datetime.now().replace(hour=19, minute=40, second=0, microsecond=0).timestamp()
     text = Agent._limit_reached(fake, cid, {"provider": "claude", "message": "m", "resets_at": resets}, "tâche", "/p")
     assert "Claude a atteint sa limite d'utilisation." in text and "vers 19 h 40" in text

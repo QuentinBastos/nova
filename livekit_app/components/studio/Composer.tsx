@@ -2,13 +2,20 @@
 
 // Zone de saisie du Chat : message, pièces jointes, dictée, choix du cerveau et des permissions.
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Globe, Square } from 'lucide-react';
+import { ArrowUp, FolderGit2, Globe, Square } from 'lucide-react';
 import { ActivityBar } from './ActivityBar';
 import type { Activity } from './ActivityBar';
 import { CommandMenu, commandOptionId } from './CommandMenu';
 import { DictateButton } from './DictateButton';
 import { EngineControl } from './EngineControl';
-import { type CommandId, type MenuRow, menuRows, parseCommand } from './commands';
+import {
+  type CommandId,
+  type MenuRow,
+  type Project,
+  menuRows,
+  needsChoice,
+  parseCommand,
+} from './commands';
 import { join } from './live';
 import type { Profile } from './profile';
 import type { View } from './studioOptions';
@@ -25,6 +32,8 @@ export function Composer({
   codexOn,
   confirmCritical,
   continueWith,
+  copy,
+  onCopy,
   dictateNow,
   dictationBase: before,
   endTalk,
@@ -65,6 +74,9 @@ export function Composer({
   codexOn: boolean;
   confirmCritical: boolean;
   continueWith: { mode: Mode; label: string } | null;
+  /** Copie de travail ouverte de cette conversation (« /worktree »). */
+  copy: { project: string; branch: string } | null;
+  onCopy: () => void;
   dictateNow: boolean;
   /** Ce qui était dans le champ avant la dictée en cours, null sinon. */
   dictationBase: React.RefObject<string | null>;
@@ -158,7 +170,7 @@ export function Composer({
     setToSend(null);
     // Commande finie à la voix (« /compact » puis ce qu'il faut garder) : elle se lance aussi.
     const cmd = parseCommand(input, commandState);
-    if (cmd && (cmd.arg || (cmd.id !== 'model' && cmd.id !== 'permissions'))) run(cmd.id, cmd.arg);
+    if (cmd && !needsChoice(cmd)) run(cmd.id, cmd.arg);
     else void sendMessage();
   }, [toSend, input]); // eslint-disable-line react-hooks/exhaustive-deps
   // Ce cerveau existe-t-il sur cette installation ?
@@ -183,7 +195,17 @@ export function Composer({
 
   // Commandes « / » : menu au-dessus du champ, tant que ce qui est écrit peut en devenir une.
   const menuId = useId();
-  const commandState = { mode, permission: permMode, available, busy: adding };
+  const [projects, setProjects] = useState<Project[] | null>(null);
+  // Projets de « /worktree » : relus chaque fois qu'on commence à l'écrire.
+  const wantsProject = /^\/(worktree|branch|fork)\b/i.test(input);
+  useEffect(() => {
+    if (!wantsProject) return;
+    fetch('/backend/api/projects', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((list: Project[]) => setProjects(list))
+      .catch(() => setProjects([]));
+  }, [wantsProject]);
+  const commandState = { mode, permission: permMode, available, busy: adding, projects };
   const [picked, setPicked] = useState({ input: '', index: 0 });
   const [closedOn, setClosedOn] = useState<string | null>(null);
   // Fermé par Échap : il le reste jusqu'à ce que le champ soit vidé.
@@ -202,6 +224,7 @@ export function Composer({
       closedOn,
       mode,
       permMode,
+      projects,
       adding,
       geminiOn,
       codexOn,
@@ -232,7 +255,7 @@ export function Composer({
     const cmd = dictating || talk ? null : parseCommand(input, commandState);
     if (cmd) {
       // « /model » seul : ses choix s'affichent.
-      if (!cmd.arg && (cmd.id === 'model' || cmd.id === 'permissions')) {
+      if (needsChoice(cmd)) {
         setClosedOn(null);
         setInput(`/${cmd.id} `);
       } else run(cmd.id, cmd.arg);
@@ -272,16 +295,30 @@ export function Composer({
           {rows.length > 0 && `${rows.length} ${rows.length > 1 ? 'commandes' : 'commande'}`}
         </p>
         {!limitMsgId && limitCard}
-        {continueWith && !pendingConfirm && !(activeCid && activity[activeCid]) && (
-          <button
-            type="button"
-            onClick={() => void changeMode(continueWith.mode)}
-            className="glass glass-press text-label text-footnote hit-44 relative mb-2.5 flex h-[34px] items-center gap-1.5 rounded-full px-3 font-medium"
-          >
-            <Globe className="h-[15px] w-[15px]" aria-hidden />
-            Continuer avec {continueWith.label}
-          </button>
-        )}
+        <div className="flex flex-wrap gap-x-2">
+          {copy && (
+            <button
+              type="button"
+              onClick={onCopy}
+              title={`Branche ${copy.branch}`}
+              aria-label={`Copie de travail de ${copy.project} : la voir`}
+              className="glass glass-press text-label text-footnote hit-44 relative mb-2.5 flex h-[34px] max-w-full items-center gap-1.5 rounded-full px-3 font-medium"
+            >
+              <FolderGit2 className="h-[15px] w-[15px] shrink-0" aria-hidden />
+              <span className="truncate">Copie de {copy.project}</span>
+            </button>
+          )}
+          {continueWith && !pendingConfirm && !(activeCid && activity[activeCid]) && (
+            <button
+              type="button"
+              onClick={() => void changeMode(continueWith.mode)}
+              className="glass glass-press text-label text-footnote hit-44 relative mb-2.5 flex h-[34px] items-center gap-1.5 rounded-full px-3 font-medium"
+            >
+              <Globe className="h-[15px] w-[15px]" aria-hidden />
+              Continuer avec {continueWith.label}
+            </button>
+          )}
+        </div>
         <div className="glass rounded-[26px] transition-[border-color] focus-within:border-white/25">
           <ActivityBar
             activity={activeCid ? activity[activeCid] : undefined}
@@ -383,7 +420,7 @@ export function Composer({
             />
             <span className={cx('flex shrink-0', dictating && micLast && 'order-1')}>
               <DictateButton
-                disabled={!dictating && ((streaming && (!adding || talk !== null)) || justEnded)}
+                disabled={!dictating && ((streaming && talk !== null) || justEnded)}
                 autoStart={dictateNow}
                 onAutoStart={() => setDictateNow(false)}
                 handsFree={talk !== null}
@@ -425,15 +462,8 @@ export function Composer({
                   send();
                   focusField();
                 }}
-                disabled={streaming && !adding}
                 className="btn-tint hit-44 relative flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full lg:h-9 lg:w-9"
-                title={
-                  adding
-                    ? 'Envoyer : Nova en tiendra compte en route'
-                    : streaming
-                      ? 'Une réponse s’écrit dans une autre conversation : envoi possible à sa fin'
-                      : 'Envoyer'
-                }
+                title={adding ? 'Envoyer : Nova en tiendra compte en route' : 'Envoyer'}
                 aria-label="Envoyer"
               >
                 <ArrowUp className="h-4.5 w-4.5" strokeWidth={2.5} />

@@ -53,7 +53,7 @@ def _run(reply, execute, *, max_steps: int | None = None, num_ctx: int = 16384):
     fake = SimpleNamespace(_context=context, tools=lambda: [{"type": "function"}], s=SimpleNamespace(agent=cfg),
                            permission_mode="auto", confirm_critical_external=True, _session_allowed={},
                            router=SimpleNamespace(stream=stream), _execute_tool=execute_tool,
-                           _added={}, _take_added=lambda _cid: [])
+                           _added={}, _copy_in=lambda _cid: None, _take_added=lambda _cid: [])
     asyncio.run(Agent._run_llm(fake, "x", "cid", "m1", SimpleNamespace(engines=[engine]), send, finish))
     assert saved == ["".join(shown)]   # ce qui est gardé est ce qui a été affiché
     return saved[0], seen

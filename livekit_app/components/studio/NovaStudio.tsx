@@ -54,7 +54,7 @@ import { SpotifySection } from './SpotifySection';
 import { TabBar } from './TabBar';
 import { UpdateBanner, UpdateDialog, refreshUpdate, useUpdateWatch } from './UpdateFlow';
 import { type QuestionEvent, agentEventsOf, answerAsMessage, applyAgentEvent } from './agentEvents';
-import type { CommandId } from './commands';
+import { type CommandId, type Project, plain } from './commands';
 import { type Machine, machinesSummary } from './desktopNode';
 import { errorText, httpMessage } from './http';
 import { NotesView, requestNoteOpen } from './notes/NotesView';
@@ -111,6 +111,12 @@ import {
 import { syncMacClock } from './work/clock';
 import { installNovaHeader } from './work/novaFetch';
 import { registerNovaWorker } from './work/push';
+
+const copyOf = (wt: { repo: string; branch: string; state: string }) => ({
+  project: wt.repo.split(/[\\/]/).pop() ?? wt.repo,
+  branch: wt.branch,
+  state: wt.state,
+});
 
 /** Résumé demandé par « /compact », fini ou raté. */
 type Compacted = {
@@ -225,10 +231,11 @@ export function NovaStudio() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [streaming, setStreaming] = useState(false);
+  const [streamCid, setStreamCid] = useState<string | null>(null);
   // Conversation menée par une IA de code (ou en Privé) alors que le cerveau choisi est un autre : on propose
   // de reprendre avec elle, sinon la réponse suivante partirait ailleurs, sans la session et son contexte.
   const continueWith = useMemo(() => {
-    if (streaming) return null;
+    if (streaming && streamCid === activeCid) return null;
     const last = [...messages]
       .reverse()
       .find((m) => m.role === 'assistant' && m.engine && !isSummary(m));
@@ -242,7 +249,7 @@ export function NovaStudio() {
     const hit = pick.find(([e]) => engine === e);
     if (!hit || hit[1] === mode) return null;
     return { mode: hit[1], label: hit[2] };
-  }, [messages, mode, streaming]);
+  }, [messages, mode, streaming, streamCid, activeCid]);
   // Une relance de Nova Studio qui attend la fin d'une dictée attend aussi que son texte soit parti, et la réponse.
   useEffect(() => setUnsentMessage(Boolean(input.trim())), [input]);
   useEffect(() => setReplying(streaming), [streaming]);
@@ -252,6 +259,8 @@ export function NovaStudio() {
   const reclaimRef = useRef<(cid: string, ids: string[]) => void>(() => {});
   // Début du champ pendant une dictée (Composer) : ses mots s'écrivent à la suite.
   const dictationBase = useRef<string | null>(null);
+  // Copie de travail de la conversation affichée (« /worktree »).
+  const [copy, setCopy] = useState<({ cid: string } & ReturnType<typeof copyOf>) | null>(null);
   // Limite d'utilisation atteinte par l'IA de la conversation affichée (carte sous la dernière réponse).
   const [limitState, setLimitState] = useState<{
     cid: string;
@@ -632,9 +641,14 @@ export function NovaStudio() {
   const streamCidRef = useRef<string | null>(null);
   // Même valeur, pour l'affichage : le bouton Arrêter et « réponse en cours » ne valent que pour la conversation
   // qui s'écrit, pas pour celle qu'on regarde pendant ce temps.
-  const [streamCid, setStreamCid] = useState<string | null>(null);
   // « Arrêter » touché : l'abandon du flux qui suit est un arrêt voulu, pas une erreur.
   const stoppingRef = useRef(false);
+  /** Réponses que cet écran ne suit plus : Nova les finit seule, dans leur conversation. */
+  const letGo = useRef(new WeakSet<AbortController>());
+  /** Celle qu'il suit est bien reçue par Nova, et peut être laissée. */
+  const canLetGo = useRef(false);
+  /** Copie de travail en préparation, et la conversation affichée quand on l'a demandée. */
+  const copying = useRef<{ from: string | null } | null>(null);
   const activitySeq = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -752,6 +766,7 @@ export function NovaStudio() {
           cid,
           ((data.meta?.unread ?? []) as { id: string }[]).map((m) => m.id)
         );
+        setCopy(data.meta?.worktree ? { cid, ...copyOf(data.meta.worktree) } : null);
         setLimitState(
           data.meta?.limit
             ? { cid, limit: data.meta.limit, resumeAt: data.resume_at ?? null }
@@ -814,6 +829,8 @@ export function NovaStudio() {
           if (typeof data.confirm_critical_external === 'boolean') {
             setConfirmCritical(data.confirm_critical_external);
           }
+        } else if (data.type === 'worktree') {
+          window.dispatchEvent(new CustomEvent('nova:worktree', { detail: data.conversation_id }));
         } else if (data.type === 'compacted') {
           compactedRef.current(data);
         } else if (data.type === 'activity') {
@@ -1039,7 +1056,12 @@ export function NovaStudio() {
         const r = await fetch(`/backend/api/conversations/${encodeURIComponent(cid)}`, {
           method: 'DELETE',
         });
-        if (!r.ok && r.status !== 404) throw new Error(httpMessage(r.status));
+        if (!r.ok && r.status !== 404) {
+          // Sa copie de travail contient des modifications : Nova dit quoi faire.
+          const detail = ((await r.json().catch(() => null)) as { detail?: unknown } | null)
+            ?.detail;
+          throw new Error(typeof detail === 'string' ? detail : httpMessage(r.status));
+        }
         // Retirée des pages déjà chargées, que la relecture garde.
         setConversations((list) => list.filter((c) => c.id !== cid));
         setOpenedConv((o) => (o?.id === cid ? null : o));
@@ -1120,13 +1142,17 @@ export function NovaStudio() {
   reclaimRef.current = reclaim;
   // Le tour venait de finir quand le message est arrivé : il part dès que l'écran le sait aussi.
   useEffect(() => {
-    if (!late || streaming || activity[late.cid]) return;
+    if (!late || followed(late.cid) || activity[late.cid]) return;
     setLate(null);
     if (late.cid === activeCid) void sendMessage(late.text, { conversationId: late.cid });
     else giveBack(late.cid, late.text);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [late, streaming, activity, activeCid]);
 
+  /** Cet écran suit-il lui-même la réponse de cette conversation ? */
+  function followed(cid: string | null) {
+    return streaming && cid !== null && streamCidRef.current === cid;
+  }
   const sendMessage = async (
     overrideText?: string,
     opts?: {
@@ -1141,6 +1167,12 @@ export function NovaStudio() {
     const text = (overrideText ?? input).trim();
     if (!text) return '';
     const cid = opts?.conversationId ?? (opts?.fresh ? null : activeCid);
+    // « /worktree » vient de partir : ce message est pour la copie, pas pour la conversation encore affichée.
+    if (!opts && copying.current?.from === cid && copying.current) {
+      toast('La copie se prépare', { description: 'Envoie ton message dès qu’elle est prête.' });
+      if (overrideText) setInput((cur) => cur || text);
+      return '';
+    }
     // Pendant un résumé, rien ne se lit en route : le texte reste dans le champ.
     if (cid && activity[cid]?.stage === 'compact') {
       toast('Nova résume la conversation', {
@@ -1156,7 +1188,20 @@ export function NovaStudio() {
       void addMessage(cid, text);
       return '';
     }
-    if (streaming) return '';
+    if (streaming) {
+      const ctrl = abortRef.current;
+      // Une réponse s'écrit ailleurs : Nova la finit sans cet écran, qui la relira en y revenant. Sauf à la voix
+      // (couper son flux coupe la parole à Nova), et tant que Nova n'a pas reçu le message d'avant.
+      if ((cid && streamCidRef.current === cid) || !ctrl || !canLetGo.current) {
+        toast('Le message d’avant est encore en route', {
+          description: 'Réessaie dans un instant.',
+        });
+        if (overrideText && cid) giveBack(cid, text);
+        return '';
+      }
+      letGo.current.add(ctrl);
+      ctrl.abort();
+    }
     // Un tour tourne encore dans cette conversation (session détachée, lancée ailleurs) : le texte reste dans
     // le champ, rien n'est perdu.
     if (cid && activity[cid]) {
@@ -1219,6 +1264,7 @@ export function NovaStudio() {
 
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    canLetGo.current = false;
 
     try {
       const resp = await fetch('/backend/api/chat', {
@@ -1246,6 +1292,7 @@ export function NovaStudio() {
       // Message reçu par Nova : une coupure à partir d'ici n'est plus « message non envoyé » (le réessayer en
       // ferait un doublon), seulement une réponse interrompue, relue quand elle finit.
       received = true;
+      if (abortRef.current === ctrl) canLetGo.current = !opts?.spoken;
       const reader = resp.body.getReader();
       const dec = new TextDecoder();
       let buf = '';
@@ -1461,7 +1508,10 @@ export function NovaStudio() {
         finishAs('interrupted');
       }
     } catch (err) {
-      if ((err as Error).name === 'AbortError') {
+      if (letGo.current.has(ctrl)) {
+        failed = true;
+        void loadConversations(); // peut-être une nouvelle conversation : elle rejoint la liste
+      } else if ((err as Error).name === 'AbortError') {
         finishAs(stoppingRef.current ? 'stopped' : 'interrupted');
       } else if (received) {
         runWatch.current.foreign = true;
@@ -1476,12 +1526,15 @@ export function NovaStudio() {
         if (!overrideText) setInput((cur) => cur || text);
       }
     } finally {
-      setStreaming(false);
-      const own = streamCidRef.current;
-      streamCidRef.current = null;
-      setStreamCid(null);
-      abortRef.current = null;
-      if (own) settleAdded(own);
+      // Laissée à Nova : la suite de l'écran appartient déjà au message suivant.
+      if (abortRef.current === ctrl) {
+        setStreaming(false);
+        const own = streamCidRef.current;
+        streamCidRef.current = null;
+        setStreamCid(null);
+        abortRef.current = null;
+        if (own) settleAdded(own);
+      }
     }
     return gotDone && !failed ? finalText : '';
   };
@@ -1616,7 +1669,7 @@ export function NovaStudio() {
           return false;
         }
       }
-      if (streaming || activity[cid]) {
+      if (followed(cid) || activity[cid]) {
         toast('L’IA n’attend plus cette réponse. Réessaie quand elle aura fini.');
         return false;
       }
@@ -1639,7 +1692,8 @@ export function NovaStudio() {
     // Passé sur une conversation dont la réponse s'écrit (aller-retour, lien d'une tâche) : la copie relue n'a
     // pas encore cette réponse, elle est relue quand le tour finit.
     const switched = w.cid !== null && w.cid !== activeCid;
-    if (activeRunning && (!w.running || switched)) w.foreign = w.foreign || !streaming || switched;
+    if (activeRunning && (!w.running || switched))
+      w.foreign = w.foreign || !followed(activeCid) || switched;
     if (!activeRunning && w.running && w.foreign && activeCid) {
       if (view === 'chat') void openConversation(activeCid);
       else stale.current = activeCid;
@@ -1671,7 +1725,7 @@ export function NovaStudio() {
   // Limite d'utilisation : sa carte d'action se place dans le récit de la réponse qui l'a atteinte (dernière
   // réponse), sinon au-dessus du champ de saisie (session reprise, IA sans récit).
   const limitCard =
-    limitState && limitState.cid === activeCid && !streaming && !activeRunning ? (
+    limitState && limitState.cid === activeCid && !followed(activeCid) && !activeRunning ? (
       <LimitCard
         cid={limitState.cid}
         limit={limitState.limit}
@@ -1750,7 +1804,7 @@ export function NovaStudio() {
       toast('Rien à résumer : la conversation n’a pas commencé');
       return;
     }
-    if (streaming || activity[cid]) {
+    if (followed(cid) || activity[cid]) {
       toast('Nova travaille', { description: 'Relance /compact quand elle aura fini.' });
       if (focus) giveBack(cid, `/compact ${focus}`);
       return;
@@ -1770,6 +1824,65 @@ export function NovaStudio() {
       compactFailed.current(cid, errorText(e, true));
     }
   };
+  // « /worktree » : nouvelle conversation, dans une copie du projet sur sa propre branche.
+  const openCopy = async (wanted: string) => {
+    if (copying.current) return;
+    copying.current = { from: activeCid };
+    const wait = toast.loading('Préparation de la copie…');
+    try {
+      let project = wanted;
+      if (!/^[~/]|^[A-Za-z]:\\/.test(wanted)) {
+        const known = await fetch('/backend/api/projects', { cache: 'no-store' });
+        if (!known.ok) throw new Error(httpMessage(known.status, true));
+        const hit = ((await known.json()) as Project[]).find(
+          (p) => plain(p.name) === plain(wanted)
+        );
+        if (!hit) throw new Error('Projet inconnu : écris son dossier, par exemple ~/mon-projet');
+        project = hit.path;
+      }
+      const r = await fetch('/backend/api/worktrees', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project }),
+      });
+      const data = (await r.json().catch(() => null)) as {
+        detail?: unknown;
+        conversation_id?: string;
+        project?: string;
+        left_out?: number;
+      } | null;
+      if (!r.ok || !data?.conversation_id)
+        throw new Error(
+          typeof data?.detail === 'string' ? data.detail : httpMessage(r.status, true)
+        );
+      await openConversation(data.conversation_id);
+      void loadConversations();
+      toast.success(`Copie de ${data.project} prête`, {
+        id: wait,
+        description: data.left_out
+          ? 'Elle part du dernier commit : tes modifications pas encore commitées n’y sont pas.'
+          : 'L’original ne changera que si tu fusionnes.',
+      });
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    } catch (e) {
+      toast.error(errorText(e, true), { id: wait });
+      setInput((cur) => (cur.trim() ? cur : `/worktree ${wanted}`));
+      void loadConversations(); // coupée en route, la copie a pu être créée quand même
+    } finally {
+      copying.current = null;
+    }
+  };
+  // Copie fusionnée, jetée ou reprise (ici ou sur un autre appareil) : la conversation le raconte.
+  useEffect(() => {
+    const onCopy = (e: Event) => {
+      const cid = (e as CustomEvent<string>).detail;
+      if (cid !== activeCid) return;
+      if (view === 'chat') void openConversation(cid);
+      else stale.current = cid;
+    };
+    window.addEventListener('nova:worktree', onCopy);
+    return () => window.removeEventListener('nova:worktree', onCopy);
+  }, [activeCid, view, openConversation]);
   const runCommand = (id: CommandId, arg: string) => {
     if (id === 'clear') newChat();
     else if (id === 'compact') void compact(arg);
@@ -1786,7 +1899,8 @@ export function NovaStudio() {
     else if (id === 'session') {
       if (activeCid) toggleSession();
       else toast('Pas encore de session : la conversation n’a pas commencé');
-    } else if (id === 'help') setShowShortcuts(true);
+    } else if (id === 'worktree') void openCopy(arg);
+    else if (id === 'help') setShowShortcuts(true);
     else if (id === 'copy') {
       const said = messages.findLast((m) => m.role === 'assistant' && m.content && !isSummary(m));
       if (!said) toast('Aucune réponse à copier');
@@ -2371,7 +2485,6 @@ export function NovaStudio() {
               setInput={setInput}
               setMessages={setMessages}
               status={status}
-              streaming={streaming}
               streamingHere={streamingHere}
               talking={talk !== null}
               textareaRef={textareaRef}
@@ -2461,6 +2574,10 @@ export function NovaStudio() {
           codexOn={codexOn}
           confirmCritical={confirmCritical}
           continueWith={continueWith}
+          copy={copy && copy.cid === activeCid && copy.state === 'open' ? copy : null}
+          onCopy={() => {
+            if (!(isDesktop ? sessionColumn : sessionSheet)) toggleSession();
+          }}
           dictateNow={dictateNow}
           dictationBase={dictationBase}
           endTalk={endTalk}
@@ -2515,12 +2632,13 @@ export function NovaStudio() {
           cid={activeCid}
           mode={mode}
           onCompact={() => void compact()}
+          onAsk={(text) => void sendMessage(text)}
           open={isDesktop ? sessionColumn : sessionSheet}
           desktop={isDesktop}
           onClose={isDesktop ? toggleSession : () => setSessionSheet(false)}
           messages={messages}
           live={Boolean(lastMsg && isLive(lastMsg))}
-          running={streaming || activeRunning}
+          running={streamingHere || activeRunning}
           onStop={async () => {
             if (!activeCid) return;
             await stopConversation(activeCid);
@@ -2537,7 +2655,7 @@ export function NovaStudio() {
         <ContextSheet
           cid={activeCid}
           mode={mode}
-          busy={streaming || activeRunning}
+          busy={streamingHere || activeRunning}
           onCompact={() => void compact()}
           onClose={() => setContextOpen(false)}
         />

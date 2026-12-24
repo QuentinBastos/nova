@@ -310,6 +310,14 @@ class MemoryStore:
         rows = self._q(f"SELECT id, title FROM conversations WHERE id IN ({','.join('?' * len(ids))})", tuple(ids))
         return {r["id"]: r["title"] or "Conversation" for r in rows}
 
+    def recent_metas(self, limit: int) -> list[dict[str, Any]]:
+        """Réglages (meta) des dernières conversations qui en ont."""
+        rows = self._q("SELECT meta FROM conversations WHERE meta IS NOT NULL ORDER BY updated_at DESC LIMIT ?", (limit,))
+        return [m for r in rows if isinstance(m := json.loads(r["meta"] or "{}"), dict)]
+
+    def set_title(self, cid: str, title: str) -> None:
+        self._q("UPDATE conversations SET title=? WHERE id=?", (title, cid))
+
     def conversation_head(self, cid: str) -> dict[str, Any]:
         """Titre et date d'une conversation (ouverte par un lien ou la recherche, hors de la liste chargée)."""
         rows = self._q("SELECT title, updated_at FROM conversations WHERE id=?", (cid,))

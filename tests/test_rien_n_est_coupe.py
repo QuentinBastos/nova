@@ -266,7 +266,7 @@ def _turn(steps, monkeypatch, hint=""):
     monkeypatch.setattr(agent_mod.asyncio, "sleep", no_wait)
     fake = SimpleNamespace(_context=context, tools=lambda: [], s=SimpleNamespace(agent=AgentCfg()), permission_mode="auto",
                            confirm_critical_external=True, _session_allowed={}, router=SimpleNamespace(stream=stream),
-                           _execute_tool=execute, _added={}, _take_added=lambda _cid: [])
+                           _execute_tool=execute, _added={}, _copy_in=lambda _cid: None, _take_added=lambda _cid: [])
     asyncio.run(Agent._run_llm(fake, "x", "cid", "m1", SimpleNamespace(engines=[engine]), send, finish))
     return saved[0], sent, patience
 

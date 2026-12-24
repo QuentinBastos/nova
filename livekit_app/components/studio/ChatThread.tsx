@@ -69,7 +69,6 @@ export function ChatThread({
   setInput,
   setMessages,
   status,
-  streaming,
   streamingHere,
   talking,
   textareaRef,
@@ -107,7 +106,6 @@ export function ChatThread({
   setInput: React.Dispatch<React.SetStateAction<string>>;
   setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
   status: StatusPayload | null;
-  streaming: boolean;
   streamingHere: boolean;
   /** Conversation vocale en cours : l'écran vide ne propose plus rien, Nova écoute. */
   talking: boolean;
@@ -329,7 +327,7 @@ export function ChatThread({
                               ? 'Connexion perdue : Nova continue, sa réponse s’affichera ici'
                               : 'Réponse interrompue (connexion perdue)'}
                       </span>
-                      {msg.status === 'error' && msg.retryText && !streaming && (
+                      {msg.status === 'error' && msg.retryText && !streamingHere && (
                         <button
                           type="button"
                           onClick={() => {

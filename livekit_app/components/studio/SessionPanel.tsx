@@ -18,6 +18,7 @@ import {
 import { toast } from 'sonner';
 import { ContextCard, type ContextUsage, useContextUsage } from './ContextCard';
 import { Sheet } from './Sheet';
+import { WorktreeCard, type WorktreeInfo } from './WorktreeCard';
 import type { AgentEvent, AgentTodo, TaskEvent } from './agentEvents';
 import { httpMessage } from './http';
 import { PERM_OPTIONS } from './studioOptions';
@@ -56,6 +57,7 @@ export interface SessionInfo {
     branch: string | null;
   };
   memory: MemoryEntry[];
+  worktree?: WorktreeInfo | null;
   changes: { files: ChangedFile[]; total: number; added: number; removed: number } | null;
 }
 
@@ -453,9 +455,14 @@ function SessionBody({
   error,
   mode,
   onCompact,
+  onAsk,
+  onChanged,
 }: {
   mode: Mode;
   onCompact: () => void;
+  onAsk: (text: string) => void;
+  /** Copie de travail fusionnée, jetée ou reprise : les infos sont relues. */
+  onChanged: () => void;
   cid: string;
   messages: ChatMessage[];
   live: boolean;
@@ -489,6 +496,18 @@ function SessionBody({
     <div className="space-y-6">
       {error && !info && (
         <p className="cell rounded-card text-label-2 text-footnote px-4 py-3">{error}</p>
+      )}
+
+      {info?.worktree && (
+        <Section id="worktree" title="Copie de travail">
+          <WorktreeCard
+            cid={cid}
+            info={info.worktree}
+            busy={running}
+            onAsk={onAsk}
+            onChanged={onChanged}
+          />
+        </Section>
       )}
 
       {(env || engine) && (
@@ -735,8 +754,11 @@ export function SessionPanel({
   limitCard,
   mode,
   onCompact,
+  onAsk,
 }: {
   cid: string | null;
+  /** Envoie une demande dans cette conversation. */
+  onAsk: (text: string) => void;
   /** Cerveau choisi : c'est son contexte qui est mesuré. */
   mode: Mode;
   onCompact: () => void;
@@ -754,6 +776,14 @@ export function SessionPanel({
 }) {
   const shown = open && Boolean(cid);
   const { info, error, loading, reload } = useSessionInfo(cid, shown, running);
+  const reloadRef = useRef(reload);
+  reloadRef.current = reload;
+  useEffect(() => {
+    if (!shown) return;
+    const onCopy = () => reloadRef.current();
+    window.addEventListener('nova:worktree', onCopy);
+    return () => window.removeEventListener('nova:worktree', onCopy);
+  }, [shown]);
   if (!shown || !cid) return null;
 
   const refresh = (
@@ -796,6 +826,11 @@ export function SessionPanel({
       error={error}
       mode={mode}
       onCompact={onCompact}
+      onAsk={(text) => {
+        if (!desktop) onClose();
+        onAsk(text);
+      }}
+      onChanged={reload}
     />
   );
 

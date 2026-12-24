@@ -7,6 +7,8 @@ const nextConfig: NextConfig = {
   // fichier joint à un ticket (200 Mo au plus) ou partagé depuis le téléphone (50 Mo, backend/sharing.py) était
   // tronqué en route.
   experimental: {
+    // Créer ou fusionner une copie de travail attend git et les vérifications du projet (hooks), sans rien envoyer d'ici là.
+    proxyTimeout: 300_000,
     middlewareClientMaxBodySize: '210mb',
   },
   // Pas de gzip : il met en tampon les flux SSE (/api/events, /api/chat), et le Studio ne recevait
