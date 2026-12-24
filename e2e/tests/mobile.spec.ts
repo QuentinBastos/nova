@@ -967,6 +967,12 @@ test("Notes au téléphone : le micro est sous le pouce, et ne couvre pas la der
     .getByRole("navigation", { name: "Navigation" })
     .boundingBox())!;
   expect(m.y + m.height).toBeLessThan(nav.y);
+  // La liste d'abord : le bouton est là avant elle, et une page vide ne défile pas.
+  await expect
+    .poll(() =>
+      page.getByRole("region", { name: "Pages" }).getByRole("listitem").count(),
+    )
+    .toBeGreaterThanOrEqual(9);
   await page.mouse.move(200, 400);
   await page.mouse.wheel(0, 20000);
   await page.waitForTimeout(400);

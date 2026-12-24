@@ -381,6 +381,7 @@ export function ContextMenu({
   onClose,
   label,
   returnFocus,
+  anchor,
   className,
   children,
 }: {
@@ -391,6 +392,8 @@ export function ContextMenu({
   label?: string;
   /** Élément qui reprend le focus quand le menu se ferme au clavier ou par une action. */
   returnFocus?: HTMLElement | null;
+  /** Bouton qui ouvre et referme le menu : le toucher ne le ferme pas d'abord, il se rouvrirait. */
+  anchor?: HTMLElement | null;
   className?: string;
   children: (close: (then?: () => void) => void) => React.ReactNode;
 }) {
@@ -408,6 +411,7 @@ export function ContextMenu({
       onClose={onClose}
       label={label}
       returnFocus={returnFocus}
+      anchor={anchor}
       className={className}
     >
       {children}
@@ -436,6 +440,7 @@ function FloatingMenu({
   onClose,
   label,
   returnFocus,
+  anchor,
   className,
   children,
 }: {
@@ -444,6 +449,8 @@ function FloatingMenu({
   onClose: () => void;
   label?: string;
   returnFocus?: HTMLElement | null;
+  /** Bouton qui ouvre et referme le menu : le toucher ne le ferme pas d'abord, il se rouvrirait. */
+  anchor?: HTMLElement | null;
   className?: string;
   children: (close: (then?: () => void) => void) => React.ReactNode;
 }) {
@@ -497,9 +504,11 @@ function FloatingMenu({
     const inside = (t: EventTarget | null) =>
       t instanceof Node && Boolean(menuRef.current?.contains(t));
     const onDown = (e: PointerEvent) => {
-      if (!inside(e.target)) finish(false);
+      if (!inside(e.target) && !anchor?.contains(e.target as Node)) finish(false);
     };
+    const layer = openLayer();
     const onKey = (e: KeyboardEvent) => {
+      if (!layer.top()) return;
       if (e.key === 'Escape' || e.key === 'Tab') {
         e.preventDefault();
         e.stopPropagation();
@@ -526,8 +535,9 @@ function FloatingMenu({
       document.removeEventListener('keydown', onKey, true);
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', onResize);
+      layer.close();
     };
-  }, [x, y, finish]);
+  }, [x, y, finish, anchor]);
 
   return createPortal(
     <div
@@ -669,7 +679,9 @@ function MenuSheet({
         ?.querySelector<HTMLElement>('[role^="menuitem"]')
         ?.focus({ preventScroll: true })
     );
+    const layer = openLayer();
     const onKey = (e: KeyboardEvent) => {
+      if (!layer.top()) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -694,6 +706,7 @@ function MenuSheet({
       cancelAnimationFrame(raf);
       window.removeEventListener('popstate', onPop);
       document.removeEventListener('keydown', onKey, true);
+      layer.close();
     };
   }, [finish, slideOut]);
 

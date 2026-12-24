@@ -426,8 +426,15 @@ export function DictateButton({
       if (
         document.visibilityState === 'hidden' &&
         (phone.current || rec.current?.state === 'recording')
-      )
+      ) {
+        // Conversation vocale : elle s'arrête là, rien ne part. Dit avant l'arrêt : le « Terminer » qui suit arrivait
+        // parfois après lui, et la phrase coupée était transcrite et envoyée.
+        if (handsFreeRef.current) {
+          handsFreeRef.current = false;
+          discard.current = true;
+        }
         stopRef.current();
+      }
     };
     document.addEventListener('visibilitychange', hidden);
     return () => document.removeEventListener('visibilitychange', hidden);

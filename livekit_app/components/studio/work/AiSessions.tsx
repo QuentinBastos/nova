@@ -5,11 +5,11 @@
 // à une autre IA avec un résumé de l'état. La carte « limite atteinte » du chat partage les mêmes actions.
 // Chaque bouton montre tout de suite qu'il travaille (roue), sans attendre la réponse de Nova.
 import { useCallback, useEffect, useState } from 'react';
-import { ArrowRightLeft, ChevronRight, Clock, History, Loader2, RefreshCw, X } from 'lucide-react';
+import { Loader2, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { PageHeader } from '../PageHeader';
 import { errorText, httpMessage } from '../http';
-import { IconButton, cx } from '../ui';
+import { ContextMenu, IconButton, MenuItem, MenuLabel, Segmented, cx } from '../ui';
 
 export type AiProvider = 'claude' | 'codex' | 'antigravity' | 'gemini';
 export const AI_PROVIDERS: AiProvider[] = ['claude', 'codex', 'antigravity', 'gemini'];
@@ -59,6 +59,10 @@ const post = async <T,>(path: string, body: unknown): Promise<T> => {
   return r.json();
 };
 
+/** « à 19 h 40 », ou « le 25 déc. à 2 h 00 » un autre jour. */
+const atLabel = (ts: number) =>
+  `${new Date(ts * 1000).toDateString() === new Date().toDateString() ? 'à' : 'le'} ${hourLabel(ts)}`;
+
 /** « 19 h 40 », ou « 12 déc. à 9 h 00 » un autre jour. */
 export function hourLabel(ts: number): string {
   const d = new Date(ts * 1000);
@@ -72,7 +76,11 @@ function ago(ts: number): string {
   const s = Math.max(0, Date.now() / 1000 - ts);
   if (s < 60) return "à l'instant";
   if (s < 3600) return `il y a ${Math.floor(s / 60)} min`;
-  if (s < 86400) return `il y a ${Math.floor(s / 3600)} h`;
+  const day = new Date(ts * 1000);
+  const now = new Date();
+  if (day.toDateString() === now.toDateString()) return `il y a ${Math.floor(s / 3600)} h`;
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (day.toDateString() === yesterday.toDateString()) return 'hier';
   return new Date(ts * 1000).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
 }
 
@@ -155,8 +163,15 @@ function LimitActions({
   const { busy, run } = useBusy();
   const future = limit.resets_at && limit.resets_at * 1000 > Date.now() ? limit.resets_at : null;
   const others = AI_PROVIDERS.filter((p) => p !== provider && available[p]);
+  const [menu, setMenu] = useState<{ x: number; y: number; origin: HTMLElement } | null>(null);
+  const handoff = (to: AiProvider) =>
+    run('handoff', async () => {
+      const cid = await getCid();
+      const h = await handoffAiSession(cid, to);
+      await onHandoff(cid, h.prompt, h.to);
+    });
   const size = small
-    ? 'h-8 px-3 text-[13px]'
+    ? 'hit-44 relative h-[34px] px-3.5 text-[14px] lg:h-8 lg:text-[13px]'
     : 'min-h-11 px-4 py-2 text-[15px] lg:min-h-8 lg:px-3.5 lg:py-1 lg:text-[13px]';
   return (
     <div className="flex flex-wrap gap-2">
@@ -175,7 +190,7 @@ function LimitActions({
             size
           )}
         >
-          {busy === 'cancel' ? <Spin small={small} /> : <X className="h-3.5 w-3.5" aria-hidden />}
+          {busy === 'cancel' && <Spin small={small} />}
           Annuler la relance
         </button>
       ) : (
@@ -194,39 +209,56 @@ function LimitActions({
             size
           )}
         >
-          {busy === 'later' ? (
-            <Spin small={small} />
-          ) : (
-            <Clock className="h-3.5 w-3.5" aria-hidden />
-          )}
-          {future ? `Reprendre à ${hourLabel(future)}` : 'Reprendre maintenant'}
+          {busy === 'later' && <Spin small={small} />}
+          {future ? `Reprendre ${atLabel(future)}` : 'Reprendre maintenant'}
         </button>
       )}
-      {others.map((to) => (
+      {others.length > 0 && (
         <button
-          key={to}
           type="button"
           disabled={busy !== null}
-          onClick={() =>
-            run(`to-${to}`, async () => {
-              const cid = await getCid();
-              const h = await handoffAiSession(cid, to);
-              await onHandoff(cid, h.prompt, h.to);
-            })
-          }
+          aria-haspopup={others.length > 1 ? 'menu' : undefined}
+          aria-expanded={others.length > 1 ? menu !== null : undefined}
+          onClick={(e) => {
+            if (menu) return setMenu(null);
+            // Une seule autre IA : pas de menu pour un seul choix.
+            if (others.length === 1) return void handoff(others[0]);
+            const b = e.currentTarget.getBoundingClientRect();
+            setMenu({ x: b.left, y: b.bottom + 6, origin: e.currentTarget });
+          }}
           className={cx(
-            'bg-fill-2 text-sys-blue flex items-center gap-1.5 rounded-full font-semibold',
+            'bg-fill-2 text-label flex items-center gap-1.5 rounded-full font-medium',
             size
           )}
         >
-          {busy === `to-${to}` ? (
-            <Spin small={small} />
-          ) : (
-            <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden />
-          )}
-          Continuer avec {AI_NAMES[to]}
+          {busy === 'handoff' && <Spin small={small} />}
+          {others.length === 1 ? `Continuer avec ${AI_NAMES[others[0]]}` : 'Autre IA'}
         </button>
-      ))}
+      )}
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          label="Continuer avec"
+          returnFocus={menu.origin}
+          anchor={menu.origin}
+          onClose={() => setMenu(null)}
+        >
+          {(close) => (
+            <>
+              <MenuLabel>Continuer avec</MenuLabel>
+              {others.map((to) => (
+                <MenuItem
+                  key={to}
+                  action
+                  label={AI_NAMES[to]}
+                  onClick={() => close(() => void handoff(to))}
+                />
+              ))}
+            </>
+          )}
+        </ContextMenu>
+      )}
     </div>
   );
 }
@@ -247,7 +279,7 @@ export function LimitCard({
 } & Pick<SessionActions, 'onHandoff' | 'available'>) {
   const future = limit.resets_at && limit.resets_at * 1000 > Date.now() ? limit.resets_at : null;
   return (
-    <div className="glass-thin rounded-card mb-2 px-4 py-3.5" role="status">
+    <div className="cell rounded-card mb-2 px-4 py-3.5" role="status">
       <p className="text-subhead lg:text-footnote text-label font-semibold">
         {AI_NAMES[limit.provider] ?? 'L’IA'} a atteint sa limite d&apos;utilisation
       </p>
@@ -291,22 +323,27 @@ function SessionRow({
     setCid(r.conversation_id);
     return r.conversation_id;
   };
-  const status = s.running
-    ? { text: 'En cours dans Nova', tone: 'text-sys-blue' }
+  // Où et quand ; un chemin long se coupe, pas la date.
+  const rest = [
+    s.provider === 'claude' && s.profile !== 'nova' && 'terminal',
+    !s.running && ago(s.updated_at),
+  ]
+    .filter(Boolean)
+    .map((x) => `, ${x}`)
+    .join('');
+  const alert = s.running
+    ? null
     : s.resume_at
-      ? { text: `Relance prévue vers ${hourLabel(s.resume_at)}`, tone: 'text-sys-blue' }
+      ? `Relance prévue vers ${hourLabel(s.resume_at)}`
       : s.limit
-        ? {
-            text: future
-              ? `Limite atteinte, retour vers ${hourLabel(future)}`
-              : s.limit.resets_at
-                ? 'Limite levée : la session peut reprendre'
-                : 'Limite atteinte, heure de retour inconnue',
-            tone: 'text-sys-orange',
-          }
+        ? future
+          ? `Limite atteinte, retour ${atLabel(future)}`
+          : s.limit.resets_at
+            ? 'Limite levée, la session peut reprendre'
+            : 'Limite atteinte, heure de retour inconnue'
         : null;
   return (
-    <li className="relative">
+    <li>
       <button
         type="button"
         disabled={busy !== null}
@@ -321,40 +358,53 @@ function SessionRow({
         )}
       >
         <span className="min-w-0 flex-1">
-          <span className="text-body lg:text-subhead text-label line-clamp-2 block font-medium">
+          <span className="text-body lg:text-subhead text-label line-clamp-2 font-semibold">
             {s.title}
           </span>
-          <span className="text-caption text-label-3 mt-0.5 block truncate">
-            {shortPath(s.project)} · {s.profile_label} · {ago(s.updated_at)}
-          </span>
-          {status && (
-            <span className={cx('text-footnote mt-1 block font-medium', status.tone)}>
-              {status.text}
-            </span>
-          )}
-          {s.diverged && (
-            <span className="text-footnote text-sys-orange mt-1 block">
-              La session a continué aux deux endroits : Nova poursuit sa propre copie.
-            </span>
-          )}
           {s.last && (
-            <span className="text-footnote text-label-2 mt-1 line-clamp-2 block [overflow-wrap:anywhere]">
-              {s.last_role === 'user' ? 'Toi : ' : `${AI_NAMES[s.provider]} : `}
+            <span className="text-subhead lg:text-footnote text-label-2 mt-0.5 block truncate">
+              {s.last_role === 'user' && 'Toi : '}
               {s.last}
             </span>
           )}
+          <span className="text-footnote lg:text-caption text-label-2 mt-0.5 flex items-center gap-1.5">
+            {s.running && (
+              <span
+                aria-hidden
+                className="bg-sys-blue h-1.5 w-1.5 shrink-0 animate-pulse rounded-full motion-reduce:animate-none"
+              />
+            )}
+            <span className="min-w-0 truncate">
+              {s.running && 'En cours, '}
+              {shortPath(s.project)}
+            </span>
+            {rest && <span className="-ml-1.5 shrink-0">{rest}</span>}
+          </span>
+          {alert && (
+            <span
+              className={cx(
+                'text-footnote lg:text-caption mt-0.5 block',
+                s.resume_at ? 'text-label' : 'text-sys-orange'
+              )}
+            >
+              {alert}
+            </span>
+          )}
+          {s.diverged && (
+            <span className="text-footnote text-sys-orange mt-0.5 block">
+              La session a continué aux deux endroits : Nova poursuit sa propre copie.
+            </span>
+          )}
         </span>
-        {busy === 'open' ? (
+        {busy === 'open' && (
           <Loader2
             className="text-label-2 mt-1 h-4 w-4 shrink-0 animate-spin"
             aria-label="Ouverture"
           />
-        ) : (
-          <ChevronRight className="text-label-3 mt-1 h-4 w-4 shrink-0" aria-hidden />
         )}
       </button>
       {s.limit && !s.running && (
-        <div className="px-4 pb-3">
+        <div className="px-4 pb-3.5">
           <LimitActions
             provider={s.provider}
             limit={s.limit}
@@ -380,7 +430,8 @@ export function AiSessionsView({
   initial: AiProvider;
 }) {
   const [provider, setProvider] = useState<AiProvider>(initial);
-  const [items, setItems] = useState<AiSession[] | null>(null);
+  // Gardée avec son IA : changer d'IA montre « Chargement », pas une liste vide.
+  const [items, setItems] = useState<{ provider: AiProvider; list: AiSession[] } | null>(null);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [tick, setTick] = useState(0);
@@ -396,7 +447,7 @@ export function AiSessionsView({
     setLoading(true);
     fetch(`/backend/api/ai-sessions?provider=${provider}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((list: AiSession[]) => !gone && setItems(list))
+      .then((list: AiSession[]) => !gone && setItems({ provider, list }))
       .catch(() => !gone && setFailed(true))
       .finally(() => !gone && setLoading(false));
     return () => {
@@ -404,13 +455,12 @@ export function AiSessionsView({
     };
   }, [provider, tick]);
 
-  const shown = items?.filter((s) => s.provider === provider) ?? null;
+  const shown = items?.provider === provider ? items.list : null;
   return (
     <div className="flex min-h-0 flex-1 scroll-pt-16 flex-col overflow-y-auto px-4 lg:scroll-pt-0 lg:px-7 lg:pt-6">
       <div className="mx-auto flex w-full max-w-3xl flex-col pb-28 lg:pb-8">
         <PageHeader
           title="Sessions"
-          subtitle="Les IA de code, lancées par Nova ou à la main sur la machine maison"
           actions={
             <IconButton
               icon={RefreshCw}
@@ -421,61 +471,44 @@ export function AiSessionsView({
           }
         />
         {tabs.length > 1 && (
-          <div
-            role="tablist"
-            aria-label="IA"
-            className="bg-fill-2 mb-4 flex w-fit max-w-full gap-1 rounded-full p-1"
-          >
-            {tabs.map((p) => (
-              <button
-                key={p}
-                type="button"
-                role="tab"
-                aria-selected={provider === p}
-                onClick={() => {
-                  if (p === provider) return;
-                  setItems(null);
-                  setProvider(p);
-                }}
-                className={cx(
-                  'h-8 min-w-0 rounded-full px-3 text-[14px] font-semibold transition-colors sm:px-4 lg:text-[13px]',
-                  provider === p ? 'glass-selected text-label' : 'text-label-2'
-                )}
-              >
-                {AI_NAMES[p]}
-              </button>
-            ))}
-          </div>
+          <Segmented
+            label="IA"
+            value={provider}
+            onChange={(p) => {
+              setProvider(p);
+            }}
+            options={tabs.map((p) => ({ id: p, label: AI_NAMES[p] }))}
+            stretch
+            className="mb-6 lg:mb-4 lg:w-fit"
+          />
         )}
         {failed && (
-          <p className="text-label-2 text-footnote px-1">
-            Liste indisponible : Nova ne répond pas.
-          </p>
+          <p className="text-label-2 text-subhead px-4">Liste indisponible : Nova ne répond pas.</p>
         )}
         {!failed && shown === null && (
-          <p className="text-label-2 text-footnote flex items-center gap-2 px-1">
+          <p className="text-label-2 text-subhead flex items-center gap-2 px-4" role="status">
             <Spin small /> Chargement…
           </p>
         )}
         {shown && shown.length === 0 && (
-          <div className="cell rounded-card flex flex-col items-center gap-2 px-6 py-8 text-center">
-            <History className="text-label-3 h-6 w-6" aria-hidden />
-            <p className="text-label-2 text-subhead">
-              Aucune session de {AI_NAMES[provider]} pour l&apos;instant.
-            </p>
-          </div>
+          <p className="text-label-2 text-subhead py-14 text-center">
+            Aucune session de {AI_NAMES[provider]} pour l&apos;instant.
+          </p>
         )}
         {shown && shown.length > 0 && (
-          <ul className="cell rounded-card divide-separator divide-y overflow-hidden">
+          <ul className="cell rounded-card divide-inset overflow-hidden">
             {shown.map((s) => (
               <SessionRow key={`${s.profile}-${s.id}`} s={s} actions={actions} reload={reload} />
             ))}
           </ul>
         )}
-        <p className="text-caption text-label-3 mt-3 px-1">
-          Une session de Claude Code ouverte à la main est copiée dans le profil de Nova pour être
-          reprise : l&apos;original reste intact, la suite utilise le compte Claude de Nova.
-        </p>
+        {/* Dit seulement quand il y en a une : une session ouverte à la main n'est pas touchée. */}
+        {provider === 'claude' && shown?.some((s) => s.profile !== 'nova') && (
+          <p className="text-footnote text-label-2 mt-3 px-4">
+            Une session ouverte au terminal est copiée avant d’être reprise : l’originale ne change
+            pas, la suite utilise le compte Claude de Nova.
+          </p>
+        )}
       </div>
     </div>
   );
