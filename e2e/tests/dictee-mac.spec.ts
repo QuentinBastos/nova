@@ -73,8 +73,11 @@ const dicter = async (page: Page) => {
     page.getByRole("button", { name: /^Arrêter la dictée/ }),
   ).toBeVisible();
 };
-const arreter = (page: Page) =>
-  page.getByRole("button", { name: /^Arrêter la dictée/ }).click();
+const arreter = async (page: Page) => {
+  // Le temps d'une phrase : arrêté aussitôt, l'enregistrement de la page serait vide, et rien ne partirait.
+  await page.waitForTimeout(500);
+  await page.getByRole("button", { name: /^Arrêter la dictée/ }).click();
+};
 
 test("macOS écrit en direct, la machine maison ne relit qu'une fois, à la fin", async ({
   page,
@@ -187,4 +190,25 @@ test("page quittée pendant la dictée : le micro de l'appli est rendu", async (
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await expect.poll(() => a.ops).toEqual(["start", "stop"]);
+});
+
+test("enregistrement de la page vide : le texte de macOS reste, derniers mots compris, à vérifier", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    // Micro qui ne donne aucun son à la page.
+    Object.defineProperty(MediaRecorder.prototype, "ondataavailable", {
+      set() {},
+      get: () => null,
+    });
+  });
+  const a = await appli(page, true);
+  await dicter(page);
+  await a.texte("achète du");
+  await expect(champ(page)).toHaveValue("achète du");
+  a.finira("Achète du pain.");
+  await arreter(page);
+  await expect(champ(page)).toHaveValue("Achète du pain.");
+  await expect(toast(page, /enregistrement vide/)).toBeVisible();
+  expect(a.asked.stt).toBe(0);
 });

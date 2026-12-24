@@ -439,10 +439,14 @@ export function DictateButton({
           onLiveRef.current?.(null);
           if (silent) onNothingRef.current?.();
         } else if (blob.size > 0) void transcribe(blob, heard);
-        else {
-          setState('idle');
-          if (handsFreeRef.current) onFailRef.current?.();
-        }
+        else
+          // Enregistrement vide : rien à relire, mais macOS a pu entendre.
+          void heard.text.then((text) => {
+            if (unmounted.current) return;
+            if (heard.whole && text) settleUnread(text, 'enregistrement vide');
+            else if (handsFreeRef.current) onFailRef.current?.();
+            setState('idle');
+          });
       };
       rec.current = r;
       discard.current = false;
