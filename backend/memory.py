@@ -18,7 +18,7 @@ from typing import Any
 import httpx
 import numpy as np
 
-from . import llm
+from . import compaction, llm
 from .config import settings
 
 log = logging.getLogger("nova.memory")
@@ -222,9 +222,24 @@ class MemoryStore:
         self._q("UPDATE conversations SET updated_at=? WHERE id=?", (now, cid))
         return True
 
-    def history(self, cid: str, limit: int) -> list[dict[str, str]]:
-        rows = self._q("SELECT role, content FROM messages WHERE conversation_id=? ORDER BY id DESC LIMIT ?", (cid, limit))
+    def history(self, cid: str, limit: int, after: int = 0) -> list[dict[str, str]]:
+        """Derniers messages, dans l'ordre, après le message `after` ; sans les repères de résumé (compaction.py)."""
+        rows = self._q("SELECT role, content FROM messages WHERE conversation_id=? AND id>? "
+                       "AND COALESCE(engine,'') NOT IN (?,?) ORDER BY id DESC LIMIT ?",
+                       (cid, after, *compaction.MARKERS, limit))
         return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
+
+    def last_summary(self, cid: str) -> tuple[str, int]:
+        """Dernier résumé de la conversation, et le rang du dernier message qu'il résume : le modèle local lit la suite
+        (un message arrivé pendant la rédaction du résumé en fait partie). ("", 0) sans résumé."""
+        rows = self._q("SELECT id, content FROM messages WHERE conversation_id=? AND engine=? ORDER BY id DESC LIMIT 1",
+                       (cid, compaction.SUMMARY))
+        if not rows:
+            return "", 0
+        return rows[0]["content"], int(self.get_meta(cid).get("summary_upto") or rows[0]["id"])
+
+    def last_id(self, cid: str) -> int:
+        return int(self._q("SELECT MAX(id) AS n FROM messages WHERE conversation_id=?", (cid,))[0]["n"] or 0)
 
     def last_assistant(self, cid: str) -> dict[str, Any] | None:
         """Dernière réponse de la conversation, avec le moteur qui l'a écrite."""
@@ -353,8 +368,8 @@ class MemoryStore:
         out = []
         for r in rows:
             last = self._q(
-                "SELECT content FROM messages WHERE conversation_id=? AND role='assistant' ORDER BY id DESC LIMIT 1",
-                (r["id"],),
+                "SELECT content FROM messages WHERE conversation_id=? AND role='assistant' "
+                "AND COALESCE(engine,'') NOT IN (?,?) ORDER BY id DESC LIMIT 1", (r["id"], *compaction.MARKERS),
             )
             out.append({
                 "id": r["id"], "title": r["title"], "created_at": r["created_at"], "updated_at": r["updated_at"],

@@ -150,6 +150,11 @@ export interface ChatMessage {
   offerWake?: boolean;
 }
 
+/** Repères laissés dans le fil par « /compact » (backend/compaction.py) : ni réponse, ni moteur. */
+export const SUMMARY = 'Résumé';
+export const CLAUDE_SUMMARY = 'Résumé de Claude Code';
+export const isSummary = (m: ChatMessage) => m.engine === SUMMARY || m.engine === CLAUDE_SUMMARY;
+
 export interface ConfirmRequest {
   id: string;
   tool: string;

@@ -1,12 +1,14 @@
 'use client';
 
 // Zone de saisie du Chat : message, pièces jointes, dictée, choix du cerveau et des permissions.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowUp, Globe, Square } from 'lucide-react';
 import { ActivityBar } from './ActivityBar';
 import type { Activity } from './ActivityBar';
+import { CommandMenu, commandOptionId } from './CommandMenu';
 import { DictateButton } from './DictateButton';
 import { EngineControl } from './EngineControl';
+import { type CommandId, type MenuRow, menuRows, parseCommand } from './commands';
 import { join } from './live';
 import type { Profile } from './profile';
 import type { View } from './studioOptions';
@@ -35,6 +37,7 @@ export function Composer({
   permMode,
   privateOn,
   profile,
+  runCommand,
   sendMessage,
   setDictateNow,
   setInput,
@@ -75,6 +78,8 @@ export function Composer({
   permMode: PermissionMode;
   privateOn: boolean;
   profile: Profile;
+  /** Commande choisie ou écrite dans le champ (« /compact … »). */
+  runCommand: (id: CommandId, arg: string) => void;
   sendMessage: (
     overrideText?: string | undefined,
     opts?:
@@ -116,15 +121,18 @@ export function Composer({
   const [micLast, setMicLast] = useState(false);
   // La réponse vient de finir : le micro prend la place d'Arrêter, un appui un peu tardif ne l'ouvre pas.
   const [justEnded, setJustEnded] = useState(false);
-  const wasStreaming = useRef(false);
+  // Un résumé (/compact) s'arrête comme une réponse.
+  const compacting = Boolean(activeCid && activity[activeCid]?.stage === 'compact');
+  const stoppable = streamingHere || compacting;
+  const wasStoppable = useRef(false);
   useEffect(() => {
-    const ended = wasStreaming.current && !streamingHere;
-    wasStreaming.current = streamingHere;
+    const ended = wasStoppable.current && !stoppable;
+    wasStoppable.current = stoppable;
     if (!ended) return;
     setJustEnded(true);
     const timer = window.setTimeout(() => setJustEnded(false), 600);
     return () => window.clearTimeout(timer);
-  }, [streamingHere]);
+  }, [stoppable]);
   /** Rend le focus au champ quand un bouton touché va disparaître ; pas au doigt, où cela ouvrirait le clavier. */
   const focusField = () => {
     if (!window.matchMedia('(pointer: coarse)').matches) textareaRef.current?.focus();
@@ -148,9 +156,88 @@ export function Composer({
   useEffect(() => {
     if (toSend === null || input !== toSend) return;
     setToSend(null);
-    void sendMessage();
+    // Commande finie à la voix (« /compact » puis ce qu'il faut garder) : elle se lance aussi.
+    const cmd = parseCommand(input, commandState);
+    if (cmd && (cmd.arg || (cmd.id !== 'model' && cmd.id !== 'permissions'))) run(cmd.id, cmd.arg);
+    else void sendMessage();
   }, [toSend, input]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Ce cerveau existe-t-il sur cette installation ?
+  const available = (m: Mode) =>
+    (m !== 'gemini' || geminiOn) &&
+    (m !== 'codex' || codexOn) &&
+    (m !== 'antigravity' || antigravityOn) &&
+    (m !== 'pc_fixe' || profile.desktop_enabled || !profile.known) &&
+    (m !== 'prive' || privateOn);
+  const stop = () => {
+    if (!streamingHere) {
+      if (activeCid) void stopConversation(activeCid);
+      return;
+    }
+    // Le serveur arrête le tour (une session de ticket ne s'arrête plus seule quand la connexion se coupe), puis on
+    // lâche le flux.
+    const target = streamCidRef.current;
+    if (target) void stopConversation(target);
+    stoppingRef.current = true;
+    abortRef.current?.abort();
+  };
+
+  // Commandes « / » : menu au-dessus du champ, tant que ce qui est écrit peut en devenir une.
+  const menuId = useId();
+  const commandState = { mode, permission: permMode, available, busy: adding };
+  const [picked, setPicked] = useState({ input: '', index: 0 });
+  const [closedOn, setClosedOn] = useState<string | null>(null);
+  // Fermé par Échap : il le reste jusqu'à ce que le champ soit vidé.
+  useEffect(() => {
+    if (!input) setClosedOn(null);
+    // La ligne choisie ne vaut que pour cette fois : rouvert, le menu repart de la première, ou de celle cochée.
+    setPicked({ input: '', index: 0 });
+  }, [input]);
+  const rows = useMemo(
+    () => (dictating || talk || closedOn !== null ? [] : menuRows(input, commandState)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      input,
+      dictating,
+      talk,
+      closedOn,
+      mode,
+      permMode,
+      adding,
+      geminiOn,
+      codexOn,
+      antigravityOn,
+      privateOn,
+      profile,
+    ]
+  );
+  const current = Math.max(
+    0,
+    rows.findIndex((r) => r.checked)
+  );
+  const index = picked.input === input ? Math.min(picked.index, rows.length - 1) : current;
+  const run = (id: CommandId, arg: string) => {
+    setInput('');
+    if (id === 'stop') stop();
+    else runCommand(id, arg);
+  };
+  const pick = (row: MenuRow) => {
+    if (row.run) run(row.run.id, row.run.arg);
+    else {
+      setInput(row.fill);
+      textareaRef.current?.focus();
+    }
+  };
+
   const send = () => {
+    const cmd = dictating || talk ? null : parseCommand(input, commandState);
+    if (cmd) {
+      // « /model » seul : ses choix s'affichent.
+      if (!cmd.arg && (cmd.id === 'model' || cmd.id === 'permissions')) {
+        setClosedOn(null);
+        setInput(`/${cmd.id} `);
+      } else run(cmd.id, cmd.arg);
+      return;
+    }
     if (!dictating || talk) {
       void sendMessage();
       return;
@@ -171,7 +258,19 @@ export function Composer({
         view !== 'chat' && 'hidden'
       )}
     >
-      <div className="mx-auto max-w-3xl">
+      <div className="relative mx-auto max-w-3xl">
+        {rows.length > 0 && (
+          <CommandMenu
+            id={menuId}
+            rows={rows}
+            index={index}
+            onHover={(i) => setPicked({ input, index: i })}
+            onPick={pick}
+          />
+        )}
+        <p role="status" className="sr-only">
+          {rows.length > 0 && `${rows.length} ${rows.length > 1 ? 'commandes' : 'commande'}`}
+        </p>
         {!limitMsgId && limitCard}
         {continueWith && !pendingConfirm && !(activeCid && activity[activeCid]) && (
           <button
@@ -223,19 +322,16 @@ export function Composer({
               mode={mode}
               permMode={permMode}
               confirmCritical={confirmCritical}
-              available={(m) =>
-                (m !== 'gemini' || geminiOn) &&
-                (m !== 'codex' || codexOn) &&
-                (m !== 'antigravity' || antigravityOn) &&
-                (m !== 'pc_fixe' || profile.desktop_enabled || !profile.known) &&
-                (m !== 'prive' || privateOn)
-              }
+              available={available}
               changeMode={changeMode}
               changePermission={changePermission}
             />
             <textarea
               ref={textareaRef}
               aria-label="Message à Nova"
+              aria-autocomplete="list"
+              aria-controls={rows.length ? menuId : undefined}
+              aria-activedescendant={rows.length ? commandOptionId(menuId, index) : undefined}
               rows={1}
               value={input}
               readOnly={dictating}
@@ -246,6 +342,31 @@ export function Composer({
                 // Entrée qui valide un caractère composé (accents de macOS, japonais, chinois) : pas un envoi.
                 // Sur un écran tactile, Entrée va à la ligne ; on envoie avec le bouton.
                 if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (rows.length && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    const d = e.key === 'ArrowDown' ? 1 : -1;
+                    setPicked({ input, index: (index + d + rows.length) % rows.length });
+                    return;
+                  }
+                  if (e.key === 'Tab' && !e.shiftKey) {
+                    e.preventDefault();
+                    setInput(rows[index].fill);
+                    return;
+                  }
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    pick(rows[index]);
+                    return;
+                  }
+                  if (e.key === 'Escape') {
+                    // Ferme le menu, et rien d'autre (Échap refuse aussi une demande de validation).
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setClosedOn(input);
+                    return;
+                  }
+                }
                 if (
                   e.key === 'Enter' &&
                   !e.shiftKey &&
@@ -318,15 +439,10 @@ export function Composer({
                 <ArrowUp className="h-4.5 w-4.5" strokeWidth={2.5} />
               </button>
             )}
-            {streamingHere && (
+            {stoppable && (
               <button
                 onClick={() => {
-                  // Le serveur arrête le tour (une session de ticket ne s'arrête plus seule
-                  // quand la connexion se coupe), puis on lâche le flux.
-                  const target = streamCidRef.current;
-                  if (target) void stopConversation(target);
-                  stoppingRef.current = true;
-                  abortRef.current?.abort();
+                  stop();
                   focusField();
                 }}
                 className="bg-sys-red/20 text-sys-red hit-44 relative order-2 flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full lg:h-9 lg:w-9"

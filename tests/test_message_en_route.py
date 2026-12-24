@@ -282,6 +282,48 @@ def test_ia_nommee_en_route_part_a_elle(banc, monkeypatch):
     assert [c for r, c in banc.garde() if r == "assistant"] == ["Rangé.", "Relu."]
 
 
+def test_un_texte_prive_ne_part_pas_avec_un_message_pour_codex(banc, monkeypatch):
+    """Deux messages ajoutés, deux destinations : chacun est jugé seul."""
+    banc.agent.s.router.privacy_keep_local = True
+    recus = []
+
+    async def codex(_provider, texte, *_a, finish, **_k):
+        recus.append(texte)
+        await finish("Relu.", "Codex")
+
+    monkeypatch.setattr(banc.agent, "_run_cli_ai", codex)
+    monkeypatch.setattr(banc.agent, "_ai_enabled", lambda _p: True)
+    banc.repond = lambda n, _m: ("", ["ls"]) if n == 1 else (f"Local {n}.", [])
+
+    async def pendant(n):
+        if n == 1:
+            await banc.agent.add_to_turn(banc.cid, "add-00000001", "mon mot de passe du wifi est X, note-le")
+            await banc.agent.add_to_turn(banc.cid, "add-00000002", "@codex relis le dernier commit")
+    banc.pendant = pendant
+    asyncio.run(banc.lance("Range le dossier", Mode.AUTO))
+    assert recus == ["@codex relis le dernier commit"]
+    assert [c for r, c in banc.garde() if r == "assistant"] == ["Local 2.", "Local 3.", "Relu."]
+
+
+@pytest.mark.parametrize("prive_d_abord", [True, False])
+def test_la_suite_revient_a_claude_malgre_un_texte_prive(banc, monkeypatch, prive_d_abord):
+    banc.agent.s.router.privacy_keep_local = True
+    taches = []
+    ajouts = ["rappelle-moi mon mot de passe", "corrige aussi le test"]
+
+    async def run_claude(_project, task, **_k):
+        taches.append(task)
+        if len(taches) == 1:
+            for i, texte in enumerate(ajouts if prive_d_abord else ajouts[::-1]):
+                await banc.agent.add_to_turn(banc.cid, f"add-0000000{i}", texte)
+        return {"ok": True, "result": "Fait."}
+
+    monkeypatch.setattr(claude_delegate, "run_claude", run_claude)
+    banc.repond = lambda _n, _m: ("Gardé ici.", [])
+    asyncio.run(banc.lance("@claude corrige le bug", Mode.AUTO))
+    assert taches[1:] == ["corrige aussi le test"] and len(banc.vus) == 1
+
+
 def test_deux_tours_dans_la_meme_conversation(banc, monkeypatch):
     """Une appli externe relance sa demande pendant la première : chaque tour garde sa liste, aucun ne boucle."""
     taches = []

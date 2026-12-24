@@ -27,6 +27,7 @@ import { ChatThread } from './ChatThread';
 import { Composer } from './Composer';
 import { ConfirmPanel } from './ConfirmPanel';
 import { ConnectorsSection, connectorName } from './ConnectorsSection';
+import { ContextSheet, tokens } from './ContextCard';
 import { DesktopSleepDialog } from './DesktopSleepDialog';
 import { DevicesSection } from './DevicesSection';
 import { setReplying, setUnsentMessage } from './DictateButton';
@@ -53,6 +54,7 @@ import { SpotifySection } from './SpotifySection';
 import { TabBar } from './TabBar';
 import { UpdateBanner, UpdateDialog, refreshUpdate, useUpdateWatch } from './UpdateFlow';
 import { type QuestionEvent, agentEventsOf, answerAsMessage, applyAgentEvent } from './agentEvents';
+import type { CommandId } from './commands';
 import { type Machine, machinesSummary } from './desktopNode';
 import { errorText, httpMessage } from './http';
 import { NotesView, requestNoteOpen } from './notes/NotesView';
@@ -64,20 +66,23 @@ import { expectsAnswer, speak, stopSpeaking } from './speak';
 import { installStreamdownFr } from './streamdownFr';
 import {
   AGENT_MODE_OF,
+  MODE_OPTIONS,
+  PERM_OPTIONS,
   VIEWS,
   type View,
   aboveTabs,
   extractScreenshotUrl,
   isView,
 } from './studioOptions';
-import type {
-  ChatMessage,
-  ConfirmRequest,
-  ConversationSummary,
-  Mode,
-  PermissionMode,
-  StatusPayload,
-  ToolInvocation,
+import {
+  type ChatMessage,
+  type ConfirmRequest,
+  type ConversationSummary,
+  type Mode,
+  type PermissionMode,
+  type StatusPayload,
+  type ToolInvocation,
+  isSummary,
 } from './types';
 import { CountBadge, IconButton, afterBack, cx, isCoverEntry, useCovered } from './ui';
 import { useAddedMessages } from './useAddedMessages';
@@ -106,6 +111,16 @@ import {
 import { syncMacClock } from './work/clock';
 import { installNovaHeader } from './work/novaFetch';
 import { registerNovaWorker } from './work/push';
+
+/** Résumé demandé par « /compact », fini ou raté. */
+type Compacted = {
+  conversation_id: string;
+  ok: boolean;
+  error?: string;
+  /** Jetons du contexte, avant et après. */
+  before?: number | null;
+  after?: number;
+};
 
 type PendingQuestion = {
   id: string;
@@ -214,7 +229,9 @@ export function NovaStudio() {
   // de reprendre avec elle, sinon la réponse suivante partirait ailleurs, sans la session et son contexte.
   const continueWith = useMemo(() => {
     if (streaming) return null;
-    const last = [...messages].reverse().find((m) => m.role === 'assistant' && m.engine);
+    const last = [...messages]
+      .reverse()
+      .find((m) => m.role === 'assistant' && m.engine && !isSummary(m));
     const engine = last?.engine ?? '';
     const pick: [string, Mode, string][] = [
       ['Claude Code', 'claude', 'Claude'],
@@ -231,6 +248,7 @@ export function NovaStudio() {
   useEffect(() => setReplying(streaming), [streaming]);
   const [activity, setActivity] = useState<Record<string, Activity>>({});
   const onActivityRef = useRef<(a: Activity) => void>(() => {});
+  const compactedRef = useRef<(e: Compacted) => void>(() => {});
   const reclaimRef = useRef<(cid: string, ids: string[]) => void>(() => {});
   // Début du champ pendant une dictée (Composer) : ses mots s'écrivent à la suite.
   const dictationBase = useRef<string | null>(null);
@@ -473,13 +491,21 @@ export function NovaStudio() {
     miniShown,
     setMiniShown,
   } = useMorningMedia();
-  const coveringRef = useRef({ ticket: false, settings: false, machines: false, search: false });
+  const [contextOpen, setContextOpen] = useState(false); // « /context »
+  const coveringRef = useRef({
+    ticket: false,
+    settings: false,
+    machines: false,
+    search: false,
+    context: false,
+  });
   useEffect(() => {
     coveringRef.current = {
       ticket: openTicket !== null,
       settings: settingsOpen,
       machines: machinesOpen,
       search: searchOpen,
+      context: contextOpen,
     };
   });
   const openFromUrl = useCallback(
@@ -545,11 +571,16 @@ export function NovaStudio() {
       if (!canLeaveTicket(ticket)) return;
       const over = coveringRef.current;
       const closing =
-        (over.ticket && !ticket) || (over.settings && !wanted) || over.machines || over.search;
+        (over.ticket && !ticket) ||
+        (over.settings && !wanted) ||
+        over.machines ||
+        over.search ||
+        over.context;
       if (!ticket) setOpenTicket(null);
       if (!wanted) closeSettings();
       setMachinesOpen(false);
       setSearchOpen(false);
+      setContextOpen(false);
       if (closing && isCoverEntry(window.history.state)) afterBack(open);
       else open();
     },
@@ -783,6 +814,8 @@ export function NovaStudio() {
           if (typeof data.confirm_critical_external === 'boolean') {
             setConfirmCritical(data.confirm_critical_external);
           }
+        } else if (data.type === 'compacted') {
+          compactedRef.current(data);
         } else if (data.type === 'activity') {
           activitySeq.current++;
           onActivityRef.current(data);
@@ -1077,7 +1110,11 @@ export function NovaStudio() {
     onScreen: (cid) => cid === activeCid,
     ownTurn: (cid) => streamCidRef.current === cid,
     restore: (cid, text) => giveBack(cid, text),
-    resend: (cid, text) => setLate({ cid, text }),
+    resend: (cid, text) =>
+      setLate((l) => {
+        if (l && l.cid !== cid) setHeld((h) => [...h, l]);
+        return { cid, text: l?.cid === cid ? `${l.text}\n\n${text}` : text };
+      }),
   });
   onActivityRef.current = onActivity;
   reclaimRef.current = reclaim;
@@ -1104,6 +1141,14 @@ export function NovaStudio() {
     const text = (overrideText ?? input).trim();
     if (!text) return '';
     const cid = opts?.conversationId ?? (opts?.fresh ? null : activeCid);
+    // Pendant un résumé, rien ne se lit en route : le texte reste dans le champ.
+    if (cid && activity[cid]?.stage === 'compact') {
+      toast('Nova résume la conversation', {
+        description: 'Envoie ton message dès qu’elle a fini.',
+      });
+      if (overrideText) giveBack(cid, text); // « Réessayer », raccourci : il n'était pas dans le champ
+      return '';
+    }
     // Nova travaille dans cette conversation (ici, ou lancée ailleurs) : le message lui est ajouté en route.
     if (!opts && cid && (activity[cid] || (streaming && streamCidRef.current === cid))) {
       if (!overrideText) setInput('');
@@ -1583,6 +1628,7 @@ export function NovaStudio() {
   // Un tour lancé sans ce client (relance d'une session après sa limite) vient de finir dans la conversation
   // affichée : elle est relue pour montrer la réponse. Les tours de ce client se suivent par leur flux.
   const activeRunning = Boolean(activeCid && activity[activeCid]);
+  const stale = useRef<string | null>(null);
   const runWatch = useRef<{ running: boolean; foreign: boolean; cid: string | null }>({
     running: false,
     foreign: false,
@@ -1594,13 +1640,23 @@ export function NovaStudio() {
     // pas encore cette réponse, elle est relue quand le tour finit.
     const switched = w.cid !== null && w.cid !== activeCid;
     if (activeRunning && (!w.running || switched)) w.foreign = w.foreign || !streaming || switched;
-    if (!activeRunning && w.running && w.foreign && activeCid && view === 'chat')
-      void openConversation(activeCid);
+    if (!activeRunning && w.running && w.foreign && activeCid) {
+      if (view === 'chat') void openConversation(activeCid);
+      else stale.current = activeCid;
+    }
     if (!activeRunning) w.foreign = false;
     w.running = activeRunning;
     w.cid = activeCid;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeRunning, activeCid]);
+  // Fini pendant qu'on était sur une autre vue : relue en revenant au Chat.
+  useEffect(() => {
+    if (view !== 'chat' || !stale.current) return;
+    const cid = stale.current;
+    stale.current = null;
+    if (cid === activeCid && !activeRunning) void openConversation(cid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, activeCid]);
   // Message ajouté, lu par un tour que cet écran ne suit pas : la conversation est relue, il y est à sa place.
   const waitingAdded = waitingIn(activeCid);
   const addedCount = useRef({ cid: activeCid, n: 0 });
@@ -1654,6 +1710,93 @@ export function NovaStudio() {
     if (view === 'chat' && messages.length > 0) scrollToBottom();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, scrollToBottom]);
+
+  // Commandes « / » du champ (commands.ts).
+  // Résumés demandés ici, avec ce qu'il fallait garder.
+  const compactAsked = useRef(new Map<string, string>());
+  // Par une référence : la réponse arrive tard, l'écran a pu changer de conversation ou le champ se remplir.
+  const compactFailed = useRef<(cid: string, error: string) => void>(() => {});
+  compactFailed.current = (cid, error) => {
+    const focus = compactAsked.current.get(cid);
+    if (!compactAsked.current.delete(cid)) return; // déjà dit
+    const typed = `/compact ${focus}`;
+    if (!focus) toast.error(error);
+    else if (cid === activeCid && !input.trim()) {
+      toast.error(error);
+      giveBack(cid, typed);
+    } else
+      toast.error(error, {
+        description: typed,
+        action: {
+          label: 'Copier',
+          onClick: () =>
+            void navigator.clipboard.writeText(typed).catch(() => toast.error('Copie impossible')),
+        },
+      });
+  };
+  compactedRef.current = (e) => {
+    if (!e.ok) compactFailed.current(e.conversation_id, e.error ?? 'Le résumé a échoué');
+    else if (compactAsked.current.delete(e.conversation_id))
+      toast.success('Conversation résumée', {
+        description:
+          e.before && e.after
+            ? `Contexte : ${tokens(e.before)} jetons avant, ${tokens(e.after)} maintenant.`
+            : undefined,
+      });
+  };
+  const compact = async (focus = '') => {
+    const cid = activeCid;
+    if (!cid || !messages.length) {
+      toast('Rien à résumer : la conversation n’a pas commencé');
+      return;
+    }
+    if (streaming || activity[cid]) {
+      toast('Nova travaille', { description: 'Relance /compact quand elle aura fini.' });
+      if (focus) giveBack(cid, `/compact ${focus}`);
+      return;
+    }
+    compactAsked.current.set(cid, focus);
+    try {
+      const r = await fetch(`/backend/api/conversations/${encodeURIComponent(cid)}/compact`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode, focus: focus.slice(0, 2000) }),
+      });
+      if (!r.ok) {
+        const detail = ((await r.json().catch(() => null)) as { detail?: unknown } | null)?.detail;
+        throw new Error(typeof detail === 'string' ? detail : httpMessage(r.status, true));
+      }
+    } catch (e) {
+      compactFailed.current(cid, errorText(e, true));
+    }
+  };
+  const runCommand = (id: CommandId, arg: string) => {
+    if (id === 'clear') newChat();
+    else if (id === 'compact') void compact(arg);
+    else if (id === 'context') {
+      if (activeCid && messages.length) setContextOpen(true);
+      else toast('Contexte vide : la conversation n’a pas commencé');
+    } else if (id === 'model') {
+      void changeMode(arg as Mode);
+      toast(`Cerveau : ${MODE_OPTIONS.find((o) => o.id === arg)?.label ?? arg}`);
+    } else if (id === 'permissions') {
+      void changePermission(arg as PermissionMode);
+      toast(`Permissions : ${PERM_OPTIONS.find((o) => o.id === arg)?.label ?? arg}`);
+    } else if (id === 'resume') setSearchOpen(true);
+    else if (id === 'session') {
+      if (activeCid) toggleSession();
+      else toast('Pas encore de session : la conversation n’a pas commencé');
+    } else if (id === 'help') setShowShortcuts(true);
+    else if (id === 'copy') {
+      const said = messages.findLast((m) => m.role === 'assistant' && m.content && !isSummary(m));
+      if (!said) toast('Aucune réponse à copier');
+      else
+        navigator.clipboard.writeText(said.content).then(
+          () => toast('Réponse copiée'),
+          () => toast.error('Copie impossible')
+        );
+    }
+  };
 
   const newChat = () => {
     streamOwnerRef.current++;
@@ -2330,6 +2473,7 @@ export function NovaStudio() {
           permMode={permMode}
           privateOn={privateOn}
           profile={profile}
+          runCommand={runCommand}
           sendMessage={sendMessage}
           setDictateNow={setDictateNow}
           setInput={setInput}
@@ -2369,6 +2513,8 @@ export function NovaStudio() {
       {view === 'chat' && (
         <SessionPanel
           cid={activeCid}
+          mode={mode}
+          onCompact={() => void compact()}
           open={isDesktop ? sessionColumn : sessionSheet}
           desktop={isDesktop}
           onClose={isDesktop ? toggleSession : () => setSessionSheet(false)}
@@ -2387,6 +2533,15 @@ export function NovaStudio() {
         />
       )}
 
+      {contextOpen && activeCid && (
+        <ContextSheet
+          cid={activeCid}
+          mode={mode}
+          busy={streaming || activeRunning}
+          onCompact={() => void compact()}
+          onClose={() => setContextOpen(false)}
+        />
+      )}
       {searchOpen && (
         <SearchPalette
           opener={searchOpener.current ?? undefined}

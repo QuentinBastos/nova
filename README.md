@@ -283,6 +283,13 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   Tu peux lui écrire pendant qu'elle travaille : le modèle local lit ton message entre deux commandes, une IA de code
   à la fin de sa tâche ; d'ici là il attend sous la réponse, où « Reprendre » le remet dans le champ, comme un message
   que la réponse n'a pas eu le temps de lire (arrêt, erreur, limite).
+  Taper « / » dans le champ ouvre les **commandes**, avec les noms de Claude Code : `/clear` (nouvelle conversation),
+  `/compact` (résume la conversation pour libérer du contexte ; `/compact garde les dates` dit quoi garder),
+  `/context` (ce que l'IA relit avant chaque réponse, et la place qui reste), `/model`, `/permissions`, `/resume`,
+  `/session`, `/copy`, `/stop`, `/help`. Un résumé n'efface rien : les messages restent, un repère marque l'endroit et
+  s'ouvre pour le lire. L'IA locale résume les conversations locales (le modèle Privé, celles du mode Privé), Claude
+  Code sa propre session ; Codex, Antigravity et Gemini gèrent leur contexte seuls. Un texte qui commence par « / »
+  sans être une de ces commandes part comme un message.
   Pendant que Claude Code (ou Gemini CLI) travaille, le chat montre ce qu'il fait, comme dans son terminal : sa
   liste de tâches épinglée sous la réponse (faite, en cours, à faire ; Nova lui active ses outils de tâches, absents par
   défaut en mode non interactif), ses actions groupées en une ligne dépliable (« Exécuté
@@ -295,8 +302,7 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   tient une, fichiers modifiés ; pas de question (il n'en pose pas sans terminal).
   Le panneau **Session** (bouton en haut à droite du chat : colonne à droite sur ordinateur, ouverte ou non
   d'une fois sur l'autre, feuille du bas au téléphone) résume la conversation : machine, dossier du projet et sa
-  branche git, moteur et modèle, mode de validation ; remplissage du contexte de Claude Code ou de Gemini CLI
-  quand il le donne ; où sont rangées les choses (mémoire de Nova, `CLAUDE.md`, `AGENTS.md` ou `GEMINI.md` du
+  branche git, moteur et modèle, mode de validation ; contexte utilisé, comme `/context` ; où sont rangées les choses (mémoire de Nova, `CLAUDE.md`, `AGENTS.md` ou `GEMINI.md` du
   projet, `~/.gemini/GEMINI.md` pour Gemini CLI, fichier de la session de l'IA, base des conversations),
   chemins copiables ; dernière liste de tâches ; tâches de fond du tour
   en cours avec « Arrêter » ; fichiers créés ; modifications git du dossier (+/− par fichier, diff dépliable, en

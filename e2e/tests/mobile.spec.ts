@@ -1271,13 +1271,14 @@ test("message passager dans le Chat : au-dessus du champ et du bouton Envoyer", 
   page,
 }) => {
   await conversations(page, true);
+  await page.route("**/backend/api/chat/*/add", (route) => route.abort());
   await page.goto("/?view=chat");
   await ouvrirConversation(page);
   await expect(page.getByText("Claude : npm audit")).toBeVisible();
   const champ = page.getByRole("textbox", { name: "Message à Nova" });
   await champ.fill("Continue");
   await page.getByRole("button", { name: "Envoyer", exact: true }).click();
-  const message = toast(page, "Une réponse est encore en cours");
+  const message = toast(page, "Message non envoyé");
   await expect(message).toBeVisible();
   await page.waitForTimeout(600); // fin de l'animation d'entrée
   const bas = (await message.boundingBox())!;

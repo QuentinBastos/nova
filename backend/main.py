@@ -2275,6 +2275,48 @@ async def conversation(cid: str) -> dict[str, Any]:
             "meta": memory.get_meta(cid), "resume_at": _resume_at(cid)}
 
 
+def _mode_of(name: str | None) -> Mode:
+    try:
+        return Mode(name or router.mode)
+    except ValueError:
+        return router.mode
+
+
+@app.get("/api/conversations/{cid}/context")
+async def conversation_context(cid: str, mode: str | None = None) -> dict[str, Any]:
+    """Contexte du prochain message (commande /context, panneau Session)."""
+    if len(cid) > 200 or not memory.has_conversation(cid):
+        raise HTTPException(404, "Conversation introuvable")
+    return await agent.context_usage(cid, _mode_of(mode))
+
+
+# Conversations en cours de résumé : ce n'est pas un tour, une relance prévue (_resume_due) l'attend.
+_compacting: set[str] = set()
+
+
+class CompactBody(BaseModel):
+    mode: str | None = None
+    focus: str = Field(default="", max_length=2000)
+
+
+@app.post("/api/conversations/{cid}/compact")
+async def compact_conversation(cid: str, body: CompactBody) -> dict[str, bool]:
+    """Commande /compact : le résumé se fait à part (il peut durer), « Arrêter » le coupe comme un tour, et son
+    résultat arrive par l'évènement « compacted »."""
+    if len(cid) > 200 or not memory.has_conversation(cid):
+        raise HTTPException(404, "Conversation introuvable")
+    _refuse_while_updating()
+    if _running(cid) or cid in agent.activity:
+        raise HTTPException(409, "Nova travaille dans cette conversation : réessaie quand elle aura fini")
+    task = asyncio.create_task(agent.compact(cid, _mode_of(body.mode), body.focus))
+    _compacting.add(cid)
+    task.add_done_callback(lambda _t: _compacting.discard(cid))
+    _runs[cid] = task
+    _tasks.add(task)
+    task.add_done_callback(_forget_run)
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------- panneau Session du Studio (lecture seule)
 def _session_conversation(cid: str, request: Request) -> dict[str, Any]:
     if not _paired(request):
@@ -2477,10 +2519,10 @@ async def _resume_due(now: float | None = None) -> None:
     if updater.blocking():
         return   # le redémarrage de la fin couperait la relance : elle attend la nouvelle version
     queue = _resume_queue()
-    due = [e for e in queue if e.get("at", 0) <= now]
+    due = [e for e in queue if e.get("at", 0) <= now and e["cid"] not in _compacting]
     if not due:
         return
-    memory.kv_set(_RESUME_KEY, [e for e in queue if e.get("at", 0) > now])
+    memory.kv_set(_RESUME_KEY, [e for e in queue if e not in due])
     for entry in due:
         cid, provider = entry["cid"], entry.get("provider", "claude")
         if provider not in ai_sessions.PROVIDERS or _running(cid):

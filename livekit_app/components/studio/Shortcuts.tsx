@@ -5,6 +5,8 @@
 // avec ⌘ (Ctrl ailleurs) marchent partout, sauf quand une fenêtre modale est ouverte.
 import { useEffect, useRef } from 'react';
 import { type CloseSheet, Sheet } from './Sheet';
+import { COMMANDS } from './commands';
+import { SectionHeader } from './ui';
 
 export type ShortcutHandlers = {
   /** Rang de la vue dans la barre latérale (les Tickets n'y sont que si un dépôt est configuré). */
@@ -114,22 +116,35 @@ function Rows({ tickets, close }: { tickets: boolean; close: CloseSheet }) {
     ['Cette aide', ['?']],
   ];
   return (
-    // Atteinte par Tab : les flèches font défiler la feuille quand la fenêtre est basse.
-    <ul
-      tabIndex={0}
-      aria-label="Raccourcis"
-      className="cell rounded-card divide-inset overflow-hidden"
-    >
-      {rows.map(([label, keys]) => (
-        <li
-          key={label}
-          className="flex min-h-11 items-center justify-between gap-4 px-4 py-2 lg:min-h-9 lg:py-1"
-        >
-          <span className="text-label text-body lg:text-subhead">{label}</span>
-          <Keys keys={keys} />
-        </li>
-      ))}
-    </ul>
+    <>
+      {/* Atteinte par Tab : les flèches font défiler la feuille quand la fenêtre est basse. */}
+      <ul
+        tabIndex={0}
+        aria-label="Raccourcis"
+        className="cell rounded-card divide-inset overflow-hidden"
+      >
+        {rows.map(([label, keys]) => (
+          <li
+            key={label}
+            className="flex min-h-11 items-center justify-between gap-4 px-4 py-2 lg:min-h-9 lg:py-1"
+          >
+            <span className="text-label text-body lg:text-subhead">{label}</span>
+            <Keys keys={keys} />
+          </li>
+        ))}
+      </ul>
+      <SectionHeader>Dans le Chat</SectionHeader>
+      <ul aria-label="Commandes du Chat" className="cell rounded-card divide-inset overflow-hidden">
+        {COMMANDS.map((c) => (
+          <li key={c.id} className="flex min-h-11 items-center gap-4 px-4 py-2 lg:min-h-9 lg:py-1">
+            <span className="text-label text-body lg:text-subhead w-28 shrink-0 font-medium">
+              /{c.id}
+            </span>
+            <span className="text-label-2 text-footnote min-w-0 flex-1">{c.label}</span>
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }
 

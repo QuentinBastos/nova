@@ -2,7 +2,7 @@
 
 // Fil de la conversation : messages, récit des agents, outils, questions, limite d'une IA, accueil et raccourcis.
 import { useEffect, useRef, useState } from 'react';
-import { Loader2, Monitor } from 'lucide-react';
+import { ChevronRight, Loader2, Monitor } from 'lucide-react';
 import { Streamdown } from 'streamdown';
 import { AgentTodos } from './AgentTrace';
 import type { AnswerQuestion } from './AgentTrace';
@@ -11,8 +11,44 @@ import { LocalModelCard } from './LocalModelCard';
 import type { DesktopNode } from './desktopNode';
 import { chatRehypePlugins } from './safeMarkdown';
 import { QUICK_PROMPTS } from './studioOptions';
-import type { ChatMessage, Mode, StatusPayload } from './types';
+import { type ChatMessage, type Mode, SUMMARY, type StatusPayload, isSummary } from './types';
 import { cx } from './ui';
+
+/** Endroit où la conversation a été résumée : avant, Nova ne relit plus que ce résumé. */
+function SummaryMark({ msg }: { msg: ChatMessage }) {
+  const [open, setOpen] = useState(false);
+  const mine = msg.engine === SUMMARY;
+  const line = <span aria-hidden className="bg-separator h-px flex-1" />;
+  return (
+    <div role="group" aria-label="Conversation résumée" className="space-y-3">
+      <div className="text-label-2 text-footnote flex items-center gap-3">
+        {line}
+        {mine ? (
+          <button
+            type="button"
+            onClick={() => setOpen((o) => !o)}
+            aria-expanded={open}
+            className="hover:text-label hit-44 relative flex items-center gap-1.5"
+          >
+            Conversation résumée
+            <ChevronRight
+              className={cx('h-3.5 w-3.5 transition-transform', open && 'rotate-90')}
+              aria-hidden
+            />
+          </button>
+        ) : (
+          <span>Session de Claude Code résumée</span>
+        )}
+        {line}
+      </div>
+      {open && (
+        <div className="cell rounded-card text-label text-subhead px-4 py-3 [overflow-wrap:anywhere] [&_:is(h1,h2,h3,h4)]:mt-3 [&_:is(h1,h2,h3,h4)]:text-[15px] [&_:is(h1,h2,h3,h4)]:font-semibold">
+          <Streamdown rehypePlugins={chatRehypePlugins}>{msg.content}</Streamdown>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function ChatThread({
   activeCid,
@@ -180,135 +216,144 @@ export function ChatThread({
           </>
         )}
 
-        {messages.map((msg) => (
-          <div
-            key={msg.id}
-            className={cx('flex flex-col', msg.role === 'user' ? 'items-end' : 'items-start')}
-          >
-            <span className="sr-only select-none">{msg.role === 'user' ? 'Toi :' : 'Nova :'}</span>
-            {msg.role === 'user' ? (
-              <div className="bg-sys-blue-fill max-w-[85%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-[16px] leading-[22px] text-pretty [overflow-wrap:anywhere] whitespace-pre-wrap text-white lg:text-[15px]">
-                {msg.content}
-              </div>
-            ) : (
-              <div className="w-full space-y-3">
-                <AnswerHead
-                  msg={msg}
-                  live={isLive(msg)}
-                  onAnswer={answerQuestion(activeCid, msg.engine)}
-                  limitCard={msg.id === limitMsgId ? limitCard : null}
-                />
+        {messages.map((msg) =>
+          isSummary(msg) ? (
+            <SummaryMark key={msg.id} msg={msg} />
+          ) : (
+            <div
+              key={msg.id}
+              className={cx('flex flex-col', msg.role === 'user' ? 'items-end' : 'items-start')}
+            >
+              <span className="sr-only select-none">
+                {msg.role === 'user' ? 'Toi :' : 'Nova :'}
+              </span>
+              {msg.role === 'user' ? (
+                <div className="bg-sys-blue-fill max-w-[85%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-[16px] leading-[22px] text-pretty [overflow-wrap:anywhere] whitespace-pre-wrap text-white lg:text-[15px]">
+                  {msg.content}
+                </div>
+              ) : (
+                <div className="w-full space-y-3">
+                  <AnswerHead
+                    msg={msg}
+                    live={isLive(msg)}
+                    onAnswer={answerQuestion(activeCid, msg.engine)}
+                    limitCard={msg.id === limitMsgId ? limitCard : null}
+                  />
 
-                {msg.fallback && (
-                  <div className="text-footnote text-label-2 bg-fill-3 rounded-[12px] px-3 py-2">
-                    <p>
-                      {msg.fallback.from === msg.fallback.to
-                        ? 'Étape relancée sur '
-                        : 'Réponse reprise par '}
-                      <span className="text-label">{msg.fallback.to}</span>
-                      {msg.fallback.from && msg.fallback.from !== msg.fallback.to
-                        ? ` : ${msg.fallback.from} n’a pas pu finir`
-                        : ''}
-                      {msg.fallback.reason ? ` (${msg.fallback.reason})` : ''}.
-                    </p>
-                    {msg.fallback.partial.trim() && (
-                      <details className="mt-1">
-                        <summary className="cursor-pointer">Début abandonné</summary>
-                        <p className="mt-1 whitespace-pre-wrap opacity-80">
-                          {msg.fallback.partial}
-                        </p>
-                      </details>
-                    )}
-                  </div>
-                )}
-
-                {!msg.content &&
-                  !msg.tools?.length &&
-                  !msg.agent?.length &&
-                  !msg.status &&
-                  streamingHere &&
-                  msg.id === messages[messages.length - 1]?.id && (
-                    <p role="status" className="text-label-2 text-subhead flex items-center gap-2">
-                      <Loader2 className="text-sys-blue h-4 w-4 animate-spin" aria-hidden />
-                      Nova réfléchit…
-                    </p>
+                  {msg.fallback && (
+                    <div className="text-footnote text-label-2 bg-fill-3 rounded-[12px] px-3 py-2">
+                      <p>
+                        {msg.fallback.from === msg.fallback.to
+                          ? 'Étape relancée sur '
+                          : 'Réponse reprise par '}
+                        <span className="text-label">{msg.fallback.to}</span>
+                        {msg.fallback.from && msg.fallback.from !== msg.fallback.to
+                          ? ` : ${msg.fallback.from} n’a pas pu finir`
+                          : ''}
+                        {msg.fallback.reason ? ` (${msg.fallback.reason})` : ''}.
+                      </p>
+                      {msg.fallback.partial.trim() && (
+                        <details className="mt-1">
+                          <summary className="cursor-pointer">Début abandonné</summary>
+                          <p className="mt-1 whitespace-pre-wrap opacity-80">
+                            {msg.fallback.partial}
+                          </p>
+                        </details>
+                      )}
+                    </div>
                   )}
 
-                {msg.content && (
-                  <div className="text-label [&_:is(h1,h2,h3,h4)]:text-label [&_a]:text-sys-blue [&_code]:bg-fill-3 max-w-none text-[16px] leading-[25px] [overflow-wrap:anywhere] lg:text-[15px] lg:leading-6 [&_:is(h1,h2,h3,h4)]:mt-5 [&_:is(h1,h2,h3,h4)]:mb-1.5 [&_:is(h1,h2,h3,h4)]:font-semibold [&_:is(h1,h2,h3,h4):first-child]:mt-0 [&_:is(h3,h4)]:text-[17px] [&_code]:rounded-md [&_code]:px-1 [&_h1]:text-[20px] [&_h2]:text-[18px] [&_li_ol]:pl-5 [&_li_ul]:pl-5 [&_strong]:text-white">
-                    <Streamdown rehypePlugins={chatRehypePlugins}>{msg.content}</Streamdown>
-                  </div>
-                )}
-
-                {/* Pendant le tour, la liste des tâches reste sous la réponse ; ensuite, elle rejoint le travail replié. */}
-                {msg.agent && isLive(msg) && <AgentTodos events={msg.agent} live />}
-
-                {/* Modes Privé et PC à GPU, PC en veille : rien n'est parti ailleurs, on propose de le réveiller. */}
-                {msg.offerWake && desk?.configured && !desk.online && (
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    {desk.waking ? (
-                      <span
+                  {!msg.content &&
+                    !msg.tools?.length &&
+                    !msg.agent?.length &&
+                    !msg.status &&
+                    streamingHere &&
+                    msg.id === messages[messages.length - 1]?.id && (
+                      <p
                         role="status"
-                        className="text-label-2 text-footnote flex items-center gap-2"
+                        className="text-label-2 text-subhead flex items-center gap-2"
                       >
                         <Loader2 className="text-sys-blue h-4 w-4 animate-spin" aria-hidden />
-                        Réveil de {desk.label} en cours
-                        {desk.wake_progress ? ` (${desk.wake_progress} %)` : ''}
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => void setDesktopPower(true)}
-                        disabled={busyService === 'desktop'}
-                        className="bg-fill-3 text-sys-blue hit-44 relative inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 py-1 text-[13px] font-medium disabled:opacity-50"
-                      >
-                        <Monitor className="h-3.5 w-3.5" aria-hidden />
-                        Réveiller {desk.label}
-                      </button>
+                        Nova réfléchit…
+                      </p>
                     )}
-                  </div>
-                )}
 
-                {msg.status && (
-                  <div
-                    className={cx(
-                      'text-footnote flex flex-wrap items-center gap-x-3 gap-y-1',
-                      msg.status === 'error' ? 'text-sys-red' : 'text-label-2'
-                    )}
-                  >
-                    <span>
-                      {msg.status === 'error'
-                        ? `Réponse impossible : ${msg.errorText ?? 'erreur'}`
-                        : msg.status === 'stopped'
-                          ? 'Réponse arrêtée'
-                          : activeRunning
-                            ? 'Connexion perdue : Nova continue, sa réponse s’affichera ici'
-                            : 'Réponse interrompue (connexion perdue)'}
-                    </span>
-                    {msg.status === 'error' && msg.retryText && !streaming && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const retry = msg.retryText!;
-                          // La paire en échec laisse la place au nouvel envoi.
-                          setMessages((prev) => {
-                            const i = prev.findIndex((m) => m.id === msg.id);
-                            return i > 0 ? [...prev.slice(0, i - 1), ...prev.slice(i + 1)] : prev;
-                          });
-                          if (input === retry) setInput('');
-                          void sendMessage(retry);
-                        }}
-                        className="text-sys-blue hit-44 relative font-semibold"
-                      >
-                        Réessayer
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        ))}
+                  {msg.content && (
+                    <div className="text-label [&_:is(h1,h2,h3,h4)]:text-label [&_a]:text-sys-blue [&_code]:bg-fill-3 max-w-none text-[16px] leading-[25px] [overflow-wrap:anywhere] lg:text-[15px] lg:leading-6 [&_:is(h1,h2,h3,h4)]:mt-5 [&_:is(h1,h2,h3,h4)]:mb-1.5 [&_:is(h1,h2,h3,h4)]:font-semibold [&_:is(h1,h2,h3,h4):first-child]:mt-0 [&_:is(h3,h4)]:text-[17px] [&_code]:rounded-md [&_code]:px-1 [&_h1]:text-[20px] [&_h2]:text-[18px] [&_li_ol]:pl-5 [&_li_ul]:pl-5 [&_strong]:text-white">
+                      <Streamdown rehypePlugins={chatRehypePlugins}>{msg.content}</Streamdown>
+                    </div>
+                  )}
+
+                  {/* Pendant le tour, la liste des tâches reste sous la réponse ; ensuite, elle rejoint le travail replié. */}
+                  {msg.agent && isLive(msg) && <AgentTodos events={msg.agent} live />}
+
+                  {/* Modes Privé et PC à GPU, PC en veille : rien n'est parti ailleurs, on propose de le réveiller. */}
+                  {msg.offerWake && desk?.configured && !desk.online && (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      {desk.waking ? (
+                        <span
+                          role="status"
+                          className="text-label-2 text-footnote flex items-center gap-2"
+                        >
+                          <Loader2 className="text-sys-blue h-4 w-4 animate-spin" aria-hidden />
+                          Réveil de {desk.label} en cours
+                          {desk.wake_progress ? ` (${desk.wake_progress} %)` : ''}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => void setDesktopPower(true)}
+                          disabled={busyService === 'desktop'}
+                          className="bg-fill-3 text-sys-blue hit-44 relative inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 py-1 text-[13px] font-medium disabled:opacity-50"
+                        >
+                          <Monitor className="h-3.5 w-3.5" aria-hidden />
+                          Réveiller {desk.label}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {msg.status && (
+                    <div
+                      className={cx(
+                        'text-footnote flex flex-wrap items-center gap-x-3 gap-y-1',
+                        msg.status === 'error' ? 'text-sys-red' : 'text-label-2'
+                      )}
+                    >
+                      <span>
+                        {msg.status === 'error'
+                          ? `Réponse impossible : ${msg.errorText ?? 'erreur'}`
+                          : msg.status === 'stopped'
+                            ? 'Réponse arrêtée'
+                            : activeRunning
+                              ? 'Connexion perdue : Nova continue, sa réponse s’affichera ici'
+                              : 'Réponse interrompue (connexion perdue)'}
+                      </span>
+                      {msg.status === 'error' && msg.retryText && !streaming && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const retry = msg.retryText!;
+                            // La paire en échec laisse la place au nouvel envoi.
+                            setMessages((prev) => {
+                              const i = prev.findIndex((m) => m.id === msg.id);
+                              return i > 0 ? [...prev.slice(0, i - 1), ...prev.slice(i + 1)] : prev;
+                            });
+                            if (input === retry) setInput('');
+                            void sendMessage(retry);
+                          }}
+                          className="text-sys-blue hit-44 relative font-semibold"
+                        >
+                          Réessayer
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        )}
 
         {added.length > 0 && (
           <ul aria-label="Messages en attente" className="flex flex-col items-end gap-2">

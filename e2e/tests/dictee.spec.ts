@@ -131,3 +131,16 @@ test("un second appui au même endroit arrête la dictée, il n’envoie rien", 
   await page.waitForTimeout(500);
   expect(asked.chat).toEqual([]);
 });
+
+test("commande finie à la voix puis « Envoyer » : elle se lance, rien ne part à Nova", async ({
+  page,
+}) => {
+  const asked = await dicter(page);
+  await champ(page).fill("/compact ");
+  await page.getByRole("button", { name: "Dicter un message" }).click();
+  await expect(champ(page)).toHaveValue(/^\/compact Rappelle-moi/);
+  await page.getByRole("button", { name: "Envoyer", exact: true }).click();
+  await expect(toast(page, "Rien à résumer")).toBeVisible();
+  await expect(champ(page)).toHaveValue("");
+  expect(asked.chat).toHaveLength(0);
+});

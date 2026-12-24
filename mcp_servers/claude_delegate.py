@@ -9,6 +9,7 @@ import asyncio
 import atexit
 import contextlib
 import json
+import logging
 import os
 import shutil
 import signal
@@ -239,7 +240,8 @@ LOGIN_HINT = ("Le profil Claude de Nova n'est pas connecté. Dans un terminal : 
 
 def _needs_login(text: str) -> bool:
     low = text.lower()
-    return any(k in low for k in ("/login", "not logged in", "invalid api key", "please run", "authentication", "oauth token"))
+    return any(k in low for k in ("/login", "not logged in", "invalid api key", "please run", "authentication", "oauth token",
+                                  "failed to authenticate", "claude auth login"))
 
 
 # Règles « Bash(git diff…:*) » et semblables : leurs options écrivent un fichier (--output) ou lancent un programme
@@ -280,6 +282,29 @@ def _secret_settings_file() -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     return path
+
+
+async def compact_session(project_path: str, session_id: str, focus: str = "", *, on_event: OnEvent | None = None,
+                          studio_mode: str = "auto") -> dict[str, Any]:
+    """Claude Code résume sa propre session (sa commande /compact) : {"ok": True, "before": jetons d'avant} ou
+    {"ok": False, "error": phrase à montrer}."""
+    async def quiet(_event: dict[str, Any]) -> None:
+        return None
+
+    result = await run_claude(project_path, " ".join(f"/compact {focus}".split()), session_id=session_id,
+                              on_event=on_event or quiet, studio_mode=studio_mode)
+    done = result.get("compact") or {}
+    if done.get("ok"):
+        return {"ok": True, "before": done.get("before")}
+    error = str(done.get("error") or result.get("error") or result.get("result") or "").strip()
+    if (limit := result.get("limit") or ai_sessions.usage_limit(error, None)):
+        return {"ok": False, "error": "Claude Code a atteint sa limite d'utilisation : son résumé attendra", "limit": limit}
+    if _needs_login(error):
+        return {"ok": False, "error": LOGIN_HINT.format(dir=settings.claude.config_dir)}
+    if "not enough messages" in error.lower():
+        return {"ok": False, "error": "La session de Claude Code est encore courte : rien à résumer"}
+    logging.getLogger("nova.claude").warning("Résumé de session impossible : %s", error)
+    return {"ok": False, "error": "Claude Code n'a pas pu résumer sa session (détail dans le journal de Nova)"}
 
 
 async def run_claude(project_path: str, task: str, *, session_id: str | None = None,
@@ -362,6 +387,7 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
     raw_lines: list[str] = []
     # Récit détaillé (tâches, outils, sous-agents, questions) pour le chat : backend/agent_events.py.
     adapter = ClaudeStreamAdapter(str(cwd)) if streaming else None
+    compact: dict[str, Any] = {}     # contexte résumé pendant ce tour (/compact, ou de lui-même)
     resets_at: float | None = None   # heure de retour d'une limite d'utilisation, donnée par l'API
     open_tasks: set[str] = set()     # tâches de fond et sous-agents en cours : Claude reprendra à leur fin
     answered = False                 # réponse rendue, rien d'écrit depuis
@@ -390,6 +416,12 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
                     open_tasks.add(task_id)
                 elif status in _TASK_END:
                     open_tasks.discard(task_id)
+            if data.get("type") == "system" and data.get("subtype") == "compact_boundary":
+                before = (data.get("compact_metadata") or {}).get("pre_tokens")
+                compact.update(ok=True, **({"before": before} if isinstance(before, int) else {}))
+            elif data.get("type") == "system" and data.get("compact_result"):
+                # Un échec n'est dit que là : le compte rendu de fin, lui, annonce une réussite.
+                compact.update(ok=data["compact_result"] != "failed", error=str(data.get("compact_error") or ""))
             if "resetsAt" in line:
                 resets_at = ai_sessions.find_resets_at(data) or resets_at
             if data.get("type") == "result" and final is not None and streaming:
@@ -451,6 +483,7 @@ async def run_claude(project_path: str, task: str, *, session_id: str | None = N
         "cost_usd": final.get("total_cost_usd"),
         "num_turns": final.get("num_turns"),
         "project_path": str(cwd),
+        **({"compact": compact} if compact else {}),
     }
     # Limite d'utilisation atteinte (« You've hit your 5-hour limit · resets 7:40pm ») : Nova propose de reprendre
     # la session à l'heure dite ou de passer la main à l'autre IA.

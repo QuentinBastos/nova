@@ -16,11 +16,12 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { ContextCard, type ContextUsage, useContextUsage } from './ContextCard';
 import { Sheet } from './Sheet';
 import type { AgentEvent, AgentTodo, TaskEvent } from './agentEvents';
 import { httpMessage } from './http';
 import { PERM_OPTIONS } from './studioOptions';
-import type { ChatMessage } from './types';
+import { CLAUDE_SUMMARY, type ChatMessage, type Mode, isSummary } from './types';
 import { SectionHeader, cx } from './ui';
 import { type Todo, shortDate, todoBucket } from './work/api';
 import { LinkChip, gotoNote, gotoTodo } from './work/links';
@@ -114,6 +115,12 @@ function useSessionInfo(cid: string | null, enabled: boolean, running: boolean) 
 }
 
 // ---------------------------------------------------------------- ce que dit le récit de l'IA
+const TARGET: Record<string, ContextUsage['target']> = {
+  'Claude Code': 'claude',
+  'Gemini CLI': 'gemini',
+  Codex: 'codex',
+  Antigravity: 'antigravity',
+};
 const EXTERNAL = new Set(['Claude Code', 'Gemini CLI', 'Codex', 'Antigravity']);
 interface Facts {
   todos: AgentTodo[];
@@ -134,9 +141,13 @@ export function sessionFacts(messages: ChatMessage[], live: boolean): Facts {
   let windowSize: number | undefined;
   let todosFound = false;
   const created = new Set<string>();
+  // Mesure de l'IA du tour en cours seulement, et pas d'avant son dernier résumé.
+  const measured = messages.at(-1)?.engine;
+  let compacted = false;
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
-    if (m.role !== 'assistant') continue;
+    if (m.engine === CLAUDE_SUMMARY && measured === 'Claude Code') compacted = true;
+    if (m.role !== 'assistant' || isSummary(m)) continue;
     facts.engine ??= m.engine;
     // Le « modèle » d'une réponse d'IA de code est son dossier : seul celui d'un modèle local compte ici.
     if (m.engine && !EXTERNAL.has(m.engine)) facts.model ??= m.model;
@@ -148,8 +159,10 @@ export function sessionFacts(messages: ChatMessage[], live: boolean): Facts {
       } else if (ev.kind === 'files')
         ev.files.filter((f) => f.action === 'create').forEach((f) => created.add(f.path));
       else if (ev.kind === 'context') {
-        if (used === undefined && typeof ev.used === 'number') used = ev.used;
-        if (windowSize === undefined && typeof ev.window === 'number') windowSize = ev.window;
+        if (m.engine === measured) {
+          if (used === undefined && !compacted && typeof ev.used === 'number') used = ev.used;
+          if (windowSize === undefined && typeof ev.window === 'number') windowSize = ev.window;
+        }
         ctxModel ??= ev.model;
         facts.permission ??= ev.permission_mode;
       }
@@ -185,13 +198,6 @@ const STATUS: Record<ChangedFile['status'], string> = {
   deleted: 'supprimé',
   untracked: 'nouveau',
 };
-
-const kTokens = (n: number) =>
-  n >= 1_000_000
-    ? `${(n / 1_000_000).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} M`
-    : n >= 1000
-      ? `${Math.round(n / 1000).toLocaleString('fr-FR')} k`
-      : n.toLocaleString('fr-FR');
 
 async function copyPath(path: string) {
   try {
@@ -445,7 +451,11 @@ function SessionBody({
   limitCard,
   info,
   error,
+  mode,
+  onCompact,
 }: {
+  mode: Mode;
+  onCompact: () => void;
   cid: string;
   messages: ChatMessage[];
   live: boolean;
@@ -467,9 +477,12 @@ function SessionBody({
   const projectPath = env?.project_path ?? null;
   const sep = projectPath?.includes('\\') ? '\\' : '/';
   const changes = info?.changes;
-  const percent = facts.context
-    ? Math.min(100, Math.round((facts.context.used / facts.context.window) * 100))
-    : 0;
+  const { usage } = useContextUsage(cid, mode, true, running);
+  // Pendant son tour, l'IA de code donne sa mesure en direct ; Nova ne la garde qu'à la fin.
+  const context =
+    usage && live && facts.context && TARGET[messages.at(-1)?.engine ?? ''] === usage.target
+      ? { ...usage, ...facts.context }
+      : usage;
   const todosDone = facts.todos.filter((t) => t.status === 'completed').length;
 
   return (
@@ -524,33 +537,9 @@ function SessionBody({
         </Section>
       )}
 
-      {facts.context && (
+      {context && (
         <Section id="context" title="Contexte">
-          <div className="cell rounded-card space-y-2.5 px-4 py-3">
-            <p className="text-label text-footnote flex flex-wrap items-baseline gap-x-2">
-              <span className="font-semibold tabular-nums">{percent} %</span>
-              <span className="text-label-2 tabular-nums">
-                {kTokens(facts.context.used)} sur {kTokens(facts.context.window)} jetons
-              </span>
-            </p>
-            <div
-              role="meter"
-              aria-label="Contexte utilisé"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={percent}
-              className="bg-fill-2 h-1.5 overflow-hidden rounded-full"
-            >
-              <div
-                className={cx(
-                  'h-full rounded-full',
-                  percent >= 85 ? 'bg-sys-red' : percent >= 60 ? 'bg-sys-orange' : 'bg-sys-blue'
-                )}
-                style={{ width: `${percent}%` }}
-              />
-            </div>
-            <p className="text-label-3 text-caption">Au dernier échange de l’IA.</p>
-          </div>
+          <ContextCard usage={context} busy={running} onCompact={onCompact} />
         </Section>
       )}
 
@@ -744,8 +733,13 @@ export function SessionPanel({
   running,
   onStop,
   limitCard,
+  mode,
+  onCompact,
 }: {
   cid: string | null;
+  /** Cerveau choisi : c'est son contexte qui est mesuré. */
+  mode: Mode;
+  onCompact: () => void;
   open: boolean;
   /** Colonne à droite (ordinateur) ou feuille du bas (téléphone). */
   desktop: boolean;
@@ -800,6 +794,8 @@ export function SessionPanel({
       limitCard={limitCard}
       info={info}
       error={error}
+      mode={mode}
+      onCompact={onCompact}
     />
   );
 
