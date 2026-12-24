@@ -1,3 +1,4 @@
+import { deflateSync } from "node:zlib";
 import { type Page, expect } from "@playwright/test";
 
 /** Titre unique : les tests partagent le même Nova jetable. Des consonnes seulement : un suffixe tiré au hasard comme
@@ -225,4 +226,40 @@ export async function conversationsSimulees(
     });
   });
   return supprimees;
+}
+
+/** Image PNG en bandes de couleur, du haut (rouge) vers le bas (bleu), pour les envois de fichiers. */
+export function image(width: number, height: number): Buffer {
+  const crc = (b: Buffer) => {
+    let c = ~0;
+    for (const x of b) {
+      c ^= x;
+      for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1;
+    }
+    return ~c >>> 0;
+  };
+  const part = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc(body), body.length + 4);
+    return out;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2, 0, 0, 0], 8);
+  const rows = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const blue = Math.round((y / height) * 220);
+      rows.set([220 - blue, 60, blue], y * (width * 3 + 1) + 1 + x * 3);
+    }
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    part("IHDR", head),
+    part("IDAT", deflateSync(rows)),
+    part("IEND", Buffer.alloc(0)),
+  ]);
 }

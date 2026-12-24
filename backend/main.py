@@ -552,7 +552,7 @@ def _upload_rule(path: str) -> tuple[int, int]:
         return notes.MAX_CHUNK, _MB
     if path.startswith("/api/notes/") and path.endswith("/import"):
         return notes.MAX_IMPORT, 16 * _MB   # import d'un enregistrement : jusqu'à 2 Go
-    if path.startswith("/api/notes/") and path.endswith("/photo"):
+    if path.startswith("/api/notes/") and path.endswith(("/photo", "/cover")):
         return notes.MAX_PHOTO, _MB
     if path.startswith("/api/tickets/") and path.endswith("/files"):
         return _TICKET_FILE_MAX, _MB
@@ -2594,6 +2594,9 @@ class NotePatch(BaseModel):
     # Actions trouvées par l'IA dans des notes de cours ou de réunion : déjà proposées (ajoutées ou ignorées).
     actions_seen: bool | None = None
     icon: str | None = Field(default=None, max_length=64)
+    # Couverture : vide pour la retirer, ou l'image d'avant (« Annuler ») ; partie visible, de haut en bas.
+    cover: str | None = Field(default=None, max_length=40)
+    cover_y: int | None = Field(default=None, ge=0, le=100)
     # Présent (même nul) : la page change de place (nul = à la racine).
     parent: str | None = Field(default=None, max_length=80)
 
@@ -2733,7 +2736,7 @@ async def notes_patch(note_id: str, body: NotePatch) -> dict[str, Any]:
         meta = await asyncio.to_thread(
             notes.patch, note_id, title=body.title, subject=body.subject, favorite=body.favorite, icon=body.icon,
             parent=body.parent, move="parent" in body.model_fields_set, actions_seen=body.actions_seen,
-            markdown=body.markdown, base_rev=body.base_rev)
+            markdown=body.markdown, base_rev=body.base_rev, cover=body.cover, cover_y=body.cover_y)
         if body.markdown is not None:
             _reindex_notes_soon()
     except notes.NoteConflict as exc:
@@ -2776,6 +2779,18 @@ async def notes_photo(note_id: str, file: UploadFile = File(...), at: float | No
         raise _note_error(exc) from exc
     await _notes_changed()
     return {"photos": meta["photos"]}
+
+
+@app.post("/api/notes/{note_id}/cover")
+async def notes_cover(note_id: str, file: UploadFile = File(...)) -> dict[str, Any]:
+    """Image de couverture, tout en haut de la page (hors de son texte)."""
+    data = await file.read(notes.MAX_PHOTO + 1)
+    try:
+        meta = await asyncio.to_thread(notes.set_cover, note_id, data)
+    except (notes.NoteNotFound, ValueError) as exc:
+        raise _note_error(exc) from exc
+    await _notes_changed()
+    return {"cover": meta["cover"], "cover_y": meta["cover_y"]}
 
 
 @app.post("/api/notes/{note_id}/finish")

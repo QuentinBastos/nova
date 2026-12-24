@@ -4,7 +4,8 @@ corbeille), ou un cours ou une réunion enregistré au micro, transcrit puis mis
 Une note vit dans la mémoire de Nova (cherchable par Nova, sauvegardée la nuit) :
     ~/NovaMemory/Prises de notes/<id>/note.md          notes rédigées (modifiables dans le Studio)
     ~/NovaMemory/Prises de notes/<id>/transcription.md transcription horodatée, gardée pour vérifier un passage
-    ~/NovaMemory/Prises de notes/<id>/images/          photos prises pendant l'enregistrement (tableau, diapo)
+    ~/NovaMemory/Prises de notes/<id>/images/          photos prises pendant l'enregistrement (tableau, diapo),
+                                                       images collées, couverture de la page
     ~/NovaMemory/Prises de notes/<id>/note.json        état et réglages (titre, matière, étape, photos…)
 L'audio reste hors de la mémoire (gros, et inutile à la recherche) : ~/.nova/notes-audio/<id>/.
 Une page écrite (source « texte ») garde son titre en tête de note.md (« # Titre ») pour que la recherche de Nova le
@@ -58,6 +59,8 @@ TRASH_DAYS = 30
 ICON_MAX = 32                         # en points de code, coupé entre deux emojis, jamais au milieu d'un emoji
 MAX_PHOTOS = 99_999                   # noms « 001 » à « 999 » puis « 1000 », « 1001 »… (5 chiffres au plus)
 _PHOTO_NAME = re.compile(r"([0-9]{3,5})\.(jpg|png|webp|gif)")
+# Couverture d'une page : un nom neuf à chaque image, pour que les navigateurs ne gardent pas l'ancienne.
+_COVER_NAME = re.compile(r"couverture-[0-9a-f]{8}\.(jpg|png|webp|gif)")
 
 
 class NoteConflict(RuntimeError):
@@ -341,10 +344,8 @@ def _import_audio(note_id: str, src: BinaryIO, filename: str) -> dict[str, Any]:
     return finish(note_id)
 
 
-@_locked
-def add_photo(note_id: str, data: bytes, at_s: float | None) -> dict[str, Any]:
-    """Photo du tableau ou d'une diapo, rangée au moment `at_s` (secondes depuis le début) de l'enregistrement."""
-    meta = read(note_id)
+def _image_ext(data: bytes) -> str:
+    """Extension d'une image acceptée, d'après son contenu et non son nom."""
     if not data:
         raise ValueError("Photo vide")
     if len(data) > MAX_PHOTO:
@@ -352,6 +353,29 @@ def add_photo(note_id: str, data: bytes, at_s: float | None) -> dict[str, Any]:
     ext = next((e for magic, e in _PHOTO_TYPES.items() if data.startswith(magic)), None)
     if ext is None or (ext == ".webp" and data[8:12] != b"WEBP"):
         raise ValueError("Image non reconnue (JPEG, PNG, WebP ou GIF)")
+    return ext
+
+
+@_locked
+def set_cover(note_id: str, data: bytes) -> dict[str, Any]:
+    """Image de couverture, en haut de la page. Celle d'avant est gardée (« Annuler »), les plus anciennes non."""
+    meta = read(note_id)
+    name = f"couverture-{secrets.token_hex(4)}{_image_ext(data)}"
+    images = _dir(note_id) / "images"
+    images.mkdir(exist_ok=True)
+    (images / name).write_bytes(data)
+    meta_after = _update(note_id, cover=name, cover_y=50)
+    for p in images.glob("couverture-*"):
+        if p.name not in (name, meta.get("cover")):
+            p.unlink(missing_ok=True)
+    return meta_after
+
+
+@_locked
+def add_photo(note_id: str, data: bytes, at_s: float | None) -> dict[str, Any]:
+    """Photo du tableau ou d'une diapo, rangée au moment `at_s` (secondes depuis le début) de l'enregistrement."""
+    meta = read(note_id)
+    ext = _image_ext(data)
     # Numéro suivant le plus grand déjà pris : « 001 » à « 999 », puis « 1000 » et plus (les anciens noms restent).
     n = max((photo_number(p["file"]) for p in meta["photos"]), default=0) + 1
     if n > MAX_PHOTOS:
@@ -659,7 +683,8 @@ def rename(note_id: str, title: str | None, subject: str | None) -> dict[str, An
 @_locked
 def patch(note_id: str, *, title: str | None = None, subject: str | None = None, favorite: bool | None = None,
           icon: str | None = None, parent: str | None = None, move: bool = False, actions_seen: bool | None = None,
-          markdown: str | None = None, base_rev: int | None = None) -> dict[str, Any]:
+          markdown: str | None = None, base_rev: int | None = None, cover: str | None = None,
+          cover_y: int | None = None) -> dict[str, Any]:
     """Plusieurs changements d'un coup, tout ou rien : tout est vérifié avant la première écriture (un titre vide,
     un déplacement impossible ou un texte modifié ailleurs n'applique pas le reste)."""
     meta = read(note_id)
@@ -667,6 +692,8 @@ def patch(note_id: str, *, title: str | None = None, subject: str | None = None,
         raise ValueError("Titre vide")
     if move:
         _check_parent(parent, moving=note_id)
+    if cover:
+        _check_cover(note_id, cover)
     if markdown is not None:
         if len(markdown) > MAX_MARKDOWN:
             raise ValueError("Notes trop longues")
@@ -675,15 +702,25 @@ def patch(note_id: str, *, title: str | None = None, subject: str | None = None,
         save_markdown(note_id, markdown, base_rev)
     if title is not None or subject is not None:
         rename(note_id, title, subject)
-    if favorite is not None or icon is not None or move or actions_seen is not None:
-        set_props(note_id, favorite=favorite, icon=icon, parent=parent, move=move, actions_seen=actions_seen)
+    if favorite is not None or icon is not None or move or actions_seen is not None or cover is not None \
+            or cover_y is not None:
+        set_props(note_id, favorite=favorite, icon=icon, parent=parent, move=move, actions_seen=actions_seen,
+                  cover=cover, cover_y=cover_y)
     return read(note_id)
+
+
+def _check_cover(note_id: str, name: str) -> str:
+    if not _COVER_NAME.fullmatch(name) or not (_dir(note_id) / "images" / name).is_file():
+        raise ValueError("Couverture introuvable")
+    return name
 
 
 @_locked
 def set_props(note_id: str, *, favorite: bool | None = None, icon: str | None = None,
-              parent: str | None = None, move: bool = False, actions_seen: bool | None = None) -> dict[str, Any]:
-    """Favori, icône (un emoji) et place dans l'arbre (`move` : `parent` vide = à la racine)."""
+              parent: str | None = None, move: bool = False, actions_seen: bool | None = None,
+              cover: str | None = None, cover_y: int | None = None) -> dict[str, Any]:
+    """Favori, icône (un emoji), place dans l'arbre (`move` : `parent` vide = à la racine) et couverture (vide =
+    retirée, son image gardée pour « Annuler » ; `cover_y` : partie visible, de 0 en haut à 100 en bas)."""
     changes: dict[str, Any] = {}
     if favorite is not None:
         changes["favorite"] = bool(favorite)
@@ -691,6 +728,10 @@ def set_props(note_id: str, *, favorite: bool | None = None, icon: str | None = 
         changes["icon"] = _clean_icon(icon)
     if actions_seen is not None:
         changes["actions_seen"] = bool(actions_seen)
+    if cover is not None:
+        changes["cover"] = _check_cover(note_id, cover) if cover else ""
+    if cover_y is not None:
+        changes["cover_y"] = min(100, max(0, int(cover_y)))
     if move:
         read(note_id)
         changes["parent"] = _check_parent(parent, moving=note_id)
@@ -751,7 +792,7 @@ def photo_number(name: str) -> int:
 
 def file_path(note_id: str, name: str) -> Path:
     """Image d'une note (servie au Studio) : jamais hors du dossier images."""
-    if not _PHOTO_NAME.fullmatch(name or ""):
+    if not (_PHOTO_NAME.fullmatch(name or "") or _COVER_NAME.fullmatch(name or "")):
         raise NoteNotFound("Fichier inconnu")
     p = _dir(note_id) / "images" / name
     if not p.is_file():

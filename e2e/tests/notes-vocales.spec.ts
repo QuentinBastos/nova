@@ -594,7 +594,7 @@ test("réduit pendant la fin de l'envoi : la note s'ouvre quand même ; en cours
   // Sa note est dans la liste : l'ouvrir est permis, la supprimer couperait le micro.
   await page
     .getByRole("region", { name: /Récentes|Pages/ })
-    .getByRole("button", { name: new RegExp(title) })
+    .getByRole("button", { name: new RegExp(`^${title}`) })
     .filter({ visible: true })
     .click();
   await page.getByRole("button", { name: "Actions de la page" }).click();

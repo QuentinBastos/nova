@@ -23,9 +23,12 @@ import {
   FolderInput,
   Hash,
   Home,
+  ImagePlus,
   ListPlus,
   Loader2,
   Mic,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pause,
   Play,
   Plus,
@@ -42,6 +45,7 @@ import { toast } from 'sonner';
 import { Streamdown } from 'streamdown';
 import { BarActions, PageHeader, TopBar, useTitlePassed } from '../PageHeader';
 import { Sheet } from '../Sheet';
+import { SwipeRow } from '../SwipeRow';
 import { errorText, httpMessage } from '../http';
 import { notesRehypePlugins } from '../safeMarkdown';
 import {
@@ -63,6 +67,7 @@ import { macNow } from '../work/clock';
 import { LinkChip, gotoConversation, gotoTodo } from '../work/links';
 import { RECUR_LABELS, type Recur, parseWhen, stripWhen, whenInstant } from '../work/when';
 import { NoteRow, type NoteStep } from './NoteRow';
+import { PageCover } from './PageCover';
 import { PageEditor, type PageRef } from './PageEditor';
 import { noteActions } from './actions';
 import { type EditorHandle, QuietSaveError, type SaveState } from './autosave';
@@ -117,6 +122,9 @@ type NoteDetail = Omit<NoteMeta, 'photos' | 'excerpt'> & {
   rev?: number;
   /** Actions trouvées par l'IA déjà proposées (ajoutées à la Todo ou ignorées). */
   actions_seen?: boolean;
+  /** Image de couverture (fichier de la page), et sa partie visible, de 0 en haut à 100 en bas. */
+  cover?: string;
+  cover_y?: number;
 };
 
 const API = '/backend/api';
@@ -1024,6 +1032,84 @@ function useExpanded(): [Set<string>, (id: string, open?: boolean) => void] {
   return [open, toggle];
 }
 
+/** En cours d'enregistrement ou de traitement, la supprimer perdrait la suite. */
+const deletable = (n: NoteMeta) => n.step === 'done' || n.step === 'error';
+
+/** Page et sous-pages mises à la corbeille : demandé d'abord, avec leur nombre. */
+function DeletePageDialog({
+  title,
+  subpages,
+  onCancel,
+  onConfirm,
+}: {
+  title: string;
+  subpages: number;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const n = subpages;
+  const with_ = n === 0 ? '' : n === 1 ? ' et sa sous-page' : ` et ses ${n} sous-pages`;
+  return (
+    <ModalDialog back labelledBy="note-del" onClose={onCancel} closeLabel="Annuler">
+      <h2 id="note-del" className="text-title3 font-semibold">
+        Supprimer « {title} » ?
+      </h2>
+      <p className="text-label-2 text-subhead">
+        La page{with_} part{n ? 'ent' : ''} dans la corbeille : tu peux {n ? 'les' : 'la'} restaurer
+        pendant 30 jours.
+      </p>
+      <DialogButtons danger label="Supprimer" onCancel={onCancel} onAction={onConfirm} />
+    </ModalDialog>
+  );
+}
+
+function ListToggle({ shown, onClick }: { shown: boolean; onClick: () => void }) {
+  const label = shown ? 'Replier la liste des pages' : 'Afficher la liste des pages';
+  return (
+    <button
+      type="button"
+      data-notes-list-toggle
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="text-label-2 hover:bg-fill-3 hover:text-label flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px]"
+    >
+      {shown ? (
+        <PanelLeftClose className="h-4 w-4" aria-hidden />
+      ) : (
+        <PanelLeftOpen className="h-4 w-4" aria-hidden />
+      )}
+    </button>
+  );
+}
+
+const LIST_KEY = 'nova-notes-list';
+/** Colonne des pages (grand écran) : repliée ou non, retenu sur cet appareil. */
+function useListShown(): [boolean, (shown: boolean) => void] {
+  const [shown, setShown] = useState(() => {
+    try {
+      return localStorage.getItem(LIST_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const set = useCallback((on: boolean) => {
+    setShown(on);
+    try {
+      localStorage.setItem(LIST_KEY, on ? '1' : '0');
+    } catch {
+      /* navigation privée : oublié au prochain chargement */
+    }
+    // Le bouton touché part avec la colonne (ou revient avec elle) : le focus va à celui qui le remplace.
+    requestAnimationFrame(() =>
+      Array.from(document.querySelectorAll<HTMLElement>('[data-notes-list-toggle]'))
+        .find((el) => el.offsetParent !== null)
+        ?.focus({ preventScroll: true })
+    );
+  }, []);
+  return [shown, set];
+}
+
 function PageTree({
   kids,
   parent,
@@ -1033,6 +1119,7 @@ function PageTree({
   onToggle,
   onOpen,
   onAdd,
+  onDelete,
 }: {
   kids: Kids;
   parent: string | null;
@@ -1042,6 +1129,7 @@ function PageTree({
   onToggle: (id: string) => void;
   onOpen: (id: string) => void;
   onAdd: (parent: string) => void;
+  onDelete: (note: NoteMeta, clicks: number) => void;
 }) {
   const rows = kids.get(parent) ?? [];
   if (!rows.length) return null;
@@ -1097,6 +1185,17 @@ function PageTree({
                   />
                 )}
               </button>
+              {deletable(n) && (
+                <button
+                  type="button"
+                  onClick={(e) => onDelete(n, e.detail)}
+                  aria-label={`Supprimer « ${n.title} »`}
+                  title="Mettre à la corbeille"
+                  className="text-label-3 hover:text-sys-red flex h-7 w-7 shrink-0 items-center justify-center rounded-md opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(pointer:coarse)]:hidden"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onAdd(n.id)}
@@ -1117,6 +1216,7 @@ function PageTree({
                 onToggle={onToggle}
                 onOpen={onOpen}
                 onAdd={onAdd}
+                onDelete={onDelete}
               />
             )}
           </li>
@@ -1332,6 +1432,9 @@ function PageSheet({
   onCreate,
   recordingHere = false,
   onMissing,
+  flushRef,
+  onDelete,
+  onShowList,
 }: {
   id: string;
   refresh: number;
@@ -1344,6 +1447,12 @@ function PageSheet({
   onCreate: (parent: string | null, title?: string, open?: boolean) => Promise<NoteMeta>;
   /** Cette page enregistre encore cette note (pas un enregistrement abandonné). */
   recordingHere?: boolean;
+  /** Dernières frappes enregistrées, avant que la liste ne mette cette page à la corbeille. */
+  flushRef?: React.RefObject<(() => Promise<unknown>) | null>;
+  /** Mise à la corbeille par la page elle-même (la liste s'occupe du reste). */
+  onDelete: () => void;
+  /** Colonne des pages repliée : bouton pour la rouvrir. */
+  onShowList?: () => void;
   /** Page introuvable (supprimée, identifiant inconnu d'une adresse ou de l'historique). */
   onMissing?: () => void;
 }) {
@@ -1365,9 +1474,9 @@ function PageSheet({
   const [editorKey, setEditorKey] = useState(0);
   const [conflict, setConflict] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [moving, setMoving] = useState(false);
   const [picking, setPicking] = useState(false);
+  const coverInput = useRef<HTMLInputElement | null>(null);
   const { titleRef, barRef, passed } = useTitlePassed<HTMLDivElement>(
     note !== null && mode !== null
   );
@@ -1508,6 +1617,18 @@ function PageSheet({
     return (
       <>
         <TopBar title="" leading={back} className="-mx-4 lg:hidden" />
+        {onShowList && (
+          <div className="mb-4 hidden items-center gap-1 lg:flex">
+            <ListToggle shown={false} onClick={onShowList} />
+            <button
+              type="button"
+              onClick={onBack}
+              className="text-label-2 hover:text-label text-footnote"
+            >
+              Notes
+            </button>
+          </div>
+        )}
         <p className="text-label-2 flex items-center gap-2 py-10" role="status">
           <Loader2 className="h-4 w-4 animate-spin" /> Ouverture de la page…
         </p>
@@ -1529,6 +1650,8 @@ function PageSheet({
   ] as [typeof tab, string][];
   const action =
     'bg-fill-3 hover:bg-fill-2 text-label text-footnote hit-44 relative inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 font-medium disabled:opacity-50';
+  const hint =
+    'text-label-2 hover:bg-fill-3 hover:text-label text-footnote -ml-0.5 flex h-7 items-center gap-1.5 rounded-[8px] px-1.5';
   const canEdit = !working && note.step !== 'recording';
   const fresh = written && note.title === 'Sans titre' && !note.markdown;
   const showBody = written || note.markdown || note.transcript;
@@ -1575,6 +1698,26 @@ function PageSheet({
       throw new Error('les dernières modifications ne sont pas enregistrées');
     return text;
   };
+
+  if (flushRef) flushRef.current = freshMarkdown;
+
+  /** Image de couverture envoyée ; « Annuler » remet celle d'avant. */
+  const setCover = (file: File) =>
+    void run('cover', async () => {
+      const before = { cover: note.cover ?? '', cover_y: note.cover_y ?? 50 };
+      const body = new FormData();
+      body.append('file', file);
+      await call(`/notes/${id}/cover`, { method: 'POST', body });
+      await load();
+      if (before.cover) undoCover('Couverture changée', before);
+    });
+  const undoCover = (said: string, before: { cover: string; cover_y: number }) =>
+    toast.success(said, {
+      action: {
+        label: 'Annuler',
+        onClick: () => void patch(before).catch((e: Error) => toast.error(e.message)),
+      },
+    });
 
   const reloadFromServer = async () => {
     const n = await call<NoteDetail>(`/notes/${id}`);
@@ -1700,6 +1843,8 @@ function PageSheet({
       />
     );
 
+  // Première couverture en route : dit par le bouton du menu, visible partout.
+  const sendingCover = busy === 'cover' && !note.cover;
   // Étoile et menu : dans la barre du haut au téléphone, au bout du chemin sur grand écran.
   const pageActions = (
     <BarActions>
@@ -1727,7 +1872,8 @@ function PageSheet({
         trigger={(open, toggle) => (
           <IconButton
             bare
-            icon={Ellipsis}
+            icon={sendingCover ? Loader2 : Ellipsis}
+            spin={sendingCover}
             label="Actions de la page"
             popup="menu"
             expanded={open}
@@ -1784,6 +1930,17 @@ function PageSheet({
                 setPicking(true);
               }}
             />
+            {!note.cover && !sendingCover && (
+              <MenuItem
+                action
+                icon={ImagePlus}
+                label="Ajouter une couverture"
+                onClick={() => {
+                  close();
+                  coverInput.current?.click();
+                }}
+              />
+            )}
             {tab === 'notes' && canEdit && (
               <MenuItem
                 action
@@ -1871,7 +2028,7 @@ function PageSheet({
                   label="Supprimer"
                   onClick={() => {
                     close();
-                    setConfirmDelete(true);
+                    onDelete();
                   }}
                 />
               </>
@@ -1902,6 +2059,11 @@ function PageSheet({
             trail.length ? 'flex' : 'hidden'
           )}
         >
+          {onShowList && (
+            <span className="mr-1 hidden lg:block">
+              <ListToggle shown={false} onClick={onShowList} />
+            </span>
+          )}
           <button
             type="button"
             onClick={onBack}
@@ -1931,52 +2093,112 @@ function PageSheet({
           <span className="hidden lg:block">{pageActions}</span>
         </nav>
 
-        <div ref={titleRef} className="flex items-center gap-2">
-          {note.icon && (
-            <button
-              type="button"
-              onClick={() => setPicking(true)}
-              aria-label="Changer l’icône"
-              title="Changer l’icône"
-              className="hover:bg-fill-3 hit-44 relative -ml-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] text-[28px]"
-            >
-              {note.icon}
-            </button>
-          )}
-          <input
-            key={`t-${note.title}`}
-            defaultValue={fresh ? '' : note.title}
-            // Nouvelle page : on tape d'abord son titre, puis Entrée passe au contenu (comme dans Notion).
-            autoFocus={fresh}
-            placeholder="Sans titre"
-            aria-label="Titre de la page"
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || (e.key === 'ArrowDown' && written)) {
-                e.preventDefault();
-                bodyAfterTitle.current = true;
-                e.currentTarget.blur();
-                focusPageText();
-              }
-            }}
-            onChange={(e) => {
-              titleDraft.current = e.target.value;
-              window.clearTimeout(titleTimer.current);
-              titleTimer.current = window.setTimeout(() => flushTitle.current(), 800);
-            }}
-            onBlur={(e) => {
-              window.clearTimeout(titleTimer.current);
-              titleDraft.current = null;
-              const v = e.target.value.trim() || 'Sans titre';
-              const refocus = bodyAfterTitle.current;
-              bodyAfterTitle.current = false;
-              if (v !== note.title)
-                void run('title', () => patch({ title: v })).then(() => {
-                  if (refocus && document.activeElement === document.body)
-                    requestAnimationFrame(focusPageText);
-                });
-            }}
-            className="text-label text-title1 placeholder:text-label-3 min-w-0 flex-1 bg-transparent font-bold tracking-tight outline-none"
+        <input
+          ref={coverInput}
+          type="file"
+          accept="image/jpeg,image/png,image/webp,image/gif"
+          aria-label="Image de couverture"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) setCover(file);
+          }}
+        />
+        {note.cover ? (
+          <PageCover
+            src={`${API}/notes/${id}/files/${note.cover}`}
+            y={note.cover_y ?? 50}
+            busy={busy === 'cover'}
+            onChange={() => coverInput.current?.click()}
+            onMove={(y) => run('cover', () => patch({ cover_y: y }))}
+            onRemove={() =>
+              void run('cover', async () => {
+                const before = { cover: note.cover ?? '', cover_y: note.cover_y ?? 50 };
+                await patch({ cover: '' });
+                undoCover('Couverture retirée', before);
+              })
+            }
           />
+        ) : null}
+
+        <div className="group/title">
+          {/* Comme dans Notion : au survol du titre (toujours là sur une page neuve ou sans souris). */}
+          <div
+            className={cx(
+              'mb-1 hidden h-7 items-center gap-1 transition-opacity lg:flex',
+              !fresh &&
+                '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within/title:opacity-100 [@media(hover:hover)]:group-hover/title:opacity-100'
+            )}
+          >
+            {!note.icon && (
+              <button type="button" onClick={() => setPicking(true)} className={hint}>
+                <Smile className="h-3.5 w-3.5" aria-hidden /> Ajouter une icône
+              </button>
+            )}
+            {!note.cover && (
+              <button
+                type="button"
+                disabled={busy === 'cover'}
+                onClick={() => coverInput.current?.click()}
+                className={hint}
+              >
+                {busy === 'cover' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                ) : (
+                  <ImagePlus className="h-3.5 w-3.5" aria-hidden />
+                )}{' '}
+                Ajouter une couverture
+              </button>
+            )}
+          </div>
+          <div ref={titleRef} className="flex items-center gap-2">
+            {note.icon && (
+              <button
+                type="button"
+                onClick={() => setPicking(true)}
+                aria-label="Changer l’icône"
+                title="Changer l’icône"
+                className="hover:bg-fill-3 hit-44 relative -ml-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] text-[28px]"
+              >
+                {note.icon}
+              </button>
+            )}
+            <input
+              key={`t-${note.title}`}
+              defaultValue={fresh ? '' : note.title}
+              // Nouvelle page : on tape d'abord son titre, puis Entrée passe au contenu (comme dans Notion).
+              autoFocus={fresh}
+              placeholder="Sans titre"
+              aria-label="Titre de la page"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || (e.key === 'ArrowDown' && written)) {
+                  e.preventDefault();
+                  bodyAfterTitle.current = true;
+                  e.currentTarget.blur();
+                  focusPageText();
+                }
+              }}
+              onChange={(e) => {
+                titleDraft.current = e.target.value;
+                window.clearTimeout(titleTimer.current);
+                titleTimer.current = window.setTimeout(() => flushTitle.current(), 800);
+              }}
+              onBlur={(e) => {
+                window.clearTimeout(titleTimer.current);
+                titleDraft.current = null;
+                const v = e.target.value.trim() || 'Sans titre';
+                const refocus = bodyAfterTitle.current;
+                bodyAfterTitle.current = false;
+                if (v !== note.title)
+                  void run('title', () => patch({ title: v })).then(() => {
+                    if (refocus && document.activeElement === document.body)
+                      requestAnimationFrame(focusPageText);
+                  });
+              }}
+              className="text-label text-title1 placeholder:text-label-3 min-w-0 flex-1 bg-transparent font-bold tracking-tight outline-none"
+            />
+          </div>
         </div>
 
         <div className="text-label-2 text-footnote mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1">
@@ -2051,11 +2273,7 @@ function PageSheet({
                 <RefreshCw className="h-3.5 w-3.5" /> Réessayer
               </button>
               {!note.markdown && !note.transcript && (
-                <button
-                  type="button"
-                  className={cx(action, 'text-sys-red')}
-                  onClick={() => setConfirmDelete(true)}
-                >
+                <button type="button" className={cx(action, 'text-sys-red')} onClick={onDelete}>
                   <Trash2 className="h-3.5 w-3.5" /> Supprimer
                 </button>
               )}
@@ -2091,11 +2309,7 @@ function PageSheet({
               >
                 <FileAudio className="h-3.5 w-3.5" /> Transcrire ce qui a été reçu
               </button>
-              <button
-                type="button"
-                className={cx(action, 'text-sys-red')}
-                onClick={() => setConfirmDelete(true)}
-              >
+              <button type="button" className={cx(action, 'text-sys-red')} onClick={onDelete}>
                 <Trash2 className="h-3.5 w-3.5" /> Supprimer
               </button>
             </div>
@@ -2352,52 +2566,6 @@ function PageSheet({
             )}
           </ModalDialog>
         )}
-        {confirmDelete && (
-          <ModalDialog
-            back
-            labelledBy="note-del"
-            onClose={() => setConfirmDelete(false)}
-            closeLabel="Annuler"
-          >
-            <h2 id="note-del" className="text-title3 font-semibold">
-              Supprimer « {note.title} » ?
-            </h2>
-            <p className="text-label-2 text-subhead">
-              {(() => {
-                const n = descendantIds(kids, id).size - 1;
-                const with_ =
-                  n === 0 ? '' : n === 1 ? ' et sa sous-page' : ` et ses ${n} sous-pages`;
-                return `La page${with_} part${n ? 'ent' : ''} dans la corbeille : tu peux ${n ? 'les' : 'la'} restaurer pendant 30 jours.`;
-              })()}
-            </p>
-            <DialogButtons
-              danger
-              label="Supprimer"
-              onCancel={() => setConfirmDelete(false)}
-              onAction={() =>
-                void run('delete', async () => {
-                  await call(`/notes/${id}`, { method: 'DELETE' });
-                  setConfirmDelete(false);
-                  toast.success('Page mise à la corbeille', {
-                    action: {
-                      label: 'Annuler',
-                      onClick: () =>
-                        void call(`/notes/trash/${id}/restore`, { method: 'POST' })
-                          .then(() => {
-                            onChanged();
-                            onOpen(id);
-                          })
-                          .catch((e: Error) => toast.error(e.message)),
-                    },
-                  });
-                  onChanged();
-                  if (note.parent && list.some((n) => n.id === note.parent)) onOpen(note.parent);
-                  else onBack();
-                })
-              }
-            />
-          </ModalDialog>
-        )}
       </div>
     </div>
   );
@@ -2600,6 +2768,10 @@ function NotesViewInner({
     window.addEventListener('nova:recorder', show);
     return () => window.removeEventListener('nova:recorder', show);
   }, [showRecorder]);
+  const [listShown, setListShown] = useListShown();
+  // Page à mettre à la corbeille, avec ses sous-pages : demandé d'abord.
+  const [deleting, setDeleting] = useState<NoteMeta | null>(null);
+  const flushPage = useRef<(() => Promise<unknown>) | null>(null);
   const [recordDialog, setRecordDialog] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -2853,6 +3025,44 @@ function NotesViewInner({
     </GlassMenu>
   );
 
+  /** À la corbeille, avec « Annuler ». Ouverte (elle ou une de ses sous-pages), on revient à sa page parente. */
+  const removing = useRef(new Set<string>());
+  const removePage = async (n: NoteMeta) => {
+    if (removing.current.has(n.id)) return;
+    removing.current.add(n.id);
+    const open = openIdRef.current;
+    const wasOpen = open !== null && descendantIds(kids, n.id).has(open);
+    try {
+      // Ses dernières frappes d'abord : envoyées après, elles seraient refusées. Pas enregistrées (modifiée sur un
+      // autre appareil), la page reste : « Annuler » ne les rendrait pas.
+      if (wasOpen) await flushPage.current?.();
+      await call(`/notes/${n.id}`, { method: 'DELETE' });
+    } catch (e) {
+      removing.current.delete(n.id);
+      toast.error(`Page non supprimée : ${(e as Error).message}`);
+      return;
+    }
+    if (wasOpen && openIdRef.current === open) setOpenId(n.parent, 'replace');
+    void load().finally(() => removing.current.delete(n.id));
+    toast.success('Page mise à la corbeille', {
+      action: {
+        label: 'Annuler',
+        onClick: () =>
+          void call(`/notes/trash/${n.id}/restore`, { method: 'POST' })
+            .then(() => load())
+            .then(() => wasOpen && setOpenId(open))
+            .catch((e: Error) => toast.error(e.message)),
+      },
+    });
+  };
+  /** Une page seule part aussitôt (« Annuler » la rend) ; avec des sous-pages, on demande. */
+  const askRemove = (n: NoteMeta, clicks = 0) => {
+    // Second clic d'un double clic : la ligne suivante a pu prendre la place de celle-ci sous le pointeur.
+    if (clicks > 1) return;
+    if (kids.get(n.id)?.length) setDeleting(n);
+    else void removePage(n);
+  };
+
   const searchBox = (phone: boolean) => (
     <label className="bg-fill-3 focus-within:ring-sys-blue/60 flex h-11 min-w-0 flex-1 items-center gap-2 rounded-full px-3.5 focus-within:ring-2 lg:h-9">
       <Search className="text-label-3 h-4 w-4 shrink-0" aria-hidden />
@@ -2869,16 +3079,41 @@ function NotesViewInner({
     </label>
   );
 
+  const noteRow = (n: NoteMeta, text?: string) => (
+    <NoteRow
+      note={n}
+      pages={kids.get(n.id)?.length ?? 0}
+      text={text}
+      onOpen={() => setOpenId(n.id)}
+    />
+  );
   const rows = (items: NoteMeta[], text?: (n: NoteMeta) => string | undefined) => (
-    <ul className="cell rounded-card divide-inset overflow-hidden">
+    <ul className="cell rounded-card divide-inset overflow-hidden [&>li+li]:before:z-10">
       {items.map((n) => (
-        <li key={n.id}>
-          <NoteRow
-            note={n}
-            pages={kids.get(n.id)?.length ?? 0}
-            text={text?.(n)}
-            onOpen={() => setOpenId(n.id)}
-          />
+        <li key={n.id} className="group relative">
+          {deletable(n) ? (
+            <>
+              <SwipeRow
+                label={`Supprimer « ${n.title} »`}
+                onDelete={() => askRemove(n)}
+                className="cell"
+              >
+                {noteRow(n, text?.(n))}
+              </SwipeRow>
+              {/* À la souris : la corbeille au survol. Au doigt, la ligne se balaie. */}
+              <button
+                type="button"
+                onClick={(e) => askRemove(n, e.detail)}
+                aria-label={`Supprimer « ${n.title} »`}
+                title="Mettre à la corbeille"
+                className="cell text-label-2 hover:text-sys-red absolute top-1/2 right-3 hidden h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:flex"
+              >
+                <Trash2 className="h-4 w-4" aria-hidden />
+              </button>
+            </>
+          ) : (
+            noteRow(n, text?.(n))
+          )}
         </li>
       ))}
     </ul>
@@ -2956,6 +3191,7 @@ function NotesViewInner({
             onToggle={toggleExpanded}
             onOpen={setOpenId}
             onAdd={(p) => void createPage(p).catch((e: Error) => toast.error(e.message))}
+            onDelete={askRemove}
           />
         </section>
       )}
@@ -2978,8 +3214,25 @@ function NotesViewInner({
       <PageHeader
         title="Notes"
         actions={
-          <div className="lg:hidden">
+          <div className={cx('flex items-center gap-2', listShown && 'lg:hidden')}>
+            {!listShown && (
+              <span className="hidden lg:block">
+                <ListToggle shown={false} onClick={() => setListShown(true)} />
+              </span>
+            )}
             <BarActions>
+              {!listShown && (
+                <span className="hidden lg:block">
+                  <IconButton
+                    bare
+                    icon={starting ? Loader2 : Mic}
+                    spin={starting}
+                    label="Enregistrer un cours ou une réunion"
+                    className="text-sys-red!"
+                    onClick={record}
+                  />
+                </span>
+              )}
               <IconButton
                 bare
                 icon={Search}
@@ -2992,7 +3245,9 @@ function NotesViewInner({
           </div>
         }
       />
-      {searching && <div className="mb-6 flex lg:hidden">{searchBox(true)}</div>}
+      {searching && (
+        <div className={cx('mb-6 flex', listShown && 'lg:hidden')}>{searchBox(true)}</div>
+      )}
       {/* Au téléphone, de quoi lire la dernière ligne au-dessus du bouton du micro. */}
       <div className="space-y-6 pb-20 lg:pb-10">
         {list === null && unread ? (
@@ -3043,7 +3298,7 @@ function NotesViewInner({
                 {rows(byDate.slice(0, 10))}
               </section>
             )}
-            <div className="lg:hidden">{trashRow}</div>
+            <div className={cx(listShown && 'lg:hidden')}>{trashRow}</div>
           </>
         )}
       </div>
@@ -3065,8 +3320,11 @@ function NotesViewInner({
   );
 
   return (
-    <div id="notes-top" className="lg:grid lg:grid-cols-[250px_minmax(0,1fr)] lg:gap-8">
-      <aside className="hidden lg:block">
+    <div
+      id="notes-top"
+      className={cx(listShown && 'lg:grid lg:grid-cols-[264px_minmax(0,1fr)] lg:gap-8')}
+    >
+      <aside className={cx('hidden', listShown && 'lg:block')}>
         <div className="sticky top-0 flex max-h-[calc(100dvh-3rem)] flex-col gap-4">
           {/* Hors du bloc qui défile : il couperait le menu. */}
           <div className="relative z-10 flex shrink-0 items-center gap-2">
@@ -3082,6 +3340,16 @@ function NotesViewInner({
               />
               {newMenu}
             </BarActions>
+            {listShown && (
+              <ListToggle
+                shown
+                onClick={() => {
+                  // Recherche en cours : son champ passe au-dessus des résultats.
+                  if (q.trim()) setSearching(true);
+                  setListShown(false);
+                }}
+              />
+            )}
           </div>
           <div className="min-h-0 overflow-y-auto pr-1 pb-6">{nav}</div>
         </div>
@@ -3100,6 +3368,12 @@ function NotesViewInner({
               list={all}
               onOpen={setOpenId}
               recordingHere={recording?.id === openId}
+              flushRef={flushPage}
+              onDelete={() => {
+                const n = byId.get(openId);
+                if (n) setDeleting(n);
+              }}
+              onShowList={listShown ? undefined : () => setListShown(true)}
               onBack={() => {
                 setOpenId(null);
                 void load();
@@ -3159,6 +3433,18 @@ function NotesViewInner({
             setRecordDialog(false);
             // La feuille de l'enregistrement pose sa propre entrée d'historique : celle-ci part d'abord.
             afterModal(() => void startRecording(title, subject, null));
+          }}
+        />
+      )}
+      {deleting && (
+        <DeletePageDialog
+          title={deleting.title}
+          subpages={descendantIds(kids, deleting.id).size - 1}
+          onCancel={() => setDeleting(null)}
+          onConfirm={() => {
+            const n = deleting;
+            setDeleting(null);
+            afterModal(() => void removePage(n));
           }}
         />
       )}

@@ -377,9 +377,10 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
     code, formule, citation, séparateur), le « + » de la marge ou « / » insèrent un bloc ; « [[ » ou « / »
     > Pages lie une autre page (ou en crée une), et une image collée ou déposée est rangée avec la page. « Écrire
     en Markdown », dans le menu « … » de la page, montre le texte brut, avec les mêmes raccourcis (« / », « [[ », listes, ⌘B ⌘I ⌘K).
-  - *Rangement* : sous-pages à toute profondeur (arbre à gauche sur ordinateur, dans leur page au téléphone), favoris, icône, déplacement,
+  - *Rangement* : sous-pages à toute profondeur (arbre à gauche sur ordinateur, qui se replie ; dans leur page au téléphone), favoris, icône,
+    image de couverture (au survol du titre ou dans « … » ; elle se fait glisser pour choisir ce qu'on en voit), déplacement,
     duplication, « Mentionnée dans » (pages qui lient celle-ci), recherche dans tout le texte sans accents ni
-    majuscules, import de texte ou d'un son (menu « Nouvelle page »), export en `.md`. Une page supprimée part dans la corbeille avec ses
+    majuscules, import de texte ou d'un son (menu « Nouvelle page »), export en `.md`. Une page supprimée (corbeille au survol de sa ligne, balayage au doigt, ou menu « … ») part dans la corbeille avec ses
     sous-pages et s'y restaure pendant 30 jours.
   - *Tâches liées* : chaque page a un bloc « Tâches » (« rendre l'exercice 3 vendredi » ajoute une tâche à la
     Todo, liée à la page, avec son rappel). Dans la Todo, une tâche se lie à une page (pastille « Page » à

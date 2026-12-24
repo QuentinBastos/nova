@@ -2,6 +2,7 @@ import { type Page, expect, test } from "@playwright/test";
 import {
   carte,
   conversationsSimulees,
+  image,
   ticketsSimules,
   toast,
   unique,
@@ -219,7 +220,7 @@ test("page de notes : Retour ferme la fenêtre, pas la page ; « Annuler » a le
   await page.goto("/?view=notes");
   await page
     .getByRole("region", { name: "Pages" })
-    .getByRole("button", { name: new RegExp(titre) })
+    .getByRole("button", { name: new RegExp(`^${titre}`) })
     .click();
   const champ = page.getByRole("textbox", { name: "Titre de la page" });
   await expect(champ).toHaveValue(titre);
@@ -402,4 +403,66 @@ test("page rechargée Réglages ouverts : un seul Retour rend la vue d'avant", a
   await expect(
     page.getByRole("textbox", { name: "Message à Nova" }),
   ).toBeVisible();
+});
+
+test("Notes au téléphone : la couverture va d'un bord à l'autre, son menu se touche ; une page se balaie", async ({
+  page,
+}) => {
+  const titre = unique("Photo du haut");
+  const { id } = await (
+    await page.request.post("/backend/api/notes", {
+      data: { source: "texte", title: titre, markdown: "Du texte." },
+    })
+  ).json();
+  await page.goto(`/?view=notes&note=${id}`);
+  await page
+    .getByRole("button", { name: "Actions de la page" })
+    .filter({ visible: true })
+    .click();
+  const choix = page.waitForEvent("filechooser");
+  await page.getByRole("menuitem", { name: "Ajouter une couverture" }).click();
+  await (
+    await choix
+  ).setFiles({
+    name: "vue.png",
+    mimeType: "image/png",
+    buffer: image(200, 200),
+  });
+  const couverture = page.locator('main img[src*="couverture-"]');
+  await expect(couverture).toBeVisible();
+  const c = (await couverture.boundingBox())!;
+  expect(c.x).toBe(0);
+  expect(c.width).toBe(page.viewportSize()!.width);
+  await expect(
+    page.getByRole("button", { name: "Couverture de la page" }),
+  ).toHaveCSS("opacity", "1");
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+
+  await page.goto("/?view=notes");
+  const ligne = page
+    .getByRole("region", { name: "Pages" })
+    .getByRole("listitem")
+    .filter({ hasText: titre });
+  const b = (await ligne.boundingBox())!;
+  const cdp = await page.context().newCDPSession(page);
+  const [x, y] = [b.x + b.width - 40, b.y + b.height / 2];
+  const doigt = (type: string, at: number) =>
+    cdp.send("Input.dispatchTouchEvent", {
+      type: type as "touchStart",
+      touchPoints: type === "touchEnd" ? [] : [{ x: at, y }],
+    });
+  await doigt("touchStart", x);
+  for (let i = 1; i <= 6; i++) await doigt("touchMove", x - i * 25);
+  await doigt("touchEnd", x - 150);
+  await page.waitForTimeout(350);
+  await ligne
+    .getByRole("button", { name: `Supprimer « ${titre} »` })
+    .first()
+    .click();
+  await expect(toast(page, "Page mise à la corbeille")).toBeVisible();
+  await expect(ligne).toHaveCount(0);
 });

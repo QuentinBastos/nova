@@ -881,7 +881,7 @@ test("Notes au téléphone : titre, date et texte ; les sous-pages comptées, ra
   });
   await page.goto("/?view=notes");
   const pages = page.getByRole("region", { name: "Pages" });
-  const ligne = pages.getByRole("button", { name: new RegExp(titre) });
+  const ligne = pages.getByRole("button", { name: new RegExp(`^${titre}`) });
   await expect(ligne).toContainText("Comparer le train et la voiture.");
   await expect(ligne).toContainText("2 pages");
   await expect(ligne).toContainText(/\d+\sh/); // l'heure, aujourd'hui
@@ -893,7 +893,7 @@ test("Notes au téléphone : titre, date et texte ; les sous-pages comptées, ra
   ).toBeVisible();
   await ligne.click();
   await expect(
-    page.getByRole("button", { name: new RegExp(sous) }),
+    page.getByRole("button", { name: new RegExp(`^${sous}`) }),
   ).toBeVisible();
   // Le retour est à la place du bouton menu ; la page garde l'étoile et « … » à droite.
   const retour = page
