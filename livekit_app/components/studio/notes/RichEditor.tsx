@@ -10,8 +10,9 @@ import { toast } from 'sonner';
 import { Crepe } from '@milkdown/crepe';
 import '@milkdown/crepe/theme/common/style.css';
 import '@milkdown/crepe/theme/frame-dark.css';
-import { editorViewCtx } from '@milkdown/kit/core';
+import { editorViewCtx, editorViewOptionsCtx } from '@milkdown/kit/core';
 import { TextSelection } from '@milkdown/kit/prose/state';
+import type { EditorView } from '@milkdown/kit/prose/view';
 import { insert } from '@milkdown/kit/utils';
 import { ModalDialog, cx } from '../ui';
 import { fold } from '../work/api';
@@ -134,6 +135,21 @@ const TOP_BAR_LABELS = [
   'Citation',
   'Séparateur',
 ];
+
+/** Fait défiler la page si le curseur est sous la barre d'outils flottante du téléphone. Vrai : c'est fait. */
+function showCaret(view: EditorView, root: HTMLElement | null): boolean {
+  const bar = root?.querySelector<HTMLElement>('.milkdown-top-bar');
+  if (!bar || getComputedStyle(bar).position !== 'fixed') return false;
+  const over =
+    view.coordsAtPos(view.state.selection.head).bottom + 12 - bar.getBoundingClientRect().top;
+  if (over <= 0) return false;
+  for (let p = root!.parentElement; p; p = p.parentElement)
+    if (/(auto|scroll)/.test(getComputedStyle(p).overflowY)) {
+      p.scrollTop += over;
+      return true;
+    }
+  return false;
+}
 
 export function RichEditor({
   noteId,
@@ -374,6 +390,13 @@ export function RichEditor({
         save.schedule(text);
       });
     });
+    // Téléphone : la barre d'outils flotte au-dessus du clavier, la ligne qu'on écrit ne doit pas passer dessous.
+    crepe.editor.config((ctx) => {
+      ctx.update(editorViewOptionsCtx, (prev) => ({
+        ...prev,
+        handleScrollToSelection: (view) => showCaret(view, root.current),
+      }));
+    });
     let alive = true;
     void crepe.create().then(() => {
       if (!alive) return;
@@ -436,12 +459,67 @@ export function RichEditor({
       e.preventDefault();
       b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
     };
+    // Au doigt, la barre défile : Milkdown agit dès que le doigt se pose, un balayage mettait donc en gras. L'appui
+    // attend d'être un vrai toucher.
+    const BUTTONS = '.top-bar-item, .top-bar-heading-button, .top-bar-heading-option';
+    let held: Element | null = null;
+    const buttonOf = (e: Event) => (e.target as HTMLElement).closest?.(BUTTONS) ?? null;
+    const onDown = (e: PointerEvent) => {
+      if (!e.isTrusted || e.pointerType !== 'touch') return;
+      held = buttonOf(e);
+      if (held) e.stopPropagation();
+    };
+    const keepFocus = (e: MouseEvent) => {
+      if ((e.target as HTMLElement).closest?.('.milkdown-top-bar')) e.preventDefault();
+    };
+    const onTap = (e: MouseEvent) => {
+      const b = buttonOf(e);
+      if (!b || b !== held) return;
+      held = null;
+      b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+    };
+    const onCancel = () => (held = null);
     el.addEventListener('keydown', onKey);
+    el.addEventListener('pointerdown', onDown, true);
+    el.addEventListener('mousedown', keepFocus, true);
+    el.addEventListener('click', onTap, true);
+    el.addEventListener('pointercancel', onCancel, true);
     return () => {
       seen.disconnect();
       el.removeEventListener('keydown', onKey);
+      el.removeEventListener('pointerdown', onDown, true);
+      el.removeEventListener('mousedown', keepFocus, true);
+      el.removeEventListener('click', onTap, true);
+      el.removeEventListener('pointercancel', onCancel, true);
     };
   }, [ready]);
+
+  // Téléphone : la barre d'outils se pose au-dessus du clavier, qui recouvre la page sans la réduire.
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const html = document.documentElement;
+    const place = () =>
+      html.style.setProperty(
+        '--clavier',
+        `${Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop))}px`
+      );
+    const moved = () => {
+      place();
+      // Clavier qui s'ouvre : la ligne touchée peut se retrouver sous la barre.
+      const crepe = crepeRef.current;
+      if (!crepe || !root.current?.contains(document.activeElement)) return;
+      crepe.editor.action((ctx) => showCaret(ctx.get(editorViewCtx), root.current));
+    };
+    place();
+    vv.addEventListener('resize', moved);
+    vv.addEventListener('scroll', place);
+    return () => {
+      vv.removeEventListener('resize', moved);
+      vv.removeEventListener('scroll', place);
+      html.style.removeProperty('--clavier');
+    };
+  }, []);
 
   // Quitter la page ou l'appli : ce qui reste part tout de suite.
   useEffect(() => {

@@ -73,17 +73,18 @@
 .nova-editor .milkdown .ProseMirror img {
   border-radius: 14px;
 }
-/* Case cochée : bleu système, texte barré et estompé, comme dans Rappels. */
-.nova-editor .milkdown .milkdown-list-item-block .label.checked {
-  color: #0a84ff;
+/* Case cochée : verte, texte estompé. */
+.nova-editor .milkdown .milkdown-list-item-block .label.checked,
+.nova-editor .milkdown .milkdown-list-item-block .label.checked svg {
+  color: #30d158;
+  fill: #30d158;
 }
 .nova-editor
   .milkdown
   .milkdown-list-item-block
   li:has(> .label-wrapper .label.checked)
   > .children {
-  color: rgb(235 235 245 / 0.45);
-  text-decoration: line-through;
+  color: rgb(235 235 245 / 0.6);
 }
 
 /* Matériau verre : menus, barre de mise en forme, bulles des liens, barre d'outils du haut. */
@@ -144,15 +145,14 @@
   }
 }
 
-/* Téléphone : pas de poignées dans la marge (le menu passe par « / » ou la barre du haut). La barre passe sur
-   deux lignes plutôt que de défiler : un défilement couperait la liste des styles de texte. */
+/* Téléphone : pas de poignées dans la marge (le menu passe par « / » ou la barre d'outils). */
 @media (pointer: coarse) and (max-width: 1023px) {
   .nova-editor .milkdown .milkdown-block-handle {
     display: none;
   }
 }
 
-/* Barre d'outils plus serrée : tient sur deux lignes sur un téléphone, une seule sur ordinateur. */
+/* Barre d'outils plus serrée : une seule ligne sur ordinateur. */
 .nova-editor .milkdown .milkdown-top-bar .top-bar-item {
   margin: 4px 1px;
 }
@@ -182,4 +182,115 @@
 .nova-editor .milkdown .milkdown-top-bar .top-bar-heading-option {
   border-radius: 10px;
   min-height: 36px;
+}
+
+/* Téléphone : une capsule au-dessus du clavier, seulement pendant qu'on écrit ; ses boutons défilent. Fond presque
+   opaque plutôt que flouté : un flou enfermerait la liste des styles, posée en « fixed » pour ne pas être coupée. */
+@media (max-width: 1023px) {
+  .nova-editor .milkdown .milkdown-top-bar {
+    position: fixed;
+    inset: auto 12px
+      calc(max(var(--clavier, 0px), env(safe-area-inset-bottom) + var(--sous-barre, 72px)) + 8px);
+    z-index: 26;
+    margin: 0;
+    padding: 0 8px;
+    height: 48px;
+    border-radius: 999px;
+    background: rgb(36 36 42 / 0.98);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    visibility: hidden;
+    opacity: 0;
+    transition: opacity 160ms ease;
+  }
+  .nova-editor .milkdown .milkdown-top-bar::-webkit-scrollbar {
+    display: none;
+  }
+  .nova-editor:focus-within .milkdown .milkdown-top-bar {
+    visibility: visible;
+    opacity: 1;
+  }
+  .nova-editor .milkdown .milkdown-top-bar .top-bar-inner {
+    flex-wrap: nowrap;
+    width: max-content;
+  }
+  .nova-editor .milkdown .milkdown-top-bar .top-bar-item {
+    width: 40px;
+    height: 40px;
+    margin: 0 1px;
+    padding: 8px;
+    border-radius: 999px;
+  }
+  .nova-editor .milkdown .milkdown-top-bar .top-bar-heading-button .top-bar-heading-label {
+    min-width: 0;
+  }
+  .nova-editor .milkdown .milkdown-top-bar .top-bar-heading-dropdown {
+    position: fixed;
+    inset: auto auto
+      calc(max(var(--clavier, 0px), env(safe-area-inset-bottom) + var(--sous-barre, 72px)) + 64px)
+      12px;
+  }
+  .nova-editor .milkdown .milkdown-top-bar .top-bar-heading-option {
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 1023px) {
+  /* La dernière ligne peut monter au-dessus de la barre et du clavier. */
+  .nova-editor .milkdown .ProseMirror {
+    padding-bottom: calc(120px + var(--clavier, 0px));
+  }
+  /* Clavier fermé, texte encore actif : au-dessus du mini-lecteur, du flash info et de l'enregistrement réduit. */
+  .mini-player-on .nova-editor {
+    --sous-barre: 140px;
+  }
+  .two-bars .nova-editor {
+    --sous-barre: 208px;
+  }
+  #notes-top:has(.notes-mic) .nova-editor {
+    --sous-barre: 136px;
+  }
+  .mini-player-on #notes-top:has(.notes-mic) .nova-editor {
+    --sous-barre: 204px;
+  }
+  .two-bars #notes-top:has(.notes-mic) .nova-editor {
+    --sous-barre: 272px;
+  }
+}
+/* Écran bas (paysage) : les styles sur une ligne, la liste sortirait par le haut. */
+@media (max-width: 1023px) and (max-height: 500px) {
+  .nova-editor .milkdown .milkdown-top-bar .top-bar-heading-dropdown {
+    display: flex;
+  }
+  .nova-editor .milkdown .milkdown-top-bar .top-bar-heading-option {
+    width: auto;
+  }
+}
+@media (min-width: 1024px) {
+  .nova-editor .milkdown .ProseMirror {
+    padding-bottom: 56px;
+  }
+  .nova-editor .milkdown .milkdown-top-bar .top-bar-divider {
+    display: none;
+  }
+  .nova-editor .milkdown .milkdown-top-bar .top-bar-heading-selector {
+    padding: 2px;
+  }
+  .nova-editor .milkdown .milkdown-top-bar .top-bar-heading-button .top-bar-heading-label {
+    min-width: 0;
+  }
+  .nova-editor .milkdown .milkdown-top-bar .top-bar-item {
+    width: 26px;
+    height: 26px;
+    margin: 3px 0;
+    padding: 3px;
+  }
+  .nova-editor .milkdown .milkdown-top-bar .top-bar-item svg {
+    width: 20px;
+    height: 20px;
+  }
 }

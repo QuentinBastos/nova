@@ -22,13 +22,12 @@ async function ticket12(page: Page, ailleurs: unknown[]) {
       localStorage.setItem(key, JSON.stringify({ tickets_enabled: false })),
     "nova.profile",
   );
+  const profil = await (await page.request.get(`${API}/profile`)).json();
   await page.route(`**${API}/profile`, async (route) => {
-    const res = await route.fetch();
     await new Promise((r) => setTimeout(r, 1500));
     await route.fulfill({
-      response: res,
       json: {
-        ...(await res.json()),
+        ...profil,
         tickets_enabled: true,
         tickets_repo: "moi/nova",
       },

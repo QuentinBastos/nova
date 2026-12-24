@@ -5,15 +5,18 @@
 // ou Mac), avec des photos du tableau, transcrits sur la machine maison puis mis en notes propres par l'IA
 // (backend/notes.py). Tout vit dans la mémoire de Nova (« Prises de notes »), cherchable par Nova dans le chat.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import dynamic from 'next/dynamic';
 import {
-  ArrowLeft,
   Camera,
   Check,
+  ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Copy,
   CopyPlus,
   Download,
+  Ellipsis,
   FileAudio,
   FilePlus,
   FileText,
@@ -23,25 +26,27 @@ import {
   ListPlus,
   Loader2,
   Mic,
-  MoreHorizontal,
-  NotebookPen,
   Pause,
   Play,
   Plus,
   RefreshCw,
   Search,
+  Smile,
   Square,
+  SquarePen,
   Star,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Streamdown } from 'streamdown';
-import { PageHeader } from '../PageHeader';
+import { BarActions, PageHeader, TopBar, useTitlePassed } from '../PageHeader';
+import { Sheet } from '../Sheet';
 import { errorText, httpMessage } from '../http';
 import { notesRehypePlugins } from '../safeMarkdown';
 import {
   GlassMenu,
+  IconButton,
   MenuItem,
   MenuLabel,
   MenuSeparator,
@@ -50,10 +55,11 @@ import {
   Segmented,
   cx,
 } from '../ui';
-import { fold, shortDate, todoWhenLabel } from '../work/api';
+import { fold, shortDate, todoBucket, todoWhenLabel } from '../work/api';
 import { macNow } from '../work/clock';
 import { LinkChip, gotoConversation, gotoTodo } from '../work/links';
 import { RECUR_LABELS, type Recur, parseWhen, stripWhen, whenInstant } from '../work/when';
+import { NoteRow, type NoteStep } from './NoteRow';
 import { PageEditor, type PageRef } from './PageEditor';
 import { noteActions } from './actions';
 import { type EditorHandle, QuietSaveError, type SaveState } from './autosave';
@@ -79,7 +85,7 @@ const RichEditor = dynamic(() => import('./RichEditor').then((m) => m.RichEditor
   ),
 });
 
-type Step = 'recording' | 'queued' | 'transcribing' | 'writing' | 'done' | 'error';
+type Step = NoteStep;
 type NoteMeta = {
   id: string;
   title: string;
@@ -176,6 +182,27 @@ const dayLabel = (ts: number) =>
     month: 'short',
   });
 
+/** « Aujourd’hui », « Hier », « 21 décembre » : sous le titre d'une page. */
+function noteDate(ts: number): string {
+  const d = new Date(ts * 1000);
+  const now = new Date();
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (d.toDateString() === now.toDateString()) return 'Aujourd’hui';
+  if (d.toDateString() === yesterday.toDateString()) return 'Hier';
+  return d.toLocaleDateString('fr-FR', {
+    day: 'numeric',
+    month: 'long',
+    ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
+  });
+}
+/** « 24 min », « 1 h 05 », « 40 s ». */
+function audioLength(s: number): string {
+  const min = Math.round(s / 60);
+  if (s < 60) return `${Math.max(1, Math.round(s))} s`;
+  if (min < 60) return `${min} min`;
+  return `${Math.floor(min / 60)} h${min % 60 ? ` ${String(min % 60).padStart(2, '0')}` : ''}`;
+}
+
 const STEP_LABEL: Record<Step, string> = {
   recording: 'Enregistrement',
   queued: 'En attente',
@@ -184,26 +211,6 @@ const STEP_LABEL: Record<Step, string> = {
   done: 'Prête',
   error: 'Erreur',
 };
-
-function StepChip({ step, progress }: { step: Step; progress: number }) {
-  const busy = step === 'queued' || step === 'transcribing' || step === 'writing';
-  return (
-    <span
-      className={cx(
-        'text-caption inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium',
-        step === 'error'
-          ? 'bg-sys-red/15 text-sys-red'
-          : busy || step === 'recording'
-            ? 'bg-sys-blue/15 text-sys-blue'
-            : 'bg-fill-3 text-label-2'
-      )}
-    >
-      {busy && <Loader2 className="h-3 w-3 animate-spin" aria-hidden />}
-      {STEP_LABEL[step]}
-      {step === 'transcribing' && progress > 0 ? ` ${Math.round(progress * 100)} %` : ''}
-    </span>
-  );
-}
 
 // ---------------------------------------------------------------- enregistreur
 type Upload = { seq: number; blob: Blob };
@@ -225,11 +232,21 @@ function recordingElsewhere(note: { updated?: number; created: number }): boolea
 function Recorder({
   noteId,
   title,
+  open,
+  onOpen,
+  onReduce,
+  onHalt,
   onDone,
   onCancel,
 }: {
   noteId: string;
   title: string;
+  /** Feuille affichée ; réduite, l'enregistrement continue et une capsule la rouvre. */
+  open: boolean;
+  onOpen: () => void;
+  onReduce: () => void;
+  /** Le micro ne tourne plus sans qu'on l'ait demandé : à dire aussi dans les autres vues. */
+  onHalt: () => void;
   onDone: () => void;
   /** Micro refusé ou absent : la note vide part à la corbeille et l'écran d'enregistrement se ferme. */
   onCancel: () => void;
@@ -241,6 +258,12 @@ function Recorder({
   const [photos, setPhotos] = useState(0);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Micro coupé par le système (casque débranché, appel) : ce qui est enregistré peut encore être transcrit.
+  const [cut, setCut] = useState(false);
+  const ending = useRef(false);
+  // Fini : la feuille se ferme d'abord si elle est ouverte (elle a pu être réduite puis rouverte pendant l'envoi).
+  const [finished, setFinished] = useState<'done' | 'cancel' | null>(null);
+  const closeRef = useRef<(() => void) | null>(null);
   const rec = useRef<MediaRecorder | null>(null);
   const stream = useRef<MediaStream | null>(null);
   const queue = useRef<Upload[]>([]);
@@ -338,6 +361,12 @@ function Recorder({
           setPending(queue.current.length);
           void pump();
         };
+        // Arrêté sans qu'on l'ait demandé ; le dernier morceau est déjà parti dans la file.
+        r.onstop = () => {
+          if (cancelled || stopped.current || ending.current) return;
+          pausedAt.current = pausedAt.current ?? Date.now();
+          setCut(true);
+        };
         // Morceau demandé toutes les 30 s (requestData) plutôt que confié au découpage du navigateur, qui
         // peut ne rien livrer avant l'arrêt : un cours de deux heures partirait d'un bloc, sans filet.
         r.start();
@@ -420,6 +449,7 @@ function Recorder({
   };
 
   const stop = async () => {
+    ending.current = true;
     const r = rec.current;
     setStopping(true);
     if (r && r.state !== 'inactive') {
@@ -445,122 +475,183 @@ function Recorder({
     }
     try {
       await call(`/notes/${noteId}/finish`, { method: 'POST' });
-      onDone();
+      setFinished('done');
     } catch (e) {
       setStopping(false);
       toast.error(`Enregistrement non terminé : ${(e as Error).message}`);
     }
   };
 
-  return (
-    <div className="flex min-h-[60dvh] flex-col items-center justify-center gap-6 py-8 text-center">
-      <div>
-        <p className="text-label-2 text-subhead">{title}</p>
-        <p className="text-label mt-2 font-mono text-[56px] leading-none font-light tabular-nums lg:text-[64px]">
-          {clock(elapsed)}
-        </p>
-        <p className="text-label-2 text-footnote mt-2" role="status">
-          {error
-            ? ''
-            : stopping
-              ? pending
-                ? `Envoi des derniers morceaux (${pending})… garde la page ouverte`
-                : 'Lancement de la transcription…'
-              : paused
-                ? 'En pause'
-                : pending > 1
-                  ? `Enregistrement · ${pending} morceaux en attente d'envoi`
-                  : 'Enregistrement en cours'}
-          {photos ? ` · ${photos} photo${photos > 1 ? 's' : ''}` : ''}
-        </p>
-      </div>
-      {error ? (
-        <p
-          role="alert"
-          className="bg-sys-red/15 text-sys-red text-footnote rounded-[12px] px-4 py-3"
-        >
-          {error}
-        </p>
-      ) : (
-        <div className="flex h-10 items-end gap-1" aria-hidden>
-          {Array.from({ length: 24 }, (_, i) => (
-            <span
-              key={i}
-              className={cx(
-                'w-1.5 rounded-full transition-all',
-                paused ? 'bg-label-4' : 'bg-sys-red'
-              )}
-              style={{
-                height: `${Math.max(6, (paused ? 0 : level) * 40 * (0.5 + 0.5 * Math.abs(Math.sin(i * 1.7 + elapsed))))}px`,
-              }}
-            />
-          ))}
-        </div>
-      )}
-      <div className="flex items-center gap-4">
-        <button
-          type="button"
-          onClick={togglePause}
-          disabled={Boolean(error) || stopping}
-          className="glass glass-press text-label flex h-14 w-14 items-center justify-center rounded-full disabled:opacity-40"
-          aria-label={paused ? 'Reprendre' : 'Pause'}
-        >
-          {paused ? <Play className="h-6 w-6" /> : <Pause className="h-6 w-6" />}
-        </button>
-        <button
-          type="button"
-          onClick={() => void stop()}
-          disabled={stopping || Boolean(error)}
-          className="bg-sys-red flex h-[72px] w-[72px] items-center justify-center rounded-full text-white shadow-lg disabled:opacity-60"
-          aria-label="Terminer et transcrire"
-        >
-          {stopping ? (
-            <Loader2 className="h-7 w-7 animate-spin" />
-          ) : (
-            <Square className="h-7 w-7 fill-current" />
+  const halted =
+    error ?? (cut ? `Micro coupé : l'enregistrement s'est arrêté à ${clock(elapsed)}` : null);
+  const on = useRef({ onOpen, onHalt, onDone, onCancel });
+  on.current = { onOpen, onHalt, onDone, onCancel };
+  const why = useRef(halted);
+  why.current = halted;
+  const stoppedAlone = halted !== null;
+  useEffect(() => {
+    if (!stoppedAlone) return;
+    on.current.onHalt();
+    // La feuille l'explique si les Notes sont à l'écran ; ailleurs, elle s'ouvrirait sans se voir.
+    if (window.history.state?.view === 'notes') on.current.onOpen();
+    else toast.error(why.current ?? '');
+  }, [stoppedAlone]);
+  useEffect(() => {
+    if (!finished) return;
+    if (open) closeRef.current?.();
+    else if (finished === 'done') on.current.onDone();
+    else on.current.onCancel();
+  }, [finished, open]);
+  // Réduite : le focus va à la capsule quand ce qui avait ouvert la feuille n'est plus là.
+  const pill = useRef<HTMLButtonElement | null>(null);
+  const wasOpen = useRef(open);
+  useEffect(() => {
+    if (!open && wasOpen.current && document.activeElement === document.body)
+      pill.current?.focus({ preventScroll: true });
+    wasOpen.current = open;
+  }, [open]);
+
+  if (!open && finished) return null;
+  if (!open)
+    return (
+      <button
+        type="button"
+        onClick={onOpen}
+        ref={pill}
+        aria-label={`Enregistrement ${halted ? 'arrêté' : 'en cours'}, ${clock(elapsed)}. Ouvrir`}
+        className="notes-mic fixed right-4 z-[18] flex h-14 items-center gap-2.5 rounded-full bg-[#d70015] px-5 text-[17px] font-semibold text-white tabular-nums shadow-lg lg:right-7"
+      >
+        <span
+          aria-hidden
+          className={cx(
+            'h-2.5 w-2.5 rounded-full bg-white',
+            !paused && !halted && 'animate-pulse motion-reduce:animate-none'
           )}
-        </button>
-        <button
-          type="button"
-          onClick={() => photoInput.current?.click()}
-          disabled={Boolean(error) || stopping}
-          className="glass glass-press text-label flex h-14 w-14 items-center justify-center rounded-full disabled:opacity-40"
-          aria-label="Prendre une photo (tableau, diapo)"
-        >
-          <Camera className="h-6 w-6" />
-        </button>
-        <input
-          ref={photoInput}
-          type="file"
-          accept="image/*"
-          capture="environment"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            e.target.value = '';
-            if (f) void addPhoto(f);
-          }}
         />
-      </div>
-      {error && (
-        <button
-          type="button"
-          onClick={async () => {
-            // Rien d'enregistré (micro refusé, absent) : la note vide ne reste pas « en enregistrement ».
-            if (!seq.current)
-              await call(`/notes/${noteId}`, { method: 'DELETE' }).catch(() => null);
-            onCancel();
-          }}
-          className="text-sys-blue text-subhead font-semibold"
-        >
-          {seq.current ? 'Fermer' : 'Annuler'}
-        </button>
-      )}
-      <p className="text-label-3 text-caption max-w-xs">
-        Garde cette page ouverte. Chaque morceau de 30 s part aussitôt : si le réseau coupe, il est
-        renvoyé.
-      </p>
-    </div>
+        {halted ? 'Arrêté' : clock(elapsed)}
+      </button>
+    );
+  return (
+    <Sheet
+      label={`Enregistrement : ${title}`}
+      title={title}
+      closeLabel="Réduire"
+      closeIcon={ChevronDown}
+      onClose={onReduce}
+    >
+      {(close) => {
+        closeRef.current = () => close();
+        return (
+          <div className="flex flex-col items-center px-2 pt-5 pb-4 text-center">
+            <p className="text-label text-[56px] leading-[64px] font-light tracking-tight tabular-nums">
+              {clock(elapsed)}
+            </p>
+            <p className="text-label-2 text-subhead mt-1" role="status">
+              {error
+                ? ''
+                : stopping
+                  ? pending
+                    ? `Envoi des derniers morceaux (${pending})… garde la page ouverte`
+                    : 'Lancement de la transcription…'
+                  : cut
+                    ? halted
+                    : paused
+                      ? 'En pause'
+                      : pending > 1
+                        ? `Enregistrement en cours, ${pending} morceaux en attente d'envoi`
+                        : 'Enregistrement en cours'}
+              {photos ? `, ${photos} photo${photos > 1 ? 's' : ''}` : ''}
+            </p>
+            {error ? (
+              <>
+                <p role="alert" className="text-sys-red text-body mt-6 max-w-sm">
+                  {error}
+                </p>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    // Rien d'enregistré (micro refusé, absent) : la note vide ne reste pas « en enregistrement ».
+                    if (!seq.current)
+                      await call(`/notes/${noteId}`, { method: 'DELETE' }).catch(() => null);
+                    setFinished('cancel');
+                  }}
+                  className="bg-fill-2 text-label text-headline lg:text-subhead mt-6 flex h-[50px] items-center rounded-full px-8 font-semibold lg:h-10"
+                >
+                  {seq.current ? 'Fermer' : 'Annuler'}
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="my-9 flex h-[70px] items-center gap-1" aria-hidden>
+                  {Array.from({ length: 24 }, (_, i) => (
+                    <span
+                      key={i}
+                      className={cx('w-1 rounded-full', paused || cut ? 'bg-label-4' : 'bg-label')}
+                      style={{
+                        height: `${Math.max(6, (paused ? 0 : level) * 70 * (0.35 + 0.65 * Math.abs(Math.sin(i * 1.7 + elapsed))))}px`,
+                      }}
+                    />
+                  ))}
+                </div>
+                <div className="flex items-center gap-9">
+                  <button
+                    type="button"
+                    onClick={() => photoInput.current?.click()}
+                    disabled={stopping}
+                    className="bg-fill-2 text-label hover:bg-fill flex h-14 w-14 items-center justify-center rounded-full transition-colors disabled:opacity-40"
+                    aria-label="Prendre une photo (tableau, diapo)"
+                  >
+                    <Camera className="h-6 w-6" aria-hidden />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void stop()}
+                    disabled={stopping}
+                    className="bg-sys-red flex h-[76px] w-[76px] items-center justify-center rounded-full text-white transition-transform active:scale-95 disabled:opacity-60"
+                    aria-label="Terminer et transcrire"
+                  >
+                    {stopping ? (
+                      <Loader2 className="h-7 w-7 animate-spin" aria-hidden />
+                    ) : (
+                      <Square className="h-6 w-6 fill-current" aria-hidden />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={togglePause}
+                    disabled={stopping || cut}
+                    className="bg-fill-2 text-label hover:bg-fill flex h-14 w-14 items-center justify-center rounded-full transition-colors disabled:opacity-40"
+                    aria-label={paused ? 'Reprendre' : 'Pause'}
+                  >
+                    {paused ? (
+                      <Play className="h-[22px] w-[22px] fill-current" aria-hidden />
+                    ) : (
+                      <Pause className="h-[22px] w-[22px] fill-current" aria-hidden />
+                    )}
+                  </button>
+                  <input
+                    ref={photoInput}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) void addPhoto(f);
+                    }}
+                  />
+                </div>
+                <p className="text-label-2 text-footnote mt-9 max-w-xs">
+                  Garde Nova ouvert. Le son va sur la machine maison par morceaux de 30 s, et repart
+                  si le réseau coupe.
+                </p>
+              </>
+            )}
+          </div>
+        );
+      }}
+    </Sheet>
   );
 }
 
@@ -763,7 +854,7 @@ function PageTasks({ noteId, title }: { noteId: string; title: string }) {
                 aria-label={t.title}
                 onClick={() => void toggle(t)}
                 className={cx(
-                  'flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border-2 transition-colors',
+                  'hit-44 relative flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border-2 transition-colors',
                   t.done ? 'bg-sys-blue border-sys-blue' : 'border-label-3 hover:border-sys-blue'
                 )}
               >
@@ -774,7 +865,7 @@ function PageTasks({ noteId, title }: { noteId: string; title: string }) {
                 onClick={() => gotoTodo(t.id)}
                 title="Ouvrir dans la Todo"
                 className={cx(
-                  'text-subhead min-w-0 flex-1 text-left',
+                  'text-body lg:text-subhead min-w-0 flex-1 text-left',
                   t.done ? 'text-label-3 line-through' : 'text-label'
                 )}
               >
@@ -791,7 +882,7 @@ function PageTasks({ noteId, title }: { noteId: string; title: string }) {
                 <span
                   className={cx(
                     'text-caption shrink-0',
-                    t.remind_at && !t.done ? 'text-sys-orange' : 'text-label-3'
+                    !t.done && todoBucket(t) === 'retard' ? 'text-sys-red' : 'text-label-2'
                   )}
                 >
                   {when}
@@ -811,9 +902,9 @@ function PageTasks({ noteId, title }: { noteId: string; title: string }) {
           <input
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="Ajouter une tâche pour cette page (« réviser vendredi »)"
+            placeholder="Ajouter une tâche"
             aria-label="Nouvelle tâche liée à la page"
-            className="text-label placeholder:text-label-3 text-subhead h-9 min-w-0 flex-1 bg-transparent outline-none"
+            className="text-label placeholder:text-label-3 text-body lg:text-subhead h-9 min-w-0 flex-1 bg-transparent outline-none"
           />
         </form>
       </div>
@@ -1166,7 +1257,7 @@ function TrashDialog({
               </span>
               <button
                 type="button"
-                className="bg-fill-3 text-label text-footnote h-8 rounded-full px-3 font-medium"
+                className="bg-fill-3 text-label text-footnote hit-44 relative h-8 rounded-full px-3 font-medium"
                 onClick={async () => {
                   try {
                     await call(`/notes/trash/${p.id}/restore`, { method: 'POST' });
@@ -1183,7 +1274,7 @@ function TrashDialog({
                 type="button"
                 aria-label={`Supprimer définitivement « ${p.title} »`}
                 title="Supprimer définitivement"
-                className="text-sys-red hover:bg-fill-3 flex h-8 w-8 items-center justify-center rounded-full"
+                className="text-sys-red hover:bg-fill-3 hit-44 relative flex h-8 w-8 items-center justify-center rounded-full"
                 onClick={() => setPurging(p)}
               >
                 <Trash2 className="h-4 w-4" />
@@ -1211,7 +1302,7 @@ function TrashDialog({
             </button>
             <button
               type="button"
-              className="bg-sys-red text-footnote h-8 rounded-full px-3 font-semibold text-white"
+              className="text-footnote h-8 rounded-full bg-[#d70015] px-3 font-semibold text-white"
               onClick={async () => {
                 try {
                   await call(`/notes/trash/${purging.id}`, { method: 'DELETE' });
@@ -1291,6 +1382,10 @@ function PageSheet({
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [moving, setMoving] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const { titleRef, barRef, passed } = useTitlePassed<HTMLDivElement>(
+    note !== null && mode !== null
+  );
   const [todoItems, setTodoItems] = useState<string[] | null>(null);
   const [drawn, setDrawn] = useState(0);
   const plugins = useMemo(() => notesRehypePlugins(window.location.origin), []);
@@ -1410,6 +1505,7 @@ function PageSheet({
     [list]
   );
 
+  const back = <IconButton icon={ChevronLeft} label="Notes" onClick={onBack} />;
   if (missing) {
     return (
       <div className="py-10 text-center">
@@ -1425,9 +1521,12 @@ function PageSheet({
   }
   if (!note || !mode) {
     return (
-      <p className="text-label-2 flex items-center gap-2 py-10" role="status">
-        <Loader2 className="h-4 w-4 animate-spin" /> Ouverture de la page…
-      </p>
+      <>
+        <TopBar title="" leading={back} className="-mx-4 lg:hidden" />
+        <p className="text-label-2 flex items-center gap-2 py-10" role="status">
+          <Loader2 className="h-4 w-4 animate-spin" /> Ouverture de la page…
+        </p>
+      </>
     );
   }
 
@@ -1441,7 +1540,7 @@ function PageSheet({
   const tabs = [
     ['notes', 'Notes'],
     ['transcript', 'Transcription'],
-    ...(note.photos.length ? [['photos', `Photos (${note.photos.length})`]] : []),
+    ...(note.photos.length ? [['photos', 'Photos']] : []),
   ] as [typeof tab, string][];
   const action =
     'bg-fill-3 hover:bg-fill-2 text-label text-footnote inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 font-medium disabled:opacity-50';
@@ -1567,7 +1666,7 @@ function PageSheet({
   const reader = (
     <article
       onClickCapture={onReadClick}
-      className="text-label [&_a]:text-sys-blue [&_code]:bg-fill-3 [&_blockquote]:border-sys-blue/60 [&_strong]:text-label [&_input[type=checkbox]]:accent-sys-blue [&_li:has(>input:checked)]:text-label-3 mt-2 max-w-none text-[16px] leading-relaxed [overflow-wrap:anywhere] lg:text-[15px] [&_:is(h1,h2,h3)]:mt-6 [&_:is(h1,h2,h3)]:mb-2 [&_:is(h1,h2,h3)]:font-semibold [&_:is(h1,h2,h3):first-child]:mt-0 [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_code]:rounded-md [&_code]:px-1 [&_h1]:text-[24px] [&_h2]:text-[20px] [&_h3]:text-[17px] [&_img]:my-3 [&_img]:max-h-[60vh] [&_img]:rounded-[14px] [&_input[type=checkbox]]:h-4 [&_input[type=checkbox]]:w-4 [&_input[type=checkbox]]:align-[-2px] [&_li_ol]:pl-5 [&_li_ul]:pl-5 [&_li:has(>input:checked)]:line-through"
+      className="text-label [&_a]:text-sys-blue [&_code]:bg-fill-3 [&_blockquote]:border-sys-blue/60 [&_strong]:text-label [&_input[type=checkbox]]:accent-sys-blue [&_li:has(>input:checked)]:text-label-3 mt-2 max-w-none text-[16px] leading-relaxed [overflow-wrap:anywhere] lg:text-[15px] [&_:is(h1,h2,h3)]:mt-6 [&_:is(h1,h2,h3)]:mb-2 [&_:is(h1,h2,h3)]:font-semibold [&_:is(h1,h2,h3):first-child]:mt-0 [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_code]:rounded-md [&_code]:px-1 [&_h1]:text-[24px] [&_h2]:text-[20px] [&_h3]:text-[17px] [&_img]:my-3 [&_img]:max-h-[60vh] [&_img]:rounded-[14px] [&_input[type=checkbox]]:h-4 [&_input[type=checkbox]]:w-4 [&_input[type=checkbox]]:align-[-2px] [&_li_ol]:pl-5 [&_li_ul]:pl-5"
     >
       {note.markdown.trim() ? (
         <Streamdown key={drawn} rehypePlugins={plugins}>
@@ -1616,366 +1715,396 @@ function PageSheet({
       />
     );
 
-  return (
-    <div className="pt-4 pb-10 lg:pt-0">
-      <nav
-        aria-label="Chemin"
-        className="text-label-2 text-footnote mb-3 flex min-w-0 items-center gap-1"
+  // Étoile et menu : dans la barre du haut au téléphone, au bout du chemin sur grand écran.
+  const pageActions = (
+    <BarActions>
+      <button
+        type="button"
+        onClick={() => void run('fav', () => patch({ favorite: !meta?.favorite }))}
+        aria-pressed={Boolean(meta?.favorite)}
+        aria-label={meta?.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+        title={meta?.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+        className="hit-44 relative flex h-10 w-10 items-center justify-center rounded-full hover:bg-white/[0.08] lg:h-9 lg:w-9"
       >
-        <button
-          type="button"
-          onClick={onBack}
-          className="text-sys-blue hit-44 relative inline-flex shrink-0 items-center gap-1 lg:hidden"
-        >
-          <ArrowLeft className="h-4 w-4" /> Notes
-        </button>
-        <button
-          type="button"
-          onClick={onBack}
-          className="hover:text-label hidden shrink-0 lg:inline"
-        >
-          Notes
-        </button>
-        {trail.map((p) => (
-          <span key={p.id} className="flex min-w-0 items-center gap-1">
-            <ChevronRight className="text-label-4 h-3 w-3 shrink-0" />
-            <button
-              type="button"
-              onClick={() => onOpen(p.id)}
-              className="hover:text-label truncate"
-            >
-              {p.icon ? `${p.icon} ` : ''}
-              {p.title}
-            </button>
-          </span>
-        ))}
-        <span className="flex-1" />
-        <span className="text-label-3 text-caption shrink-0" aria-live="polite">
-          {saveState === 'saving'
-            ? 'Enregistrement…'
-            : saveState === 'dirty'
-              ? 'Modifiée'
-              : saveState === 'error'
-                ? 'Non enregistrée'
-                : canEdit && tab === 'notes'
-                  ? 'Enregistrée'
-                  : ''}
-        </span>
-      </nav>
-
-      <div className="flex items-start gap-2">
-        <GlassMenu
-          label="Icône de la page"
-          trigger={(open, toggle) => (
-            <button
-              type="button"
-              aria-haspopup="menu"
-              aria-expanded={open}
-              onClick={toggle}
-              aria-label="Changer l’icône"
-              title="Changer l’icône"
-              className="hover:bg-fill-3 flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] text-[28px]"
-            >
-              {note.icon || (
-                <PageIcon note={{ icon: '', source: note.source }} className="h-6 w-6" />
-              )}
-            </button>
+        <Star
+          aria-hidden
+          className={cx(
+            'h-[18px] w-[18px] lg:h-4 lg:w-4',
+            meta?.favorite ? 'fill-sys-yellow text-sys-yellow' : 'text-label'
           )}
-        >
-          {(close) => (
-            <div className="w-64 p-1">
-              <div className="grid grid-cols-8 gap-0.5">
-                {ICONS.map((ic) => (
-                  <button
-                    key={ic}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      close();
-                      void run('icon', () => patch({ icon: clipIcon(ic) }));
-                    }}
-                    className="hover:bg-fill-3 flex h-8 w-8 items-center justify-center rounded-md text-[18px]"
-                  >
-                    {ic}
-                  </button>
-                ))}
-              </div>
-              {note.icon && (
-                <button
-                  type="button"
-                  role="menuitem"
+        />
+      </button>
+      <GlassMenu
+        align="end"
+        label="Actions de la page"
+        // Écran bas (paysage) : la barre du haut est collée, le menu défile donc sur lui-même.
+        className="max-h-[calc(100dvh-9.5rem)] w-72 overflow-y-auto overscroll-contain"
+        trigger={(open, toggle) => (
+          <IconButton
+            bare
+            icon={Ellipsis}
+            label="Actions de la page"
+            popup="menu"
+            expanded={open}
+            onClick={toggle}
+          />
+        )}
+      >
+        {(close) => (
+          <>
+            <MenuItem
+              action
+              icon={FilePlus}
+              label="Nouvelle sous-page"
+              onClick={() => {
+                close();
+                void onCreate(id, '', true).catch((e: Error) => toast.error(e.message));
+              }}
+            />
+            {meta && (
+              <MenuItem
+                action
+                icon={FolderInput}
+                label="Déplacer vers…"
+                onClick={() => {
+                  close();
+                  setMoving(true);
+                }}
+              />
+            )}
+            {canEdit && (
+              <MenuItem
+                action
+                icon={CopyPlus}
+                label="Dupliquer"
+                onClick={() => {
+                  close();
+                  void run('dup', async () => {
+                    await freshMarkdown();
+                    const c = await call<NoteMeta>(`/notes/${id}/duplicate`, { method: 'POST' });
+                    onChanged();
+                    toast.success('Page dupliquée', {
+                      action: { label: 'Ouvrir', onClick: () => onOpen(c.id) },
+                    });
+                  });
+                }}
+              />
+            )}
+            <MenuItem
+              action
+              icon={Smile}
+              label="Changer l’icône"
+              onClick={() => {
+                close();
+                setPicking(true);
+              }}
+            />
+            {tab === 'notes' && canEdit && (
+              <MenuItem
+                action
+                icon={mode === 'page' ? Hash : FileText}
+                label={mode === 'page' ? 'Écrire en Markdown' : 'Revenir à la mise en page'}
+                onClick={() => {
+                  close();
+                  setModeSaved(mode === 'page' ? 'markdown' : 'page');
+                }}
+              />
+            )}
+            <MenuSeparator />
+            {note.markdown && (
+              <MenuItem
+                action
+                icon={Copy}
+                label="Copier le Markdown"
+                onClick={() => {
+                  close();
+                  const text = handle.current?.text() ?? note.markdown;
+                  void navigator.clipboard
+                    .writeText(`# ${note.title}\n\n${text}`)
+                    .then(() => toast.success('Markdown copié'))
+                    .catch(() => toast.error('Copie impossible'));
+                }}
+              />
+            )}
+            {note.markdown && (
+              <MenuItem
+                action
+                icon={Download}
+                label="Exporter en .md"
+                onClick={() => {
+                  close();
+                  const text = handle.current?.text() ?? note.markdown;
+                  const a = document.createElement('a');
+                  a.href = URL.createObjectURL(
+                    new Blob([`# ${note.title}\n\n${text}`], { type: 'text/markdown' })
+                  );
+                  a.download = `${note.title.replace(/[\\/:*?"<>|]/g, '-')}.md`;
+                  a.click();
+                  window.setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+                }}
+              />
+            )}
+            {actions.length > 0 && (
+              <MenuItem
+                action
+                icon={ListPlus}
+                label="Ajouter à la Todo"
+                hint={`${actions.length} action${actions.length > 1 ? 's' : ''}`}
+                onClick={() => {
+                  close();
+                  setTodoItems(noteActions(handle.current?.text() ?? note.markdown));
+                }}
+              />
+            )}
+            {note.transcript && !working && (
+              <MenuItem
+                action
+                icon={RefreshCw}
+                label="Rédiger de nouveau"
+                hint="L’IA réécrit les notes depuis la transcription"
+                onClick={() => {
+                  close();
+                  void run('rewrite', async () => {
+                    await call(`/notes/${id}/retry`, {
+                      method: 'POST',
+                      body: JSON.stringify({ step: 'writing' }),
+                    });
+                    await load();
+                    toast('Nouvelle rédaction lancée');
+                  });
+                }}
+              />
+            )}
+            {/* Enregistrée ici en ce moment : la supprimer couperait le micro et perdrait la suite. */}
+            {!working && !recordingHere && (
+              <>
+                <MenuSeparator />
+                <MenuItem
+                  action
+                  icon={Trash2}
+                  tone="text-sys-red"
+                  label="Supprimer"
                   onClick={() => {
                     close();
-                    void run('icon', () => patch({ icon: '' }));
+                    setConfirmDelete(true);
                   }}
-                  className="text-label-2 hover:bg-fill-3 mt-1 w-full rounded-md px-2 py-1.5 text-left text-[13px]"
+                />
+              </>
+            )}
+          </>
+        )}
+      </GlassMenu>
+    </BarActions>
+  );
+
+  return (
+    <div ref={barRef} className="contents">
+      <TopBar
+        title={note.title}
+        titleShown={passed}
+        solid={passed}
+        leading={back}
+        actions={pageActions}
+        className="sticky top-0 z-[15] -mx-4 lg:hidden"
+      />
+      <div className="pb-10">
+        <nav
+          aria-label="Chemin"
+          className={cx(
+            // Au-dessus de la barre d'outils collée : le menu « … » descend dessus.
+            'text-label-2 text-footnote mb-2 min-w-0 items-center gap-1 lg:relative lg:z-20 lg:mb-4 lg:flex',
+            trail.length ? 'flex' : 'hidden'
+          )}
+        >
+          <button
+            type="button"
+            onClick={onBack}
+            className="hover:text-label hidden shrink-0 lg:inline"
+          >
+            Notes
+          </button>
+          {trail.map((p, i) => (
+            <span key={p.id} className="flex min-w-0 items-center gap-1">
+              <ChevronRight
+                className={cx('text-label-4 h-3 w-3 shrink-0', i === 0 && 'hidden lg:block')}
+                aria-hidden
+              />
+              <button
+                type="button"
+                onClick={() => onOpen(p.id)}
+                className="hover:text-label hit-44 relative min-w-0"
+              >
+                <span className="block truncate">
+                  {p.icon ? `${p.icon} ` : ''}
+                  {p.title}
+                </span>
+              </button>
+            </span>
+          ))}
+          <span className="flex-1" />
+          <span className="hidden lg:block">{pageActions}</span>
+        </nav>
+
+        <div ref={titleRef} className="flex items-center gap-2">
+          {note.icon && (
+            <button
+              type="button"
+              onClick={() => setPicking(true)}
+              aria-label="Changer l’icône"
+              title="Changer l’icône"
+              className="hover:bg-fill-3 hit-44 relative -ml-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] text-[28px]"
+            >
+              {note.icon}
+            </button>
+          )}
+          <input
+            key={`t-${note.title}`}
+            defaultValue={fresh ? '' : note.title}
+            // Nouvelle page : on tape d'abord son titre, puis Entrée passe au contenu (comme dans Notion).
+            autoFocus={fresh}
+            placeholder="Sans titre"
+            aria-label="Titre de la page"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || (e.key === 'ArrowDown' && written)) {
+                e.preventDefault();
+                bodyAfterTitle.current = true;
+                e.currentTarget.blur();
+                focusPageText();
+              }
+            }}
+            onChange={(e) => {
+              titleDraft.current = e.target.value;
+              window.clearTimeout(titleTimer.current);
+              titleTimer.current = window.setTimeout(() => flushTitle.current(), 800);
+            }}
+            onBlur={(e) => {
+              window.clearTimeout(titleTimer.current);
+              titleDraft.current = null;
+              const v = e.target.value.trim() || 'Sans titre';
+              const refocus = bodyAfterTitle.current;
+              bodyAfterTitle.current = false;
+              if (v !== note.title)
+                void run('title', () => patch({ title: v })).then(() => {
+                  if (refocus && document.activeElement === document.body)
+                    requestAnimationFrame(focusPageText);
+                });
+            }}
+            className="text-label text-title1 placeholder:text-label-4 min-w-0 flex-1 bg-transparent font-bold tracking-tight outline-none"
+          />
+        </div>
+
+        <div className="text-label-2 text-footnote mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1">
+          <span>
+            {noteDate(note.created)}
+            {note.duration_s ? `, ${audioLength(note.duration_s)} d’audio` : ''}
+            {tasks.total > 0 &&
+              `, ${tasks.done} tâche${tasks.done > 1 ? 's' : ''} sur ${tasks.total}`}
+          </span>
+          {!written && (
+            <input
+              key={`s-${note.subject}`}
+              defaultValue={note.subject}
+              placeholder="Matière"
+              aria-label="Matière"
+              onBlur={(e) => {
+                const v = e.target.value.trim();
+                if (v !== note.subject) void run('subject', () => patch({ subject: v }));
+              }}
+              className="bg-fill-3 text-label placeholder:text-label-3 h-7 w-36 rounded-full px-3 text-[16px] outline-none lg:h-6 lg:text-[13px]"
+            />
+          )}
+          {/* Dit seulement ce qui ne va pas : l'enregistrement se fait tout seul. */}
+          <span className="text-sys-red" aria-live="polite">
+            {saveState === 'error' ? 'Non enregistrée' : ''}
+          </span>
+        </div>
+
+        {working && (
+          <div className="cell rounded-card mt-4 px-4 py-3">
+            <p className="text-label text-subhead">
+              {note.step === 'queued'
+                ? 'En attente de traitement (une note à la fois)…'
+                : note.step === 'transcribing'
+                  ? 'Transcription sur la machine maison…'
+                  : 'L’IA rédige les notes…'}
+            </p>
+            <div className="bg-fill-3 mt-2 h-1.5 overflow-hidden rounded-full">
+              <div
+                className={cx(
+                  'bg-sys-blue h-full rounded-full transition-all',
+                  note.step !== 'transcribing' && 'animate-pulse'
+                )}
+                style={{
+                  width: `${note.step === 'writing' ? 100 : Math.max(4, Math.round(note.progress * 100))}%`,
+                }}
+              />
+            </div>
+            <p className="text-label-3 text-caption mt-2">
+              Tu peux fermer la page : la note continue sur la machine maison.
+            </p>
+          </div>
+        )}
+        {note.step === 'error' && (
+          <div role="alert" className="bg-sys-red/10 mt-4 rounded-[14px] px-4 py-3">
+            <p className="text-sys-red text-subhead">{note.error || 'Traitement interrompu'}</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                className={action}
+                disabled={busy !== null}
+                onClick={() =>
+                  void run('retry', async () => {
+                    await call(`/notes/${id}/retry`, {
+                      method: 'POST',
+                      body: JSON.stringify({ step: note.transcript ? 'writing' : 'transcribing' }),
+                    });
+                    await load();
+                  })
+                }
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Réessayer
+              </button>
+              {!note.markdown && !note.transcript && (
+                <button
+                  type="button"
+                  className={cx(action, 'text-sys-red')}
+                  onClick={() => setConfirmDelete(true)}
                 >
-                  Retirer l’icône
+                  <Trash2 className="h-3.5 w-3.5" /> Supprimer
                 </button>
               )}
             </div>
-          )}
-        </GlassMenu>
-        <input
-          key={`t-${note.title}`}
-          defaultValue={fresh ? '' : note.title}
-          // Nouvelle page : on tape d'abord son titre, puis Entrée passe au contenu (comme dans Notion).
-          autoFocus={fresh}
-          placeholder="Sans titre"
-          aria-label="Titre de la page"
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || (e.key === 'ArrowDown' && written)) {
-              e.preventDefault();
-              bodyAfterTitle.current = true;
-              e.currentTarget.blur();
-              focusPageText();
-            }
-          }}
-          onChange={(e) => {
-            titleDraft.current = e.target.value;
-            window.clearTimeout(titleTimer.current);
-            titleTimer.current = window.setTimeout(() => flushTitle.current(), 800);
-          }}
-          onBlur={(e) => {
-            window.clearTimeout(titleTimer.current);
-            titleDraft.current = null;
-            const v = e.target.value.trim() || 'Sans titre';
-            const refocus = bodyAfterTitle.current;
-            bodyAfterTitle.current = false;
-            if (v !== note.title)
-              void run('title', () => patch({ title: v })).then(() => {
-                if (refocus && document.activeElement === document.body)
-                  requestAnimationFrame(focusPageText);
-              });
-          }}
-          className="text-label text-title2 lg:text-title1 placeholder:text-label-4 min-w-0 flex-1 bg-transparent py-1 font-bold tracking-tight outline-none"
-        />
-        <button
-          type="button"
-          onClick={() => void run('fav', () => patch({ favorite: !meta?.favorite }))}
-          aria-pressed={Boolean(meta?.favorite)}
-          aria-label={meta?.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
-          title={meta?.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
-          className="hover:bg-fill-3 flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
-        >
-          <Star
-            className={cx(
-              'h-5 w-5',
-              meta?.favorite ? 'fill-sys-yellow text-sys-yellow' : 'text-label-3'
-            )}
-          />
-        </button>
-        <GlassMenu
-          align="end"
-          label="Actions de la page"
-          trigger={(open, toggle) => (
-            <button
-              type="button"
-              aria-haspopup="menu"
-              aria-expanded={open}
-              onClick={toggle}
-              aria-label="Actions de la page"
-              className="hover:bg-fill-3 text-label-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
-            >
-              <MoreHorizontal className="h-5 w-5" />
-            </button>
-          )}
-        >
-          {(close) => (
-            <>
-              <MenuItem
-                action
-                icon={FilePlus}
-                label="Nouvelle sous-page"
-                onClick={() => {
-                  close();
-                  void onCreate(id, '', true).catch((e: Error) => toast.error(e.message));
-                }}
-              />
-              {meta && (
-                <MenuItem
-                  action
-                  icon={FolderInput}
-                  label="Déplacer vers…"
-                  onClick={() => {
-                    close();
-                    setMoving(true);
-                  }}
-                />
-              )}
-              {canEdit && (
-                <MenuItem
-                  action
-                  icon={CopyPlus}
-                  label="Dupliquer"
-                  onClick={() => {
-                    close();
-                    void run('dup', async () => {
-                      await freshMarkdown();
-                      const c = await call<NoteMeta>(`/notes/${id}/duplicate`, { method: 'POST' });
-                      onChanged();
-                      toast.success('Page dupliquée', {
-                        action: { label: 'Ouvrir', onClick: () => onOpen(c.id) },
-                      });
-                    });
-                  }}
-                />
-              )}
-              <MenuSeparator />
-              {note.markdown && (
-                <MenuItem
-                  action
-                  icon={Copy}
-                  label="Copier le Markdown"
-                  onClick={() => {
-                    close();
-                    const text = handle.current?.text() ?? note.markdown;
-                    void navigator.clipboard
-                      .writeText(`# ${note.title}\n\n${text}`)
-                      .then(() => toast.success('Markdown copié'))
-                      .catch(() => toast.error('Copie impossible'));
-                  }}
-                />
-              )}
-              {note.markdown && (
-                <MenuItem
-                  action
-                  icon={Download}
-                  label="Exporter en .md"
-                  onClick={() => {
-                    close();
-                    const text = handle.current?.text() ?? note.markdown;
-                    const a = document.createElement('a');
-                    a.href = URL.createObjectURL(
-                      new Blob([`# ${note.title}\n\n${text}`], { type: 'text/markdown' })
-                    );
-                    a.download = `${note.title.replace(/[\\/:*?"<>|]/g, '-')}.md`;
-                    a.click();
-                    window.setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-                  }}
-                />
-              )}
-              {actions.length > 0 && (
-                <MenuItem
-                  action
-                  icon={ListPlus}
-                  label="Ajouter à la Todo"
-                  hint={`${actions.length} action${actions.length > 1 ? 's' : ''}`}
-                  onClick={() => {
-                    close();
-                    setTodoItems(noteActions(handle.current?.text() ?? note.markdown));
-                  }}
-                />
-              )}
-              {note.transcript && !working && (
-                <MenuItem
-                  action
-                  icon={RefreshCw}
-                  label="Rédiger de nouveau"
-                  hint="L’IA réécrit les notes depuis la transcription"
-                  onClick={() => {
-                    close();
-                    void run('rewrite', async () => {
-                      await call(`/notes/${id}/retry`, {
-                        method: 'POST',
-                        body: JSON.stringify({ step: 'writing' }),
-                      });
-                      await load();
-                      toast('Nouvelle rédaction lancée');
-                    });
-                  }}
-                />
-              )}
-              {!working && (
-                <>
-                  <MenuSeparator />
-                  <MenuItem
-                    action
-                    icon={Trash2}
-                    tone="text-sys-red"
-                    label="Supprimer"
-                    onClick={() => {
-                      close();
-                      setConfirmDelete(true);
-                    }}
-                  />
-                </>
-              )}
-            </>
-          )}
-        </GlassMenu>
-      </div>
-
-      <div className="text-label-2 text-footnote mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-        {!written && (
-          <input
-            key={`s-${note.subject}`}
-            defaultValue={note.subject}
-            placeholder="Matière"
-            aria-label="Matière"
-            onBlur={(e) => {
-              const v = e.target.value.trim();
-              if (v !== note.subject) void run('subject', () => patch({ subject: v }));
-            }}
-            className="bg-fill-3 text-label w-36 rounded-full px-2.5 py-0.5 outline-none"
-          />
-        )}
-        <span>{dayLabel(note.created)}</span>
-        {note.duration_s ? <span>· {clock(note.duration_s)} d’audio</span> : null}
-        {tasks.total > 0 && (
-          <span className={cx(tasks.done === tasks.total && 'text-sys-green')}>
-            · {tasks.done}/{tasks.total} fait{tasks.done > 1 ? 's' : ''}
-          </span>
-        )}
-        {note.step !== 'done' && <StepChip step={note.step} progress={note.progress} />}
-      </div>
-
-      {working && (
-        <div className="cell rounded-card mt-4 px-4 py-3">
-          <p className="text-label text-subhead">
-            {note.step === 'queued'
-              ? 'En attente de traitement (une note à la fois)…'
-              : note.step === 'transcribing'
-                ? 'Transcription sur la machine maison…'
-                : 'L’IA rédige les notes…'}
-          </p>
-          <div className="bg-fill-3 mt-2 h-1.5 overflow-hidden rounded-full">
-            <div
-              className={cx(
-                'bg-sys-blue h-full rounded-full transition-all',
-                note.step !== 'transcribing' && 'animate-pulse'
-              )}
-              style={{
-                width: `${note.step === 'writing' ? 100 : Math.max(4, Math.round(note.progress * 100))}%`,
-              }}
-            />
           </div>
-          <p className="text-label-3 text-caption mt-2">
-            Tu peux fermer la page : la note continue sur la machine maison.
+        )}
+        {note.step === 'recording' && !recordingHere && recordingElsewhere(note) && (
+          <p
+            role="status"
+            className="bg-sys-blue/10 text-sys-blue text-subhead mt-4 rounded-[14px] px-4 py-3"
+          >
+            Enregistrement en cours sur un autre appareil : la transcription partira quand il sera
+            terminé là-bas.
           </p>
-        </div>
-      )}
-      {note.step === 'error' && (
-        <div role="alert" className="bg-sys-red/10 mt-4 rounded-[14px] px-4 py-3">
-          <p className="text-sys-red text-subhead">{note.error || 'Traitement interrompu'}</p>
-          <div className="mt-2 flex flex-wrap gap-2">
-            <button
-              type="button"
-              className={action}
-              disabled={busy !== null}
-              onClick={() =>
-                void run('retry', async () => {
-                  await call(`/notes/${id}/retry`, {
-                    method: 'POST',
-                    body: JSON.stringify({ step: note.transcript ? 'writing' : 'transcribing' }),
-                  });
-                  await load();
-                })
-              }
-            >
-              <RefreshCw className="h-3.5 w-3.5" /> Réessayer
-            </button>
-            {!note.markdown && !note.transcript && (
+        )}
+        {note.step === 'recording' && !recordingHere && !recordingElsewhere(note) && (
+          <div role="alert" className="bg-sys-orange/10 mt-4 rounded-[14px] px-4 py-3">
+            <p className="text-sys-orange text-subhead">
+              Enregistrement interrompu (page fermée ou téléphone éteint). Ce qui a été reçu peut
+              encore être transcrit.
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                className={action}
+                disabled={busy !== null}
+                onClick={() =>
+                  void run('finish', async () => {
+                    await call(`/notes/${id}/finish`, { method: 'POST' });
+                    await load();
+                  })
+                }
+              >
+                <FileAudio className="h-3.5 w-3.5" /> Transcrire ce qui a été reçu
+              </button>
               <button
                 type="button"
                 className={cx(action, 'text-sys-red')}
@@ -1983,355 +2112,310 @@ function PageSheet({
               >
                 <Trash2 className="h-3.5 w-3.5" /> Supprimer
               </button>
-            )}
-          </div>
-        </div>
-      )}
-      {note.step === 'recording' && !recordingHere && recordingElsewhere(note) && (
-        <p
-          role="status"
-          className="bg-sys-blue/10 text-sys-blue text-subhead mt-4 rounded-[14px] px-4 py-3"
-        >
-          Enregistrement en cours sur un autre appareil : la transcription partira quand il sera
-          terminé là-bas.
-        </p>
-      )}
-      {note.step === 'recording' && !recordingHere && !recordingElsewhere(note) && (
-        <div role="alert" className="bg-sys-orange/10 mt-4 rounded-[14px] px-4 py-3">
-          <p className="text-sys-orange text-subhead">
-            Enregistrement interrompu (page fermée ou téléphone éteint). Ce qui a été reçu peut
-            encore être transcrit.
-          </p>
-          <div className="mt-2 flex flex-wrap gap-2">
-            <button
-              type="button"
-              className={action}
-              disabled={busy !== null}
-              onClick={() =>
-                void run('finish', async () => {
-                  await call(`/notes/${id}/finish`, { method: 'POST' });
-                  await load();
-                })
-              }
-            >
-              <FileAudio className="h-3.5 w-3.5" /> Transcrire ce qui a été reçu
-            </button>
-            <button
-              type="button"
-              className={cx(action, 'text-sys-red')}
-              onClick={() => setConfirmDelete(true)}
-            >
-              <Trash2 className="h-3.5 w-3.5" /> Supprimer
-            </button>
-          </div>
-        </div>
-      )}
-
-      {!written && note.step === 'done' && !note.actions_seen && actions.length > 0 && (
-        <div className="bg-sys-blue/10 mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] px-4 py-3">
-          <ListPlus className="text-sys-blue h-5 w-5 shrink-0" />
-          <p className="text-label text-subhead min-w-0 flex-1">
-            {actions.length} action{actions.length > 1 ? 's' : ''} ou devoir
-            {actions.length > 1 ? 's' : ''} dans ces notes : ajoute-les à la Todo, liés à cette
-            page.
-          </p>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              className="bg-sys-blue-fill text-footnote h-9 rounded-full px-3.5 font-semibold text-white"
-              onClick={() => setTodoItems(actions)}
-            >
-              Choisir
-            </button>
-            <button
-              type="button"
-              className={action}
-              onClick={() => void run('seen', () => patch({ actions_seen: true }))}
-            >
-              Ignorer
-            </button>
-          </div>
-        </div>
-      )}
-      {conflict && (
-        <div role="alert" className="bg-sys-orange/10 mt-4 rounded-[14px] px-4 py-3">
-          <p className="text-sys-orange text-subhead">
-            Cette page a été modifiée sur un autre appareil pendant que tu écrivais. Tes dernières
-            modifications ne sont pas encore enregistrées.
-          </p>
-          <div className="mt-2 flex flex-wrap gap-2">
-            <button
-              type="button"
-              className={action}
-              onClick={() =>
-                void run('mine', async () => {
-                  await saveMarkdown(
-                    handle.current?.text() ?? liveMd.current ?? note.markdown,
-                    true
-                  );
-                  setSaveState('saved');
-                  toast.success('Ta version est enregistrée');
-                })
-              }
-            >
-              Garder ma version
-            </button>
-            <button
-              type="button"
-              className={action}
-              onClick={() => void run('theirs', reloadFromServer)}
-            >
-              Prendre l’autre version
-            </button>
-          </div>
-        </div>
-      )}
-      {showBody && (
-        <>
-          <div className="mt-4 flex flex-wrap items-center gap-2">
-            {!written &&
-              tabs.map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setTab(key)}
-                  aria-pressed={tab === key}
-                  className={cx(
-                    'text-footnote h-8 rounded-full px-3 font-medium',
-                    tab === key ? 'bg-label text-black' : 'bg-fill-3 text-label-2'
-                  )}
-                >
-                  {label}
-                </button>
-              ))}
-            <span className="flex-1" />
-            {tab === 'notes' && canEdit && (
-              <Segmented
-                size="sm"
-                label="Mode de la page"
-                value={mode}
-                onChange={setModeSaved}
-                options={[
-                  {
-                    id: 'page',
-                    label: 'Page',
-                    icon: FileText,
-                    title: 'Le Markdown prend forme en tapant',
-                  },
-                  {
-                    id: 'markdown',
-                    label: 'Markdown',
-                    icon: Hash,
-                    title: 'Le texte Markdown brut',
-                  },
-                ]}
-              />
-            )}
-          </div>
-
-          {tab === 'notes' &&
-            (canEdit ? (
-              <div id="note-body" className="mt-3">
-                {editor}
-              </div>
-            ) : (
-              reader
-            ))}
-
-          {tab === 'transcript' && !written && (
-            <article className="text-label-2 [&_strong]:text-label-3 mt-4 text-[15px] leading-relaxed [&_p]:mb-3">
-              <Streamdown rehypePlugins={plugins}>
-                {note.transcript.replace(/^# .*\n/, '') || 'Pas encore de transcription.'}
-              </Streamdown>
-            </article>
-          )}
-
-          {tab === 'photos' && !written && (
-            <div className="mt-4 grid grid-cols-2 gap-2 lg:grid-cols-3">
-              {note.photos.map((p) => (
-                <a
-                  key={p.file}
-                  href={`${API}/notes/${id}/files/${p.file}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="relative block overflow-hidden rounded-[14px]"
-                >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={`${API}/notes/${id}/files/${p.file}`}
-                    alt={`Photo prise à ${p.at != null ? clock(p.at) : '?'}`}
-                    className="aspect-[4/3] w-full object-cover"
-                  />
-                  {p.at != null && (
-                    <span className="text-caption absolute bottom-1.5 left-1.5 rounded-full bg-black/60 px-2 py-0.5 text-white">
-                      {clock(p.at)}
-                    </span>
-                  )}
-                </a>
-              ))}
             </div>
-          )}
-          {note.writer && (
-            <p className="text-label-3 text-caption mt-3">
-              Notes rédigées par {note.writer === 'claude' ? 'Claude' : 'l’IA locale'}
-              {note.edited ? ', retouchées à la main' : ''}
-            </p>
-          )}
-        </>
-      )}
+          </div>
+        )}
 
-      {(children.length > 0 || (written && canEdit)) && (
-        <section className="mt-8">
-          <SectionHeader
-            aside={
+        {!written && note.step === 'done' && !note.actions_seen && actions.length > 0 && (
+          <div className="bg-sys-blue/10 mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] px-4 py-3">
+            <ListPlus className="text-sys-blue h-5 w-5 shrink-0" />
+            <p className="text-label text-subhead min-w-0 flex-1">
+              {actions.length} action{actions.length > 1 ? 's' : ''} ou devoir
+              {actions.length > 1 ? 's' : ''} dans ces notes : ajoute-les à la Todo, liés à cette
+              page.
+            </p>
+            <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() =>
-                  void onCreate(id, '', true).catch((e: Error) => toast.error(e.message))
-                }
-                className="text-sys-blue text-footnote inline-flex items-center gap-1 font-medium"
+                className="bg-sys-blue-fill text-footnote h-9 rounded-full px-3.5 font-semibold text-white"
+                onClick={() => setTodoItems(actions)}
               >
-                <Plus className="h-3.5 w-3.5" /> Sous-page
+                Choisir
               </button>
-            }
-          >
-            <span className="text-label-2 text-footnote font-semibold">
-              Sous-pages{children.length ? ` (${children.length})` : ''}
-            </span>
-          </SectionHeader>
-          {children.length > 0 ? (
-            <ul className="cell rounded-card divide-inset overflow-hidden [--sep-inset:48px]">
-              {children.map((c) => (
-                <li key={c.id}>
-                  <button
-                    type="button"
-                    onClick={() => onOpen(c.id)}
-                    className="cell-press hover:bg-cell-hover flex w-full items-center gap-3 px-4 py-2.5 text-left"
+              <button
+                type="button"
+                className={action}
+                onClick={() => void run('seen', () => patch({ actions_seen: true }))}
+              >
+                Ignorer
+              </button>
+            </div>
+          </div>
+        )}
+        {conflict && (
+          <div role="alert" className="bg-sys-orange/10 mt-4 rounded-[14px] px-4 py-3">
+            <p className="text-sys-orange text-subhead">
+              Cette page a été modifiée sur un autre appareil pendant que tu écrivais. Tes dernières
+              modifications ne sont pas encore enregistrées.
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                className={action}
+                onClick={() =>
+                  void run('mine', async () => {
+                    await saveMarkdown(
+                      handle.current?.text() ?? liveMd.current ?? note.markdown,
+                      true
+                    );
+                    setSaveState('saved');
+                    toast.success('Ta version est enregistrée');
+                  })
+                }
+              >
+                Garder ma version
+              </button>
+              <button
+                type="button"
+                className={action}
+                onClick={() => void run('theirs', reloadFromServer)}
+              >
+                Prendre l’autre version
+              </button>
+            </div>
+          </div>
+        )}
+        {showBody && (
+          <>
+            {/* Une note enregistrée seulement : une page écrite n'a que son texte. */}
+            {!written && (
+              <Segmented
+                label="Contenu de la note"
+                value={tab}
+                onChange={setTab}
+                options={tabs.map(([id, label]) => ({ id, label }))}
+                stretch
+                className="mt-4 mb-2 lg:w-fit"
+              />
+            )}
+
+            {tab === 'notes' &&
+              (canEdit ? (
+                <div id="note-body" className="mt-3">
+                  {editor}
+                </div>
+              ) : (
+                reader
+              ))}
+
+            {tab === 'transcript' && !written && (
+              <article className="text-label-2 [&_strong]:text-label-3 mt-4 text-[15px] leading-relaxed [&_p]:mb-3">
+                <Streamdown rehypePlugins={plugins}>
+                  {note.transcript.replace(/^# .*\n/, '') || 'Pas encore de transcription.'}
+                </Streamdown>
+              </article>
+            )}
+
+            {tab === 'photos' && !written && (
+              <div className="mt-4 grid grid-cols-2 gap-2 lg:grid-cols-3">
+                {note.photos.map((p) => (
+                  <a
+                    key={p.file}
+                    href={`${API}/notes/${id}/files/${p.file}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="relative block overflow-hidden rounded-[14px]"
                   >
-                    <span className="flex w-5 justify-center">
-                      <PageIcon note={c} />
-                    </span>
-                    <span className="text-label text-subhead min-w-0 flex-1 truncate">
-                      {c.title}
-                    </span>
-                    {(kids.get(c.id)?.length ?? 0) > 0 && (
-                      <span className="text-label-3 text-caption tabular-nums">
-                        {kids.get(c.id)!.length}
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={`${API}/notes/${id}/files/${p.file}`}
+                      alt={`Photo prise à ${p.at != null ? clock(p.at) : '?'}`}
+                      className="aspect-[4/3] w-full object-cover"
+                    />
+                    {p.at != null && (
+                      <span className="text-caption absolute bottom-1.5 left-1.5 rounded-full bg-black/60 px-2 py-0.5 text-white">
+                        {clock(p.at)}
                       </span>
                     )}
-                    <ChevronRight className="text-label-4 h-4 w-4 shrink-0" />
-                  </button>
+                  </a>
+                ))}
+              </div>
+            )}
+            {note.writer && (
+              <p className="text-label-3 text-caption mt-3">
+                Notes rédigées par {note.writer === 'claude' ? 'Claude' : 'l’IA locale'}
+                {note.edited ? ', retouchées à la main' : ''}
+              </p>
+            )}
+          </>
+        )}
+
+        {children.length > 0 && (
+          <section className="mt-8">
+            <SectionHeader
+              aside={
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onCreate(id, '', true).catch((e: Error) => toast.error(e.message))
+                  }
+                  className="text-sys-blue text-footnote hit-44 relative"
+                >
+                  Ajouter
+                </button>
+              }
+            >
+              <span className="text-label-2 text-footnote font-semibold">Sous-pages</span>
+            </SectionHeader>
+            <ul className="cell rounded-card divide-inset overflow-hidden">
+              {children.map((c) => (
+                <li key={c.id}>
+                  <NoteRow
+                    note={c}
+                    pages={kids.get(c.id)?.length ?? 0}
+                    onOpen={() => onOpen(c.id)}
+                  />
                 </li>
               ))}
             </ul>
-          ) : (
-            <p className="text-label-3 text-footnote">
-              Range ici les pages liées à celle-ci (chapitres, comptes rendus…).
-            </p>
-          )}
-        </section>
-      )}
+          </section>
+        )}
 
-      <PageTasks noteId={id} title={note.title} />
+        <PageTasks noteId={id} title={note.title} />
 
-      {note.backlinks.length > 0 && (
-        <section className="mt-6">
-          <p className="text-label-2 text-footnote mb-1.5 font-semibold">Mentionnée dans</p>
-          <div className="flex flex-wrap gap-1.5">
-            {note.backlinks.map((b) => (
+        {note.backlinks.length > 0 && (
+          <section className="mt-6">
+            <p className="text-label-2 text-footnote mb-1.5 font-semibold">Mentionnée dans</p>
+            <div className="flex flex-wrap gap-1.5">
+              {note.backlinks.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => onOpen(b.id)}
+                  className="bg-fill-3 text-label text-footnote inline-flex h-8 items-center gap-1.5 rounded-full px-3"
+                >
+                  {b.icon || <FileText className="text-label-3 h-3.5 w-3.5" />}
+                  {b.title}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {todoItems && (
+          <TodoDialog
+            title={note.title}
+            noteId={id}
+            items={todoItems}
+            onClose={() => {
+              setTodoItems(null);
+              if (!note.actions_seen) void patch({ actions_seen: true }).catch(() => undefined);
+            }}
+          />
+        )}
+        {moving && meta && (
+          <MoveDialog
+            note={meta}
+            list={list}
+            onClose={() => setMoving(false)}
+            onMove={(parent) => {
+              setMoving(false);
+              void run('move', async () => {
+                await patch({ parent });
+                toast.success(
+                  parent
+                    ? `Déplacée dans « ${list.find((n) => n.id === parent)?.title ?? 'la page'} »`
+                    : 'Déplacée à la racine'
+                );
+              });
+            }}
+          />
+        )}
+        {picking && (
+          <ModalDialog
+            labelledBy="note-icon"
+            onClose={() => setPicking(false)}
+            closeLabel="Annuler"
+          >
+            <h2 id="note-icon" className="text-title3 font-semibold">
+              Icône de la page
+            </h2>
+            <div className="grid grid-cols-8 gap-1">
+              {ICONS.map((ic) => (
+                <button
+                  key={ic}
+                  type="button"
+                  aria-label={ic}
+                  aria-pressed={note.icon === ic}
+                  onClick={() => {
+                    setPicking(false);
+                    void run('icon', () => patch({ icon: clipIcon(ic) }));
+                  }}
+                  className={cx(
+                    'hover:bg-fill-3 flex aspect-square items-center justify-center rounded-[10px] text-[24px] lg:text-[20px]',
+                    note.icon === ic && 'bg-fill-2'
+                  )}
+                >
+                  {ic}
+                </button>
+              ))}
+            </div>
+            {note.icon && (
               <button
-                key={b.id}
                 type="button"
-                onClick={() => onOpen(b.id)}
-                className="bg-fill-3 text-label text-footnote inline-flex h-8 items-center gap-1.5 rounded-full px-3"
+                onClick={() => {
+                  setPicking(false);
+                  void run('icon', () => patch({ icon: '' }));
+                }}
+                className="text-sys-red text-body lg:text-subhead mx-auto flex min-h-11 items-center px-4"
               >
-                {b.icon || <FileText className="text-label-3 h-3.5 w-3.5" />}
-                {b.title}
+                Retirer l’icône
               </button>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {todoItems && (
-        <TodoDialog
-          title={note.title}
-          noteId={id}
-          items={todoItems}
-          onClose={() => {
-            setTodoItems(null);
-            if (!note.actions_seen) void patch({ actions_seen: true }).catch(() => undefined);
-          }}
-        />
-      )}
-      {moving && meta && (
-        <MoveDialog
-          note={meta}
-          list={list}
-          onClose={() => setMoving(false)}
-          onMove={(parent) => {
-            setMoving(false);
-            void run('move', async () => {
-              await patch({ parent });
-              toast.success(
-                parent
-                  ? `Déplacée dans « ${list.find((n) => n.id === parent)?.title ?? 'la page'} »`
-                  : 'Déplacée à la racine'
-              );
-            });
-          }}
-        />
-      )}
-      {confirmDelete && (
-        <ModalDialog
-          labelledBy="note-del"
-          onClose={() => setConfirmDelete(false)}
-          closeLabel="Annuler"
-        >
-          <h2 id="note-del" className="text-title3 font-semibold">
-            Supprimer « {note.title} » ?
-          </h2>
-          <p className="text-label-2 text-subhead">
-            {(() => {
-              const n = descendantIds(kids, id).size - 1;
-              const with_ = n === 0 ? '' : n === 1 ? ' et sa sous-page' : ` et ses ${n} sous-pages`;
-              return `La page${with_} part${n ? 'ent' : ''} dans la corbeille : tu peux ${n ? 'les' : 'la'} restaurer pendant 30 jours.`;
-            })()}
-          </p>
-          <div className="flex justify-end gap-2">
-            <button type="button" className={action} onClick={() => setConfirmDelete(false)}>
-              Annuler
-            </button>
-            <button
-              type="button"
-              className="bg-sys-red text-footnote h-9 rounded-full px-4 font-semibold text-white"
-              onClick={() =>
-                void run('delete', async () => {
-                  await call(`/notes/${id}`, { method: 'DELETE' });
-                  setConfirmDelete(false);
-                  toast.success('Page mise à la corbeille', {
-                    action: {
-                      label: 'Annuler',
-                      onClick: () =>
-                        void call(`/notes/trash/${id}/restore`, { method: 'POST' })
-                          .then(() => {
-                            onChanged();
-                            onOpen(id);
-                          })
-                          .catch((e: Error) => toast.error(e.message)),
-                    },
-                  });
-                  onChanged();
-                  if (note.parent && list.some((n) => n.id === note.parent)) onOpen(note.parent);
-                  else onBack();
-                })
-              }
-            >
-              Supprimer
-            </button>
-          </div>
-        </ModalDialog>
-      )}
+            )}
+          </ModalDialog>
+        )}
+        {confirmDelete && (
+          <ModalDialog
+            labelledBy="note-del"
+            onClose={() => setConfirmDelete(false)}
+            closeLabel="Annuler"
+          >
+            <h2 id="note-del" className="text-title3 font-semibold">
+              Supprimer « {note.title} » ?
+            </h2>
+            <p className="text-label-2 text-subhead">
+              {(() => {
+                const n = descendantIds(kids, id).size - 1;
+                const with_ =
+                  n === 0 ? '' : n === 1 ? ' et sa sous-page' : ` et ses ${n} sous-pages`;
+                return `La page${with_} part${n ? 'ent' : ''} dans la corbeille : tu peux ${n ? 'les' : 'la'} restaurer pendant 30 jours.`;
+              })()}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" className={action} onClick={() => setConfirmDelete(false)}>
+                Annuler
+              </button>
+              <button
+                type="button"
+                className="text-footnote h-9 rounded-full bg-[#d70015] px-4 font-semibold text-white"
+                onClick={() =>
+                  void run('delete', async () => {
+                    await call(`/notes/${id}`, { method: 'DELETE' });
+                    setConfirmDelete(false);
+                    toast.success('Page mise à la corbeille', {
+                      action: {
+                        label: 'Annuler',
+                        onClick: () =>
+                          void call(`/notes/trash/${id}/restore`, { method: 'POST' })
+                            .then(() => {
+                              onChanged();
+                              onOpen(id);
+                            })
+                            .catch((e: Error) => toast.error(e.message)),
+                      },
+                    });
+                    onChanged();
+                    if (note.parent && list.some((n) => n.id === note.parent)) onOpen(note.parent);
+                    else onBack();
+                  })
+                }
+              >
+                Supprimer
+              </button>
+            </div>
+          </ModalDialog>
+        )}
+      </div>
     </div>
   );
 }
@@ -2344,11 +2428,10 @@ function NewRecordingDialog({
 }: {
   subjects: string[];
   onClose: () => void;
-  onStart: (title: string, subject: string, file: File | null) => void;
+  onStart: (title: string, subject: string) => void;
 }) {
   const [title, setTitle] = useState('');
   const [subject, setSubject] = useState('');
-  const fileRef = useRef<HTMLInputElement | null>(null);
   const field =
     'bg-fill-3 text-label text-callout w-full rounded-[12px] px-3 py-2.5 outline-none focus:ring-2 focus:ring-sys-blue/50';
   return (
@@ -2381,36 +2464,16 @@ function NewRecordingDialog({
           ))}
         </datalist>
       </label>
-      <div className="grid gap-2">
-        <button
-          type="button"
-          className="bg-sys-red flex h-12 items-center justify-center gap-2 rounded-full font-semibold text-white"
-          onClick={() => onStart(title, subject, null)}
-        >
-          <Mic className="h-5 w-5" /> Enregistrer au micro
-        </button>
-        <button
-          type="button"
-          className="bg-fill-3 text-label flex h-12 items-center justify-center gap-2 rounded-full font-medium"
-          onClick={() => fileRef.current?.click()}
-        >
-          <FileAudio className="h-5 w-5" /> Importer un enregistrement
-        </button>
-        <input
-          ref={fileRef}
-          type="file"
-          accept="audio/*,video/*"
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            e.target.value = '';
-            if (f) onStart(title || f.name.replace(/\.[^.]+$/, ''), subject, f);
-          }}
-        />
-      </div>
-      <p className="text-label-3 text-caption">
-        Transcription et notes se font sur la machine maison ; seul le texte part à Claude pour la
-        rédaction (ou rien du tout si les notes sont réglées sur l’IA locale).
+      <button
+        type="button"
+        className="text-headline flex h-[50px] w-full items-center justify-center gap-2 rounded-full bg-[#d70015] font-semibold text-white lg:h-11"
+        onClick={() => onStart(title, subject)}
+      >
+        <Mic className="h-5 w-5" aria-hidden /> Enregistrer au micro
+      </button>
+      <p className="text-label-2 text-footnote">
+        La transcription se fait sur la machine maison. Seul le texte part à Claude pour la
+        rédaction, ou rien si les notes sont réglées sur l’IA locale.
       </p>
     </ModalDialog>
   );
@@ -2440,7 +2503,7 @@ function NotesViewInner({
 }: {
   refresh: number;
   /** Titre de l'enregistrement en cours (null sinon) : le Studio garde la vue montée et montre une pastille. */
-  onRecording?: (title: string | null) => void;
+  onRecording?: (title: string | null, halted: boolean) => void;
 }) {
   const [list, setList] = useState<NoteMeta[] | null>(null);
   const [stt, setStt] = useState(true);
@@ -2459,8 +2522,20 @@ function NotesViewInner({
   // Page ouverte : ses parentes se déplient dans l'arbre, et le haut de la vue revient en vue.
   const listRef = useRef<NoteMeta[] | null>(null);
   listRef.current = list;
+  const openIdRef = useRef(openId);
+  openIdRef.current = openId;
+  // Recherche : derrière la loupe au téléphone, toujours là sur grand écran.
+  const [searching, setSearching] = useState(false);
+  const [q, setQ] = useState('');
+  const [hits, setHits] = useState<Hit[] | null>(null);
   const setOpenId = useCallback(
     (id: string | null, how: 'push' | 'replace' | 'none' = 'push') => {
+      // Une page s'ouvre (résultat, arbre, nouvelle page, lien) : la recherche se referme, elle la cacherait.
+      if (id) {
+        setSearching(false);
+        setQ('');
+        setHits(null);
+      }
       navMode.current = how;
       setOpenIdRaw(id);
       if (id && listRef.current)
@@ -2492,18 +2567,47 @@ function NotesViewInner({
   useEffect(() => {
     const onPop = (e: PopStateEvent) => {
       if (e.state?.view !== 'notes') return;
-      setOpenId(validNoteId(e.state.note), 'none');
+      // Même page (une feuille ou un menu refermés) : rien à rouvrir, la lecture reste où elle en est.
+      const id = validNoteId(e.state.note);
+      if (id !== openIdRef.current) setOpenId(id, 'none');
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, [setOpenId]);
   const [recording, setRecording] = useState<{ id: string; title: string } | null>(null);
-  useEffect(() => onRecording?.(recording?.title ?? null), [recording, onRecording]);
+  const [halted, setHalted] = useState(false);
+  useEffect(
+    () => onRecording?.(recording?.title ?? null, halted),
+    [recording, halted, onRecording]
+  );
+  // Création de la note en route : un second toucher lancerait un second enregistrement, qui couperait le premier.
+  const [starting, setStarting] = useState(false);
+  const startingRef = useRef(false);
+  // Feuille de l'enregistrement : réduite, il continue.
+  const [recorderOpen, setRecorderOpen] = useState(true);
+  const showRecorder = useCallback(() => {
+    // Revenu par la capsule d'une autre vue : l'entrée d'historique ne dit pas encore quelle page est ouverte, et
+    // refermer la feuille la fermerait avec elle.
+    const st = window.history.state;
+    const id = openIdRef.current;
+    if (st?.view === 'notes' && validNoteId(st.note) !== id)
+      window.history.replaceState(
+        { ...st, note: id },
+        '',
+        id ? pageHref(id) : window.location.pathname
+      );
+    setRecorderOpen(true);
+  }, []);
+  useEffect(() => {
+    const show = () => showRecorder();
+    window.addEventListener('nova:recorder', show);
+    return () => window.removeEventListener('nova:recorder', show);
+  }, [showRecorder]);
   const [recordDialog, setRecordDialog] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [q, setQ] = useState('');
-  const [hits, setHits] = useState<Hit[] | null>(null);
+  const [trashCount, setTrashCount] = useState(0);
+  const searchRef = useRef<HTMLInputElement | null>(null);
   const mdRef = useRef<HTMLInputElement | null>(null);
   // Dernière lecture de la liste en échec (Nova injoignable).
   const [unread, setUnread] = useState(false);
@@ -2514,6 +2618,10 @@ function NotesViewInner({
       setList(r.notes);
       setStt(r.stt);
       setUnread(false);
+      // « Corbeille, 3 » : sans importance si la lecture rate.
+      call<{ pages: unknown[] }>('/notes/trash')
+        .then((t) => setTrashCount(t.pages.length))
+        .catch(() => undefined);
     } catch (e) {
       // Pas une liste vide : « Ta première page » laisserait croire que les notes ont disparu.
       setUnread(true);
@@ -2557,8 +2665,8 @@ function NotesViewInner({
   const kids = useMemo(() => childrenOf(all), [all]);
   const byId = useMemo(() => new Map(all.map((n) => [n.id, n])), [all]);
   const favorites = useMemo(() => all.filter((n) => n.favorite), [all]);
-  const recent = useMemo(
-    () => [...all].sort((a, b) => (b.updated ?? b.created) - (a.updated ?? a.created)).slice(0, 6),
+  const byDate = useMemo(
+    () => [...all].sort((a, b) => (b.updated ?? b.created) - (a.updated ?? a.created)),
     [all]
   );
   const subjects = useMemo(
@@ -2589,12 +2697,19 @@ function NotesViewInner({
 
   const startRecording = async (title: string, subject: string, file: File | null) => {
     setRecordDialog(false);
+    if (!file) {
+      if (startingRef.current || recording) return;
+      startingRef.current = true;
+      setStarting(true);
+    }
     try {
       const meta = await call<{ id: string; title: string }>('/notes', {
         method: 'POST',
         body: JSON.stringify({ title, subject }),
       });
       if (!file) {
+        setHalted(false);
+        setRecorderOpen(true);
         setRecording({ id: meta.id, title: meta.title });
         return;
       }
@@ -2615,9 +2730,35 @@ function NotesViewInner({
     } catch (e) {
       toast.error(`Impossible : ${(e as Error).message}`);
     } finally {
+      if (!file) {
+        startingRef.current = false;
+        setStarting(false);
+      }
       setImporting(false);
       void load();
     }
+  };
+
+  /** Import du menu : un son est transcrit, un texte devient une page. */
+  const importFiles = async (files: File[]) => {
+    const sound = files.filter(
+      (f) =>
+        /^(audio|video)\//.test(f.type) ||
+        /\.(m4a|mp3|wav|ogg|opus|webm|aac|flac|mp4|mov)$/i.test(f.name)
+    );
+    const text = files.filter((f) => !sound.includes(f));
+    if (sound.length && !stt) sayNoStt();
+    else for (const f of sound) await startRecording(f.name.replace(/\.[^.]+$/, ''), '', f);
+    if (text.length) await importMarkdown(text);
+  };
+  const sayNoStt = () =>
+    toast.error(
+      'La transcription n’est pas installée sur la machine maison (installateur avec --voice).'
+    );
+  const record = () => {
+    if (recording) showRecorder();
+    else if (!stt) sayNoStt();
+    else if (!startingRef.current) setRecordDialog(true);
   };
 
   const importMarkdown = async (files: File[]) => {
@@ -2645,82 +2786,66 @@ function NotesViewInner({
     }
   };
 
-  if (recording) {
-    return (
-      <Recorder
-        noteId={recording.id}
-        title={recording.title}
-        onDone={() => {
-          setOpenId(recording.id);
-          setRecording(null);
-          void load();
-        }}
-        onCancel={() => {
-          setRecording(null);
-          void load();
-        }}
-      />
-    );
-  }
+  const openSearch = () => {
+    // Rendu tout de suite : iOS n'ouvre le clavier que si le champ prend le focus dans le geste même.
+    flushSync(() => setSearching(true));
+    searchRef.current?.focus();
+  };
+  const closeSearch = () => {
+    setSearching(false);
+    setQ('');
+  };
+  const newPage = (tpl?: Template) =>
+    void createPage(null, '', true, tpl).catch((e: Error) => toast.error(e.message));
 
-  const newMenu = (compact: boolean) => (
+  const newMenu = (
     <GlassMenu
       align="end"
       // Écran bas (paysage) : la barre du haut est collée, le menu défile donc sur lui-même.
-      className="max-h-[calc(100dvh-9.5rem)] overflow-y-auto overscroll-contain"
+      className="max-h-[calc(100dvh-9.5rem)] w-72 overflow-y-auto overscroll-contain lg:w-60"
       label="Nouvelle page"
       trigger={(open, toggle) => (
-        <button
-          type="button"
-          aria-haspopup="menu"
-          aria-expanded={open}
-          onClick={toggle}
-          disabled={importing}
-          className={cx(
-            'bg-sys-blue-fill flex items-center gap-1.5 rounded-full font-semibold text-white disabled:opacity-50',
-            compact ? 'h-8 px-3 text-[13px]' : 'h-10 px-4 text-[14px]'
-          )}
-        >
-          {importing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-          Nouvelle
-        </button>
+        <IconButton
+          bare
+          icon={importing ? Loader2 : SquarePen}
+          spin={importing}
+          label="Nouvelle page"
+          popup="menu"
+          expanded={open}
+          onClick={() => !importing && toggle()}
+        />
       )}
     >
       {(close) => (
         <>
-          <MenuLabel>Page</MenuLabel>
-          {templates(new Date()).map((t) => (
-            <MenuItem
-              key={t.key}
-              action
-              icon={t.key === 'vide' ? FileText : undefined}
-              label={`${t.icon ? `${t.icon}  ` : ''}${t.label}`}
-              onClick={() => {
-                close();
-                void createPage(null, '', true, t).catch((e: Error) => toast.error(e.message));
-              }}
-            />
-          ))}
+          <MenuItem
+            action
+            icon={FileText}
+            label="Page vide"
+            onClick={() => {
+              close();
+              newPage(templates(new Date()).find((t) => t.key === 'vide'));
+            }}
+          />
+          <MenuLabel>Modèles</MenuLabel>
+          {templates(new Date())
+            .filter((t) => t.key !== 'vide')
+            .map((t) => (
+              <MenuItem
+                key={t.key}
+                action
+                label={t.label}
+                onClick={() => {
+                  close();
+                  newPage(t);
+                }}
+              />
+            ))}
           <MenuSeparator />
           <MenuItem
             action
-            icon={Mic}
-            tone="text-sys-red"
-            label="Enregistrer un cours ou une réunion"
-            hint={stt ? 'Transcrit et mis en notes par l’IA' : 'Transcription non installée'}
-            onClick={() => {
-              close();
-              if (stt) setRecordDialog(true);
-              else
-                toast.error(
-                  'La transcription n’est pas installée sur la machine maison (installateur avec --voice).'
-                );
-            }}
-          />
-          <MenuItem
-            action
             icon={Upload}
-            label="Importer des fichiers .md"
+            label="Importer du texte ou un son"
             onClick={() => {
               close();
               mdRef.current?.click();
@@ -2731,281 +2856,309 @@ function NotesViewInner({
     </GlassMenu>
   );
 
-  const searchBox = (
-    <label className="bg-fill-3 flex h-10 items-center gap-2 rounded-full px-3.5 lg:h-9">
-      <Search className="text-label-3 h-4 w-4 shrink-0" />
+  const searchBox = (phone: boolean) => (
+    <label className="bg-fill-3 focus-within:ring-sys-blue/60 flex h-11 min-w-0 flex-1 items-center gap-2 rounded-full px-3.5 focus-within:ring-2 lg:h-9">
+      <Search className="text-label-3 h-4 w-4 shrink-0" aria-hidden />
       <input
+        ref={phone ? searchRef : undefined}
         type="search"
         value={q}
         onChange={(e) => setQ(e.target.value)}
-        placeholder="Chercher dans les notes"
+        onKeyDown={(e) => e.key === 'Escape' && closeSearch()}
+        placeholder={phone ? 'Chercher dans les notes' : 'Chercher'}
         aria-label="Chercher dans les notes"
-        className="text-label text-body lg:text-footnote w-full bg-transparent outline-none"
+        className="text-label placeholder:text-label-3 w-full min-w-0 appearance-none bg-transparent text-[16px] outline-none lg:text-[13px] [&::-webkit-search-cancel-button]:hidden"
       />
     </label>
   );
 
-  const results =
-    hits === null ? null : (
-      <div className="space-y-1">
-        <p className="text-label-2 text-footnote px-1 pb-1">
-          {hits.length ? `${hits.length} résultat${hits.length > 1 ? 's' : ''}` : 'Aucun résultat'}
-        </p>
-        {hits.map((h) => {
-          const n = byId.get(h.id);
-          if (!n) return null;
-          return (
-            <button
-              key={h.id}
-              type="button"
-              onClick={() => setOpenId(h.id)}
-              className={cx(
-                'flex w-full items-start gap-2.5 rounded-[12px] px-2 py-2 text-left hover:bg-white/[0.05]',
-                openId === h.id && 'bg-white/[0.1]'
-              )}
-            >
-              <span className="mt-0.5 flex w-5 shrink-0 justify-center">
-                <PageIcon note={n} />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="text-label text-subhead lg:text-footnote block truncate font-medium">
-                  {n.title}
-                </span>
-                {h.snippet && (
-                  <span className="text-label-3 text-caption line-clamp-2 block">{h.snippet}</span>
-                )}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-    );
+  const rows = (items: NoteMeta[], text?: (n: NoteMeta) => string | undefined) => (
+    <ul className="cell rounded-card divide-inset overflow-hidden">
+      {items.map((n) => (
+        <li key={n.id}>
+          <NoteRow
+            note={n}
+            pages={kids.get(n.id)?.length ?? 0}
+            text={text?.(n)}
+            onOpen={() => setOpenId(n.id)}
+          />
+        </li>
+      ))}
+    </ul>
+  );
+  const heading = (text: string) => (
+    <SectionHeader>
+      <span className="text-footnote lg:text-caption">{text}</span>
+    </SectionHeader>
+  );
 
+  const found = (hits ?? []).flatMap((h) => byId.get(h.id) ?? []);
+  const results = hits !== null && (
+    <section aria-label="Résultats">
+      {heading(
+        found.length ? `${found.length} résultat${found.length > 1 ? 's' : ''}` : 'Aucun résultat'
+      )}
+      {found.length > 0 && rows(found, (n) => hits.find((h) => h.id === n.id)?.snippet)}
+    </section>
+  );
+
+  const trashRow = trashCount > 0 && (
+    <div className="cell rounded-card overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setTrashOpen(true)}
+        className="cell-press hover:bg-cell-hover flex min-h-11 w-full items-center gap-3 px-4 text-left transition-colors"
+      >
+        <Trash2 className="text-label-2 h-[18px] w-[18px]" aria-hidden />
+        <span className="text-label text-body flex-1">Corbeille</span>
+        <span className="text-label-2 text-body tabular-nums">{trashCount}</span>
+        <ChevronRight className="text-label-4 h-4 w-4" aria-hidden />
+      </button>
+    </div>
+  );
+
+  // Barre latérale (grand écran) : favoris et arbre des pages.
   const nav = (
     <div className="space-y-5">
-      {results ?? (
-        <>
-          {favorites.length > 0 && (
-            <section>
-              <p className="text-label-2 text-caption mb-1 px-1 font-semibold">Favoris</p>
-              <ul>
-                {favorites.map((n) => (
-                  <li key={n.id}>
-                    <button
-                      type="button"
-                      onClick={() => setOpenId(n.id)}
-                      className={cx(
-                        'flex min-h-9 w-full items-center gap-2 rounded-[10px] px-2 text-left lg:min-h-8',
-                        openId === n.id ? 'bg-white/[0.1]' : 'hover:bg-white/[0.05]'
-                      )}
-                    >
-                      <span className="flex w-5 justify-center">
-                        <PageIcon note={n} />
-                      </span>
-                      <span className="text-label text-subhead lg:text-footnote truncate">
-                        {n.title}
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-          <section>
-            <div className="mb-1 flex items-center px-1">
-              <p className="text-label-2 text-caption flex-1 font-semibold">Pages</p>
-              <button
-                type="button"
-                onClick={() => void createPage(null).catch((e: Error) => toast.error(e.message))}
-                aria-label="Nouvelle page"
-                title="Nouvelle page"
-                className="text-label-3 hover:text-label flex h-7 w-7 items-center justify-center rounded-md"
-              >
-                <Plus className="h-4 w-4" />
-              </button>
-            </div>
-            {all.length ? (
-              <PageTree
-                kids={kids}
-                parent={null}
-                depth={0}
-                openId={openId}
-                expanded={expanded}
-                onToggle={toggleExpanded}
-                onOpen={setOpenId}
-                onAdd={(p) => void createPage(p).catch((e: Error) => toast.error(e.message))}
-              />
-            ) : list === null ? null : (
-              // Liste pas encore arrivée : rien, plutôt qu'un « aucune » qui serait faux une seconde plus tard.
-              <p className="text-label-3 text-footnote px-1">Aucune page pour l’instant.</p>
-            )}
-          </section>
-          <button
-            type="button"
-            onClick={() => setTrashOpen(true)}
-            className="text-label-2 hover:text-label text-footnote flex items-center gap-2 px-1"
-          >
-            <Trash2 className="h-4 w-4" /> Corbeille
-          </button>
-        </>
+      {favorites.length > 0 && (
+        <section>
+          <p className="text-label-2 text-caption mb-1 px-1 font-semibold">Favoris</p>
+          <ul>
+            {favorites.map((n) => (
+              <li key={n.id}>
+                <button
+                  type="button"
+                  onClick={() => setOpenId(n.id)}
+                  className={cx(
+                    'text-label text-footnote block min-h-8 w-full truncate rounded-[10px] px-2 text-left',
+                    openId === n.id ? 'bg-white/[0.14]' : 'hover:bg-white/[0.06]'
+                  )}
+                >
+                  {n.icon ? `${n.icon} ` : ''}
+                  {n.title}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {all.length > 0 && (
+        <section>
+          <p className="text-label-2 text-caption mb-1 px-1 font-semibold">Pages</p>
+          <PageTree
+            kids={kids}
+            parent={null}
+            depth={0}
+            openId={openId}
+            expanded={expanded}
+            onToggle={toggleExpanded}
+            onOpen={setOpenId}
+            onAdd={(p) => void createPage(p).catch((e: Error) => toast.error(e.message))}
+          />
+        </section>
+      )}
+      {trashCount > 0 && (
+        <button
+          type="button"
+          onClick={() => setTrashOpen(true)}
+          className="text-label-2 hover:text-label text-footnote flex items-center gap-2 px-1"
+        >
+          <Trash2 className="h-4 w-4" aria-hidden /> Corbeille
+        </button>
       )}
     </div>
   );
 
+  const roots = byDate.filter((n) => n.parent === null && !n.favorite);
+  const favoritesByDate = byDate.filter((n) => n.favorite);
   const home = (
-    <div className="pb-10">
+    <div className="contents">
       <PageHeader
         title="Notes"
-        subtitle="Tes pages en Markdown, et tes cours ou réunions mis en notes par l’IA"
-        actions={newMenu(false)}
-      />
-      {list === null && unread ? (
-        <p className="text-label-2 text-subhead">
-          Tes notes sont sur la machine maison, qui ne répond pas. Elles s’afficheront dès qu’elle
-          sera joignable.
-        </p>
-      ) : list === null ? (
-        <p className="text-label-2 flex items-center gap-2" role="status">
-          <Loader2 className="h-4 w-4 animate-spin" /> Lecture des notes…
-        </p>
-      ) : list.length === 0 ? (
-        <div className="cell rounded-card px-5 py-8 text-center">
-          <NotebookPen className="text-sys-blue mx-auto h-8 w-8" />
-          <p className="text-label text-headline mt-3">Ta première page</p>
-          <p className="text-label-2 text-subhead mx-auto mt-1 max-w-sm">
-            Écris en Markdown, range tes pages les unes dans les autres, coche tes listes. Ou
-            enregistre un cours : Nova le transcrit et te rend des notes propres. Tout reste sur ta
-            machine et Nova les retrouve dans le chat.
-          </p>
-          <div className="mt-4 flex flex-wrap justify-center gap-2">
-            <button
-              type="button"
-              onClick={() => void createPage(null).catch((e: Error) => toast.error(e.message))}
-              className="bg-sys-blue-fill inline-flex h-11 items-center gap-2 rounded-full px-5 font-semibold text-white"
-            >
-              <Plus className="h-4 w-4" /> Nouvelle page
-            </button>
-            <button
-              type="button"
-              onClick={() => setRecordDialog(true)}
-              disabled={!stt}
-              className="bg-fill-3 text-label inline-flex h-11 items-center gap-2 rounded-full px-5 font-medium disabled:opacity-50"
-            >
-              <Mic className="text-sys-red h-4 w-4" /> Enregistrer
-            </button>
+        actions={
+          <div className="lg:hidden">
+            <BarActions>
+              <IconButton
+                bare
+                icon={Search}
+                label="Chercher dans les notes"
+                pressed={searching}
+                onClick={() => (searching ? closeSearch() : openSearch())}
+              />
+              {newMenu}
+            </BarActions>
           </div>
-        </div>
-      ) : (
-        <>
-          <div className="mb-5 lg:hidden">{searchBox}</div>
-          <div className="lg:hidden">{nav}</div>
-          <section className="hidden lg:block">
-            <p className="text-label-2 text-footnote mb-2 font-semibold">Récentes</p>
-            <div className="grid grid-cols-2 gap-3 xl:grid-cols-3">
-              {recent.map((n) => (
+        }
+      />
+      {searching && <div className="mb-6 flex lg:hidden">{searchBox(true)}</div>}
+      {/* Au téléphone, de quoi lire la dernière ligne au-dessus du bouton du micro. */}
+      <div className="space-y-6 pb-20 lg:pb-10">
+        {list === null && unread ? (
+          <p className="text-label-2 text-subhead">
+            Tes notes sont sur la machine maison, qui ne répond pas. Elles s’afficheront dès qu’elle
+            sera joignable.
+          </p>
+        ) : list === null ? (
+          <p className="text-label-2 flex items-center gap-2" role="status">
+            <Loader2 className="h-4 w-4 animate-spin" /> Lecture des notes…
+          </p>
+        ) : results ? (
+          results
+        ) : (
+          <>
+            {list.length === 0 && (
+              <div className="px-5 py-14 text-center">
+                <p className="text-label text-title3 font-semibold">Ta première page</p>
+                <p className="text-label-2 text-subhead mx-auto mt-2 max-w-sm">
+                  Écris-la, ou enregistre un cours ou une réunion : Nova le transcrit et te rend des
+                  notes propres. Tout reste sur ta machine.
+                </p>
                 <button
-                  key={n.id}
                   type="button"
-                  onClick={() => setOpenId(n.id)}
-                  className="cell rounded-card hover:bg-cell-hover flex h-32 flex-col items-start gap-1.5 p-3.5 text-left"
+                  onClick={() => newPage()}
+                  className="bg-sys-blue-fill text-headline lg:text-subhead mt-6 inline-flex h-[50px] items-center rounded-full px-6 font-semibold text-white lg:h-10"
                 >
-                  <span className="text-[22px]">
-                    <PageIcon note={n} className="h-5 w-5" />
-                  </span>
-                  <span className="text-label text-subhead line-clamp-1 font-semibold">
-                    {n.title}
-                  </span>
-                  <span className="text-label-3 text-caption line-clamp-2">
-                    {n.excerpt || dayLabel(n.updated ?? n.created)}
-                  </span>
+                  Écrire une page
                 </button>
-              ))}
-            </div>
-            <p className="text-label-2 text-footnote mt-6 mb-2 font-semibold">
-              Commencer avec un modèle
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {templates(new Date())
-                .filter((t) => t.key !== 'vide')
-                .map((t) => (
-                  <button
-                    key={t.key}
-                    type="button"
-                    onClick={() =>
-                      void createPage(null, '', true, t).catch((e: Error) => toast.error(e.message))
-                    }
-                    className="bg-fill-3 text-label text-footnote inline-flex h-9 items-center gap-1.5 rounded-full px-3.5"
-                  >
-                    {t.icon} {t.label}
-                  </button>
-                ))}
-            </div>
-          </section>
-        </>
+              </div>
+            )}
+            {favoritesByDate.length > 0 && (
+              <section aria-label="Favoris" className="lg:hidden">
+                {heading('Favoris')}
+                {rows(favoritesByDate)}
+              </section>
+            )}
+            {roots.length > 0 && (
+              <section aria-label="Pages" className="lg:hidden">
+                {heading('Pages')}
+                {rows(roots)}
+              </section>
+            )}
+            {/* Grand écran : l'arbre est à gauche, ici ce qui a bougé en dernier. */}
+            {byDate.length > 0 && (
+              <section aria-label="Récentes" className="hidden lg:block">
+                {heading('Récentes')}
+                {rows(byDate.slice(0, 10))}
+              </section>
+            )}
+            <div className="lg:hidden">{trashRow}</div>
+          </>
+        )}
+      </div>
+      {!recording && (
+        <button
+          type="button"
+          onClick={record}
+          aria-label="Enregistrer un cours ou une réunion"
+          className="notes-mic glass-thick glass-press text-sys-red fixed right-4 z-[18] flex h-14 w-14 items-center justify-center rounded-full lg:hidden"
+        >
+          {starting ? (
+            <Loader2 className="h-6 w-6 animate-spin" aria-hidden />
+          ) : (
+            <Mic className="h-6 w-6" aria-hidden />
+          )}
+        </button>
       )}
     </div>
   );
 
   return (
-    <div id="notes-top" className="lg:grid lg:grid-cols-[230px_minmax(0,1fr)] lg:gap-8">
+    <div id="notes-top" className="lg:grid lg:grid-cols-[250px_minmax(0,1fr)] lg:gap-8">
       <aside className="hidden lg:block">
-        <div className="sticky top-0 max-h-[calc(100dvh-3rem)] space-y-4 overflow-y-auto pr-1 pb-6">
-          <div className="flex items-center gap-2">
-            <p className="text-label text-headline flex-1 font-semibold">Notes</p>
-            {newMenu(true)}
+        <div className="sticky top-0 flex max-h-[calc(100dvh-3rem)] flex-col gap-4">
+          {/* Hors du bloc qui défile : il couperait le menu. */}
+          <div className="relative z-10 flex shrink-0 items-center gap-2">
+            {searchBox(false)}
+            <BarActions>
+              <IconButton
+                bare
+                icon={starting ? Loader2 : Mic}
+                spin={starting}
+                label="Enregistrer un cours ou une réunion"
+                className="text-sys-red!"
+                onClick={record}
+              />
+              {newMenu}
+            </BarActions>
           </div>
-          {searchBox}
-          {nav}
+          <div className="min-h-0 overflow-y-auto pr-1 pb-6">{nav}</div>
         </div>
       </aside>
       <div className="mx-auto w-full max-w-3xl min-w-0">
-        {openId ? (
-          <PageSheet
-            key={openId}
-            id={openId}
-            refresh={refresh}
-            list={all}
-            onOpen={setOpenId}
-            onBack={() => {
-              setOpenId(null);
-              void load();
-            }}
-            onChanged={() => void load()}
-            onCreate={(parent, title, open) => createPage(parent, title, open)}
-            onMissing={() => {
-              // Lien, rechargement ou retour arrière vers une page supprimée : l'accueil des notes, sans
-              // entrée d'historique en plus (sinon le retour arrière y ramènerait).
-              toast.info('Cette page n’existe plus (voir la corbeille)');
-              setOpenId(null, 'replace');
-              void load();
-            }}
-          />
-        ) : (
-          home
+        {/* Cachée pendant une recherche, pas démontée : un texte pas encore enregistré ne se perd pas. */}
+        {openId && (
+          <div className={results ? 'hidden' : 'contents'}>
+            <PageSheet
+              key={openId}
+              id={openId}
+              refresh={refresh}
+              list={all}
+              onOpen={setOpenId}
+              recordingHere={recording?.id === openId}
+              onBack={() => {
+                setOpenId(null);
+                void load();
+              }}
+              onChanged={() => void load()}
+              onCreate={(parent, title, open) => createPage(parent, title, open)}
+              onMissing={() => {
+                // Lien, rechargement ou retour arrière vers une page supprimée : l'accueil des notes, sans
+                // entrée d'historique en plus (sinon le retour arrière y ramènerait).
+                toast.info('Cette page n’existe plus (voir la corbeille)');
+                setOpenId(null, 'replace');
+                void load();
+              }}
+            />
+          </div>
         )}
+        {(!openId || results) && home}
       </div>
       <input
         ref={mdRef}
         type="file"
-        accept=".md,.markdown,.txt,text/markdown,text/plain"
+        accept=".md,.markdown,.txt,text/markdown,text/plain,audio/*,video/*"
+        aria-label="Fichiers à importer"
         multiple
         className="hidden"
         onChange={(e) => {
           const files = Array.from(e.target.files ?? []);
           e.target.value = '';
-          if (files.length) void importMarkdown(files);
+          if (files.length) void importFiles(files);
         }}
       />
+      {recording && (
+        <Recorder
+          key={recording.id}
+          noteId={recording.id}
+          title={recording.title}
+          open={recorderOpen}
+          onOpen={showRecorder}
+          onReduce={() => setRecorderOpen(false)}
+          onHalt={() => setHalted(true)}
+          onDone={() => {
+            setOpenId(recording.id);
+            setRecording(null);
+            void load();
+          }}
+          onCancel={() => {
+            setRecording(null);
+            void load();
+          }}
+        />
+      )}
       {recordDialog && (
         <NewRecordingDialog
           subjects={subjects}
           onClose={() => setRecordDialog(false)}
-          onStart={startRecording}
+          onStart={(title, subject) => void startRecording(title, subject, null)}
         />
       )}
       {trashOpen && (
         <TrashDialog
-          onClose={() => setTrashOpen(false)}
+          onClose={() => {
+            setTrashOpen(false);
+            void load(); // le nombre de pages de la corbeille a pu changer
+          }}
           onRestored={(id) => {
             setTrashOpen(false);
             void load().then(() => setOpenId(id));

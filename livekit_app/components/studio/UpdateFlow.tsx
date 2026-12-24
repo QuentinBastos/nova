@@ -171,6 +171,8 @@ function finished(s: UpdateStatus) {
 
 /** Posé juste avant un rechargement annoncé : la page rechargée ne redit pas « Nova a été mise à jour ». */
 export const TOLD_KEY = 'nova.build.told';
+/** Un seul message de mise à jour à la fois : appris deux fois (réouverture et reconnexion), il s'affichait en double. */
+export const BUILD_TOAST = 'nova-build';
 function reload() {
   try {
     sessionStorage.setItem(TOLD_KEY, '1');
@@ -183,11 +185,12 @@ function reload() {
 /** Recharge la page, ou attend un clic si un texte est en cours (champ rempli, dictée). */
 export function reloadWhenFree(message: string) {
   if (dictationSettled() && !editing()) {
-    toast.success(message, { description: 'Rechargement…' });
+    toast.success(message, { id: BUILD_TOAST, description: 'Rechargement…' });
     window.setTimeout(reload, 2500);
     return;
   }
   toast.success(message, {
+    id: BUILD_TOAST,
     description: 'Recharge la page quand tu auras fini d’écrire.',
     duration: Infinity,
     action: { label: 'Recharger', onClick: reload },

@@ -147,6 +147,10 @@ test("fenêtre passée d’ordinateur à téléphone : le grand titre se réduit
   await expect(
     page.getByRole("heading", { level: 1, name: "Todo" }),
   ).toBeVisible();
+  // La liste entière est là : plus courte que l'écran, la page ne défilerait pas.
+  await expect
+    .poll(() => page.getByRole("checkbox", { name: /^Rotation/ }).count())
+    .toBeGreaterThanOrEqual(14);
   await page.setViewportSize({ width: 820, height: 600 });
   const barre = page.locator("[data-topbar]").filter({ visible: true });
   await page.mouse.move(400, 400);
@@ -232,7 +236,8 @@ test("Todo au téléphone : balayer découvre « Supprimer », un petit geste ou
     exact: true,
   });
   const titre = page.getByRole("button", { name: title, exact: true });
-  await titre.scrollIntoViewIfNeeded();
+  // Au milieu de l'écran : dans une longue liste, la ligne pouvait être sous le champ d'ajout, qui recevait le geste.
+  await titre.evaluate((x) => x.scrollIntoView({ block: "center" }));
   const decouvert = () =>
     supprimer.evaluate((b) => {
       const r = b.getBoundingClientRect();
@@ -705,14 +710,12 @@ test("Réglages au téléphone : les titres de rubrique se lisent en entier", as
   page,
 }) => {
   // Nom de système long, comme sous Linux (« Debian GNU/Linux 12 (bookworm) ») : le titre de la page reste « Cette machine ».
-  await page.route("**/backend/api/system", async (route) => {
-    const response = await route.fetch();
-    const json = {
-      ...(await response.json()),
-      os_label: "Debian GNU/Linux 12 (bookworm)",
-    };
-    await route.fulfill({ response, json });
-  });
+  const systeme = await (await page.request.get("/backend/api/system")).json();
+  await page.route("**/backend/api/system", (route) =>
+    route.fulfill({
+      json: { ...systeme, os_label: "Debian GNU/Linux 12 (bookworm)" },
+    }),
+  );
   for (const rubrique of ["Entretien et mises à jour", "Cette machine"]) {
     await page.goto("/?settings=1");
     const dialog = page.getByRole("dialog");
@@ -851,6 +854,128 @@ test("séparateurs en retrait dans l’agenda, comme sur iOS", async ({
     border: "0px",
     left: "16px",
   });
+});
+
+const creerNote = async (page: Page, data: Record<string, unknown>) =>
+  (await (
+    await page.request.post("/backend/api/notes", {
+      data: { source: "texte", markdown: "Du texte.", ...data },
+    })
+  ).json()) as { id: string };
+
+test("Notes au téléphone : titre, date et texte ; les sous-pages comptées, rangées dans leur page", async ({
+  page,
+}) => {
+  const titre = unique("Voyage");
+  const { id } = await creerNote(page, {
+    title: titre,
+    markdown: "Comparer le train et la voiture.",
+  });
+  const sous = unique("Hôtels");
+  await creerNote(page, { title: sous, parent: id });
+  await creerNote(page, { title: unique("Trains"), parent: id });
+  const favori = unique("Idées");
+  const f = await creerNote(page, { title: favori });
+  await page.request.patch(`/backend/api/notes/${f.id}`, {
+    data: { favorite: true },
+  });
+  await page.goto("/?view=notes");
+  const pages = page.getByRole("region", { name: "Pages" });
+  const ligne = pages.getByRole("button", { name: new RegExp(titre) });
+  await expect(ligne).toContainText("Comparer le train et la voiture.");
+  await expect(ligne).toContainText("2 pages");
+  await expect(ligne).toContainText(/\d+\sh/); // l'heure, aujourd'hui
+  // Une sous-page est dans sa page, un favori dans les favoris.
+  await expect(page.getByText(sous)).toBeHidden();
+  await expect(pages.getByText(favori)).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "Favoris" }).getByText(favori),
+  ).toBeVisible();
+  await ligne.click();
+  await expect(
+    page.getByRole("button", { name: new RegExp(sous) }),
+  ).toBeVisible();
+  // Le retour est à la place du bouton menu ; la page garde l'étoile et « … » à droite.
+  const retour = page
+    .getByRole("button", { name: "Notes", exact: true })
+    .filter({ visible: true })
+    .first();
+  expect(Math.round((await retour.boundingBox())!.x)).toBe(16);
+  await retour.click();
+  await expect(ligne).toBeVisible();
+});
+
+test("Notes au téléphone : la barre d'outils suit l'écriture, au-dessus des onglets", async ({
+  page,
+}) => {
+  const { id } = await creerNote(page, { title: unique("Écrire") });
+  await page.goto(`/?note=${id}`);
+  const texte = page.locator('main [contenteditable="true"]').first();
+  await expect(texte).toBeVisible();
+  const barre = page.locator(".milkdown-top-bar");
+  await expect(barre).toBeHidden();
+  await texte.click();
+  await expect(barre).toBeVisible();
+  const nav = (await page
+    .getByRole("navigation", { name: "Navigation" })
+    .boundingBox())!;
+  const b = (await barre.boundingBox())!;
+  expect(b.y + b.height).toBeLessThanOrEqual(nav.y);
+  expect(b.x).toBeGreaterThanOrEqual(0);
+  expect(b.x + b.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  // La liste des styles se voit en entier, et le style choisi s'applique.
+  await barre.getByRole("button", { name: "Style du texte" }).click();
+  const option = page.locator(".top-bar-heading-option", {
+    hasText: "Titre 2",
+  });
+  await expect(option).toBeInViewport({ ratio: 1 });
+  await option.click();
+  await expect(texte.locator("h2")).toHaveCount(1);
+  // La barre défile au doigt sans rien déclencher : l'appui compte, pas le balayage.
+  await texte.press("ControlOrMeta+a");
+  await balayer(page, barre.getByRole("button", { name: "Italique" }), -120);
+  await page.waitForTimeout(300);
+  await expect(texte.locator("em")).toHaveCount(0);
+  expect(
+    await barre.evaluate((x) => x.scrollLeft),
+    "la barre a défilé",
+  ).toBeGreaterThan(20);
+  await barre.evaluate((x) => (x.scrollLeft = 0));
+  await barre.getByRole("button", { name: "Italique" }).tap();
+  await expect(texte.locator("em")).toHaveCount(1);
+  // Beaucoup de lignes : celle qu'on écrit reste au-dessus de la barre.
+  await texte.press("ControlOrMeta+End");
+  for (let i = 0; i < 40; i++) await page.keyboard.press("Enter");
+  await page.keyboard.type("dernière");
+  const ligne = (await texte.getByText("dernière").last().boundingBox())!;
+  expect(ligne.y + ligne.height).toBeLessThanOrEqual(
+    (await barre.boundingBox())!.y + 2,
+  );
+});
+
+test("Notes au téléphone : le micro est sous le pouce, et ne couvre pas la dernière ligne", async ({
+  page,
+}) => {
+  for (let i = 0; i < 9; i++)
+    await creerNote(page, { title: unique("Longue liste") });
+  await page.goto("/?view=notes");
+  const micro = page
+    .getByRole("button", { name: "Enregistrer un cours ou une réunion" })
+    .filter({ visible: true });
+  const m = (await micro.boundingBox())!;
+  const nav = (await page
+    .getByRole("navigation", { name: "Navigation" })
+    .boundingBox())!;
+  expect(m.y + m.height).toBeLessThan(nav.y);
+  await page.mouse.move(200, 400);
+  await page.mouse.wheel(0, 20000);
+  await page.waitForTimeout(400);
+  const fin = (await page
+    .getByRole("region", { name: "Pages" })
+    .getByRole("listitem")
+    .last()
+    .boundingBox())!;
+  expect(fin.y + fin.height).toBeLessThanOrEqual(m.y);
 });
 
 test("séparateurs des listes d’une note en retrait jusqu’au texte, comme sur iOS", async ({

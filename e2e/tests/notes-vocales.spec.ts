@@ -78,6 +78,33 @@ test.use({
   },
 });
 
+/** Fait dire à la page que la transcription est installée (elle ne l'est pas dans la CI). Dans la page plutôt que par
+ *  une route relue : la réponse pouvait être jetée pendant qu'on la lisait, à la fin d'un test. */
+const avecTranscription = (page: Page) =>
+  page.addInitScript(() => {
+    const vrai = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const res = await vrai(input, init);
+      const url = typeof input === "string" ? input : input.toString();
+      if (
+        !/\/backend\/api\/notes$/.test(url) ||
+        (init?.method ?? "GET") !== "GET"
+      )
+        return res;
+      if (!res.ok) return res;
+      return new Response(
+        JSON.stringify({ ...(await res.json()), stt: true }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+  });
+
+/** Bouton du micro : sous le pouce au téléphone, à côté de la recherche sur grand écran. */
+const enregistrer = (page: Page) =>
+  page
+    .getByRole("button", { name: "Enregistrer un cours ou une réunion" })
+    .filter({ visible: true });
+
 const errorBox = (page: Page) =>
   page.getByRole("alert").filter({ hasText: "Réessayer" });
 
@@ -228,14 +255,7 @@ test.describe("micro simulé", () => {
     // La CI n'installe pas la transcription : le Studio cacherait l'enregistrement (« Transcription non
     // installée »). On lui dit qu'elle l'est, pour suivre le parcours jusqu'au backend.
     const stt = await sttInstalled(page.request);
-    await page.route(`**${API}/notes`, async (route) => {
-      if (route.request().method() !== "GET") return route.fallback();
-      const res = await route.fetch();
-      await route.fulfill({
-        response: res,
-        json: { ...(await res.json()), stt: true },
-      });
-    });
+    await avecTranscription(page);
     // Morceaux du navigateur : vrai son du micro simulé (WebM/Opus ou MP4), remplacé par 0,3 s avant d'arriver
     // au backend pour ne jamais charger Whisper (voir en tête du fichier).
     const sent: Buffer[] = [];
@@ -250,20 +270,17 @@ test.describe("micro simulé", () => {
 
     await page.goto("/?view=notes");
     const title = unique("Cours au micro");
-    await page
-      .getByRole("button", { name: "Nouvelle", exact: true })
-      .first()
-      .click();
-    await page
-      .getByRole("menuitem", { name: /Enregistrer un cours ou une réunion/ })
-      .click();
+    await enregistrer(page).click();
     const dialog = page.getByRole("dialog");
     await dialog
       .getByPlaceholder("Ex. Cours de biologie : la photosynthèse")
       .fill(title);
     await dialog.getByRole("button", { name: "Enregistrer au micro" }).click();
 
-    await expect(page.getByText(title)).toBeVisible();
+    const feuille = page.getByRole("dialog", {
+      name: `Enregistrement : ${title}`,
+    });
+    await expect(feuille).toBeVisible();
     await expect(page.getByRole("status")).toContainText(
       "Enregistrement en cours",
     );
@@ -276,7 +293,17 @@ test.describe("micro simulé", () => {
     await expect(page.getByRole("status")).toContainText(
       "Enregistrement en cours",
     );
-    await page.waitForTimeout(1500);
+    // Réduite, l'enregistrement continue ; la capsule dit la durée et rouvre la feuille.
+    await page.getByRole("button", { name: "Réduire" }).click();
+    await expect(feuille).toHaveCount(0);
+    const capsule = page.getByRole("button", {
+      name: /^Enregistrement en cours, 00:/,
+    });
+    const avant = await capsule.textContent();
+    await expect.poll(() => capsule.textContent()).not.toBe(avant);
+    await capsule.click();
+    await expect(feuille).toBeVisible();
+    await page.waitForTimeout(500);
     await page.getByRole("button", { name: "Terminer et transcrire" }).click();
 
     // La note s'ouvre : en file ou déjà en erreur (0,3 s), jamais coincée en « Enregistrement ».
@@ -305,14 +332,7 @@ test.describe("micro simulé, réseau lent", () => {
     page,
   }) => {
     await page.clock.install();
-    await page.route(`**${API}/notes`, async (route) => {
-      if (route.request().method() !== "GET") return route.fallback();
-      const res = await route.fetch();
-      await route.fulfill({
-        response: res,
-        json: { ...(await res.json()), stt: true },
-      });
-    });
+    await avecTranscription(page);
     let coupe = false;
     const ordre: string[] = [];
     await page.route(`**${API}/notes/*/audio?seq=*`, async (route) => {
@@ -329,13 +349,7 @@ test.describe("micro simulé, réseau lent", () => {
 
     await page.goto("/?view=notes");
     const title = unique("Cours réseau lent");
-    await page
-      .getByRole("button", { name: "Nouvelle", exact: true })
-      .first()
-      .click();
-    await page
-      .getByRole("menuitem", { name: /Enregistrer un cours ou une réunion/ })
-      .click();
+    await enregistrer(page).click();
     const dialog = page.getByRole("dialog");
     await dialog
       .getByPlaceholder("Ex. Cours de biologie : la photosynthèse")
@@ -392,14 +406,7 @@ test.describe("micro simulé, Nova en erreur", () => {
     page,
   }) => {
     await page.clock.install();
-    await page.route(`**${API}/notes`, async (route) => {
-      if (route.request().method() !== "GET") return route.fallback();
-      const res = await route.fetch();
-      await route.fulfill({
-        response: res,
-        json: { ...(await res.json()), stt: true },
-      });
-    });
+    await avecTranscription(page);
     let panne = false;
     let fin = 0;
     let recus = 0;
@@ -416,13 +423,7 @@ test.describe("micro simulé, Nova en erreur", () => {
 
     const titre = unique("Cours disque plein");
     await page.goto("/?view=notes");
-    await page
-      .getByRole("button", { name: "Nouvelle", exact: true })
-      .first()
-      .click();
-    await page
-      .getByRole("menuitem", { name: /Enregistrer un cours ou une réunion/ })
-      .click();
+    await enregistrer(page).click();
     const dialog = page.getByRole("dialog");
     await dialog
       .getByPlaceholder("Ex. Cours de biologie : la photosynthèse")
@@ -492,22 +493,15 @@ test.describe("micro refusé", () => {
   test("micro refusé : on peut revenir aux notes sans recharger", async ({
     page,
   }) => {
-    await page.route(`**${API}/notes`, async (route) => {
-      if (route.request().method() !== "GET") return route.fallback();
-      const res = await route.fetch();
-      await route.fulfill({
-        response: res,
-        json: { ...(await res.json()), stt: true },
-      });
-    });
+    // Celles que d'autres tests ont laissées en enregistrement ne comptent pas.
+    const enCours = async () =>
+      (await (await page.request.get(`${API}/notes`)).json()).notes.filter(
+        (n: Note) => n.step === "recording",
+      ).length;
+    const avant = await enCours();
+    await avecTranscription(page);
     await page.goto("/?view=notes");
-    await page
-      .getByRole("button", { name: "Nouvelle", exact: true })
-      .first()
-      .click();
-    await page
-      .getByRole("menuitem", { name: /Enregistrer un cours ou une réunion/ })
-      .click();
+    await enregistrer(page).click();
     await page
       .getByRole("dialog")
       .getByRole("button", { name: "Enregistrer au micro" })
@@ -519,7 +513,7 @@ test.describe("micro refusé", () => {
     ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "Terminer et transcrire" }),
-    ).toBeDisabled();
+    ).toHaveCount(0);
     await page.getByRole("button", { name: "Annuler", exact: true }).click();
     await expect(page.getByText("Micro refusé", { exact: false })).toHaveCount(
       0,
@@ -527,10 +521,7 @@ test.describe("micro refusé", () => {
     await expect(
       page.getByRole("button", { name: "Nouvelle page" }).first(),
     ).toBeVisible();
-    const list = await (await page.request.get(`${API}/notes`)).json();
-    expect(list.notes.filter((n: Note) => n.step === "recording")).toHaveLength(
-      0,
-    );
+    expect(await enCours()).toBe(avant);
   });
 });
 
@@ -543,23 +534,10 @@ test.describe("deux appareils", () => {
     page,
     context,
   }) => {
-    await context.route(`**${API}/notes`, async (route) => {
-      if (route.request().method() !== "GET") return route.fallback();
-      const res = await route.fetch();
-      await route.fulfill({
-        response: res,
-        json: { ...(await res.json()), stt: true },
-      });
-    });
+    await avecTranscription(page);
     await page.goto("/?view=notes");
     const title = unique("Cours sur le téléphone");
-    await page
-      .getByRole("button", { name: "Nouvelle", exact: true })
-      .first()
-      .click();
-    await page
-      .getByRole("menuitem", { name: /Enregistrer un cours ou une réunion/ })
-      .click();
+    await enregistrer(page).click();
     const dialog = page.getByRole("dialog");
     await dialog
       .getByPlaceholder("Ex. Cours de biologie : la photosynthèse")
@@ -588,6 +566,61 @@ test.describe("deux appareils", () => {
   });
 });
 
+test("réduit pendant la fin de l'envoi : la note s'ouvre quand même ; en cours, elle ne se supprime pas", async ({
+  page,
+}) => {
+  await avecTranscription(page);
+  let laisser: () => void = () => {};
+  const reseau = new Promise<void>((r) => (laisser = r));
+  await page.route(`**${API}/notes/*/audio?seq=*`, async (route) => {
+    await reseau; // réseau lent : le dernier morceau attend
+    await route.continue({ postData: COURT });
+  });
+  await page.goto("/?view=notes");
+  const title = unique("Cours lent");
+  await enregistrer(page).click();
+  const dialog = page.getByRole("dialog");
+  await dialog
+    .getByPlaceholder("Ex. Cours de biologie : la photosynthèse")
+    .fill(title);
+  await dialog.getByRole("button", { name: "Enregistrer au micro" }).click();
+  await expect(page.getByText(/^00:0[1-9]$/)).toBeVisible();
+  const reduire = page.getByRole("button", { name: "Réduire" });
+  await reduire.click();
+  const capsule = page.getByRole("button", {
+    name: /^Enregistrement en cours, 00:/,
+  });
+  await expect(capsule).toBeVisible();
+  // Sa note est dans la liste : l'ouvrir est permis, la supprimer couperait le micro.
+  await page
+    .getByRole("region", { name: /Récentes|Pages/ })
+    .getByRole("button", { name: new RegExp(title) })
+    .filter({ visible: true })
+    .click();
+  await page.getByRole("button", { name: "Actions de la page" }).click();
+  await expect(page.getByRole("menuitem", { name: "Dupliquer" })).toHaveCount(
+    0,
+  );
+  await expect(
+    page.getByRole("menuitem", { name: "Changer l’icône" }),
+  ).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Supprimer" })).toHaveCount(
+    0,
+  );
+  await page.keyboard.press("Escape");
+  await capsule.click();
+  await page.getByRole("button", { name: "Terminer et transcrire" }).click();
+  await expect(page.getByRole("status")).toContainText("Envoi des derniers");
+  await reduire.click();
+  await expect(capsule).toBeVisible();
+  laisser();
+  await expect(capsule).toHaveCount(0);
+  await expect(
+    page.getByRole("textbox", { name: "Titre de la page" }),
+  ).toHaveValue(title);
+  await expect(errorBox(page)).toBeVisible();
+});
+
 test.describe("horloge avant le micro", () => {
   // Bug corrigé, verrouillé ici : tant que le micro n'est pas ouvert (demande d'autorisation affichée, ou micro refusé), startedAt vaut 0
   // et l'horloge affiche le temps écoulé depuis 1970 (« 499271:48:05 »).
@@ -598,22 +631,9 @@ test.describe("horloge avant le micro", () => {
       // Demande d'autorisation du micro qui reste affichée (l'utilisateur n'a pas encore répondu).
       navigator.mediaDevices.getUserMedia = () => new Promise(() => {});
     });
-    await page.route(`**${API}/notes`, async (route) => {
-      if (route.request().method() !== "GET") return route.fallback();
-      const res = await route.fetch();
-      await route.fulfill({
-        response: res,
-        json: { ...(await res.json()), stt: true },
-      });
-    });
+    await avecTranscription(page);
     await page.goto("/?view=notes");
-    await page
-      .getByRole("button", { name: "Nouvelle", exact: true })
-      .first()
-      .click();
-    await page
-      .getByRole("menuitem", { name: /Enregistrer un cours ou une réunion/ })
-      .click();
+    await enregistrer(page).click();
     await page
       .getByRole("dialog")
       .getByRole("button", { name: "Enregistrer au micro" })
@@ -632,29 +652,15 @@ test.describe("import raté", () => {
   // Bug corrigé, verrouillé ici : le Studio crée la note AVANT d'envoyer le fichier ; un import refusé (fichier vide, trop gros, réseau
   // coupé) laisse une note vide « Enregistrement interrompu » dans la liste.
   test("un import refusé ne laisse pas de note vide", async ({ page }) => {
-    await page.route(`**${API}/notes`, async (route) => {
-      if (route.request().method() !== "GET") return route.fallback();
-      const res = await route.fetch();
-      await route.fulfill({
-        response: res,
-        json: { ...(await res.json()), stt: true },
-      });
-    });
+    await avecTranscription(page);
     await page.goto("/?view=notes");
     const title = unique("Import vide");
-    await page
-      .getByRole("button", { name: "Nouvelle", exact: true })
-      .first()
-      .click();
-    await page
-      .getByRole("menuitem", { name: /Enregistrer un cours ou une réunion/ })
-      .click();
-    const dialog = page.getByRole("dialog");
-    await dialog
-      .getByPlaceholder("Ex. Cours de biologie : la photosynthèse")
-      .fill(title);
-    await dialog.locator("input[type=file]").setInputFiles({
-      name: "vide.wav",
+    await expect(
+      page.getByRole("button", { name: "Nouvelle page" }),
+    ).toBeVisible();
+    // Un son importé prend le nom de son fichier.
+    await page.getByLabel("Fichiers à importer").setInputFiles({
+      name: `${title}.wav`,
       mimeType: "audio/wav",
       buffer: Buffer.alloc(0),
     });

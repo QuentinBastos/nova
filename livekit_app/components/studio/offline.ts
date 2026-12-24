@@ -3,7 +3,7 @@
 // Appli ouverte sans réseau (service worker, public/sw.js) : le lien vers Tailscale que montrait la page « Nova
 // injoignable », et la version de l'interface vérifiée quand Nova répond de nouveau.
 import { toast } from 'sonner';
-import { TOLD_KEY, reloadWhenFree } from './UpdateFlow';
+import { BUILD_TOAST, TOLD_KEY, reloadWhenFree } from './UpdateFlow';
 
 // Même lien que la page « Nova injoignable » de public/sw.js (l'explication y est).
 export const TAILSCALE_ANDROID =
@@ -41,6 +41,7 @@ export function announceBuild(): void {
     localStorage.setItem(SEEN, mine);
     if (seen && !told)
       toast.success('Nova a été mise à jour', {
+        id: BUILD_TOAST,
         description: 'L’interface est la dernière version.',
       });
   } catch {

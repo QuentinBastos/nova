@@ -4,7 +4,7 @@
 // par-dessus une vue. Croix à droite, tirée vers le bas, voile, Échap ou Retour (Android) la ferment ; le clavier y
 // reste, et le focus revient à ce qui l'a ouverte.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { X } from 'lucide-react';
+import { type LucideIcon, X } from 'lucide-react';
 import { cx, openLayer, trapTab, useSheetDrag } from './ui';
 
 // Feuilles ouvertes : une demande de validation passe devant elles (NovaStudio).
@@ -30,6 +30,8 @@ export type CloseSheet = (then?: () => void) => void;
 export function Sheet({
   label,
   title,
+  closeLabel = 'Fermer',
+  closeIcon: CloseIcon = X,
   onClose,
   children,
 }: {
@@ -37,6 +39,9 @@ export function Sheet({
   label: string;
   /** Titre au centre de l'en-tête (la fiche d'une tâche n'en a pas : son titre s'écrit). */
   title?: string;
+  /** Quand fermer ne fait que ranger la feuille (« Réduire »). */
+  closeLabel?: string;
+  closeIcon?: LucideIcon;
   onClose: () => void;
   children: (close: CloseSheet) => React.ReactNode;
 }) {
@@ -135,23 +140,25 @@ export function Sheet({
           <div aria-hidden className="bg-fill mx-auto mt-2 h-[5px] w-9 rounded-full lg:hidden" />
           <div
             className={cx(
-              'grid grid-cols-[1fr_auto_1fr] items-center px-4 pt-2 lg:pt-3',
+              'grid grid-cols-[minmax(max-content,1fr)_minmax(0,auto)_minmax(max-content,1fr)] items-center gap-2 px-4 pt-2 lg:pt-3',
               title ? 'pb-3' : 'pb-1'
             )}
           >
             <span />
             {title ? (
-              <h2 className="text-label text-headline lg:text-subhead font-semibold">{title}</h2>
+              <h2 className="text-label text-headline lg:text-subhead min-w-0 truncate font-semibold">
+                {title}
+              </h2>
             ) : (
               <span />
             )}
             <button
               type="button"
               onClick={() => close()}
-              aria-label="Fermer"
+              aria-label={closeLabel}
               className="glass glass-press text-label hit-44 relative flex h-10 w-10 items-center justify-center justify-self-end rounded-full lg:h-9 lg:w-9"
             >
-              <X className="h-[18px] w-[18px]" aria-hidden />
+              <CloseIcon className="h-[18px] w-[18px]" aria-hidden />
             </button>
           </div>
         </div>

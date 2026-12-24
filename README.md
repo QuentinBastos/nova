@@ -370,16 +370,16 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   pour en faire une tâche, une note dans la mémoire ou une demande. Réinstalle l'appli après une mise à jour
   pour qu'Android la propose.
 - **Notes** (onglet Notes, ⌘5), à la manière de Notion mais en Markdown et chez toi :
-  - *Pages* : « Nouvelle » crée une page vide ou depuis un modèle (réunion, cours, journal, projet, liste de
+  - *Pages* : « Nouvelle page » crée une page vide ou depuis un modèle (réunion, cours, journal, projet, liste de
     tâches). On écrit en Markdown et la page prend forme en tapant, comme dans Notion (« ## » devient un
     sous-titre, « - » une liste, « [] » une case à cocher, « ``` » un bloc de code, `**gras**`…) ; elle
-    s'enregistre toute seule. La barre du haut (style de texte, gras, listes, cases, lien, image, tableau,
+    s'enregistre toute seule. La barre d'outils (en haut sur ordinateur, au-dessus du clavier au téléphone : style de texte, gras, listes, cases, lien, image, tableau,
     code, formule, citation, séparateur), le « + » de la marge ou « / » insèrent un bloc ; « [[ » ou « / »
-    > Pages lie une autre page (ou en crée une), et une image collée ou déposée est rangée avec la page. Le
-    mode « Markdown » montre le texte brut, avec les mêmes raccourcis (« / », « [[ », listes, ⌘B ⌘I ⌘K).
-  - *Rangement* : sous-pages à toute profondeur (arbre à gauche sur ordinateur), favoris, icône, déplacement,
+    > Pages lie une autre page (ou en crée une), et une image collée ou déposée est rangée avec la page. « Écrire
+    en Markdown », dans le menu « … » de la page, montre le texte brut, avec les mêmes raccourcis (« / », « [[ », listes, ⌘B ⌘I ⌘K).
+  - *Rangement* : sous-pages à toute profondeur (arbre à gauche sur ordinateur, dans leur page au téléphone), favoris, icône, déplacement,
     duplication, « Mentionnée dans » (pages qui lient celle-ci), recherche dans tout le texte sans accents ni
-    majuscules, import de fichiers `.md`, export en `.md`. Une page supprimée part dans la corbeille avec ses
+    majuscules, import de texte ou d'un son (menu « Nouvelle page »), export en `.md`. Une page supprimée part dans la corbeille avec ses
     sous-pages et s'y restaure pendant 30 jours.
   - *Tâches liées* : chaque page a un bloc « Tâches » (« rendre l'exercice 3 vendredi » ajoute une tâche à la
     Todo, liée à la page, avec son rappel). Dans la Todo, une tâche se lie à une page (pastille « Page » à
@@ -391,10 +391,10 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
     servis aux sessions Claude Code par le serveur MCP nova-work). Le panneau Session d'une conversation liste
     ses tâches.
   - *Prise de notes* : enregistre un cours ou une réunion au micro du téléphone ou du Mac (ou importe un
-    enregistrement : dictaphone, visio), prends le tableau en photo au passage ; Nova transcrit et rend des notes propres.
+    enregistrement, dictaphone ou visio, par le menu « Nouvelle page »), prends le tableau en photo au passage ; Nova transcrit et rend des notes propres.
   - *Enregistrement* : l'audio part par morceaux de 30 s pendant l'enregistrement. Un réseau qui coupe ne fait
-    rien perdre (le morceau est renvoyé), un morceau renvoyé deux fois ne compte qu'une fois. Changer d'onglet
-    n'arrête pas le micro (pastille « Enregistrement · Revenir ») ; un enregistrement interrompu (page fermée,
+    rien perdre (le morceau est renvoyé), un morceau renvoyé deux fois ne compte qu'une fois. Réduire la
+    feuille ou changer d'onglet n'arrête pas le micro (une capsule rouge le rappelle, avec la durée) ; un enregistrement interrompu (page fermée,
     téléphone éteint) se transcrit quand même avec ce qui a été reçu.
   - *Transcription* : sur la machine maison, avec Whisper `large-v3-turbo` (`notes.stt_model`), sur le GPU
     s'il y en a un (Mac Apple Silicon : ~7 min pour un cours d'1 h 30 ; ~2,3 Go de mémoire, un seul exemplaire

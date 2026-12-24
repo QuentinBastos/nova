@@ -34,6 +34,7 @@ export function TopBar({
   title,
   titleShown = true,
   actions,
+  leading,
   solid = false,
   menuRef,
   className,
@@ -42,6 +43,8 @@ export function TopBar({
   /** Faux tant que le grand titre se lit sous la barre. */
   titleShown?: boolean;
   actions?: React.ReactNode;
+  /** À gauche, au lieu du bouton menu (retour à la liste). */
+  leading?: React.ReactNode;
   solid?: boolean;
   menuRef?: React.Ref<HTMLButtonElement>;
   className?: string;
@@ -57,9 +60,7 @@ export function TopBar({
         className
       )}
     >
-      <div className="lg:hidden">
-        <MenuButton buttonRef={menuRef} />
-      </div>
+      <div className="lg:hidden">{leading ?? <MenuButton buttonRef={menuRef} />}</div>
       <p
         aria-hidden={!titleShown || undefined}
         className={cx(
@@ -81,23 +82,15 @@ function scrollerOf(el: HTMLElement): HTMLElement | null {
   return null;
 }
 
-/** En-tête d'une vue. À poser en premier dans une colonne à `px-4` sans marge haute au téléphone. */
-export function PageHeader({
-  title,
-  subtitle,
-  actions,
-}: {
-  title: string;
-  subtitle?: React.ReactNode;
-  actions?: React.ReactNode;
-}) {
-  const titleRef = useRef<HTMLHeadingElement | null>(null);
+/** Le grand titre (`titleRef`) est-il passé sous la barre du haut (dans `barRef`) ? */
+export function useTitlePassed<T extends HTMLElement>(ready = true) {
+  const titleRef = useRef<T | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
   const [passed, setPassed] = useState(false);
   useEffect(() => {
     const el = titleRef.current;
     const bar = barRef.current?.querySelector('[data-topbar]');
-    if (!el || !bar) return;
+    if (!ready || !el || !bar) return;
     // Le grand titre est passé sous la barre : sa hauteur est retirée du haut de la zone observée, et relue quand elle
     // change (tablette tournée, fenêtre redimensionnée).
     let seen: IntersectionObserver | undefined;
@@ -118,7 +111,21 @@ export function PageHeader({
       size.disconnect();
       seen?.disconnect();
     };
-  }, []);
+  }, [ready]);
+  return { titleRef, barRef, passed };
+}
+
+/** En-tête d'une vue. À poser en premier dans une colonne à `px-4` sans marge haute au téléphone. */
+export function PageHeader({
+  title,
+  subtitle,
+  actions,
+}: {
+  title: string;
+  subtitle?: React.ReactNode;
+  actions?: React.ReactNode;
+}) {
+  const { titleRef, barRef, passed } = useTitlePassed<HTMLHeadingElement>();
   return (
     // « contents » au téléphone : la barre colle en haut de toute la colonne, pas seulement de cet en-tête.
     <div ref={barRef} className="contents lg:flex lg:items-end lg:gap-3 lg:pb-4">

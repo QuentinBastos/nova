@@ -60,6 +60,9 @@ echo 'servers: {}' > "$dir/mcp.yaml"
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
 export HOME="$dir/home"
 mkdir -p "$HOME"
+# À l'heure du navigateur des tests (timezoneId) : la CI tourne en UTC, et de minuit à 1 h ou 2 h à Paris son Nova en
+# était encore à la veille. « En retard » et « demain » s'y décalaient d'un jour.
+export TZ=Europe/Paris
 # Jamais de mise à jour ni de relance des services depuis ce Nova de test : il tourne dans le vrai dépôt.
 export NOVA_UPDATES_OFF=1 NOVA_UPDATE_NO_RESTART=1
 export NOVA_CONFIG_DEFAULTS="$dir/defaults.yaml" NOVA_CONFIG_LOCAL="$dir/local.yaml" NOVA_MCP_CONFIG="$dir/mcp.yaml"

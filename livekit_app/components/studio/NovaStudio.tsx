@@ -329,6 +329,11 @@ export function NovaStudio() {
   // Prises de notes : avancement de la transcription et de la rédaction (événement « notes » du backend).
   const [notesRefresh, setNotesRefresh] = useState(0);
   const [notesRecording, setNotesRecording] = useState<string | null>(null);
+  const [notesHalted, setNotesHalted] = useState(false);
+  const onNotesRecording = useCallback((title: string | null, halted: boolean) => {
+    setNotesRecording(title);
+    setNotesHalted(halted);
+  }, []);
   // Rechargement du travail à la reconnexion du flux (le bandeau « Hors connexion » part aussitôt).
   const workReload = useRef(work.reload);
   workReload.current = work.reload;
@@ -1949,18 +1954,27 @@ export function NovaStudio() {
                   <StaleBanner data={work} source="todos" detail="notes indisponibles" />
                 </div>
               )}
-              <NotesView refresh={notesRefresh} onRecording={setNotesRecording} />
+              <NotesView refresh={notesRefresh} onRecording={onNotesRecording} />
             </div>
           </div>
         )}
         {notesRecording !== null && view !== 'notes' && (
           <button
             type="button"
-            onClick={() => setView('notes')}
+            onClick={() => {
+              setView('notes');
+              window.dispatchEvent(new Event('nova:recorder'));
+            }}
             className="fixed top-[calc(env(safe-area-inset-top)+60px)] left-1/2 z-40 flex h-9 -translate-x-1/2 items-center gap-2 rounded-full bg-[#d70015] px-4 text-[13px] font-semibold whitespace-nowrap text-white shadow-lg lg:top-2.5"
           >
-            <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-white" aria-hidden />
-            Enregistrement · Revenir
+            <span
+              className={cx(
+                'h-2 w-2 shrink-0 rounded-full bg-white',
+                !notesHalted && 'animate-pulse motion-reduce:animate-none'
+              )}
+              aria-hidden
+            />
+            {notesHalted ? 'Enregistrement arrêté' : 'Enregistrement en cours'}
           </button>
         )}
         {view === 'music' && (

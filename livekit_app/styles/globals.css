@@ -481,6 +481,30 @@
   }
 }
 
+/* Bouton du micro des Notes, ou capsule de l'enregistrement réduit : sous le pouce, au-dessus de ce qui est en bas. */
+.notes-mic {
+  bottom: 28px;
+}
+@media (min-width: 1024px) {
+  .mini-player-on .notes-mic {
+    bottom: 92px;
+  }
+  .two-bars .notes-mic {
+    bottom: 160px;
+  }
+}
+@media (max-width: 1023px) {
+  .notes-mic {
+    bottom: calc(max(env(safe-area-inset-bottom), 10px) + 66px);
+  }
+  .mini-player-on .notes-mic {
+    bottom: calc(max(env(safe-area-inset-bottom), 10px) + 134px);
+  }
+  .two-bars .notes-mic {
+    bottom: calc(max(env(safe-area-inset-bottom), 10px) + 202px);
+  }
+}
+
 /* Mini-lecteur Spotify au-dessus de la barre d'onglets (téléphone) : les pages gardent leur bas lisible. */
 @media (max-width: 1023px) {
   .mini-player-on .pb-28 {

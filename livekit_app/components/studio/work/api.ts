@@ -346,7 +346,9 @@ export {
 } from './rules';
 
 /** Où tombe une tâche maintenant (heure du Mac) : règle commune de ./rules, reprise par le backend. */
-export function todoBucket(t: Todo): TodoBucket {
+export function todoBucket(
+  t: Pick<Todo, 'due' | 'remind_at' | 'remind_ts' | 'done' | 'recur'>
+): TodoBucket {
   return todoBucketAt(t, nowLocal(), Date.now() / 1000);
 }
 
