@@ -29,6 +29,39 @@ const creer = async (page: Page, data: Record<string, unknown>) =>
     })
   ).json()) as { id: string };
 
+test("texte tapé juste avant un rechargement : il part même si le service worker est occupé", async ({
+  page,
+}) => {
+  const { id } = await creer(page, { title: unique("Service occupé") });
+  await page.goto(`/?note=${id}`);
+  const texte = page.locator('main [contenteditable="true"]').first();
+  await expect(texte).toContainText("Du texte.");
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await texte.click();
+  await page.keyboard.press("ControlOrMeta+End");
+  await page.keyboard.type(" Dernière frappe.");
+  // Occupé dès qu'il a répondu au rechargement, donc au moment où la page s'en va : un envoi qui attendait son tour
+  // derrière lui se perdait avec elle.
+  const [worker] = page.context().serviceWorkers();
+  await worker.evaluate(() => {
+    const vrai = self.fetch;
+    self.fetch = async (...demande: Parameters<typeof fetch>) => {
+      const reponse = await vrai(...demande);
+      setTimeout(() => {
+        const fin = Date.now() + 1000;
+        while (Date.now() < fin);
+      }, 0);
+      return reponse;
+    };
+  });
+  await page.reload();
+  await expect(texte).toContainText("Du texte. Dernière frappe.");
+  const note = await (
+    await page.request.get(`/backend/api/notes/${id}`)
+  ).json();
+  expect(note.markdown).toContain("Dernière frappe.");
+});
+
 test("page : l'étoile et le menu ; icône, Markdown et retour à la mise en page", async ({
   page,
 }) => {

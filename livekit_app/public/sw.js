@@ -5,10 +5,23 @@
 // les dernières listes connues sont gardées par le Studio lui-même, qui affiche leur date.
 self.addEventListener('install', (event) => {
   self.skipWaiting();
+  sendsGoStraight(event);
   // Dès la première visite : la page déjà ouverte a été chargée sans passer par ici.
   if (keepsApp()) event.waitUntil(fetch('/', { cache: 'no-store' }).then(saveApp, () => {}));
 });
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+
+// Ce que le Studio envoie (enregistrements, messages) va droit au réseau : ce fichier n'en fait rien, et un envoi fait
+// en quittant la page (texte d'une note, keepalive) se perdait avec elle s'il attendait encore son tour ici.
+// Navigateur sans ces routes (addRoutes) : comme avant.
+function sendsGoStraight(event) {
+  if (!event.addRoutes) return;
+  const routes = ['POST', 'PUT', 'PATCH', 'DELETE'].map((requestMethod) => ({
+    condition: { requestMethod },
+    source: 'network',
+  }));
+  event.waitUntil(event.addRoutes(routes).catch(() => {}));
+}
 
 const ICON = '/icons/nova-192.png';
 // Petite icône de la barre d'état d'Android : silhouette blanche sur fond transparent (Android n'en garde que
