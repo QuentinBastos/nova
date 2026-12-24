@@ -104,12 +104,12 @@ def test_echec_d_une_ia_n_est_pas_une_question(monkeypatch):
     async def noop(ev):
         pass
 
-    async def asks(text, cid, mode, send, history, spoken):
+    async def asks(text, cid, mode, send, history, spoken, **_k):
         main.memory.set_meta(cid, ai_ok=True)
         main.memory.add_message(cid, "assistant", "Je pousse ?", "Codex")
         return cid
 
-    async def fails(text, cid, mode, send, history, spoken):
+    async def fails(text, cid, mode, send, history, spoken, **_k):
         main.memory.set_meta(cid, ai_ok=False)
         main.memory.add_message(cid, "assistant", "Codex a échoué : Did you mean '--full-auto'?", "Codex")
         return cid
@@ -158,7 +158,7 @@ def test_session_de_ticket_qui_attend(monkeypatch):
     monkeypatch.setattr(main.agent, "on_turn_finished", lambda *a: calls.append(a))
 
     def fake_handle(reply):
-        async def handle(text, cid, mode, send, history, spoken):
+        async def handle(text, cid, mode, send, history, spoken, **_k):
             main.memory.add_message(cid, "assistant", reply, "Claude Code")
             return cid
         return handle
@@ -184,7 +184,7 @@ def test_reponse_en_auto_revient_a_l_ia_qui_attend(monkeypatch):
     modes = []
     monkeypatch.setattr(main.agent, "on_turn_finished", None)
 
-    async def handle(text, cid, mode, send, history, spoken):
+    async def handle(text, cid, mode, send, history, spoken, **_k):
         modes.append(mode)
         main.memory.add_message(cid, "assistant", "Je pousse ?" if len(modes) == 1 else "Poussé.", "Claude Code")
         return cid

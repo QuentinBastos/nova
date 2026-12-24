@@ -11,6 +11,7 @@ import json
 import logging
 import math
 import re
+import shutil
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -50,6 +51,7 @@ from . import (
     session_info,
     setup,
     sharing,
+    skills,
     spotify,
     updater,
     work,
@@ -868,6 +870,7 @@ class ChatBody(BaseModel):
     conversation_id: str | None = None
     mode: str | None = None
     ticket: int | None = Field(default=None, gt=0)  # « Confier à Claude » depuis ce ticket
+    skill: bool = False    # skill de Claude : ce message lui revient, quel que soit le mode (sauf Privé)
     spoken: bool = False   # conversation vocale (écouteurs) : réponse courte, sans Markdown, faite pour être lue
 
 
@@ -1528,7 +1531,7 @@ async def chat_sse(body: ChatBody, request: Request) -> StreamingResponse:
 
     async def run() -> None:
         try:
-            await agent.handle(text, cid, mode, send, spoken=body.spoken, ticket=body.ticket)
+            await agent.handle(text, cid, mode, send, spoken=body.spoken, ticket=body.ticket, skill=body.skill)
         except asyncio.CancelledError:
             await queue.put({"type": "cancelled"})
         except Exception as exc:  # noqa: BLE001
@@ -2316,6 +2319,82 @@ async def compact_conversation(cid: str, body: CompactBody) -> dict[str, bool]:
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- skills du menu « / » (backend/skills.py)
+_skills_task: asyncio.Task[None] | None = None
+_skills_tried = 0.0   # dernier essai : une liste impossible à lire n'est pas redemandée à chaque « / »
+
+
+async def _refresh_skills() -> None:
+    from mcp_servers import claude_delegate
+
+    project = expand(settings.claude.default_project)
+    if not project.is_dir():
+        project = Path.home()
+    found = await claude_delegate.list_skills(project)
+    if found is None:   # Claude Code absent ou muet : la dernière liste reste
+        log.info("Claude Code n'a pas donné sa liste de skills")
+        return
+    profile = expand(settings.claude.config_dir) if settings.claude.config_dir.strip() else Path.home() / ".claude"
+    items = await asyncio.to_thread(skills.describe, found[0], found[1], profile, project)
+    skills.remember(memory, items)
+
+
+async def _read_skills() -> None:
+    global _skills_task
+    try:
+        await _refresh_skills()
+    except Exception:  # noqa: BLE001 - la liste d'avant reste
+        log.exception("Liste des skills de Claude")
+    finally:
+        _skills_task = None
+    await broker.broadcast({"type": "skills"})   # réussite ou non : la feuille ne reste pas sur « en cours »
+
+
+@app.get("/api/skills")
+async def skills_list(fresh: bool = False) -> dict[str, Any]:
+    """Recettes de l'utilisateur et skills de Claude Code. La liste de Claude est rendue telle qu'on la connaît ;
+    vieille d'un jour, elle est relue à part, et l'évènement « skills » dit quand elle a changé."""
+    global _skills_task, _skills_tried
+    items, stale = skills.known(memory)
+    if _skills_task is None and (fresh or (stale and time.time() - _skills_tried > 600)) and shutil.which(
+            settings.claude.binary, path=oskit.tool_path()):
+        _skills_tried = time.time()
+        _skills_task = asyncio.create_task(_read_skills())
+    mine = [{"name": k, "description": v.get("description", ""), "text": v["text"]}
+            for k, v in sorted(skills.recipes(memory).items())]
+    return {"recipes": mine, "claude": items, "loading": _skills_task is not None}
+
+
+class Recipe(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=400)
+    text: str = Field(min_length=1, max_length=skills.MAX_TEXT)
+    was: str = Field(default="", max_length=40)
+
+
+@app.put("/api/recipes")
+async def recipe_save(body: Recipe, request: Request) -> dict[str, str]:
+    if not _paired(request):
+        raise HTTPException(403, _PAIRED_ONLY)
+    try:
+        name = skills.save(memory, body.name, body.description, body.text, body.was)
+    except skills.SkillError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    await broker.broadcast({"type": "skills"})
+    return {"name": name}
+
+
+@app.delete("/api/recipes/{name}")
+async def recipe_delete(name: str, request: Request) -> dict[str, Any]:
+    if not _paired(request):
+        raise HTTPException(403, _PAIRED_ONLY)
+    gone = skills.delete(memory, name)
+    if gone is None:
+        raise HTTPException(404, "Recette introuvable")
+    await broker.broadcast({"type": "skills"})
+    return {"name": name, **gone}
+
+
 # ---------------------------------------------------------------- copies de travail (commande /worktree)
 def _projects() -> list[dict[str, str]]:
     """Projets git où une IA de code a déjà travaillé depuis Nova, les plus récents d'abord."""
@@ -2586,7 +2665,7 @@ async def ai_session_handoff(body: AiConversationRef) -> dict[str, Any]:
     to = body.to or next((p for p in agent._available_ais() if p != provider), None)
     if to is None or to == provider:
         raise HTTPException(409, "Aucune autre IA disponible pour reprendre ce travail")
-    history = memory.messages(body.conversation_id)
+    history = agent.handoff_history(body.conversation_id)
     built = (await asyncio.to_thread(ai_sessions.handoff_prompt, provider, sid, None, history, bool(lim))
              if sid else None)
     if built is None:

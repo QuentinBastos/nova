@@ -50,11 +50,12 @@ import { ShortcutsDialog, useShortcuts } from './Shortcuts';
 import { SidebarConversations } from './SidebarConversations';
 /** Question d'une IA de code en attente (événement agent_question du backend). */
 import { SidebarFooter } from './SidebarFooter';
+import { SkillsSheet } from './SkillsSheet';
 import { SpotifySection } from './SpotifySection';
 import { TabBar } from './TabBar';
 import { UpdateBanner, UpdateDialog, refreshUpdate, useUpdateWatch } from './UpdateFlow';
 import { type QuestionEvent, agentEventsOf, answerAsMessage, applyAgentEvent } from './agentEvents';
-import { type CommandId, type Project, plain } from './commands';
+import { type CommandId, type Project, isClaudeSkill, joinBack, plain } from './commands';
 import { type Machine, machinesSummary } from './desktopNode';
 import { errorText, httpMessage } from './http';
 import { NotesView, requestNoteOpen } from './notes/NotesView';
@@ -89,6 +90,7 @@ import { useAddedMessages } from './useAddedMessages';
 import { useConversationList } from './useConversationList';
 import { useMachineControls } from './useMachineControls';
 import { useMorningMedia } from './useMorningMedia';
+import { useSkills } from './useSkills';
 import { useVoiceTalk } from './useVoiceTalk';
 import { type AiLimit, type AiProvider, AiSessionsView, LimitCard } from './work/AiSessions';
 import { TicketSheet, canLeaveTicket } from './work/TicketSheet';
@@ -501,6 +503,9 @@ export function NovaStudio() {
     setMiniShown,
   } = useMorningMedia();
   const [contextOpen, setContextOpen] = useState(false); // « /context »
+  const [skillsOpen, setSkillsOpen] = useState(false); // « /skills »
+  const { skills, load: loadSkills } = useSkills();
+  const pickedSkill = useRef(''); // dernier nom mis dans le champ par la feuille des skills
   const coveringRef = useRef({
     ticket: false,
     settings: false,
@@ -514,7 +519,7 @@ export function NovaStudio() {
       settings: settingsOpen,
       machines: machinesOpen,
       search: searchOpen,
-      context: contextOpen,
+      context: contextOpen || skillsOpen,
     };
   });
   const openFromUrl = useCallback(
@@ -590,6 +595,7 @@ export function NovaStudio() {
       setMachinesOpen(false);
       setSearchOpen(false);
       setContextOpen(false);
+      setSkillsOpen(false);
       if (closing && isCoverEntry(window.history.state)) afterBack(open);
       else open();
     },
@@ -829,6 +835,8 @@ export function NovaStudio() {
           if (typeof data.confirm_critical_external === 'boolean') {
             setConfirmCritical(data.confirm_critical_external);
           }
+        } else if (data.type === 'skills') {
+          window.dispatchEvent(new Event('nova:skills'));
         } else if (data.type === 'worktree') {
           window.dispatchEvent(new CustomEvent('nova:worktree', { detail: data.conversation_id }));
         } else if (data.type === 'compacted') {
@@ -933,6 +941,7 @@ export function NovaStudio() {
         void loadConversations();
         void workReload.current();
         setNotesRefresh((n) => n + 1);
+        window.dispatchEvent(new Event('nova:skills')); // « / » tapé pendant la coupure : la liste manque
         // Page peut-être ouverte sans réseau, depuis l'appli gardée : l'interface a pu changer depuis.
         if (!buildChecked) {
           buildChecked = true;
@@ -1107,7 +1116,7 @@ export function NovaStudio() {
       toast('Message pas envoyé', { description: 'Il t’attend dans sa conversation.' });
       return;
     }
-    const before = (cur: string) => (cur.trim() ? `${text}\n\n${cur}` : text);
+    const before = (cur: string) => (cur.trim() ? joinBack([text, cur]) : text);
     // Une dictée réécrit le champ à partir de ce début à chaque mot : le message rendu y entre aussi.
     if (dictationBase.current !== null) dictationBase.current = before(dictationBase.current);
     setInput(before);
@@ -1116,7 +1125,7 @@ export function NovaStudio() {
     const mine = held.filter((h) => h.cid === activeCid);
     if (!mine.length) return;
     setHeld((h) => h.filter((x) => !mine.includes(x)));
-    giveBack(mine[0].cid, mine.map((m) => m.text).join('\n\n'));
+    giveBack(mine[0].cid, joinBack(mine.map((m) => m.text)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [held, activeCid]);
   const {
@@ -1135,7 +1144,7 @@ export function NovaStudio() {
     resend: (cid, text) =>
       setLate((l) => {
         if (l && l.cid !== cid) setHeld((h) => [...h, l]);
-        return { cid, text: l?.cid === cid ? `${l.text}\n\n${text}` : text };
+        return { cid, text: l?.cid === cid ? joinBack([l.text, text]) : text };
       }),
   });
   onActivityRef.current = onActivity;
@@ -1181,6 +1190,16 @@ export function NovaStudio() {
       if (overrideText) giveBack(cid, text); // « Réessayer », raccourci : il n'était pas dans le champ
       return '';
     }
+    // Une skill de Claude part toujours seule, en tête de sa demande : ajoutée à une réponse en cours, elle pourrait être
+    // lue par une autre IA, qui ne la connaît pas. Elle attend donc dans le champ.
+    const isSkill = isClaudeSkill(text, { mode, skills });
+    if (isSkill && cid && (activity[cid] || followed(cid))) {
+      toast('Une skill se lance seule', { description: 'Envoie-la dès que Nova a fini.' });
+      if (overrideText) giveBack(cid, text);
+      return '';
+    }
+    // Elle part à Claude quel que soit le cerveau choisi. Jamais tant que le mode n'est pas connu : c'est peut-être Privé.
+    const toClaude = isSkill && !opts?.mode && !opts?.spoken && modeKnown.current;
     // Nova travaille dans cette conversation (ici, ou lancée ailleurs) : le message lui est ajouté en route.
     if (!opts && cid && (activity[cid] || (streaming && streamCidRef.current === cid))) {
       if (!overrideText) setInput('');
@@ -1274,6 +1293,7 @@ export function NovaStudio() {
           text,
           conversation_id: cid,
           mode: opts?.mode ?? (modeKnown.current ? mode : undefined),
+          skill: toClaude,
           ticket: opts?.ticket ?? null,
           spoken: Boolean(opts?.spoken),
         }),
@@ -1900,6 +1920,7 @@ export function NovaStudio() {
       if (activeCid) toggleSession();
       else toast('Pas encore de session : la conversation n’a pas commencé');
     } else if (id === 'worktree') void openCopy(arg);
+    else if (id === 'skills') setSkillsOpen(true);
     else if (id === 'help') setShowShortcuts(true);
     else if (id === 'copy') {
       const said = messages.findLast((m) => m.role === 'assistant' && m.content && !isSummary(m));
@@ -2591,6 +2612,8 @@ export function NovaStudio() {
           privateOn={privateOn}
           profile={profile}
           runCommand={runCommand}
+          skills={skills}
+          loadSkills={loadSkills}
           sendMessage={sendMessage}
           setDictateNow={setDictateNow}
           setInput={setInput}
@@ -2651,6 +2674,22 @@ export function NovaStudio() {
         />
       )}
 
+      {skillsOpen && (
+        <SkillsSheet
+          skills={skills}
+          load={loadSkills}
+          claudeOn={mode !== 'prive'}
+          onUse={(name) => {
+            // Le champ peut contenir un message que Nova vient d'y remettre : il suit le nom, il n'est pas effacé. Seul un
+            // nom déjà choisi ici, resté tel quel, est remplacé.
+            const before = pickedSkill.current;
+            pickedSkill.current = `/${name} `;
+            setInput((cur) => (cur === before ? `/${name} ` : `/${name} ${cur}`));
+            setTimeout(() => textareaRef.current?.focus(), 80);
+          }}
+          onClose={() => setSkillsOpen(false)}
+        />
+      )}
       {contextOpen && activeCid && (
         <ContextSheet
           cid={activeCid}

@@ -416,7 +416,7 @@ def test_tour_arrete_par_sa_limite(monkeypatch, before, expected):
     main.memory.set_meta(cid, ticket=13, limit=before)
     calls = []
 
-    async def _handle(text, conv_id, mode, send, history, spoken):
+    async def _handle(text, conv_id, mode, send, history, spoken, **_k):
         main.memory.set_meta(conv_id, ai_ok=False, limit={"provider": "claude", "at": time.time()})
     monkeypatch.setattr(main.agent, "_handle", _handle)
     monkeypatch.setattr(main.agent, "on_turn_finished", lambda *a: calls.append(a))

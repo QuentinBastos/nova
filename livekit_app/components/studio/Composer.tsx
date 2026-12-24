@@ -3,6 +3,7 @@
 // Zone de saisie du Chat : message, pièces jointes, dictée, choix du cerveau et des permissions.
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowUp, FolderGit2, Globe, Square } from 'lucide-react';
+import { toast } from 'sonner';
 import { ActivityBar } from './ActivityBar';
 import type { Activity } from './ActivityBar';
 import { CommandMenu, commandOptionId } from './CommandMenu';
@@ -21,6 +22,7 @@ import type { Profile } from './profile';
 import type { View } from './studioOptions';
 import type { ConfirmRequest, Mode, PermissionMode } from './types';
 import { cx } from './ui';
+import type { Skills } from './useSkills';
 
 export function Composer({
   abortRef,
@@ -50,6 +52,8 @@ export function Composer({
   sendMessage,
   setDictateNow,
   setInput,
+  skills,
+  loadSkills,
   stopConversation,
   stoppingRef,
   streamCidRef,
@@ -106,6 +110,8 @@ export function Composer({
   ) => Promise<string>;
   setDictateNow: React.Dispatch<React.SetStateAction<boolean>>;
   setInput: React.Dispatch<React.SetStateAction<string>>;
+  skills: Skills | null;
+  loadSkills: () => Promise<void>;
   stopConversation: (cid: string) => Promise<void>;
   stoppingRef: React.RefObject<boolean>;
   streamCidRef: React.RefObject<string | null>;
@@ -173,6 +179,35 @@ export function Composer({
     if (cmd && !needsChoice(cmd)) run(cmd.id, cmd.arg);
     else void sendMessage();
   }, [toSend, input]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Liste des skills pas encore là : jamais lue, ou Claude la donne pour la première fois (quelques secondes).
+  const listPending =
+    mode !== 'claude' && mode !== 'prive' && (!skills || (skills.loading && !skills.claude.length));
+  const [awaitingList, setAwaitingList] = useState<{ text: string; cid: string | null } | null>(
+    null
+  );
+  useEffect(() => {
+    if (awaitingList === null) return;
+    // Texte retouché ou autre conversation ouverte entre-temps : c'est à l'utilisateur de l'envoyer.
+    if (input !== awaitingList.text || activeCid !== awaitingList.cid) return setAwaitingList(null);
+    const go = () => {
+      setAwaitingList(null);
+      setToSend(awaitingList.text);
+    };
+    if (!listPending) return go();
+    const late = setTimeout(go, 10_000); // Nova ou Claude ne répond pas : il part comme un message ordinaire
+    return () => clearTimeout(late);
+  }, [awaitingList, input, activeCid, listPending]);
+  /** « /pdf rapport » envoyé avant que la liste arrive : sans elle, la skill partirait comme un message ordinaire. */
+  const waitForList = (text: string): boolean => {
+    const name = /^\s*\/([\w.:-]+)(?:\s|$)/.exec(text)?.[1]?.toLowerCase();
+    if (!name || !listPending || parseCommand(text, commandState)) return false;
+    if (skills?.recipes.some((r) => r.name === name)) return false;
+    if (skills)
+      toast('Claude donne sa liste de skills', { description: 'Ton message part juste après.' });
+    else void loadSkills();
+    setAwaitingList({ text, cid: activeCid });
+    return true;
+  };
   // Ce cerveau existe-t-il sur cette installation ?
   const available = (m: Mode) =>
     (m !== 'gemini' || geminiOn) &&
@@ -205,7 +240,12 @@ export function Composer({
       .then((list: Project[]) => setProjects(list))
       .catch(() => setProjects([]));
   }, [wantsProject]);
-  const commandState = { mode, permission: permMode, available, busy: adding, projects };
+  // Recettes et skills : relues chaque fois qu'on ouvre le menu.
+  const slash = input.startsWith('/');
+  useEffect(() => {
+    if (slash) void loadSkills();
+  }, [slash, loadSkills]);
+  const commandState = { mode, permission: permMode, available, busy: adding, projects, skills };
   const [picked, setPicked] = useState({ input: '', index: 0 });
   const [closedOn, setClosedOn] = useState<string | null>(null);
   // Fermé par Échap : il le reste jusqu'à ce que le champ soit vidé.
@@ -225,6 +265,7 @@ export function Composer({
       mode,
       permMode,
       projects,
+      skills,
       adding,
       geminiOn,
       codexOn,
@@ -245,6 +286,8 @@ export function Composer({
   };
   const pick = (row: MenuRow) => {
     if (row.run) run(row.run.id, row.run.arg);
+    // Déjà écrite en entier : elle part, sans demander une seconde fois Entrée.
+    else if (input.trim() === row.fill.trim()) send();
     else {
       setInput(row.fill);
       textareaRef.current?.focus();
@@ -262,6 +305,7 @@ export function Composer({
       return;
     }
     if (!dictating || talk) {
+      if (!talk && waitForList(input)) return;
       void sendMessage();
       return;
     }
@@ -451,8 +495,9 @@ export function Composer({
                     return;
                   }
                   const text = write(t, true);
-                  if (sendAfter.current && sure) setToSend(text);
-                  else requestAnimationFrame(() => textareaRef.current?.focus());
+                  if (sendAfter.current && sure) {
+                    if (!waitForList(text)) setToSend(text);
+                  } else requestAnimationFrame(() => textareaRef.current?.focus());
                 }}
               />
             </span>

@@ -6,8 +6,11 @@ import {
   Copy,
   FolderGit2,
   Gauge,
+  Globe,
   History,
+  Library,
   type LucideIcon,
+  NotebookPen,
   PanelRight,
   Shield,
   Shrink,
@@ -16,6 +19,7 @@ import {
 } from 'lucide-react';
 import { MODE_OPTIONS, PERM_OPTIONS } from './studioOptions';
 import type { Mode, PermissionMode } from './types';
+import type { Skill, Skills } from './useSkills';
 
 export type CommandId =
   | 'clear'
@@ -26,6 +30,7 @@ export type CommandId =
   | 'resume'
   | 'session'
   | 'worktree'
+  | 'skills'
   | 'copy'
   | 'stop'
   | 'help';
@@ -102,6 +107,13 @@ export const COMMANDS: Command[] = [
     words: 'copie projet branche parallele',
     arg: 'project',
   },
+  {
+    id: 'skills',
+    label: 'Tes recettes et les skills de Claude',
+    icon: Library,
+    aliases: ['recettes'],
+    words: 'competences creer',
+  },
   { id: 'copy', label: 'Copier la dernière réponse', icon: Copy, words: 'copier' },
   { id: 'stop', label: 'Arrêter la réponse en cours', icon: Square, words: 'arreter' },
   { id: 'help', label: 'Commandes et raccourcis', icon: CircleHelp, words: 'aide raccourcis' },
@@ -141,6 +153,8 @@ const chooses = (c: Command | null): c is Command & { arg: 'mode' | 'permission'
   c?.arg === 'mode' || c?.arg === 'permission' || c?.arg === 'project';
 
 export interface CommandState {
+  /** Recettes et skills de Claude, null tant qu'elles se chargent. */
+  skills: Skills | null;
   /** Projets connus (« /worktree »), null tant qu'ils se chargent. */
   projects: Project[] | null;
   mode: Mode;
@@ -208,7 +222,7 @@ export function menuRows(input: string, s: CommandState): MenuRow[] {
         }))
     );
   }
-  const typed = /^\/([\p{L}]*)$/u.exec(input);
+  const typed = /^\/([\p{L}\d:._-]*)$/u.exec(input);
   if (!typed) return [];
   const q = plain(typed[1]);
   const shown = COMMANDS.filter((c) => c.id !== 'stop' || s.busy);
@@ -216,17 +230,84 @@ export function menuRows(input: string, s: CommandState): MenuRow[] {
   const byWord = shown.filter(
     (c) => !byName.includes(c) && q && c.words.split(' ').some((w) => w.startsWith(q))
   );
-  return [...byName, ...byWord].map((c) => {
-    return {
-      key: c.id,
-      name: `/${c.id}`,
-      label: c.label,
-      icon: c.icon,
-      argHint: c.argHint,
-      fill: c.arg ? `/${c.id} ` : `/${c.id}`,
-      run: chooses(c) ? undefined : { id: c.id, arg: '' },
-    };
+  const row = (c: Command): MenuRow => ({
+    key: c.id,
+    name: `/${c.id}`,
+    label: c.label,
+    icon: c.icon,
+    argHint: c.argHint,
+    fill: c.arg ? `/${c.id} ` : `/${c.id}`,
+    run: chooses(c) ? undefined : { id: c.id, arg: '' },
   });
+  const recipes = find(s.skills?.recipes ?? [], q).map((k) => skillRow(k, NotebookPen));
+  // Celles de Claude sont nombreuses et passent par internet : seulement quand on tape leur nom, jamais en Privé.
+  const claude =
+    q && s.mode !== 'prive'
+      ? find(
+          (s.skills?.claude ?? []).filter((k) => !s.skills?.recipes.some((r) => r.name === k.name)),
+          q
+        )
+          .slice(0, MAX_CLAUDE)
+          .map((k) => ({ ...skillRow(k, Globe), key: `claude:${k.name}`, argHint: 'Claude' }))
+      : [];
+  // Ce dont le nom commence ainsi d'abord ; une commande trouvée par un mot de sa description vient après.
+  // Une recette ou une skill écrite en entier passe devant les commandes qu'elle commence (« /comp », « /compact »).
+  const extra = [...recipes, ...claude];
+  const exact = extra.filter((r) => q && !named(q) && plain(r.name) === `/${q}`);
+  return [
+    ...exact,
+    ...byName.map(row),
+    ...extra.filter((r) => !exact.includes(r)),
+    ...byWord.map(row),
+  ];
+}
+
+const MAX_CLAUDE = 8;
+
+/** Par le début du nom (« ux » trouve « design:ux-copy »), puis par un mot de la description. */
+function find<T extends Skill>(list: T[], q: string): T[] {
+  const starts = (k: T) => [k.name, k.name.split(':').pop()!].some((n) => plain(n).startsWith(q));
+  const named = list.filter(starts);
+  const others =
+    q.length < 3
+      ? []
+      : list.filter(
+          (k) =>
+            !named.includes(k) &&
+            plain(k.description)
+              .split(/[^a-z0-9]+/)
+              .some((w) => w.startsWith(q))
+        );
+  return [
+    ...named.sort((a, b) => Number(plain(b.name) === q) - Number(plain(a.name) === q)),
+    ...others,
+  ];
+}
+
+const skillRow = (k: Skill, icon: LucideIcon): MenuRow => ({
+  key: `skill:${k.name}`,
+  name: `/${k.name}`,
+  label: k.description || 'Sans description',
+  icon,
+  fill: `/${k.name} `,
+});
+
+/** Le texte lance-t-il une skill que seul Claude Code connaît ? */
+export function isClaudeSkill(input: string, s: Pick<CommandState, 'mode' | 'skills'>): boolean {
+  const name = /^\/([\w.:-]+)(?:\s|$)/.exec(input.trim())?.[1];
+  if (!name || s.mode === 'prive' || named(name.toLowerCase())) return false;
+  if (s.skills?.recipes.some((r) => r.name === name.toLowerCase())) return false;
+  return s.skills?.claude.some((k) => k.name === name) ?? false;
+}
+
+/** Messages rendus ensemble au champ : un « /nom … » (recette, skill) passe en tête, sinon il ne lancerait plus rien. */
+export function joinBack(texts: string[]): string {
+  const call = texts.findIndex((t) => {
+    const name = /^\/([\w.:-]+)(?:\s|$)/.exec(t.trim())?.[1];
+    return name !== undefined && !named(name.toLowerCase());
+  });
+  const first = texts.splice(Math.max(call, 0), 1);
+  return [...first, ...texts].join('\n\n');
 }
 
 /** « /model » seul : la suite reste à choisir. */

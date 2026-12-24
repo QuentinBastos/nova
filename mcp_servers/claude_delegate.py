@@ -284,6 +284,43 @@ def _secret_settings_file() -> Path:
     return path
 
 
+async def list_skills(project: Path) -> tuple[list[str], list[dict[str, Any]]] | None:
+    """Skills et plugins que Claude Code annonce dans ce dossier. « /context » se calcule sur la machine : aucun appel
+    au modèle, aucune session gardée, aucun serveur MCP lancé. None s'il ne répond pas."""
+    argv = [_claude_binary(), "-p", "/context", "--output-format", "stream-json", "--verbose",
+            "--no-session-persistence", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
+    env = {k: v for k, v in os.environ.items() if k not in {"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"}}
+    from backend.oskit import tool_path
+
+    env["PATH"] = tool_path(env.get("PATH"))
+    if settings.claude.config_dir.strip():
+        env["CLAUDE_CONFIG_DIR"] = str(expand(settings.claude.config_dir))
+    try:
+        proc = await asyncio.create_subprocess_exec(*argv, cwd=project, env=env, stdin=asyncio.subprocess.DEVNULL,
+                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                                                    limit=16 * 1024 * 1024, start_new_session=os.name == "posix")
+    except OSError:
+        return None
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), 45)
+    except (TimeoutError, asyncio.CancelledError) as exc:
+        await asyncio.shield(_stop_tree(proc))
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        return None
+    for line in out.decode("utf-8", errors="replace").splitlines():
+        try:
+            data = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict) and data.get("subtype") == "init":
+            names, plugins = data.get("skills"), data.get("plugins")
+            if not isinstance(names, list):
+                return None   # champ non documenté : absent un jour, la dernière liste connue reste
+            return [str(n) for n in names], [p for p in plugins if isinstance(p, dict)] if isinstance(plugins, list) else []
+    return None
+
+
 async def compact_session(project_path: str, session_id: str, focus: str = "", *, on_event: OnEvent | None = None,
                           studio_mode: str = "auto") -> dict[str, Any]:
     """Claude Code résume sa propre session (sa commande /compact) : {"ok": True, "before": jetons d'avant} ou

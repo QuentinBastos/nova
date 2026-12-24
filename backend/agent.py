@@ -34,7 +34,7 @@ from mcp_servers.claude_delegate import _SHELL_RC_FILES, DATA_RULE
 from mcp_servers.registry import _OVERWRITE_TOOLS, REGISTRY, _is_destructive_shell, parse_args
 from mcp_servers.registry import call as call_tool
 
-from . import agent_events, ai_sessions, awaiting, compaction, llm, oskit, session_info, work, worktrees
+from . import agent_events, ai_sessions, awaiting, compaction, llm, oskit, session_info, skills, work, worktrees
 from .config import Settings, expand, settings
 from .events import Sender, current_conversation, current_permission_mode, progress_sink, waiting_for_user
 from .llm import EngineError
@@ -332,6 +332,10 @@ _SYSTEM_TOP = {"usr", "etc", "bin", "sbin", "dev", "proc", "sys", "System", "Lib
                "ProgramData"}
 
 
+# « /claude corrige… » et « /claude: … » s'adressent à Claude ; « /claude-api … », « /pdf … » appellent une skill.
+_SKILL_CALL = re.compile(r"/(?!claude[.:-]*(?:\s|$))[\w.:-]+(?:\s|$)", re.I)
+
+
 def project_path_in(text: str) -> str | None:
     for candidate in _PATH.findall(text):
         path = expand(candidate)
@@ -514,6 +518,12 @@ def _message_tokens(msg: dict[str, Any]) -> int:
     return _approx_tokens(msg.get("content") or "") + (len(json.dumps(calls, ensure_ascii=False)) // 3 if calls else 0)
 
 
+def _asked(kept: list[dict[str, Any]], said: str, text: str) -> None:
+    """Recette : la dernière question de l'historique (« /relis … ») devient la consigne entière."""
+    if said and said != text and kept and kept[-1].get("role") == "user" and kept[-1].get("content") == said:
+        kept[-1] = {**kept[-1], "content": text}
+
+
 def fit_tool_context(messages: list[dict[str, Any]], budget: int, added: int = 0) -> None:
     """Fait tenir une longue suite de commandes dans le contexte du modèle (modifie `messages`). Sans cela, Ollama
     coupe lui-même le début : la consigne et la question partaient les premières. Dans l'ordre : résultats de la
@@ -689,8 +699,12 @@ class Agent:
         history: list[dict[str, Any]] | None = None,
         spoken: bool = False,
         ticket: int | None = None,
+        skill: bool = False,
     ) -> str:
         """Traite un message et diffuse en direct ce que Nova est en train de faire (Studio, téléphone).
+
+        `skill` : le message lance une skill de Claude, il lui revient quel que soit `mode`. Lui seul : ce qui est ajouté
+        pendant la réponse suit `mode`. Jamais en Privé, ni un texte privé quand le cerveau choisi l'aurait gardé ici.
 
         `ticket` : la conversation part d'un ticket (« Confier à Claude »). Elle reste rattachée au
         ticket, suites comprises, et la fiche du ticket suit son état (en cours, finie, échouée)."""
@@ -705,7 +719,13 @@ class Agent:
         # réponse courte, « oui, pousse », partirait au modèle local et la session ne la recevrait jamais).
         asked = meta.get("awaiting_ai")
         chosen = mode   # pour les messages ajoutés en route : une IA nommée ou un texte privé reste à sa place
-        if mode == Mode.AUTO and asked in _AI_OF_ENGINE.values() and self._reply_goes_back(text, asked):
+        # Une recette se juge sur sa consigne : « /paie » ne dit pas qu'elle contient un IBAN.
+        full = text if history is not None else skills.expand(self.memory, text)
+        kept = (skill and mode in {Mode.AUTO, Mode.MAC_ONLY, Mode.PC_FIXE} and self.s.router.privacy_keep_local
+                and is_private(full))
+        if skill and mode != Mode.PRIVE and not kept:
+            mode = Mode.CLAUDE
+        elif mode == Mode.AUTO and asked in _AI_OF_ENGINE.values() and self._reply_goes_back(full, asked):
             mode = Mode(asked)
         # ai_ok : écrit par Claude, Gemini, Codex et Antigravity à la fin de leur tâche (False = échec).
         self.memory.set_meta(cid, ai_ok=None)
@@ -765,24 +785,29 @@ class Agent:
             await self._set_activity(
                 cid, {"active": True, "since": started, "engine": "", "label": "Nova lit ta demande", "ticket": ticket}
             )
-            result = await self._handle(text, cid, mode, tracked, history, spoken)
+            result = await self._handle(text, cid, mode, tracked, history, spoken, kept=kept)
             # Messages que la réponse n'a pas pu lire en route (IA de code, règle locale) : ils partent maintenant, à la
             # même IA. Pas après une limite d'utilisation : ils reviennent dans le champ.
             coder = partial["engine"]   # IA de code du tour : la suite lui revient, même après un message gardé en local
             while added and not self._limited_since(cid, started):
                 # Une destination à la fois : un texte privé ne part jamais avec un message pour une IA en ligne. Après une
                 # IA de code, il passe en dernier : le modèle local lirait aussi la suite, qui revient à cette IA.
-                places = [self._added_place(chosen, m["text"]) for m in added]
+                texts = [skills.expand(self.memory, m["text"]).strip() for m in added]   # chaque recette à part
+                places = [self._added_place(chosen, t) for t in texts]
                 at = next((i for i, p in enumerate(places) if p != "privé"), 0) if coder in _AI_OF_ENGINE else 0
-                end = next((i for i in range(at, len(places)) if places[i] != places[at]), len(places))
+                # Une skill n'est lancée qu'en tête de la demande : elle commence toujours un nouvel envoi.
+                end = next((i for i in range(at + 1, len(places))
+                            if places[i] != places[at] or _SKILL_CALL.match(texts[i])), len(places))
                 items = added[at:end]
                 del added[at:end]
                 more = "\n\n".join(m["text"] for m in items)
+                ask = "\n\n".join(texts[at:end])
                 # Gardé avant d'être annoncé : un arrêt entre les deux ne le perd pas.
                 self.memory.add_message(cid, "user", more)
                 await tracked({"type": "user_added", "conversation_id": cid, "items": items})
                 self.memory.set_meta(cid, ai_ok=None)
-                await self._handle(more, cid, self._same_ai(chosen, more, coder), tracked, None, spoken, stored=True)
+                await self._handle(more, cid, self._same_ai(chosen, ask, coder), tracked, None, spoken, stored=True,
+                                   ask=ask)
                 if not partial["engine"] or partial["engine"] in _AI_OF_ENGINE:
                     coder = partial["engine"]
             # Sans attente d'ici au finally, qui ferme la liste : aucun message ne se glisse entre les deux.
@@ -846,6 +871,19 @@ class Agent:
                                           waiting["text"] if waiting else "")
                 except Exception:  # noqa: BLE001 - une alerte ratée ne touche pas au tour
                     log.exception("alerte de fin de tour")
+
+    def handoff_history(self, cid: str) -> list[dict[str, Any]]:
+        """Conversation pour l'IA en ligne qui prend la suite : chaque recette avec sa consigne (elle ne la connaît pas),
+        sans les messages privés que Nova avait gardés ici."""
+        rows, out = self.memory.messages(cid), []
+        for i, m in enumerate(rows):
+            if m.get("role") == "user" and m.get("content"):
+                m = {**m, "content": skills.expand(self.memory, m["content"])}
+                by = next((x.get("engine") for x in rows[i + 1:] if x.get("role") == "assistant"), None)
+                if self.s.router.privacy_keep_local and by not in _AI_OF_ENGINE and is_private(m["content"]):
+                    continue
+            out.append(m)
+        return out
 
     def _limited_since(self, cid: str, started: float) -> bool:
         """Limite d'utilisation d'une IA atteinte pendant ce tour ?"""
@@ -933,14 +971,20 @@ class Agent:
         history: list[dict[str, Any]] | None = None,
         spoken: bool = False,
         stored: bool = False,
+        ask: str | None = None,
+        kept: bool = False,
     ) -> str:
         """Un tour, dans la conversation `cid` (créée par handle). Modes : Privé (modèle sans filtre du PC, rien
         d'autre) ; Claude, Gemini, Codex, Antigravity (délégation directe à l'IA de code, Claude si elle est
         coupée) ; Auto (règles locales, puis intention cloud, puis PC ou Mac, Claude si l'IA locale est coupée) ;
         Mac seulement et PC GPU (règles locales puis modèle local avec ses outils)."""
-        text = text.strip()
+        text = said = text.strip()
         if not stored:
             self.memory.add_message(cid, "user", text)
+        if ask is not None:
+            text = ask
+        elif history is None:   # « /nom … » : l'IA reçoit la recette, la conversation garde ce qui a été écrit
+            text = skills.expand(self.memory, text)
         msg_id = uuid.uuid4().hex[:10]
         started = time.perf_counter()
 
@@ -964,7 +1008,7 @@ class Agent:
             # La conversation est marquée : ses échanges privés ne repartent jamais vers un autre mode (historique
             # du modèle local qui peut déléguer, IA en ligne), et ses notifications restent sans texte.
             self.memory.set_meta(cid, private=True)
-            await self._run_private(text, cid, msg_id, send, finish, history, spoken)
+            await self._run_private(text, cid, msg_id, send, finish, history, spoken, said)
             return cid
         if self.memory.get_meta(cid).get("private"):
             # Le mode est global : un autre mode choisi entre-temps ne reprend pas une conversation privée.
@@ -974,6 +1018,14 @@ class Agent:
             await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Privé"})
             await send({"type": "token", "message_id": msg_id, "text": reply})
             await finish(reply, "Privé")
+            return cid
+
+        if kept:   # skill de Claude avec un texte privé : aucune autre IA ne la connaît, et il ne part pas en ligne
+            reply = ("Ce message touche des données privées : il reste ici, rien n'a été envoyé. Cette skill n'existe que "
+                     "chez Claude. Pour la lancer quand même, choisis le cerveau Claude et renvoie ton message.")
+            await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Routeur"})
+            await send({"type": "token", "message_id": msg_id, "text": reply})
+            await finish(reply, "Routeur")
             return cid
 
         wt = self.memory.get_meta(cid).get("worktree")
@@ -1076,7 +1128,7 @@ class Agent:
             await finish(reply, "Routeur", offer_wake=asleep)
             return cid
 
-        await self._run_llm(text, cid, msg_id, route, send, finish, history, spoken, auto=mode == Mode.AUTO)
+        await self._run_llm(text, cid, msg_id, route, send, finish, history, spoken, auto=mode == Mode.AUTO, said=said)
         return cid
 
     # ------------------------------------------------------------------ mode Privé
@@ -1089,6 +1141,7 @@ class Agent:
         finish: Any,
         history: list[dict[str, Any]] | None = None,
         spoken: bool = False,
+        said: str = "",
     ) -> None:
         """Tour du mode Privé : le modèle sans filtre du PC (desktop.private_model), SANS AUCUN OUTIL. Un modèle
         sans refus obéit trop facilement à une consigne glissée dans un texte : il ne doit jamais rien pouvoir
@@ -1128,7 +1181,7 @@ class Agent:
             return
 
         engine = route.engines[0]
-        messages = await self._private_context(text, cid, engine.num_ctx, history, spoken)
+        messages = await self._private_context(text, cid, engine.num_ctx, history, spoken, said)
         await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": engine.label,
                     "model": engine.model})
         content, tps = "", None
@@ -1166,6 +1219,7 @@ class Agent:
         num_ctx: int,
         history: list[dict[str, Any]] | None = None,
         spoken: bool = False,
+        said: str = "",
     ) -> list[dict[str, Any]]:
         """Messages du mode Privé : consigne courte sans outils, historique de la conversation comme pour les
         autres tours locaux, date et heure. Pas d'extraits de la mémoire."""
@@ -1177,10 +1231,11 @@ class Agent:
             history = [m for m in history if m.get("role") in {"user", "assistant"}][-self.s.agent.history_messages:]
         now = datetime.now()
         context = f"{JOURS[now.weekday()]} {now.day} {MOIS[now.month - 1]} {now.year}, {now:%H:%M}"
-        budget = int(num_ctx * 0.7) - _approx_tokens(system) - 2048
+        budget = int(num_ctx * 0.7) - _approx_tokens(system) - 2048 - (_approx_tokens(text) if said and text != said else 0)
         # Rôle et texte seulement : rien d'un appel d'outil d'un tour précédent ne repasse au modèle.
         kept = [{"role": m["role"], "content": m.get("content") or ""}
                 for m in trim_history(history, max(budget, 1024))]
+        _asked(kept, said, text)
         last_user = max((i for i, m in enumerate(kept) if m.get("role") == "user"), default=len(kept))
         kept.insert(last_user, {"role": "system", "content": f"Contexte : {context}"})
         return [{"role": "system", "content": system}, *kept]
@@ -1255,7 +1310,7 @@ class Agent:
                 return
             await send({"type": "tool", "message_id": msg_id, "name": "claude", "state": "progress", "text": event["text"]})
 
-        task = re.sub(_EXPLICIT_CLAUDE, " ", text).strip() or text
+        task = text if _SKILL_CALL.match(text) else re.sub(_EXPLICIT_CLAUDE, " ", text).strip() or text
         same_project = meta.get("claude_project") == project
         resume_id = meta.get("claude_session") if same_project else None
         if resume_id and meta.get("imported_from"):
@@ -1713,6 +1768,7 @@ class Agent:
         num_ctx: int,
         history: list[dict[str, Any]] | None = None,
         spoken: bool = False,
+        said: str = "",
     ) -> list[dict[str, Any]]:
         system = system_prompt(engine_label, self.permission_mode) + (SPOKEN_STYLE if spoken else "")
         if (wt := self._copy_of(self.memory.get_meta(cid))):
@@ -1729,8 +1785,10 @@ class Agent:
             if hits:
                 snippets = "\n\n".join(f"[{h['path']}]\n{h['text']}" for h in hits)
                 context += f". Extraits pertinents de la mémoire (cite le fichier si tu t'en sers) :\n{snippets}\n"
-        budget = int(num_ctx * 0.7) - _approx_tokens(system) - _approx_tokens(context) - 2048
+        budget = int(num_ctx * 0.7) - _approx_tokens(system) - _approx_tokens(context) - 2048 \
+            - (_approx_tokens(text) if said and text != said else 0)
         kept = [dict(m) for m in trim_history(history, max(budget, 1024))]
+        _asked(kept, said, text)
         # Contexte (date, mémoire) dans un message système juste avant la dernière question : collé à la
         # question, le modèle local le recopiait en fin de réponse.
         last_user = max((i for i, m in enumerate(kept) if m.get("role") == "user"), default=len(kept))
@@ -1769,10 +1827,11 @@ class Agent:
         history: list[dict[str, Any]] | None = None,
         spoken: bool = False,
         auto: bool = False,
+        said: str = "",
     ) -> None:
         first = route.engines[0]
         smallest_ctx = min(e.num_ctx for e in route.engines)
-        messages = await self._context(text, cid, first.label, smallest_ctx, history, spoken)
+        messages = await self._context(text, cid, first.label, smallest_ctx, history, spoken, said)
         tools = self.tools()
         tool_ctx = {
             "permission_mode": self.permission_mode,
@@ -1792,7 +1851,8 @@ class Agent:
 
         def for_other_ai() -> bool:
             """En Auto, un message ajouté qui nomme une IA (« @codex … ») lui est laissé : il part à la fin du tour."""
-            return auto and any(classify_cloud_intent(m["text"], False, False)[0] for m in self._added.get(cid) or [])
+            return auto and any(classify_cloud_intent(skills.expand(self.memory, m["text"]), False, False)[0]
+                                for m in self._added.get(cid) or [])
 
         async def read_added(note: bool) -> bool:
             """Messages envoyés pendant le tour, donnés au modèle à la suite de ce qu'il a fait. Ce qu'il a écrit
@@ -1808,7 +1868,7 @@ class Agent:
             if note:
                 messages.append({"role": "system", "content": _ADDED})
             for item in items:
-                messages.append({"role": "user", "content": item["text"]})
+                messages.append({"role": "user", "content": skills.expand(self.memory, item["text"])})
                 self.memory.add_message(cid, "user", item["text"])
             added += len(items)
             await send({"type": "user_added", "conversation_id": cid, "items": items})

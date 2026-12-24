@@ -30,7 +30,7 @@ def nova(monkeypatch):
     calls = []
     monkeypatch.setattr(main.agent, "on_turn_finished", lambda *a: calls.append(a))
 
-    async def handle(text, cid, mode, send, history, spoken):
+    async def handle(text, cid, mode, send, history, spoken, **_k):
         main.memory.add_message(cid, "assistant", "C'est fait.", "Claude Code")
         return cid
 

@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import type { Activity } from './ActivityBar';
+import { joinBack } from './commands';
 import { errorText, httpMessage } from './http';
 
 export type AddedMessage = { id: string; text: string };
@@ -64,7 +65,7 @@ export function useAddedMessages({
         }
       })
     );
-    const text = texts.filter(Boolean).join('\n\n');
+    const text = joinBack(texts.filter((t) => t !== undefined && t !== '') as string[]);
     if (text) live.current.restore(cid, text);
   }, []);
 

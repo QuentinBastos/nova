@@ -9,7 +9,7 @@ def test_reponse_arretee_gardee(monkeypatch):
     cid = main.memory.ensure_conversation(None, "Arrêt")
     started = asyncio.Event()
 
-    async def _handle(text, conv_id, mode, send, history, spoken):
+    async def _handle(text, conv_id, mode, send, history, spoken, **_k):
         main.memory.add_message(conv_id, "user", text)
         await send({"type": "start", "message_id": "m1", "conversation_id": conv_id, "engine": "Claude"})
         await send({"type": "token", "message_id": "m1", "text": "Voici le début"})
@@ -36,7 +36,7 @@ def test_reponse_arretee_gardee(monkeypatch):
 def test_reponse_finie_pas_doublee(monkeypatch):
     cid = main.memory.ensure_conversation(None, "Fin")
 
-    async def _handle(text, conv_id, mode, send, history, spoken):
+    async def _handle(text, conv_id, mode, send, history, spoken, **_k):
         await send({"type": "token", "message_id": "m1", "text": "Réponse"})
         main.memory.add_message(conv_id, "assistant", "Réponse", "Claude")
         await send({"type": "done", "message_id": "m1", "conversation_id": conv_id})
@@ -77,7 +77,7 @@ def test_reponse_arretee_sans_texte_marquee(monkeypatch):
     cid = main.memory.ensure_conversation(None, "Arrêt sans texte")
     started = asyncio.Event()
 
-    async def _handle(text, conv_id, mode, send, history, spoken):
+    async def _handle(text, conv_id, mode, send, history, spoken, **_k):
         main.memory.add_message(conv_id, "user", text)
         await send({"type": "start", "message_id": "m1", "conversation_id": conv_id, "engine": "Claude Code"})
         started.set()

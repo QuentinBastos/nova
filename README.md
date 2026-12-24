@@ -286,10 +286,16 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   Taper « / » dans le champ ouvre les **commandes**, avec les noms de Claude Code : `/clear` (nouvelle conversation),
   `/compact` (résume la conversation pour libérer du contexte ; `/compact garde les dates` dit quoi garder),
   `/context` (ce que l'IA relit avant chaque réponse, et la place qui reste), `/model`, `/permissions`, `/resume`,
-  `/session`, `/worktree`, `/copy`, `/stop`, `/help`. Un résumé n'efface rien : les messages restent, un repère marque l'endroit et
+  `/session`, `/worktree`, `/skills`, `/copy`, `/stop`, `/help`. Un résumé n'efface rien : les messages restent, un repère marque l'endroit et
   s'ouvre pour le lire. L'IA locale résume les conversations locales (le modèle Privé, celles du mode Privé), Claude
   Code sa propre session ; Codex, Antigravity et Gemini gèrent leur contexte seuls. Un texte qui commence par « / »
   sans être une de ces commandes part comme un message.
+  **Skills** : `/skills` range tes **recettes**, des consignes que tu écris une fois et que tu relances par leur nom avec
+  n'importe quelle IA (`/relis mon texte` ; ce qui suit le nom s'ajoute à la fin, ou à la place de `$ARGUMENTS`). La
+  conversation garde ce que tu as tapé, l'IA reçoit la consigne entière. Les skills de Claude Code (profil de Nova et
+  plugins) y sont aussi, et dans le menu quand on tape leur nom : la demande part alors à Claude, quel que soit le
+  cerveau choisi. Un texte privé (mot de passe, IBAN…) reste ici tant que tu n'as pas choisi Claude toi-même, et elles
+  ne sont jamais proposées en mode Privé.
   **Plusieurs tâches à la fois** : on peut écrire dans une autre conversation pendant qu'une réponse s'écrit ; Nova
   finit la première seule, et sa réponse est là quand on y revient. `/worktree` (suivi d'un projet connu ou de son
   dossier) ouvre une conversation dans une **copie du projet** : un worktree git sur sa propre branche, rangé dans
