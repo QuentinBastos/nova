@@ -24,6 +24,7 @@ export function Composer({
   confirmCritical,
   continueWith,
   dictateNow,
+  dictationBase: before,
   endTalk,
   geminiOn,
   input,
@@ -62,6 +63,8 @@ export function Composer({
   confirmCritical: boolean;
   continueWith: { mode: Mode; label: string } | null;
   dictateNow: boolean;
+  /** Ce qui était dans le champ avant la dictée en cours, null sinon. */
+  dictationBase: React.RefObject<string | null>;
   endTalk: (why?: string | undefined) => void;
   geminiOn: boolean;
   input: string;
@@ -104,6 +107,8 @@ export function Composer({
   const [stopKey, setStopKey] = useState(0);
   // Quelque chose à envoyer : le bouton Envoyer apparaît, celui du cerveau se réduit à son icône (téléphone).
   const writing = Boolean(input.trim()) || dictating;
+  // Nova travaille dans cette conversation : ce qu'on écrit lui est ajouté en route.
+  const adding = streamingHere || Boolean(activeCid && activity[activeCid]);
   // Conversation vocale : les mots entendus se lisent à la place de la consigne.
   const [heard, setHeard] = useState('');
   // Dictée lancée sur un champ vide : le micro garde sa place tout à droite, et Envoyer se met à sa gauche. Sinon
@@ -130,7 +135,6 @@ export function Composer({
       focusField();
     wasTalking.current = talk !== null;
   }, [talk]); // eslint-disable-line react-hooks/exhaustive-deps
-  const before = useRef<string | null>(null);
   const write = (heard: string, final: boolean) => {
     const start = before.current ?? input;
     before.current = final ? null : start;
@@ -251,12 +255,14 @@ export function Composer({
                   send();
                 }
               }}
-              placeholder={dictating ? 'Je t’écoute…' : 'Demande à Nova…'}
+              placeholder={
+                dictating ? 'Je t’écoute…' : adding ? 'Ajoute un message…' : 'Demande à Nova…'
+              }
               className="placeholder:text-label-3 max-h-44 min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-[16px] leading-[22px] outline-none placeholder:whitespace-nowrap lg:py-[7px] lg:text-[15px]"
             />
-            <span className={cx('flex shrink-0', dictating && micLast && 'order-last')}>
+            <span className={cx('flex shrink-0', dictating && micLast && 'order-1')}>
               <DictateButton
-                disabled={streaming || justEnded}
+                disabled={!dictating && ((streaming && (!adding || talk !== null)) || justEnded)}
                 autoStart={dictateNow}
                 onAutoStart={() => setDictateNow(false)}
                 handsFree={talk !== null}
@@ -292,7 +298,27 @@ export function Composer({
                 }}
               />
             </span>
-            {streamingHere ? (
+            {writing && (
+              <button
+                onClick={() => {
+                  send();
+                  focusField();
+                }}
+                disabled={streaming && !adding}
+                className="btn-tint hit-44 relative flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full lg:h-9 lg:w-9"
+                title={
+                  adding
+                    ? 'Envoyer : Nova en tiendra compte en route'
+                    : streaming
+                      ? 'Une réponse s’écrit dans une autre conversation : envoi possible à sa fin'
+                      : 'Envoyer'
+                }
+                aria-label="Envoyer"
+              >
+                <ArrowUp className="h-4.5 w-4.5" strokeWidth={2.5} />
+              </button>
+            )}
+            {streamingHere && (
               <button
                 onClick={() => {
                   // Le serveur arrête le tour (une session de ticket ne s'arrête plus seule
@@ -303,30 +329,13 @@ export function Composer({
                   abortRef.current?.abort();
                   focusField();
                 }}
-                className="bg-sys-red/20 text-sys-red hit-44 relative flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full lg:h-9 lg:w-9"
+                className="bg-sys-red/20 text-sys-red hit-44 relative order-2 flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full lg:h-9 lg:w-9"
                 title="Arrêter"
                 aria-label="Arrêter"
               >
                 <Square className="h-3.5 w-3.5 fill-current" />
               </button>
-            ) : writing ? (
-              <button
-                onClick={() => {
-                  send();
-                  focusField();
-                }}
-                disabled={streaming}
-                className="btn-tint hit-44 relative flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-full lg:h-9 lg:w-9"
-                title={
-                  streaming
-                    ? 'Une réponse s’écrit dans une autre conversation : envoi possible à sa fin'
-                    : 'Envoyer'
-                }
-                aria-label="Envoyer"
-              >
-                <ArrowUp className="h-4.5 w-4.5" strokeWidth={2.5} />
-              </button>
-            ) : null}
+            )}
           </div>
         </div>
       </div>

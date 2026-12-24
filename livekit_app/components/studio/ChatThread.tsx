@@ -37,6 +37,9 @@ export function ChatThread({
   streamingHere,
   talking,
   textareaRef,
+  added,
+  readLater,
+  takeBack,
 }: {
   activeCid: string | null;
   /** Un tour tourne dans la conversation affichée, suivi par ce client ou non. */
@@ -73,6 +76,11 @@ export function ChatThread({
   /** Conversation vocale en cours : l'écran vide ne propose plus rien, Nova écoute. */
   talking: boolean;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
+  /** Messages envoyés pendant que Nova travaille, pas encore lus. */
+  added: { id: string; text: string }[];
+  /** IA de code qui ne les lira qu'à la fin de sa tâche (sinon : entre deux étapes). */
+  readLater?: string;
+  takeBack: (id: string) => void;
 }) {
   // Fin d'une réponse, dite aux lecteurs d'écran (le fil lui-même ne s'annonce pas : il serait lu mot à mot).
   const [said, setSaid] = useState('');
@@ -301,6 +309,30 @@ export function ChatThread({
             )}
           </div>
         ))}
+
+        {added.length > 0 && (
+          <ul aria-label="Messages en attente" className="flex flex-col items-end gap-2">
+            {added.map((m) => (
+              <li key={m.id} className="flex max-w-[85%] flex-col items-end gap-1">
+                <p className="border-separator text-label-2 line-clamp-6 rounded-[20px] rounded-br-[6px] border border-dashed px-4 py-2.5 text-[16px] leading-[22px] text-pretty [overflow-wrap:anywhere] whitespace-pre-wrap lg:text-[15px]">
+                  {m.text}
+                </p>
+                <p className="text-label-3 text-caption flex items-center gap-2 pr-1">
+                  {readLater
+                    ? `Part quand ${readLater} aura fini`
+                    : 'Nova le lit à la prochaine étape'}
+                  <button
+                    type="button"
+                    onClick={() => takeBack(m.id)}
+                    className="text-sys-blue hit-44 relative font-semibold"
+                  >
+                    Reprendre
+                  </button>
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </div>
   );

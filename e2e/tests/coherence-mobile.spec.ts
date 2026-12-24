@@ -466,3 +466,50 @@ test("Notes au téléphone : la couverture va d'un bord à l'autre, son menu se 
   await expect(toast(page, "Page mise à la corbeille")).toBeVisible();
   await expect(ligne).toHaveCount(0);
 });
+
+test("Chat au téléphone : Envoyer et Arrêter côte à côte pendant une réponse, faciles à toucher", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const vrai = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.endsWith("/backend/api/chat")) return vrai(input, init);
+      const corps = new ReadableStream({
+        start(c) {
+          const dire = (ev: object) =>
+            c.enqueue(
+              new TextEncoder().encode(`data: ${JSON.stringify(ev)}\n\n`),
+            );
+          dire({ type: "conversation", conversation_id: "essai-flux" });
+          dire({ type: "token", text: "Je regarde." });
+        },
+      });
+      return Promise.resolve(
+        new Response(corps, {
+          headers: { "Content-Type": "text/event-stream" },
+        }),
+      );
+    };
+  });
+  await page.route("**/backend/api/chat/essai-flux/add", (r) =>
+    r.fulfill({ json: { ok: true } }),
+  );
+  await page.goto("/?new=chat");
+  const champ = page.getByRole("textbox", { name: "Message à Nova" });
+  const envoyer = page.getByRole("button", { name: "Envoyer", exact: true });
+  const arreter = page.getByRole("button", { name: "Arrêter", exact: true });
+  await champ.fill("Range mes fichiers");
+  await envoyer.click();
+  await expect(page.getByText("Je regarde.")).toBeVisible();
+  await champ.fill("Laisse les photos, et tout ce qui date de cette année");
+  const e = (await envoyer.boundingBox())!;
+  const a = (await arreter.boundingBox())!;
+  expect(e.x + e.width).toBeLessThanOrEqual(a.x);
+  expect(a.x + a.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  expect((await champ.boundingBox())!.width).toBeGreaterThan(90);
+  await envoyer.click();
+  const attente = page.getByRole("list", { name: "Messages en attente" });
+  await expect(attente).toBeInViewport();
+  await expect(attente).toContainText("Laisse les photos");
+});

@@ -1642,6 +1642,31 @@ def _forget_run(task: asyncio.Task[None]) -> None:
             _runs.pop(cid, None)
 
 
+class AddBody(BaseModel):
+    id: str = Field(pattern=r"^[A-Za-z0-9-]{8,64}$")
+    text: str = Field(min_length=1, max_length=100_000)
+
+
+@app.post("/api/chat/{cid}/add")
+async def add_to_chat(cid: str, body: AddBody) -> dict[str, bool]:
+    """Message envoyé pendant que Nova répond dans cette conversation : lu en route, ou à la fin (agent.add_to_turn).
+    409 si le tour vient de finir : le Studio l'envoie alors normalement."""
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(400, "Message vide")
+    if not await agent.add_to_turn(cid, body.id, text):
+        raise HTTPException(409, "Aucun tour en cours dans cette conversation")
+    return {"ok": True}
+
+
+@app.delete("/api/chat/{cid}/add/{item_id}")
+async def remove_from_chat(cid: str, item_id: str) -> dict[str, Any]:
+    """Message repris avant d'être lu par Nova, ou resté non lu à la fin du tour : son texte, rendu une seule fois.
+    `ok` faux s'il a été lu, ou déjà repris."""
+    text = await agent.remove_added(cid, item_id)
+    return {"ok": text is not None, "text": text or ""}
+
+
 @app.post("/api/chat/{cid}/stop")
 async def stop_chat(cid: str) -> dict[str, bool]:
     """Arrête le tour en cours de cette conversation (y compris une session Claude détachée)."""

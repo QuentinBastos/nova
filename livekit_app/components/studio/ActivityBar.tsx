@@ -16,6 +16,8 @@ export type Activity = {
   stage?: string;
   /** Conversation lancée depuis ce ticket (« Confier à Claude »). */
   ticket?: number | null;
+  /** Messages envoyés pendant ce tour, que Nova n'a pas encore lus (début du texte). */
+  queued?: { id: string; text: string }[];
 };
 
 function elapsed(since?: number): string {

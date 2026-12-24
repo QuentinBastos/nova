@@ -280,6 +280,9 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
 
 - **Chat** : l'assistante agit avec des outils (fichiers, mémoire, shell, mails, navigateur, coffre Bitwarden),
   délègue le code et les longues tâches à Claude Code, et demande ta validation pour ce qui modifie quelque chose.
+  Tu peux lui écrire pendant qu'elle travaille : le modèle local lit ton message entre deux commandes, une IA de code
+  à la fin de sa tâche ; d'ici là il attend sous la réponse, où « Reprendre » le remet dans le champ, comme un message
+  que la réponse n'a pas eu le temps de lire (arrêt, erreur, limite).
   Pendant que Claude Code (ou Gemini CLI) travaille, le chat montre ce qu'il fait, comme dans son terminal : sa
   liste de tâches épinglée sous la réponse (faite, en cours, à faire ; Nova lui active ses outils de tâches, absents par
   défaut en mode non interactif), ses actions groupées en une ligne dépliable (« Exécuté

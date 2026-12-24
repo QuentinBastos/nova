@@ -299,7 +299,7 @@ def test_texte_avant_outil_enregistre():
     fake = SimpleNamespace(
         _context=context, tools=lambda: [], s=SimpleNamespace(agent=SimpleNamespace(max_steps=4)),
         permission_mode="auto", confirm_critical_external=True, _session_allowed={},
-        router=SimpleNamespace(stream=stream), _execute_tool=execute,
+        router=SimpleNamespace(stream=stream), _execute_tool=execute, _added={}, _take_added=lambda _cid: [],
     )
     shown: list[str] = []
     saved: list[str] = []

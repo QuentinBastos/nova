@@ -80,6 +80,7 @@ import type {
   ToolInvocation,
 } from './types';
 import { CountBadge, IconButton, afterBack, cx, isCoverEntry, useCovered } from './ui';
+import { useAddedMessages } from './useAddedMessages';
 import { useConversationList } from './useConversationList';
 import { useMachineControls } from './useMachineControls';
 import { useMorningMedia } from './useMorningMedia';
@@ -229,6 +230,10 @@ export function NovaStudio() {
   useEffect(() => setUnsentMessage(Boolean(input.trim())), [input]);
   useEffect(() => setReplying(streaming), [streaming]);
   const [activity, setActivity] = useState<Record<string, Activity>>({});
+  const onActivityRef = useRef<(a: Activity) => void>(() => {});
+  const reclaimRef = useRef<(cid: string, ids: string[]) => void>(() => {});
+  // Début du champ pendant une dictée (Composer) : ses mots s'écrivent à la suite.
+  const dictationBase = useRef<string | null>(null);
   // Limite d'utilisation atteinte par l'IA de la conversation affichée (carte sous la dernière réponse).
   const [limitState, setLimitState] = useState<{
     cid: string;
@@ -712,6 +717,10 @@ export function NovaStudio() {
             agent: agentEventsOf(m.agent),
           }))
         );
+        reclaimRef.current(
+          cid,
+          ((data.meta?.unread ?? []) as { id: string }[]).map((m) => m.id)
+        );
         setLimitState(
           data.meta?.limit
             ? { cid, limit: data.meta.limit, resumeAt: data.resume_at ?? null }
@@ -776,6 +785,7 @@ export function NovaStudio() {
           }
         } else if (data.type === 'activity') {
           activitySeq.current++;
+          onActivityRef.current(data);
           setActivity((prev) => {
             const next = { ...prev };
             if (data.active === false) delete next[data.conversation_id];
@@ -848,8 +858,10 @@ export function NovaStudio() {
       void fetch('/backend/api/activity')
         .then((r) => (r.ok ? r.json() : null))
         .then((list: Activity[] | null) => {
-          if (list && seen === activitySeq.current)
-            setActivity(Object.fromEntries(list.map((a) => [a.conversation_id, a])));
+          if (!list || seen !== activitySeq.current) return;
+          // Messages ajoutés, lus pendant la coupure.
+          list.forEach((a) => onActivityRef.current(a));
+          setActivity(Object.fromEntries(list.map((a) => [a.conversation_id, a])));
         })
         .catch(() => undefined);
     };
@@ -1030,6 +1042,54 @@ export function NovaStudio() {
   // `fresh` : la demande part dans une nouvelle conversation (Confier à Claude depuis un ticket).
   // `mode` : moteur imposé pour cette seule requête, sans toucher au sélecteur.
   // `ticket` : la conversation reste rattachée à ce ticket (sa fiche suit la session).
+  // Messages envoyés pendant que Nova travaille (useAddedMessages.ts).
+  const [late, setLate] = useState<{ cid: string; text: string } | null>(null);
+  // Texte non parti d'une conversation quittée entre-temps : remis dans le champ quand on y revient.
+  const [held, setHeld] = useState<{ cid: string; text: string }[]>([]);
+  const giveBack = (cid: string, text: string) => {
+    if (cid !== activeCid) {
+      setHeld((h) => [...h, { cid, text }]);
+      toast('Message pas envoyé', { description: 'Il t’attend dans sa conversation.' });
+      return;
+    }
+    const before = (cur: string) => (cur.trim() ? `${text}\n\n${cur}` : text);
+    // Une dictée réécrit le champ à partir de ce début à chaque mot : le message rendu y entre aussi.
+    if (dictationBase.current !== null) dictationBase.current = before(dictationBase.current);
+    setInput(before);
+  };
+  useEffect(() => {
+    const mine = held.filter((h) => h.cid === activeCid);
+    if (!mine.length) return;
+    setHeld((h) => h.filter((x) => !mine.includes(x)));
+    giveBack(mine[0].cid, mine.map((m) => m.text).join('\n\n'));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [held, activeCid]);
+  const {
+    waitingIn,
+    add: addMessage,
+    takeBack,
+    readByNova,
+    onActivity,
+    settle: settleAdded,
+    reclaim,
+  } = useAddedMessages({
+    activity,
+    onScreen: (cid) => cid === activeCid,
+    ownTurn: (cid) => streamCidRef.current === cid,
+    restore: (cid, text) => giveBack(cid, text),
+    resend: (cid, text) => setLate({ cid, text }),
+  });
+  onActivityRef.current = onActivity;
+  reclaimRef.current = reclaim;
+  // Le tour venait de finir quand le message est arrivé : il part dès que l'écran le sait aussi.
+  useEffect(() => {
+    if (!late || streaming || activity[late.cid]) return;
+    setLate(null);
+    if (late.cid === activeCid) void sendMessage(late.text, { conversationId: late.cid });
+    else giveBack(late.cid, late.text);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [late, streaming, activity, activeCid]);
+
   const sendMessage = async (
     overrideText?: string,
     opts?: {
@@ -1042,8 +1102,16 @@ export function NovaStudio() {
     }
   ): Promise<string> => {
     const text = (overrideText ?? input).trim();
-    if (!text || streaming) return '';
+    if (!text) return '';
     const cid = opts?.conversationId ?? (opts?.fresh ? null : activeCid);
+    // Nova travaille dans cette conversation (ici, ou lancée ailleurs) : le message lui est ajouté en route.
+    if (!opts && cid && (activity[cid] || (streaming && streamCidRef.current === cid))) {
+      if (!overrideText) setInput('');
+      scrollToBottom();
+      void addMessage(cid, text);
+      return '';
+    }
+    if (streaming) return '';
     // Un tour tourne encore dans cette conversation (session détachée, lancée ailleurs) : le texte reste dans
     // le champ, rien n'est perdu.
     if (cid && activity[cid]) {
@@ -1063,7 +1131,9 @@ export function NovaStudio() {
     }
 
     const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: 'user', content: text };
-    const assistantId = `a-${Date.now()}`;
+    let assistantId = `a-${Date.now()}`;
+    // Dernier message auquel la réponse en cours répond (un message ajouté en route change la donne).
+    let asked = text;
     const assistantMsg: ChatMessage = {
       id: assistantId,
       role: 'assistant',
@@ -1082,14 +1152,15 @@ export function NovaStudio() {
     let failed = false;
     const finishAs = (status: 'error' | 'interrupted' | 'stopped', errorText?: string) => {
       failed = true;
+      const [aid, retry] = [assistantId, asked];
       setMessages((prev) =>
         prev.map((m) =>
-          m.id === assistantId
+          m.id === aid
             ? {
                 ...m,
                 status,
                 errorText,
-                retryText: status === 'error' ? text : undefined,
+                retryText: status === 'error' ? retry : undefined,
                 tools: (m.tools || []).map((tl) =>
                   tl.state === 'pending' || tl.state === 'running' || tl.state === 'progress'
                     ? { ...tl, state: 'interrupted' as const }
@@ -1148,6 +1219,7 @@ export function NovaStudio() {
           const line = block.trim();
           if (!line.startsWith('data:')) continue;
           const ev = JSON.parse(line.slice(5).trim());
+          const aid = assistantId; // les changements d'état ci-dessous s'appliquent plus tard
 
           if (ev.conversation_id && !streamCidRef.current)
             streamCidRef.current = ev.conversation_id;
@@ -1169,9 +1241,7 @@ export function NovaStudio() {
 
           if (ev.type === 'start' || ev.type === 'engine') {
             setMessages((prev) =>
-              prev.map((m) =>
-                m.id === assistantId ? { ...m, engine: ev.engine, model: ev.model } : m
-              )
+              prev.map((m) => (m.id === aid ? { ...m, engine: ev.engine, model: ev.model } : m))
             );
           } else if (ev.type === 'fallback') {
             const kept = stepBase;
@@ -1179,7 +1249,7 @@ export function NovaStudio() {
             shown = kept;
             setMessages((prev) =>
               prev.map((m) =>
-                m.id === assistantId
+                m.id === aid
                   ? {
                       ...m,
                       content: kept,
@@ -1202,7 +1272,7 @@ export function NovaStudio() {
           } else if (ev.type === 'token') {
             shown += String(ev.text ?? '');
             setMessages((prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + ev.text } : m))
+              prev.map((m) => (m.id === aid ? { ...m, content: m.content + ev.text } : m))
             );
             followBottom();
           } else if (ev.type === 'reply_reset' || ev.type === 'reply_set') {
@@ -1211,16 +1281,14 @@ export function NovaStudio() {
             const text = ev.type === 'reply_set' ? String(ev.text ?? '') : '';
             shown = text;
             stepBase = '';
-            setMessages((prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, content: text } : m))
-            );
+            setMessages((prev) => prev.map((m) => (m.id === aid ? { ...m, content: text } : m)));
             followBottom();
           } else if (ev.type === 'tool') {
             // Appel d'outil : l'étape écrite jusque-là est finie (le backend la garde, suivie d'une ligne vide).
             stepBase = shown && !shown.endsWith('\n\n') ? `${shown}\n\n` : shown;
             setMessages((prev) =>
               prev.map((m) => {
-                if (m.id !== assistantId) return m;
+                if (m.id !== aid) return m;
                 const list = [...(m.tools || [])];
                 const idx = list.findIndex(
                   (t) =>
@@ -1249,9 +1317,48 @@ export function NovaStudio() {
           } else if (ev.type === 'agent_event') {
             setMessages((prev) =>
               prev.map((m) =>
-                m.id === assistantId ? { ...m, agent: applyAgentEvent(m.agent, ev.event) } : m
+                m.id === aid ? { ...m, agent: applyAgentEvent(m.agent, ev.event) } : m
               )
             );
+            followBottom();
+          } else if (ev.type === 'user_added') {
+            // Nova vient de lire ce qu'on a ajouté : sa réponse jusque-là s'arrête là, la suite va dans une nouvelle.
+            const added = (ev.items ?? []) as { id: string; text: string }[];
+            const nextId = `${added[0]?.id ?? Date.now()}-suite`;
+            assistantId = nextId;
+            asked = added.map((m) => m.text).join('\n\n');
+            shown = '';
+            stepBase = '';
+            gotDone = false;
+            readByNova(added.map((m) => m.id));
+            setMessages((prev) => {
+              const i = prev.findIndex((m) => m.id === aid);
+              if (i < 0) return prev; // autre conversation à l'écran
+              const now = prev[i];
+              const kept = {
+                ...now,
+                tools: (now.tools ?? []).map((tl) =>
+                  tl.state === 'pending' || tl.state === 'running' || tl.state === 'progress'
+                    ? { ...tl, state: 'done' as const }
+                    : tl
+                ),
+              };
+              const empty = !now.content.trim() && !kept.tools.length && !now.agent?.length;
+              return [
+                ...prev.slice(0, i),
+                ...(empty ? [] : [kept]),
+                ...added.map((m) => ({ id: m.id, role: 'user' as const, content: m.text })),
+                {
+                  id: nextId,
+                  role: 'assistant' as const,
+                  content: '',
+                  tools: [],
+                  engine: now.engine,
+                  model: now.model,
+                },
+                ...prev.slice(i + 1),
+              ];
+            });
             followBottom();
           } else if (ev.type === 'confirm_request') {
             addConfirm(ev);
@@ -1261,7 +1368,7 @@ export function NovaStudio() {
               setLimitState({ cid: ev.conversation_id, limit: ev.limit, resumeAt: null });
             setMessages((prev) =>
               prev.map((m) =>
-                m.id === assistantId
+                m.id === aid
                   ? {
                       ...m,
                       engine: ev.engine,
@@ -1289,7 +1396,7 @@ export function NovaStudio() {
             const why = String(ev.text || '').trim() || 'erreur inattendue';
             setMessages((prev) =>
               prev.map((m) =>
-                m.id === assistantId
+                m.id === aid
                   ? { ...m, content: `${m.content}${m.content ? '\n\n' : ''}**Erreur :** ${why}` }
                   : m
               )
@@ -1325,9 +1432,11 @@ export function NovaStudio() {
       }
     } finally {
       setStreaming(false);
+      const own = streamCidRef.current;
       streamCidRef.current = null;
       setStreamCid(null);
       abortRef.current = null;
+      if (own) settleAdded(own);
     }
     return gotDone && !failed ? finalText : '';
   };
@@ -1492,6 +1601,17 @@ export function NovaStudio() {
     w.cid = activeCid;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeRunning, activeCid]);
+  // Message ajouté, lu par un tour que cet écran ne suit pas : la conversation est relue, il y est à sa place.
+  const waitingAdded = waitingIn(activeCid);
+  const addedCount = useRef({ cid: activeCid, n: 0 });
+  useEffect(() => {
+    const before = addedCount.current;
+    const n = activeCid ? (activity[activeCid]?.queued?.length ?? 0) : 0;
+    addedCount.current = { cid: activeCid, n };
+    if (activeCid && before.cid === activeCid && n < before.n && activeRunning)
+      if (runWatch.current.foreign && view === 'chat') void openConversation(activeCid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activity, activeCid]);
   // Limite d'utilisation : sa carte d'action se place dans le récit de la réponse qui l'a atteinte (dernière
   // réponse), sinon au-dessus du champ de saisie (session reprise, IA sans récit).
   const limitCard =
@@ -2112,6 +2232,13 @@ export function NovaStudio() {
               streamingHere={streamingHere}
               talking={talk !== null}
               textareaRef={textareaRef}
+              added={waitingAdded}
+              readLater={
+                AGENT_MODE_OF[activity[activeCid ?? '']?.engine ?? '']
+                  ? activity[activeCid ?? '']?.engine
+                  : undefined
+              }
+              takeBack={(id) => activeCid && void takeBack(activeCid, id)}
             />
           </>
         </div>
@@ -2192,6 +2319,7 @@ export function NovaStudio() {
           confirmCritical={confirmCritical}
           continueWith={continueWith}
           dictateNow={dictateNow}
+          dictationBase={dictationBase}
           endTalk={endTalk}
           geminiOn={geminiOn}
           input={input}

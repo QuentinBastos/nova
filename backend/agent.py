@@ -514,11 +514,12 @@ def _message_tokens(msg: dict[str, Any]) -> int:
     return _approx_tokens(msg.get("content") or "") + (len(json.dumps(calls, ensure_ascii=False)) // 3 if calls else 0)
 
 
-def fit_tool_context(messages: list[dict[str, Any]], budget: int) -> None:
+def fit_tool_context(messages: list[dict[str, Any]], budget: int, added: int = 0) -> None:
     """Fait tenir une longue suite de commandes dans le contexte du modèle (modifie `messages`). Sans cela, Ollama
     coupe lui-même le début : la consigne et la question partaient les premières. Dans l'ordre : résultats de la
     dernière étape limités à la moitié de la place, anciens résultats raccourcis, puis anciens messages de la
-    conversation et premières commandes retirés. La consigne, la question et la dernière étape restent toujours."""
+    conversation et premières commandes retirés. La consigne, la question et la dernière étape restent toujours,
+    comme les `added` derniers messages de l'utilisateur, ajoutés pendant le tour."""
     def total() -> int:
         return sum(map(_message_tokens, messages))
 
@@ -526,7 +527,8 @@ def fit_tool_context(messages: list[dict[str, Any]], budget: int) -> None:
         return
     # Un peu plus que nécessaire : le début reste ensuite identique plusieurs étapes, donc en cache chez Ollama.
     target = budget * 4 // 5
-    question = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
+    asked = [i for i, m in enumerate(messages) if m.get("role") == "user"]
+    question = asked[-1 - added] if len(asked) > added else -1
     steps = [i for i, m in enumerate(messages) if i > question and m.get("tool_calls")]
     if not steps:
         return
@@ -556,8 +558,10 @@ def fit_tool_context(messages: list[dict[str, Any]], budget: int) -> None:
     for start, end in itertools.pairwise(steps):
         if size <= target:
             break
-        drop.update(range(start, end))   # l'appel part avec ses résultats, jamais l'un sans l'autre
-        size -= sum(map(_message_tokens, messages[start:end]))
+        # L'appel part avec ses résultats, jamais l'un sans l'autre ; ce que l'utilisateur a ajouté reste.
+        gone = [i for i in range(start, end) if messages[i].get("role") != "user"]
+        drop.update(gone)
+        size -= sum(_message_tokens(messages[i]) for i in gone)
         dropped_steps = True
     note = [{"role": "system", "content": _DROPPED}] \
         if dropped_steps and not any(m.get("content") == _DROPPED for m in messages) else []
@@ -571,6 +575,9 @@ _REPEAT_STOP = 8
 # Étape relancée quand le moteur se tait ou s'arrête : un modèle local s'emballe parfois (il écrit sans fin un appel
 # d'outil, qu'Ollama n'envoie qu'une fois fini). Couper et reprendre l'étape suffit presque toujours.
 _ENGINE_RETRIES = 2
+# Message envoyé pendant que Nova travaille, glissé entre deux commandes : le modèle continue avec, il ne repart pas de zéro.
+_ADDED = ("L'utilisateur vient d'ajouter ce message pendant que tu travailles : tiens-en compte et continue la demande en "
+          "cours, sauf s'il te demande autre chose.")
 _SECONDS = re.compile(r'"seconds":\s*[\d.]+')
 
 
@@ -624,6 +631,48 @@ class Agent:
         self._question_events: dict[str, dict[str, Any]] = {}
         self.question_hook: Any = None
         self._questions: dict[str, tuple[str, asyncio.Future[dict[str, str]]]] = {}
+        # Messages envoyés pendant un tour, pas encore lus (conversation -> [{id, text}]). La clé n'existe que tant que
+        # le tour peut encore les prendre : après, le message part normalement.
+        self._added: dict[str, list[dict[str, str]]] = {}
+
+    # ------------------------------------------------------------------ messages ajoutés pendant un tour
+    async def add_to_turn(self, cid: str, item_id: str, text: str) -> bool:
+        """Message envoyé pendant que Nova travaille. Le modèle local le lit entre deux commandes ; une IA de code ne
+        lit rien en route, il part à la fin de sa tâche. Faux si le tour est fini, ou n'en prend plus."""
+        waiting = self._added.get(cid)
+        if waiting is None or len(waiting) >= 20:
+            return False
+        if all(m["id"] != item_id for m in waiting):   # renvoyé (réponse perdue) : gardé une fois
+            waiting.append({"id": item_id, "text": text})
+        await self._show_added(cid)
+        return True
+
+    async def remove_added(self, cid: str, item_id: str) -> str | None:
+        """Message repris avant d'être lu, pendant le tour ou après un tour qui ne l'a pas lu : son texte, pour le
+        champ de l'écran qui le demande, et de lui seul. None s'il a été lu, ou déjà repris."""
+        waiting = self._added.get(cid) or []
+        if (item := next((m for m in waiting if m["id"] == item_id), None)) is not None:
+            waiting.remove(item)
+            await self._show_added(cid)
+            return item["text"]
+        left = self.memory.get_meta(cid).get("unread") or []
+        if (item := next((m for m in left if m["id"] == item_id), None)) is None:
+            return None
+        self.memory.set_meta(cid, unread=[m for m in left if m is not item] or None)
+        return item["text"]
+
+    async def _show_added(self, cid: str) -> None:
+        if cid in self.activity:
+            # Diffusé à chaque étape : le début suffit, l'écran qui l'a écrit garde le texte entier.
+            await self._set_activity(cid, {"queued": [{**m, "text": m["text"][:500]} for m in self._added.get(cid) or []]})
+
+    def _take_added(self, cid: str) -> list[dict[str, str]]:
+        waiting = self._added.get(cid)
+        if not waiting:
+            return []
+        taken = list(waiting)
+        waiting.clear()
+        return taken
 
     def tools(self) -> list[dict[str, Any]]:
         """Noyau d'outils maison + outils MCP locaux (Bitwarden…), pas plus : un petit modèle se perd au-delà."""
@@ -655,6 +704,7 @@ class Agent:
         # Le tour d'avant a fini sur une question d'une IA de code : en Auto, la réponse lui revient (sinon une
         # réponse courte, « oui, pousse », partirait au modèle local et la session ne la recevrait jamais).
         asked = meta.get("awaiting_ai")
+        chosen = mode   # pour les messages ajoutés en route : une IA nommée ou un texte privé reste à sa place
         if mode == Mode.AUTO and asked in _AI_OF_ENGINE.values() and self._reply_goes_back(text, asked):
             mode = Mode(asked)
         # ai_ok : écrit par Claude, Gemini, Codex et Antigravity à la fin de leur tâche (False = échec).
@@ -691,7 +741,14 @@ class Agent:
                 partial["engine"] = str(ev.get("engine") or partial["engine"])
             elif kind == "done":
                 partial["done"], partial["text"] = True, ""
+                if ev.get("declined"):
+                    partial["engine"] = ""   # délégation refusée : un message ajouté ne la relance pas
+            elif kind == "user_added":
+                # Ce qui précède est déjà gardé : la suite est une nouvelle réponse.
+                partial.update(text="", base="", done=False)
             await send(ev)
+            if kind == "user_added":
+                await self._show_added(cid)
             await self._track(cid, ev, started)
 
         # Compté avant la première attente (la diffusion peut traîner sur un téléphone lent) : « quand même » l'arrête
@@ -700,11 +757,26 @@ class Agent:
         if task is not None:
             self.turns.add(task)
         state = "done"
+        added = self._added[cid] = []
         try:
             await self._set_activity(
                 cid, {"active": True, "since": started, "engine": "", "label": "Nova lit ta demande", "ticket": ticket}
             )
-            return await self._handle(text, cid, mode, tracked, history, spoken)
+            result = await self._handle(text, cid, mode, tracked, history, spoken)
+            # Messages que la réponse n'a pas pu lire en route (IA de code, règle locale) : ils partent maintenant, à la
+            # même IA. Pas après une limite d'utilisation : ils reviennent dans le champ.
+            while added and not self._limited_since(cid, started):
+                items = list(added)
+                added.clear()
+                more = "\n\n".join(m["text"] for m in items)
+                # Gardé avant d'être annoncé : un arrêt entre les deux ne le perd pas.
+                self.memory.add_message(cid, "user", more)
+                await tracked({"type": "user_added", "conversation_id": cid, "items": items})
+                self.memory.set_meta(cid, ai_ok=None)
+                await self._handle(more, cid, self._same_ai(chosen, more, partial["engine"]), tracked, None, spoken,
+                                   stored=True)
+            # Sans attente d'ici au finally, qui ferme la liste : aucun message ne se glisse entre les deux.
+            return result
         except asyncio.CancelledError:
             state = "cancelled"
             # Même sans texte (Claude Code n'écrit sa réponse qu'à la fin) : la question ne reste pas seule, et le
@@ -734,6 +806,11 @@ class Agent:
             raise
         finally:
             self.turns.discard(task)
+            if self._added.get(cid) is added:
+                self._added.pop(cid)
+            if added:
+                # Pas lus (arrêt, erreur, limite) : gardés jusqu'à ce qu'un écran les remette dans son champ.
+                self.memory.set_meta(cid, unread=[*(self.memory.get_meta(cid).get("unread") or []), *added])
             # Une IA de code qui échoue écrit « … a échoué : … » : c'est un échec, jamais une question.
             if state == "done" and self.memory.get_meta(cid).get("ai_ok") is False:
                 state = "failed"
@@ -751,8 +828,7 @@ class Agent:
             # Limite d'utilisation atteinte pendant ce tour (_limit_reached) : ni fini ni en échec. « De nouveau »
             # quand le tour reprenait déjà une session arrêtée par sa limite (relance automatique).
             alert_state = state
-            if state in {"done", "failed"} and \
-                    float((self.memory.get_meta(cid).get("limit") or {}).get("at") or 0) >= started:
+            if state in {"done", "failed"} and self._limited_since(cid, started):
                 alert_state = "limit_again" if meta.get("limit") else "limit"
             if self.on_turn_finished is not None:
                 try:
@@ -760,6 +836,15 @@ class Agent:
                                           waiting["text"] if waiting else "")
                 except Exception:  # noqa: BLE001 - une alerte ratée ne touche pas au tour
                     log.exception("alerte de fin de tour")
+
+    def _limited_since(self, cid: str, started: float) -> bool:
+        """Limite d'utilisation d'une IA atteinte pendant ce tour ?"""
+        return float((self.memory.get_meta(cid).get("limit") or {}).get("at") or 0) >= started
+
+    def _same_ai(self, mode: Mode, text: str, engine: str) -> Mode:
+        """Mode d'un message ajouté pendant le tour : en Auto, l'IA de code qui vient de répondre le reçoit."""
+        ai = _AI_OF_ENGINE.get(engine)
+        return Mode(ai) if mode == Mode.AUTO and ai and self._reply_goes_back(text, ai) else mode
 
     def _reply_goes_back(self, text: str, asked: str) -> bool:
         """En Auto, la réponse à une question d'IA lui revient, sauf : une IA nommée (« @codex … », routage Auto
@@ -829,13 +914,15 @@ class Agent:
         send: Sender,
         history: list[dict[str, Any]] | None = None,
         spoken: bool = False,
+        stored: bool = False,
     ) -> str:
         """Un tour, dans la conversation `cid` (créée par handle). Modes : Privé (modèle sans filtre du PC, rien
         d'autre) ; Claude, Gemini, Codex, Antigravity (délégation directe à l'IA de code, Claude si elle est
         coupée) ; Auto (règles locales, puis intention cloud, puis PC ou Mac, Claude si l'IA locale est coupée) ;
         Mac seulement et PC GPU (règles locales puis modèle local avec ses outils)."""
         text = text.strip()
-        self.memory.add_message(cid, "user", text)
+        if not stored:
+            self.memory.add_message(cid, "user", text)
         msg_id = uuid.uuid4().hex[:10]
         started = time.perf_counter()
 
@@ -961,7 +1048,7 @@ class Agent:
             await finish(reply, "Routeur", offer_wake=asleep)
             return cid
 
-        await self._run_llm(text, cid, msg_id, route, send, finish, history, spoken)
+        await self._run_llm(text, cid, msg_id, route, send, finish, history, spoken, auto=mode == Mode.AUTO)
         return cid
 
     # ------------------------------------------------------------------ mode Privé
@@ -1116,7 +1203,7 @@ class Agent:
             if not dec.approved:
                 reply = "Délégation à Claude Code annulée."
                 await send({"type": "token", "message_id": msg_id, "text": reply})
-                await finish(reply, "Claude Code")
+                await finish(reply, "Claude Code", declined=True)
                 return
 
         # Récit de la session (tâches, outils, sous-agents, questions) : envoyé en direct, gardé avec la réponse.
@@ -1280,7 +1367,7 @@ class Agent:
             if not dec.approved:
                 reply = "Délégation à Gemini annulée."
                 await send({"type": "token", "message_id": msg_id, "text": reply})
-                await finish(reply, "Gemini CLI")
+                await finish(reply, "Gemini CLI", declined=True)
                 return
 
         # Récit de la session (notes, outils, sous-agents, fichiers) : envoyé en direct, gardé avec la réponse.
@@ -1377,7 +1464,7 @@ class Agent:
             if not dec.approved:
                 reply = f"Délégation à {name} annulée."
                 await send({"type": "token", "message_id": msg_id, "text": reply})
-                await finish(reply, name)
+                await finish(reply, name, declined=True)
                 return
 
         async def on_event(event: dict[str, Any]) -> None:
@@ -1467,6 +1554,7 @@ class Agent:
         finish: Any,
         history: list[dict[str, Any]] | None = None,
         spoken: bool = False,
+        auto: bool = False,
     ) -> None:
         first = route.engines[0]
         smallest_ctx = min(e.num_ctx for e in route.engines)
@@ -1485,6 +1573,32 @@ class Agent:
         budget = max(smallest_ctx - len(json.dumps(tools, ensure_ascii=False)) // 3 - 2048, smallest_ctx // 3)
         step, limit = 0, self.s.agent.max_steps
         last_step, repeats, ran = "", 0, 0
+        added = 0   # messages de l'utilisateur arrivés pendant ce tour
+
+        def for_other_ai() -> bool:
+            """En Auto, un message ajouté qui nomme une IA (« @codex … ») lui est laissé : il part à la fin du tour."""
+            return auto and any(classify_cloud_intent(m["text"], False, False)[0] for m in self._added.get(cid) or [])
+
+        async def read_added(note: bool) -> bool:
+            """Messages envoyés pendant le tour, donnés au modèle à la suite de ce qu'il a fait. Ce qu'il a écrit
+            jusque-là est gardé avant eux : la conversation se relit dans l'ordre."""
+            nonlocal full, added, step, last_step, repeats
+            items = [] if for_other_ai() else self._take_added(cid)
+            if not items:
+                return False
+            if full.strip():
+                self.memory.add_message(cid, "assistant", full.rstrip(), engine.label if engine else first.label,
+                                        engine.model if engine else first.model)
+            full, step, last_step, repeats = "", 0, "", 0
+            if note:
+                messages.append({"role": "system", "content": _ADDED})
+            for item in items:
+                messages.append({"role": "user", "content": item["text"]})
+                self.memory.add_message(cid, "user", item["text"])
+            added += len(items)
+            await send({"type": "user_added", "conversation_id": cid, "items": items})
+            return True
+
         closing = ""  # raison de l'arrêt : la dernière étape se fait alors sans outils, pour un vrai bilan
 
         token = progress_sink.set(lambda ev: send({**ev, "message_id": msg_id}))
@@ -1555,6 +1669,13 @@ class Agent:
                     note = ("\n\n" if content.strip() else "") + closing
                     await send({"type": "token", "message_id": msg_id, "text": note})
                     content += note
+                if not closing and not tool_calls and self._added.get(cid) and not for_other_ai():
+                    # Réponse finie, un message l'attendait : elle est gardée, et Nova continue avec lui.
+                    messages.append({"role": "assistant", "content": content})
+                    full += content
+                    await read_added(note=False)
+                    fit_tool_context(messages, budget, added)
+                    continue
                 if closing or not tool_calls:
                     await finish(full + content, engine.label if engine else "?", engine.model if engine else "", tps)
                     return
@@ -1576,10 +1697,12 @@ class Agent:
                     messages.append({"role": "system", "content": (
                         f"Tu viens de lancer {repeats} fois la même commande, avec le même résultat : change "
                         "d'approche, ou réponds avec ce que tu sais.")})
-                fit_tool_context(messages, budget)
                 if content:
                     full += content + "\n\n"
                     await send({"type": "token", "message_id": msg_id, "text": "\n\n"})
+                if await read_added(note=True):
+                    closing = ""
+                fit_tool_context(messages, budget, added)
         finally:
             progress_sink.reset(token)
 

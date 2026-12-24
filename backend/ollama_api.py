@@ -249,6 +249,7 @@ def build_router(agent: Agent) -> APIRouter:
             task = asyncio.create_task(run())
             started = time.perf_counter()
             tokens = 0
+            last: dict[str, Any] | None = None
             try:
                 while (event := await queue.get()) is not None:
                     kind = event.get("type")
@@ -266,14 +267,17 @@ def build_router(agent: Agent) -> APIRouter:
                         yield chunk(f"\n\n> ⚙ {label} · {mark}\n\n")
                     elif kind == "error":
                         yield chunk(f"\n\nErreur : {event.get('text')}")
+                    elif kind == "user_added":
+                        yield chunk("\n\n")   # message ajouté depuis le Studio : une seconde réponse suit
                     elif kind == "done":
-                        elapsed_ns = int((time.perf_counter() - started) * 1e9)
-                        tps = event.get("tokens_per_s")
-                        eval_count = tokens
-                        eval_duration = int(eval_count / tps * 1e9) if tps else elapsed_ns
-                        yield chunk("", done=True, done_reason="stop", total_duration=elapsed_ns,
-                                    eval_count=eval_count, eval_duration=eval_duration,
-                                    nova_engine=event.get("engine"), nova_model=event.get("model"))
+                        last = event   # la fin se dit une seule fois, après la dernière réponse du tour
+                if last is not None:
+                    elapsed_ns = int((time.perf_counter() - started) * 1e9)
+                    tps = last.get("tokens_per_s")
+                    eval_duration = int(tokens / tps * 1e9) if tps else elapsed_ns
+                    yield chunk("", done=True, done_reason="stop", total_duration=elapsed_ns,
+                                eval_count=tokens, eval_duration=eval_duration,
+                                nova_engine=last.get("engine"), nova_model=last.get("model"))
                 remember_shown(cid, agent.memory, messages, "".join(shown), caller)
             finally:
                 if not task.done():
