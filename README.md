@@ -164,8 +164,8 @@ contrôle vérifiée (Linux : `~/.local/bin`, sans sudo ; Windows : `%LOCALAPPDA
 Ses services (`nova-livekit` et `nova-voice` en systemd utilisateur, tâches `\Nova\livekit` et `\Nova\voice`
 sous Windows, `com.nova.livekit` et `com.nova.voice` sur macOS) sont installés éteints. La dictée n'en a pas
 besoin, ni la conversation vocale du Studio (elle passe par Whisper et Kokoro du backend) : ils servent à un
-client LiveKit que tu relies toi-même (aucun n'est fourni). Le panneau Machines du Studio affiche une ligne Voix dès qu'elle est installée : son
-interrupteur les allume et les coupe. Sinon : menu « Voix LiveKit » de [Nova.app](#novaapp-macos-facultative) sur
+client LiveKit que tu relies toi-même (aucun n'est fourni). Le panneau Machines du Studio ne montre le serveur vocal que s'il
+tourne, pour le couper. Pour l'allumer : menu « Voix LiveKit » de [Nova.app](#novaapp-macos-facultative) sur
 macOS ; à la main, `systemctl --user enable --now nova-livekit nova-voice` sous Linux et, sous Windows,
 `Enable-ScheduledTask -TaskPath \Nova\ -TaskName livekit` puis `Start-ScheduledTask` avec les mêmes options,
 idem pour `voice`.
@@ -418,7 +418,9 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   français (Android 12 et plus, modèle de Google ; le meilleur sur les Pixel 10 et téléphones comparables), c'est lui
   qui écrit en direct, presque mot à mot ; la machine maison relit l'enregistrement à la fin, et si elle est
   injoignable, le texte du téléphone reste. La voix et le texte ne vont pas chez Google ; sa bibliothèque lui envoie
-  des mesures d'usage (vitesse, erreurs, taille).
+  des mesures d'usage (vitesse, erreurs, taille). Dans l'appli Mac (macOS 26 et plus), c'est macOS qui écrit en
+  direct, sur le Mac même ; la machine maison relit l'enregistrement une fois à la fin, plus juste sur les mots
+  techniques. À la première dictée, macOS va chercher son modèle français ; d'ici là, la dictée marche comme avant.
 - **Conversation vocale** (écouteurs) : « Parler à Nova » (bouton Nova de la barre du bas, tuile et raccourci de
   l'appli Android, appui long sur le bouton des écouteurs quand ils l'envoient au téléphone : pas les AirPods sur
   Android, où il règle la réduction de bruit) : le message part quand tu te tais, la réponse, courte, est lue à voix haute (Kokoro sur la
@@ -477,10 +479,10 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   prévient au départ et à la fin) ou de **continuer avec une autre IA** (Claude, Codex, Antigravity), à qui il passe la demande
   de départ, les fichiers déjà modifiés et les derniers échanges.
 - **Machines** (en bas de la barre latérale ou du tiroir, avec leur état en une ligne) :
-  interrupteurs de l'IA locale et de la voix (serveur LiveKit et agent vocal, si installée),
+  interrupteur de l'IA locale (et du serveur vocal LiveKit, seulement s'il tourne),
   réveil et mise en veille du PC à GPU, RAM de la machine et applications qui la tiennent (sous Windows,
-  l'Explorateur, le bureau et les processus de Nova ne sont jamais fermés). Une voix à moitié lancée (LiveKit sans
-  l'agent vocal) ne s'affiche pas comme allumée : l'interrupteur la relance en entier. Le Studio lui-même ne
+  l'Explorateur, le bureau et les processus de Nova ne sont jamais fermés). Un serveur vocal à moitié lancé (LiveKit sans
+  l'agent vocal) ne s'affiche pas comme allumé : l'interrupteur le relance en entier. Le Studio lui-même ne
   s'éteint pas depuis le Studio (il couperait le backend qui répond). La ligne du PC
   distingue « En veille », « Allumé, IA coupée » (Windows répond, pas Ollama), « Allumé, modèle pas chargé »
   et « Allumé, modèle chargé » (la place prise est écrite à côté de « Libérer la mémoire vidéo »).

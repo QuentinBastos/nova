@@ -10,7 +10,8 @@
 //! - sur « Nova injoignable », la dernière copie d'Aujourd'hui, à cocher et compléter hors connexion
 //!   (src/offline.rs) ;
 //! - les liens vers d'autres sites s'ouvrent dans le navigateur, jamais dans la fenêtre de Nova ;
-//! - sur Mac, un menu (Recharger, Changer l'adresse de Nova, Diagnostic) ;
+//! - sur Mac, un menu (Recharger, Changer l'adresse de Nova, Diagnostic), et le texte écrit par macOS pendant qu'on
+//!   dicte (src/listen.rs) ;
 //! - sur Windows, une icône près de l'horloge : fermée, la fenêtre se cache et les notifications arrivent
 //!   (src/tray.rs).
 //!
@@ -20,6 +21,7 @@
 use std::{fs, path::PathBuf, sync::Mutex, sync::OnceLock, time::Duration};
 
 mod diagnostic;
+mod listen;
 mod offline;
 mod push;
 #[cfg(windows)]
@@ -549,6 +551,9 @@ pub fn run() {
                 .initialization_script(update::identity_script(platform()))
                 // Page de Nova chargée : une notification touchée avant l'ouverture de l'appli ouvre sa page.
                 .on_page_load(|window, payload| {
+                    if payload.event() == tauri::webview::PageLoadEvent::Started {
+                        listen::page_left();
+                    }
                     if payload.event() == tauri::webview::PageLoadEvent::Finished {
                         let app = window.app_handle().clone();
                         let server = app.state::<Server>().0.lock().unwrap().clone();

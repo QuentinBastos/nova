@@ -1,6 +1,6 @@
 [package]
 name = "nova-studio"
-version = "0.1.1"
+version = "0.1.2"
 description = "Nova Studio : l'interface de Nova dans une vraie appli"
 edition = "2021"
 publish = false
@@ -12,6 +12,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+serde_json = "1"
 
 [dependencies]
 tauri = { version = "2", features = [] }

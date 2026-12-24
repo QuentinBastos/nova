@@ -61,6 +61,11 @@ Firebase, sinon relevées toutes les 15 minutes environ (voir [Notifications sur
 - **Les liens vers d'autres sites** (GitHub, documentation) s'ouvrent dans le navigateur, jamais dans la
   fenêtre de Nova.
 - **Micro** pour la dictée (demandé à la première utilisation).
+- **Dictée écrite par macOS (Mac, macOS 26 et plus)** : pendant qu'on dicte, la reconnaissance vocale de macOS écrit
+  le texte presque mot à mot, sur le Mac (`src-tauri/src/listen.swift`, compilé par `build.rs` avec un Xcode 26 ou
+  plus ; `listen.rs` parle à la page). La page enregistre de son côté et la machine maison relit une fois à la fin.
+  Sans le modèle français, que l'appli demande à macOS à la première dictée, avant macOS 26 ou construite avec un
+  Xcode plus ancien, la machine maison écrit le texte en direct, comme dans un navigateur.
 - **Mac** : menu Nova Studio (Changer l'adresse de Nova, Diagnostic, Recharger ⌘R, plein écran). Quand elle est installée
   dans Applications, Nova.app (barre des menus) et ⌥Espace l'ouvrent à la place de la fenêtre Chrome, et une
   notification de Nova touchée ouvre sa page dans l'appli (adresse `nova-studio://open?path=/…`).

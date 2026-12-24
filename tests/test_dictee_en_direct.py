@@ -125,3 +125,25 @@ def test_route_en_direct(whisper, monkeypatch):
     assert c.post("/api/voice/stt?live=true&start=1", files=audio).json() == {
         "segments": [{"end": 2.0, "text": "mot0"}], "duration": 2.0}
     assert c.post("/api/voice/stt", files=audio).json() == {"text": "mot0 mot1"}
+
+
+def test_prechargement_de_whisper_seul(monkeypatch):
+    """Dictée écrite par macOS : Whisper se charge pendant qu'on parle, sans la synthèse vocale ni les modèles du chat."""
+    calls = []
+    service = voice.Voice(VoiceCfg())
+    monkeypatch.setattr(service, "availability", lambda: {"stt": True, "tts": True})
+
+    async def stt():
+        calls.append("stt")
+        raise RuntimeError("mémoire")   # un échec ne remonte pas : la transcription le dira
+
+    async def tts():
+        calls.append("tts")
+
+    monkeypatch.setattr(service, "_stt_model", stt)
+    monkeypatch.setattr(service, "_tts_model", tts)
+    asyncio.run(service.preload_stt())
+    assert calls == ["stt"]
+    monkeypatch.setattr(service, "availability", lambda: {"stt": False, "tts": True})
+    asyncio.run(service.preload_stt())
+    assert calls == ["stt"]

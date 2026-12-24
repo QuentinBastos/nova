@@ -40,12 +40,14 @@ def test_restauration_tasks_db_sans_wal(data_dir: Path) -> None:
 
 
 def test_voix_interrupteur_du_studio() -> None:
-    """La ligne Voix du panneau Machines s'affiche dès que la voix est installée, et l'allume comme la coupe."""
+    """Le serveur vocal n'apparaît dans Machines que s'il tourne, pour le couper ; le README dit comment l'allumer."""
     from tests.conftest import studio_source
 
     studio = studio_source()
-    assert "voice?.installed || voice?.running" in studio
+    assert "{voice?.running && (" in studio and "voice?.installed" not in studio
     assert "toggleMacService('voice')" in studio
-    assert "ligne Voix dès qu'elle est installée" in README
-    assert "interrupteurs de l'IA locale et de la voix" in README
-    assert "pour les couper" not in README
+    assert "ne montre le serveur vocal que s'il\ntourne, pour le couper. Pour l'allumer" in README
+    assert "interrupteur de l'IA locale (et du serveur vocal LiveKit, seulement s'il tourne)" in README
+    # Les installateurs ne promettent plus un interrupteur qui n'est pas là.
+    for name in ("install.sh", "install.ps1"):
+        assert "interrupteur Voix" not in (ROOT / "scripts" / name).read_text(encoding="utf-8-sig"), name

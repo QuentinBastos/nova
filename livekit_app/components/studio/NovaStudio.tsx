@@ -1580,15 +1580,8 @@ export function NovaStudio() {
           },
         ]
       : []),
-    ...(voice?.installed || voice?.running
-      ? [
-          {
-            label: 'Voix',
-            on: voiceAll,
-            off: voice.running ? 'à moitié lancée' : 'éteinte',
-            warn: voice.running,
-          },
-        ]
+    ...(voice?.running
+      ? [{ label: 'Serveur vocal', on: voiceAll, off: 'à moitié lancé', warn: true }]
       : []),
     { label: 'Claude Code', on: claudeOn, off: 'hors ligne' },
   ];

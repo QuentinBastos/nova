@@ -145,26 +145,24 @@ export function MachinesSheet({
                 }
               />
             </Card>
-            {/* Voix (serveur LiveKit et agent vocal, pour un client LiveKit) : installée éteinte par install.sh
-                --voice, là dès qu'elle est installée ou qu'elle tourne. Ses serveurs tiennent de la RAM. */}
-            {(voice?.installed || voice?.running) && (
+            {/* Serveur LiveKit et agent vocal, pour un client LiveKit : ni la dictée ni la conversation vocale n'en ont
+                besoin. Là seulement s'ils tournent, pour les couper : ils tiennent de la mémoire. */}
+            {voice?.running && (
               <Card>
                 <MachineRow
                   icon={AudioLines}
-                  label="Voix"
+                  label="Serveur vocal (LiveKit)"
                   state={
                     voiceAll
-                      ? { text: 'Allumée' }
-                      : voice.running
-                        ? { text: 'À moitié lancée, à rallumer', tone: 'warn' }
-                        : { text: 'Éteinte' }
+                      ? { text: 'Allumé' }
+                      : { text: 'À moitié lancé, à rallumer', tone: 'warn' }
                   }
                   control={
                     <Switch
                       on={wanted.voice ?? voiceAll}
                       disabled={busyService === 'voice' || voice.manageable === false}
                       onChange={() => void toggleMacService('voice')}
-                      label="Voix"
+                      label="Serveur vocal (LiveKit)"
                     />
                   }
                 />

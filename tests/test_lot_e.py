@@ -67,9 +67,9 @@ def test_running_version_stopped_before_uv_sync() -> None:
 def test_no_service_prints_manual_commands() -> None:
     text = _text(INSTALL)
     assert "Lancement à la main" in text
-    # Récapitulatif de la voix : sans tâche planifiée, pas d'interrupteur à promettre.
+    # Récapitulatif de la voix : sans tâche planifiée, pas de tâche à allumer.
     recap = text[text.index("if ($Voice) {\n    Write-Host '  Voix : la dictée") :]
-    assert recap.index("if ($NoService)") < recap.index("interrupteur Voix du panneau Machines")
+    assert recap.index("if ($NoService)") < recap.index("Enable-ScheduledTask")
 
 
 def test_service_logs_written_in_utf8() -> None:

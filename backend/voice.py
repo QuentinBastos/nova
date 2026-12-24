@@ -242,6 +242,14 @@ class Voice:
             chunks += [samples, np.zeros(int(rate * pause_s), dtype=samples.dtype)]
         return (np.concatenate(chunks) if chunks else np.zeros(0, dtype="float32")), rate
 
+    async def preload_stt(self) -> None:
+        """Charge Whisper en tâche de fond ; un échec se dira à la transcription."""
+        try:
+            if self.availability()["stt"]:
+                await self._stt_model()
+        except Exception as exc:  # noqa: BLE001 - préchargement : rien ne dépend de lui
+            log.warning("Préchargement de Whisper : %s", exc)
+
     async def preload(self) -> None:
         """Charge les deux modèles en tâche de fond (appelé quand l'utilisateur active la voix)."""
         avail = self.availability()

@@ -77,7 +77,7 @@ function checkedWhen(at?: number): string {
 const SERVICE_NAMES: Record<string, string> = {
   studio: 'Studio',
   ollama: 'IA locale',
-  voice: 'Voix',
+  voice: 'Serveur vocal',
 };
 
 /** Nombre à la française (virgule décimale) : « 994,6 ». */
@@ -290,13 +290,17 @@ export function MaintenanceSection({
     );
 
   const news = upd && !upd.error && !upd.dirty && !upd.ahead ? (upd.behind ?? 0) : 0;
-  const off = Object.entries(health?.services ?? {}).filter(([, v]) => v.running === false);
+  // Le serveur vocal est facultatif, et éteint d'habitude : dit seulement quand il tourne.
+  const services = Object.entries(health?.services ?? {}).filter(
+    ([k, v]) => k !== 'voice' || v.running
+  );
+  const off = services.filter(([, v]) => v.running === false);
   // État illisible (Docker, pas de gestionnaire de services) : on ne dit pas que tout fonctionne.
-  const unknown = Object.values(health?.services ?? {}).some((v) => v.running === null);
-  const names = Object.keys(health?.services ?? {})
-    .map((k, i) => {
+  const unknown = services.some(([, v]) => v.running === null);
+  const names = services
+    .map(([k], i) => {
       const n = SERVICE_NAMES[k] ?? k;
-      return i ? n.replace(/^Voix/, 'voix') : n;
+      return i ? n.replace(/^Serveur/, 'serveur') : n;
     })
     .join(', ');
   const bases = Object.values(health?.databases_mb ?? {}).reduce((a, b) => a + b, 0);
@@ -430,7 +434,7 @@ export function MaintenanceSection({
                     ? `${off
                         .map(([k], i) => {
                           const n = SERVICE_NAMES[k] ?? k;
-                          return i ? n.replace(/^Voix/, 'voix') : n;
+                          return i ? n.replace(/^Serveur/, 'serveur') : n;
                         })
                         .join(', ')} à l’arrêt`
                     : unknown

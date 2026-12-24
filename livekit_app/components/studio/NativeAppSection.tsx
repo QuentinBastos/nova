@@ -71,6 +71,8 @@ type Shell = {
   audio_reset?: boolean;
   /** Android : le téléphone écrit la dictée du chat lui-même (adresse « dictate », phoneDictation.ts). */
   dictate?: boolean;
+  /** Mac : macOS écrit le texte pendant qu'on dicte (adresse « listen », macListening.ts). */
+  listen?: boolean;
 };
 
 /** L'appli qui affiche cette page (posé par Nova Studio, src/update.rs), sinon null (navigateur, PWA). */
@@ -272,6 +274,14 @@ export function shellDictate(op: 'start' | 'stop' | 'cancel', id: string): boole
   const shell = novaShell();
   if (!shell?.dictate || !shell.key) return false;
   shellGo(`/__nova_shell__/dictate?k=${encodeURIComponent(shell.key)}&op=${op}&id=${id}`);
+  return true;
+}
+
+/** Texte écrit par macOS pendant une dictée (macListening.ts). Faux si l'appli ne sait pas. */
+export function shellListen(op: 'start' | 'stop' | 'cancel', id: string): boolean {
+  const shell = novaShell();
+  if (!shell?.listen || !shell.key) return false;
+  shellGo(`/__nova_shell__/listen?k=${encodeURIComponent(shell.key)}&op=${op}&id=${id}`);
   return true;
 }
 

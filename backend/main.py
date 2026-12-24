@@ -2904,10 +2904,10 @@ async def warm_for_talk() -> None:
 
 
 @app.post("/api/voice/preload")
-async def voice_preload() -> dict[str, Any]:
+async def voice_preload(stt: bool = False) -> dict[str, Any]:
     """Prépare une conversation vocale (appelé au bip, par l'appli et par la page) : tout se charge en tâche de
-    fond, la réponse part aussitôt."""
-    task = asyncio.create_task(warm_for_talk())
+    fond, la réponse part aussitôt. `stt` : Whisper seul, pour une dictée que macOS écrit et qui sera relue."""
+    task = asyncio.create_task(voice.preload_stt() if stt else warm_for_talk())
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
     return {"ok": True}

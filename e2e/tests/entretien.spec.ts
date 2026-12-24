@@ -84,9 +84,9 @@ test("ce qui cloche se lit sans rien ouvrir", async ({ page }) => {
     },
     { check_error: "dépôt injoignable", check_error_at: Date.now() / 1000 },
   );
-  // Sur une seule ligne, même au téléphone : les services éteints seulement.
+  // Sur une seule ligne, même au téléphone : les services éteints seulement, sans le serveur vocal, facultatif.
   await page.setViewportSize({ width: 375, height: 812 });
-  const services = dialog.getByText("IA locale, voix à l’arrêt");
+  const services = dialog.getByText("IA locale à l’arrêt");
   await expect(services).toBeVisible();
   expect((await services.boundingBox())!.height).toBeLessThan(30);
   await expect(dialog.getByText("4,2 Go libres")).toBeVisible();

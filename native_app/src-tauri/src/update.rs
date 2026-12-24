@@ -24,6 +24,8 @@
 //! - `/__nova_shell__/dictate?op=start|stop|cancel&id=…` (Android) : dictée du chat par le téléphone (NovaDictate.kt),
 //!   texte rendu au fur et à mesure (« dictate-text ») puis relu (« dictate-end ») ; réponse `ok` faux s'il ne sait
 //!   pas (la page dicte alors elle-même).
+//! - `/__nova_shell__/listen?op=start|stop|cancel&id=…` (Mac) : texte écrit pendant qu'on dicte, par macOS
+//!   (listen.rs), pendant que la page enregistre ; « listen-text » au fur et à mesure, « listen-end » après l'arrêt.
 //!
 //! L'appli répond à la page par un évènement `nova-shell` (window), et dit qui elle est à chaque page par
 //! `window.__novaShell` = {version, build, platform}.
@@ -101,6 +103,8 @@ pub fn identity_script(platform: &str) -> String {
         "audio_reset": cfg!(target_os = "android"),
         // Android : dictée du chat par la reconnaissance vocale du téléphone (action « dictate »).
         "dictate": cfg!(target_os = "android"),
+        // Mac (macOS 26 et plus) : texte écrit pendant qu'on dicte par la reconnaissance vocale de macOS (action « listen »).
+        "listen": crate::listen::available(),
         "key": key(),
     });
     format!("window.__novaShell = Object.freeze({info});")
@@ -157,6 +161,11 @@ pub enum Action {
     AudioReset,
     /// Dictée du chat par le téléphone (Android). `op` : start, stop ou cancel.
     Dictate {
+        op: String,
+        id: String,
+    },
+    /// Texte écrit par macOS pendant que la page enregistre une dictée (Mac). `op` : start, stop ou cancel.
+    Listen {
         op: String,
         id: String,
     },
@@ -322,11 +331,15 @@ fn parse_with_key(url: &Url, expected: &str) -> Option<Action> {
             Some(Action::Push { no_fcm })
         }
         "talk" => Some(Action::Talk),
-        "dictate" => {
+        "dictate" | "listen" => {
             let get = |k: &str| url.query_pairs().find(|(key, _)| key == k).map(|(_, v)| v.into_owned());
             let (op, id) = (get("op")?, get("id")?);
             let id_ok = (8..=40).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric());
-            (matches!(op.as_str(), "start" | "stop" | "cancel") && id_ok).then_some(Action::Dictate { op, id })
+            (matches!(op.as_str(), "start" | "stop" | "cancel") && id_ok).then_some(if action == "listen" {
+                Action::Listen { op, id }
+            } else {
+                Action::Dictate { op, id }
+            })
         }
         "audio-reset" => Some(Action::AudioReset),
         "duck" => match url
@@ -385,7 +398,13 @@ fn reply(app: &AppHandle, action: &str, ok: bool, message: impl Into<String>) {
     reply_with(app, action, ok, message, None)
 }
 
-fn reply_with(app: &AppHandle, action: &str, ok: bool, message: impl Into<String>, data: Option<serde_json::Value>) {
+pub fn reply_with(
+    app: &AppHandle,
+    action: &str,
+    ok: bool,
+    message: impl Into<String>,
+    data: Option<serde_json::Value>,
+) {
     let detail = serde_json::to_string(&Reply {
         action,
         ok,
@@ -455,6 +474,7 @@ pub fn run(app: &AppHandle, server: &Url, action: Action) {
                     reply_with(&app, "dictate", ok, "", Some(serde_json::json!({ "id": id })));
                 }
             }
+            Action::Listen { op, id } => crate::listen::run(&app, &server, &op, &id),
             Action::Talk => {
                 let ok = crate::push::talk(&app);
                 reply(&app, "talk", ok, "");
@@ -813,6 +833,15 @@ mod tests {
                 })
             );
         }
+        assert_eq!(
+            parse(&url(
+                "https://nova.ts.net:8430/__nova_shell__/listen?k=cle&op=stop&id=0123456789abcdef"
+            )),
+            Some(Action::Listen {
+                op: "stop".into(),
+                id: "0123456789abcdef".into()
+            })
+        );
         for bad in [
             "",
             "&op=start",

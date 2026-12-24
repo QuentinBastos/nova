@@ -19,9 +19,9 @@
 # -Voice ajoute la voix : faster-whisper et kokoro-onnx, modèles Kokoro (%USERPROFILE%\.nova\models\kokoro),
 # Whisper small préchargé (la dictée du bouton micro), serveur livekit-server (%LOCALAPPDATA%\Nova\bin, somme
 # SHA-256 vérifiée), agent vocal (voice_agent) et deux tâches \Nova\livekit et \Nova\voice, désactivées. La dictée
-# n'en a pas besoin : elles servent à un client LiveKit que tu relies toi-même. L'interrupteur Voix du panneau
-# Machines du Studio les allume, ou : Enable-ScheduledTask -TaskPath '\Nova\' -TaskName livekit, puis
-# Start-ScheduledTask avec les mêmes options (idem pour voice).
+# n'en a pas besoin : elles servent à un client LiveKit que tu relies toi-même. Pour les allumer :
+# Enable-ScheduledTask -TaskPath '\Nova\' -TaskName livekit, puis Start-ScheduledTask avec les mêmes options (idem
+# pour voice) ; le panneau Machines du Studio les montre alors, pour les couper.
 [CmdletBinding()]
 param(
     [string]$Dir = $(if ($env:NOVA_DIR) { $env:NOVA_DIR } else { Join-Path $env:USERPROFILE 'nova' }),
@@ -141,7 +141,7 @@ function Register-NovaTask([string]$Name, [switch]$Disabled) {
         -Settings $Settings -Principal $Principal -Force | Out-Null
     if ($Disabled -and -not $keepOn) {
         Disable-ScheduledTask -TaskPath '\Nova\' -TaskName $Name | Out-Null
-        Ok "\Nova\$Name (éteinte : interrupteur Voix du panneau Machines)"
+        Ok "\Nova\$Name (éteinte : Enable-ScheduledTask puis Start-ScheduledTask pour l'allumer)"
     } else {
         Start-ScheduledTask -TaskPath '\Nova\' -TaskName $Name
         Ok "\Nova\$Name"
@@ -474,7 +474,7 @@ if (-not $NoService) {
         Write-Host '  Voix (serveur LiveKit local, puis agent vocal) :'
         Write-Host "    & '$LiveKitExe' --config '$env:USERPROFILE\.nova\livekit.yaml'"
         Write-Host "    cd '$Repo\voice_agent' ; uv run --frozen python agent.py start"
-        Write-Host '  (sans tâche planifiée, le panneau Machines n''a pas d''interrupteur Voix ; la dictée marche sans eux)'
+        Write-Host '  (sans tâche planifiée, le panneau Machines ne peut pas les couper ; la dictée marche sans eux)'
     }
 }
 
@@ -520,7 +520,7 @@ if ($Voice) {
     if ($NoService) {
         Write-Host '  lance-les à la main (commandes ci-dessus).'
     } else {
-        Write-Host '  interrupteur Voix du panneau Machines, ou Enable-ScheduledTask -TaskPath ''\Nova\'' -TaskName livekit,'
+        Write-Host '  Enable-ScheduledTask -TaskPath ''\Nova\'' -TaskName livekit,'
         Write-Host '  puis Start-ScheduledTask avec les mêmes options (idem pour voice).'
     }
 }

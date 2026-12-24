@@ -58,12 +58,13 @@ export function useMachineControls(status: StatusPayload | null, desktopLabel: s
       });
       // Page d'un relais (502 de tailscale serve pendant un redémarrage) : pas de JSON, le code suffit.
       const data = await r.json().catch(() => ({}));
-      const name = group === 'ollama' ? 'IA locale' : 'Voix';
+      const local = group === 'ollama';
+      const name = local ? 'IA locale' : 'Serveur vocal';
       if (!r.ok) {
         want(group, null);
         toast.error(`${name} : ${data.detail || httpMessage(r.status)}`);
       } else {
-        toast.success(`${name} : ${data.enabled ? 'allumée' : 'coupée'}`);
+        toast.success(`${name} : ${data.enabled ? 'allumé' : 'coupé'}${local ? 'e' : ''}`);
       }
     } catch (e) {
       want(group, null);

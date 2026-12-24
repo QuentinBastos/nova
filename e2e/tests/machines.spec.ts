@@ -148,3 +148,40 @@ test("une vieille conversation ouverte par un lien est dans la liste, avec son t
     .click();
   await expect(groupe).toHaveCount(0);
 });
+
+test("serveur vocal : rien à voir tant qu'il est éteint, un interrupteur pour le couper s'il tourne", async ({
+  page,
+}) => {
+  const voix = (running: boolean) => ({
+    voice: {
+      running,
+      all_running: running,
+      installed: true,
+      manageable: true,
+    },
+  });
+  const pc = {
+    online: true,
+    power_on: true,
+    state: "loaded",
+    model_loaded: true,
+  };
+  await machinesSimulees(page, pc, voix(false));
+  await page.goto("/?view=today");
+  await expect(page.getByRole("button", { name: /^Machines/ })).toContainText(
+    "Tout est allumé",
+  );
+  let feuille = await ouvrir(page);
+  await expect(
+    feuille.getByRole("switch", { name: "IA locale" }),
+  ).toBeVisible();
+  await expect(feuille.getByText(/voix|vocal/i)).toHaveCount(0);
+
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await machinesSimulees(page, pc, voix(true));
+  await page.goto("/?view=today");
+  feuille = await ouvrir(page);
+  await expect(
+    feuille.getByRole("switch", { name: "Serveur vocal (LiveKit)" }),
+  ).toBeChecked();
+});

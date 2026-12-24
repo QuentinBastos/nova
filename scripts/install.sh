@@ -492,7 +492,7 @@ PLIST
       "$LK" "${LK_ARGS[@]}"
     ON_DEMAND=1 plist com.nova.voice "$REPO/voice_agent" voice "PYTHONUNBUFFERED=1" \
       "$VOICE_PY" agent.py start
-    ok "voix : com.nova.livekit, com.nova.voice, ne démarrent pas seuls (interrupteur Voix du panneau Machines)"
+    ok "voix : com.nova.livekit, com.nova.voice, ne démarrent pas seuls (pour les allumer : ./scripts/nova_power.sh on voice)"
   fi
   ok "journaux : $LOGS"
 elif [[ $SERVICES == 1 && "$OS" == linux ]]; then
@@ -537,8 +537,8 @@ StandardError=append:$LOGS/ui.log
 WantedBy=default.target
 UNIT
     if [[ $VOICE_READY == 1 ]]; then
-      # Pas de « enable » ici : l'interrupteur Voix du panneau Machines les active et les démarre
-      # (systemctl --user enable --now), ou les arrête (disable --now).
+      # Pas de « enable » ici : facultatifs, ils s'allument à la main (systemctl --user enable --now) ; allumés, le
+      # panneau Machines les montre et peut les couper (disable --now).
       cat > "$UNITS/nova-livekit.service" <<UNIT
 [Unit]
 Description=Nova : serveur LiveKit local (voix)
@@ -583,7 +583,7 @@ UNIT
     if [[ $VOICE_READY == 1 ]]; then
       # Relance seulement s'ils tournaient déjà (nouvelle version de l'agent ou de livekit-server).
       systemctl --user try-restart nova-livekit.service nova-voice.service || true
-      ok "voix : nova-livekit, nova-voice installés, ne démarrent pas seuls (interrupteur Voix du panneau Machines)"
+      ok "voix : nova-livekit, nova-voice installés, ne démarrent pas seuls (pour les allumer : systemctl --user enable --now nova-livekit nova-voice)"
     fi
     if command -v loginctl >/dev/null && [[ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != "yes" ]]; then
       warn "Sans session ouverte (déconnexion SSH, machine sans écran), Nova s'arrête : lance « loginctl enable-linger $USER » pour qu'elle continue"
@@ -604,7 +604,7 @@ if [[ $SERVICES == 0 ]]; then
     echo "  Voix (serveur LiveKit local, puis agent vocal) :"
     echo "    \"$LK\" ${LK_ARGS[*]} &"
     echo "    cd \"$REPO/voice_agent\" && \"$VOICE_PY\" agent.py start &"
-    echo "  (sans service, le panneau Machines ne peut pas les allumer)"
+    echo "  (sans service, le panneau Machines ne peut pas les couper)"
   fi
 fi
 
@@ -674,9 +674,14 @@ $(printf '\033[1;32m')Nova est installée.$(printf '\033[0m')
   Guide complet : $REPO/README.md
 MSG
 if [[ $VOICE_READY == 1 && $SERVICES == 1 ]]; then
-  echo "  Voix : la dictée (bouton micro) marche déjà. LiveKit et l'agent vocal ne démarrent pas seuls : l'interrupteur"
-  echo "  Voix du panneau Machines les allume ou les éteint, pour un client LiveKit que tu relies toi-même (la"
-  echo "  conversation vocale du Studio n'en a pas besoin)."
+  echo "  Voix : la dictée (bouton micro) et la conversation vocale marchent déjà. LiveKit et l'agent vocal ne"
+  echo "  démarrent pas seuls : ils ne servent qu'à un client LiveKit que tu relies toi-même. Pour les allumer :"
+  if [[ "$(uname -s)" == Darwin ]]; then
+    echo "    \"$REPO/scripts/nova_power.sh\" on voice"
+  else
+    echo "    systemctl --user enable --now nova-livekit nova-voice"
+  fi
+  echo "  (le panneau Machines les montre alors, pour les couper)"
 elif [[ $VOICE_READY == 1 ]]; then
   echo "  Voix : la dictée (bouton micro) marche déjà. LiveKit et l'agent vocal (commandes ci-dessus) ne servent"
   echo "  qu'à un client LiveKit que tu relies toi-même (la conversation vocale du Studio n'en a pas besoin)."

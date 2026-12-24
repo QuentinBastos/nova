@@ -4,12 +4,14 @@
 // maison, /api/voice/stt) écrit le texte, ajouté au champ pour relecture avant envoi. Pendant qu'on parle, le texte
 // s'écrit déjà (live.ts) ; à la fin, l'enregistrement entier est relu une fois, plus juste, et le remplace.
 // Appli Android : si le téléphone sait, c'est lui qui ouvre le micro et écrit en direct (phoneDictation.ts).
+// Appli Mac : macOS écrit le texte en direct, et la machine maison ne relit que l'enregistrement entier (macListening.ts).
 import { useEffect, useRef, useState } from 'react';
 import { Loader2, Mic, Square } from 'lucide-react';
 import { toast } from 'sonner';
 import { shellAudioReset, shellDuck } from './NativeAppSection';
 import { errorText, httpMessage } from './http';
 import { type LiveReply, LiveText, nextTry } from './live';
+import { type MacListening, startMacListening } from './macListening';
 import { openMic } from './mic';
 import { type PhoneDictation, type PhoneEnd, startPhoneDictation } from './phoneDictation';
 import { STEP_MS, SilenceWatch, rmsOf } from './silence';
@@ -65,6 +67,9 @@ function audioForm(blob: Blob): FormData {
   form.append('audio', blob, `dictee.${ext}`);
   return form;
 }
+
+/** Texte entendu en direct, pour quand la relecture ne vient pas. */
+type Heard = { text: Promise<string>; whole: boolean };
 
 export function DictateButton({
   onText,
@@ -130,7 +135,12 @@ export function DictateButton({
     onBusyRef.current = onBusy;
   });
   // Texte en direct : essai en cours ou prévu, et dernier texte montré (gardé si la relecture finale échoue).
-  const live = useRef<{ abort: AbortController; timer: number; text: string } | null>(null);
+  const live = useRef<{
+    abort: AbortController;
+    timer: number;
+    text: string;
+    mac: MacListening | null;
+  } | null>(null);
   // Musique baissée par cette dictée (appli Android), à remettre à la fin.
   const ducked = useRef(false);
   const unduck = () => {
@@ -158,7 +168,7 @@ export function DictateButton({
       }
       phone.current?.cancel();
       phone.current = null;
-      endLive();
+      endLive(false);
       unduck();
       setDictating(false);
     };
@@ -181,20 +191,28 @@ export function DictateButton({
     void l.ctx.close().catch(() => undefined);
   };
 
-  /** Fin des essais en direct ; rend le dernier texte montré. */
-  const endLive = (): string => {
+  /** Fin du texte en direct ; rend ce qui a été entendu. `whole` : par macOS, jusqu'au dernier mot. */
+  const endLive = (keep: boolean): Heard => {
     const l = live.current;
     live.current = null;
-    if (!l) return '';
+    if (!l) return { text: Promise.resolve(''), whole: false };
     window.clearTimeout(l.timer);
     l.abort.abort();
-    return l.text;
+    if (!l.mac) return { text: Promise.resolve(l.text), whole: false };
+    if (keep) return { text: l.mac.stop(), whole: true };
+    l.mac.cancel();
+    return { text: Promise.resolve(l.text), whole: false };
   };
 
   // Pendant qu'on parle : ce qui est déjà enregistré part à la transcription, et le texte s'écrit au fur et à mesure.
   const goLive = (r: MediaRecorder) => {
     if (!onLiveRef.current) return;
-    const mine = { abort: new AbortController(), timer: 0, text: '' };
+    const mine = {
+      abort: new AbortController(),
+      timer: 0,
+      text: '',
+      mac: null as MacListening | null,
+    };
     const words = new LiveText();
     const began = performance.now();
     let tries = 0;
@@ -227,7 +245,28 @@ export function DictateButton({
       if (wait !== null) mine.timer = window.setTimeout(() => void attempt(), wait);
     };
     live.current = mine;
-    mine.timer = window.setTimeout(() => void attempt(), 700);
+    const show = (text: string) => {
+      if (live.current !== mine) return;
+      mine.text = text;
+      onLiveRef.current?.(text);
+    };
+    const lost = () => {
+      mine.mac = null;
+      if (live.current === mine) mine.timer = window.setTimeout(() => void attempt(), 0);
+    };
+    void startMacListening({ text: show, lost }).then((mac) => {
+      if (live.current !== mine) mac?.cancel();
+      else if (mac) {
+        mine.mac = mac;
+        // Rien n'est demandé à la machine maison avant la fin : elle charge Whisper pendant qu'on parle.
+        void fetch('/backend/api/voice/preload?stt=true', { method: 'POST' }).catch(
+          () => undefined
+        );
+      } else {
+        const wait = Math.max(0, 700 - (performance.now() - began));
+        mine.timer = window.setTimeout(() => void attempt(), wait);
+      }
+    });
   };
 
   const stop = () => {
@@ -315,10 +354,16 @@ export function DictateButton({
     }, 1000);
   };
 
-  const transcribe = async (blob: Blob, heard: string) => {
+  const transcribe = async (blob: Blob, heard: Heard) => {
     setState('transcribing');
     try {
       const r = await fetch('/backend/api/voice/stt', { method: 'POST', body: audioForm(blob) });
+      // Sans transcription sur la machine maison, le texte de macOS est la dictée.
+      if (r.status === 503 && heard.whole) {
+        const own = await heard.text;
+        if (!unmounted.current) settle(own);
+        return;
+      }
       if (r.status === 503)
         throw new Error(
           'la transcription n’est pas installée sur la machine maison (installateur avec --voice)'
@@ -326,10 +371,16 @@ export function DictateButton({
       if (!r.ok) throw new Error(httpMessage(r.status));
       const text = String(((await r.json()) as { text?: string }).text ?? '').trim();
       if (unmounted.current) return; // plus de champ où écrire : rien n'attend d'être envoyé
-      settle(text);
+      // Deux oreilles : la relecture écarte parfois une phrase courte ou dite bas que macOS a écrite.
+      const own = !text && heard.whole && !handsFreeRef.current ? await heard.text : '';
+      if (unmounted.current) return;
+      if (own) settleUnread(own, 'rien entendu à la relecture');
+      else settle(text);
     } catch (e) {
       if (unmounted.current) return;
-      settleUnread(heard, errorText(e));
+      const text = await heard.text;
+      if (unmounted.current) return;
+      settleUnread(text, errorText(e));
     } finally {
       setState('idle');
     }
@@ -375,7 +426,7 @@ export function DictateButton({
       r.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
         stopListening();
-        const heard = endLive();
+        const heard = endLive(!discard.current);
         unduck();
         // Appli Android : son remis hors du mode « appel » (écouteurs Bluetooth rendus à la musique).
         window.setTimeout(shellAudioReset, 300);
