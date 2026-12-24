@@ -465,7 +465,7 @@ test("téléphone sans réseau : l’appli s’ouvre avec les dernières donnée
   ).toBeVisible();
   await expect(
     page.getByRole("status").filter({ hasText: "Hors connexion" }),
-  ).toContainText(/données de \d\d:\d\d/);
+  ).toContainText(/données de \d{1,2}\sh\s\d\d/);
   await addTodo(page, added);
   await expect(
     pendingSection(page).getByText(added, { exact: true }),

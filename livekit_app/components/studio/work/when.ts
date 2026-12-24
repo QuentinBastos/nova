@@ -645,14 +645,21 @@ export function stripWhen(text: string, match: string): string {
   return rest.charAt(0).toLocaleUpperCase('fr-FR') + rest.slice(1);
 }
 
-/** « 10:32 », « hier à 18:04 », « 12 déc. à 18:04 » : sans réseau, les données peuvent dater de plusieurs jours. */
+/** L'heure telle que Nova l'écrit partout : « 9 h 05 ». */
+export const clockLabel = (d: Date) =>
+  `${d.getHours()}\u00a0h\u00a0${String(d.getMinutes()).padStart(2, '0')}`;
+/** « 12 déc. à 18 h 04 ». */
+export const dayClockLabel = (d: Date) =>
+  `${d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} à ${clockLabel(d)}`;
+
+/** « 10 h 32 », « hier à 18 h 04 », « 12 déc. à 18 h 04 » : sans réseau, les données peuvent dater de plusieurs jours. */
 export function whenRead(t: number, now = Date.now()): string {
   const at = new Date(t);
-  const time = at.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  const time = clockLabel(at);
   const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   // Arrondi : un jour de changement d'heure dure 23 ou 25 h.
   const days = Math.round((day(new Date(now)) - day(at)) / 86_400_000);
   if (days <= 0) return time;
   if (days === 1) return `hier à ${time}`;
-  return `${at.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} à ${time}`;
+  return dayClockLabel(at);
 }

@@ -18,6 +18,7 @@ import { httpMessage } from './http';
 import { onReopen } from './reopen';
 import { ModalDialog, SectionHeader, cx } from './ui';
 import { type TodoBucket, todoBucketAt, todoNextDay, todoWhen } from './work/rules';
+import { dayClockLabel } from './work/when';
 
 type Platform = {
   build: string;
@@ -147,12 +148,7 @@ export function shellUpdate(m: Manifest | null, shell: Shell | null): Platform |
 function when(at?: number): string {
   if (!at) return '';
   const d = new Date(at * 1000);
-  return d.toLocaleString('fr-FR', {
-    day: 'numeric',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return dayClockLabel(d);
 }
 
 const NAMES: Record<string, string> = { android: 'Android', macos: 'Mac', windows: 'Windows' };
@@ -859,7 +855,7 @@ function VoiceGateDialog({ g }: { g: VoiceGate }) {
   const close = () => setGate(null);
   const w = gateWords(g.platform);
   return (
-    <ModalDialog labelledBy="voice-gate-title" onClose={close} closeLabel="Annuler">
+    <ModalDialog back labelledBy="voice-gate-title" onClose={close} closeLabel="Annuler">
       <div className="flex items-center gap-3">
         <AppWindow className="text-sys-blue h-5 w-5 shrink-0" />
         <h2 id="voice-gate-title" className="text-headline text-label font-semibold">
@@ -1005,7 +1001,7 @@ export function ShellUpdateDialog() {
     }
   };
   return (
-    <ModalDialog labelledBy="shell-update-title" onClose={close} closeLabel="Plus tard">
+    <ModalDialog back labelledBy="shell-update-title" onClose={close} closeLabel="Plus tard">
       <div className="flex items-center gap-3">
         <AppWindow className="text-sys-blue h-5 w-5 shrink-0" />
         <h2 id="shell-update-title" className="text-headline text-label font-semibold">

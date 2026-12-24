@@ -8,6 +8,7 @@ import { OpenRow } from './SettingsRows';
 import { gigabytes } from './desktopNode';
 import type { StatusPayload } from './types';
 import { ModalDialog, cx } from './ui';
+import { dayClockLabel } from './work/when';
 
 // Choix des modèles du PC à GPU, dans la ligne du PC des Machines : « Modèle de Nova » (mode PC à GPU, avec outils)
 // et « Modèle Privé » (sans filtre, sans aucun outil). Liste des modèles vraiment installés sur le PC, en feuille :
@@ -189,13 +190,7 @@ function ModelSheet({ kind, onClose }: { kind: Kind; onClose: () => void }) {
       {catalog?.seen_at && (
         <p className="text-label-2 text-[13px]">
           Le PC ne répond pas : liste de ses modèles vue{' '}
-          {new Date(catalog.seen_at * 1000).toLocaleString('fr-FR', {
-            day: 'numeric',
-            month: 'short',
-            hour: '2-digit',
-            minute: '2-digit',
-          })}
-          . Le choix servira à son réveil.
+          {dayClockLabel(new Date(catalog.seen_at * 1000))}. Le choix servira à son réveil.
         </p>
       )}
       {catalog && !catalog.known && (

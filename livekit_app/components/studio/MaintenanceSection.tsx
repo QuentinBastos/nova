@@ -20,7 +20,8 @@ import {
   waitingText,
 } from './UpdateFlow';
 import { errorText, httpMessage } from './http';
-import { ModalDialog, cx } from './ui';
+import { DialogButtons, ModalDialog, cx } from './ui';
+import { clockLabel } from './work/when';
 
 type Health = {
   version: string | null;
@@ -87,7 +88,7 @@ const mo = (n: number) => `${n.toLocaleString('fr-FR', { maximumFractionDigits: 
 /** « cette nuit, 3 h 30 », « hier, 14 h 05 », « 12 déc., 3 h 30 ». */
 function when(at: number): string {
   const d = new Date(at * 1000);
-  const clock = `${d.getHours()}\u00a0h\u00a0${String(d.getMinutes()).padStart(2, '0')}`;
+  const clock = clockLabel(d);
   const days = Math.round(
     (new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 86400000
   );
@@ -613,10 +614,6 @@ function MirrorRow({
       setBusy(false);
     }
   };
-  const when = (at?: number) =>
-    at
-      ? new Date(at * 1000).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })
-      : '';
   return (
     <div className="cell rounded-card space-y-2 px-4 py-3">
       <p className="text-label-2 text-footnote">
@@ -742,11 +739,12 @@ function RestoreDialog({
         sauvegardée d’abord : tu pourras revenir en arrière en la restaurant à son tour.
       </p>
       <ul className="space-y-1">
-        {PARTS.map((p) => (
+        {PARTS.map((p, i) => (
           <li key={p.id}>
             <label className="hover:bg-fill-3 flex cursor-pointer items-start gap-3 rounded-[12px] px-2 py-2">
               <input
                 type="checkbox"
+                autoFocus={i === 0}
                 checked={picked.has(p.id)}
                 disabled={busy}
                 onChange={(e) =>
@@ -770,25 +768,13 @@ function RestoreDialog({
       <p className="text-label-3 text-caption">
         Les appareils appairés, les clés et les réglages ne sont jamais restaurés ici.
       </p>
-      <div className="flex justify-end gap-2">
-        <button
-          type="button"
-          disabled={busy}
-          className="bg-fill-3 text-label text-footnote h-9 rounded-full px-4 font-medium disabled:opacity-50"
-          onClick={onClose}
-        >
-          Annuler
-        </button>
-        <button
-          type="button"
-          disabled={!picked.size || busy}
-          className="bg-sys-blue-fill text-footnote flex h-9 items-center gap-1.5 rounded-full px-4 font-semibold text-white disabled:opacity-50"
-          onClick={() => void restore()}
-        >
-          {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          {busy ? 'Restauration…' : 'Restaurer'}
-        </button>
-      </div>
+      <DialogButtons
+        label={busy ? 'Restauration…' : 'Restaurer'}
+        busy={busy}
+        disabled={!picked.size}
+        onAction={() => void restore()}
+        onCancel={onClose}
+      />
     </ModalDialog>
   );
 }

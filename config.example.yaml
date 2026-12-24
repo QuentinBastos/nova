@@ -41,4 +41,4 @@ router:
   privacy_keep_local: true       # mots de passe, fiches de paie, banque, dossier médical : jamais vers le cloud sans demande explicite (@claude, @gemini ou mode Claude / Gemini)
 
 security:
-  permission_mode: auto          # ask | auto | unrestricted (Demander / Auto / Sans limite)
+  permission_mode: auto          # ask | auto | unrestricted (Demander / Équilibré / Sans limite)

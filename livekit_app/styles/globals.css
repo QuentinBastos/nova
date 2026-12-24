@@ -483,25 +483,59 @@
 
 /* Bouton du micro des Notes, ou capsule de l'enregistrement réduit : sous le pouce, au-dessus de ce qui est en bas. */
 .notes-mic {
-  bottom: 28px;
+  bottom: max(28px, calc(var(--panel-h, 0px) + 8px));
 }
 @media (min-width: 1024px) {
   .mini-player-on .notes-mic {
-    bottom: 92px;
+    bottom: max(92px, calc(var(--panel-h, 0px) + 8px));
   }
   .two-bars .notes-mic {
-    bottom: 160px;
+    bottom: max(160px, calc(var(--panel-h, 0px) + 8px));
+  }
+  /* Lecteur en bas à droite : la fin des listes et les demandes restent au-dessus. */
+  .mini-player-on .todo-page,
+  .mini-player-on .pb-28,
+  .mini-player-on .board-page {
+    padding-bottom: 98px;
+  }
+  .two-bars .todo-page,
+  .two-bars .pb-28,
+  .two-bars .board-page {
+    padding-bottom: 166px;
+  }
+  .mini-player-on .above-tabs {
+    padding-bottom: 92px;
   }
 }
 @media (max-width: 1023px) {
   .notes-mic {
-    bottom: calc(max(env(safe-area-inset-bottom), 10px) + 66px);
+    bottom: max(
+      calc(max(env(safe-area-inset-bottom), 10px) + 66px),
+      calc(var(--panel-h, 0px) + 8px)
+    );
   }
   .mini-player-on .notes-mic {
-    bottom: calc(max(env(safe-area-inset-bottom), 10px) + 134px);
+    bottom: max(
+      calc(max(env(safe-area-inset-bottom), 10px) + 134px),
+      calc(var(--panel-h, 0px) + 8px)
+    );
   }
   .two-bars .notes-mic {
-    bottom: calc(max(env(safe-area-inset-bottom), 10px) + 202px);
+    bottom: max(
+      calc(max(env(safe-area-inset-bottom), 10px) + 202px),
+      calc(var(--panel-h, 0px) + 8px)
+    );
+  }
+  /* Demande, question ou mise à jour : au-dessus du mini-lecteur (la Todo suit déjà son champ d'ajout). */
+  .mini-player-on .above-tabs:not(.above-add) {
+    padding-bottom: calc(env(safe-area-inset-bottom) + 5.5rem + 68px);
+  }
+  .two-bars .above-tabs:not(.above-add) {
+    padding-bottom: calc(env(safe-area-inset-bottom) + 5.5rem + 136px);
+  }
+  /* Mise à jour et question ensemble : seule la dernière est au-dessus des onglets, l'autre est juste sur elle. */
+  .above-tabs.above-tabs.above-tabs:not(:last-child) {
+    padding-bottom: 8px;
   }
 }
 

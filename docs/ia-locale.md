@@ -14,7 +14,7 @@ Gemini), Claude pour le code et les tâches longues.
 
 ## 1. Ce que ta machine peut faire tourner
 
-L'assistant de premier lancement (et Réglages > IA locale et cloud) détecte la machine et conseille un modèle.
+L'assistant de premier lancement (et Réglages > IA locale) détecte la machine et conseille un modèle.
 En ligne de commande, dans le dossier de Nova :
 
 ```bash

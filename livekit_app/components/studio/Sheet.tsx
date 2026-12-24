@@ -3,26 +3,9 @@
 // Feuille du bas au téléphone, fenêtre centrée sur grand écran : la fiche d'une tâche, et toute page qui s'ouvre
 // par-dessus une vue. Croix à droite, tirée vers le bas, voile, Échap ou Retour (Android) la ferment ; le clavier y
 // reste, et le focus revient à ce qui l'a ouverte.
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { type LucideIcon, X } from 'lucide-react';
-import { cx, openLayer, trapTab, useSheetDrag } from './ui';
-
-// Feuilles ouvertes : une demande de validation passe devant elles (NovaStudio).
-let openSheets = 0;
-const watchers = new Set<() => void>();
-const countSheet = (d: 1 | -1) => {
-  openSheets += d;
-  for (const fn of watchers) fn();
-};
-export const useSheetOpen = () =>
-  useSyncExternalStore(
-    (fn) => {
-      watchers.add(fn);
-      return () => watchers.delete(fn);
-    },
-    () => openSheets > 0,
-    () => false
-  );
+import { cx, openLayer, trapTab, useCovers, useSheetDrag } from './ui';
 
 /** `close(then)` : ferme la feuille, retire son entrée d'historique, puis lance `then` (ouvrir un ticket…). */
 export type CloseSheet = (then?: () => void) => void;
@@ -32,6 +15,7 @@ export function Sheet({
   title,
   closeLabel = 'Fermer',
   closeIcon: CloseIcon = X,
+  leading,
   onClose,
   children,
 }: {
@@ -42,6 +26,8 @@ export function Sheet({
   /** Quand fermer ne fait que ranger la feuille (« Réduire »). */
   closeLabel?: string;
   closeIcon?: LucideIcon;
+  /** Action en haut à gauche (« Actualiser »). */
+  leading?: React.ReactNode;
   onClose: () => void;
   children: (close: CloseSheet) => React.ReactNode;
 }) {
@@ -118,12 +104,11 @@ export function Sheet({
     };
   }, [close, opener]);
 
+  useCovers();
   const mounted = useRef(0);
   useEffect(() => {
-    countSheet(1);
     mounted.current++;
     return () => {
-      countSheet(-1);
       mounted.current--;
       // Retirée par l'action choisie (un morceau lancé), sans passer par `close` : son entrée d'historique part aussi.
       // Différé : un remontage immédiat (mode strict) la garde.
@@ -156,7 +141,7 @@ export function Sheet({
               title ? 'pb-3' : 'pb-1'
             )}
           >
-            <span />
+            <span className="justify-self-start">{leading}</span>
             {title ? (
               <h2 className="text-label text-headline lg:text-subhead min-w-0 truncate font-semibold">
                 {title}

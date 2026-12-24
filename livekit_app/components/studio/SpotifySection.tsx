@@ -122,7 +122,7 @@ export function SpotifySection({ open }: { open: boolean }) {
               type="button"
               disabled={busy}
               onClick={() => void post('client', { client_id: cid })}
-              className="text-sys-blue text-subhead font-semibold disabled:opacity-50"
+              className="text-sys-blue text-body lg:text-subhead hit-44 relative font-semibold disabled:opacity-50"
             >
               Enregistrer
             </button>
@@ -136,7 +136,7 @@ export function SpotifySection({ open }: { open: boolean }) {
               onClick={() => {
                 window.location.href = `/backend/api/spotify/login?origin=${encodeURIComponent(origin)}`;
               }}
-              className="text-sys-blue text-subhead font-semibold disabled:opacity-50"
+              className="text-sys-blue text-body lg:text-subhead hit-44 relative font-semibold disabled:opacity-50"
             >
               {s.linked ? 'Relier un autre compte' : 'Relier mon compte'}
             </button>
@@ -146,7 +146,7 @@ export function SpotifySection({ open }: { open: boolean }) {
               type="button"
               disabled={busy}
               onClick={() => void post('forget', {})}
-              className="text-sys-red text-subhead font-semibold disabled:opacity-50"
+              className="text-sys-red text-body lg:text-subhead hit-44 relative font-semibold disabled:opacity-50"
             >
               Délier
             </button>

@@ -171,7 +171,7 @@ async def run_antigravity(working_dir: str, task: str, *, session_id: str | None
             # En mode sans terminal, Antigravity s'arrête au premier refus : Nova dit lequel.
             text = (text + "\n\n" if text else "") + (
                 f"Antigravity s'est arrêté : il voulait {', '.join(dict.fromkeys(denied))}, ce que le mode "
-                f"{'Demander' if studio_mode == 'ask' else 'Auto'} ne lui permet pas sans validation. Passe en Sans "
+                f"{'Demander' if studio_mode == 'ask' else 'Équilibré'} ne lui permet pas sans validation. Passe en Sans "
                 "limite pour le laisser faire, ou confie la tâche à Claude.")
         return {"ok": True, "result": text, "session_id": found_session,
                 "duration_ms": int((time.perf_counter() - started) * 1000), "usage": result.get("usage")}

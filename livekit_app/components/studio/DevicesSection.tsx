@@ -34,9 +34,9 @@ type Device = {
 function since(ts: number): string {
   const d = Math.max(0, Date.now() / 1000 - ts);
   if (d < 120) return 'à l’instant';
-  if (d < 3600) return `il y a ${Math.round(d / 60)} min`;
-  if (d < 86400) return `il y a ${Math.round(d / 3600)} h`;
-  return `il y a ${Math.round(d / 86400)} j`;
+  if (d < 3600) return `il y a ${Math.floor(d / 60)} min`;
+  if (d < 86400) return `il y a ${Math.floor(d / 3600)} h`;
+  return `il y a ${Math.floor(d / 86400)} j`;
 }
 
 async function copy(text: string) {
@@ -329,7 +329,7 @@ export function DevicesSection({ open }: { open: boolean }) {
                         onKeyDown={(e) =>
                           e.key === 'Escape' && (e.stopPropagation(), setEditing(null))
                         }
-                        className="bg-fill-2 text-label text-subhead focus-visible:ring-sys-blue min-w-0 flex-1 rounded-[8px] px-2 py-1 outline-none focus-visible:ring-2"
+                        className="bg-fill-2 text-label text-body lg:text-subhead focus-visible:ring-sys-blue min-w-0 flex-1 rounded-[8px] px-2 py-1 outline-none focus-visible:ring-2"
                       />
                       <button
                         type="submit"
@@ -340,7 +340,7 @@ export function DevicesSection({ open }: { open: boolean }) {
                       </button>
                     </form>
                   ) : (
-                    <p className="text-label text-subhead flex flex-wrap items-center gap-x-1.5">
+                    <p className="text-label text-body lg:text-subhead flex flex-wrap items-center gap-x-1.5">
                       {/* Nom en entier, sur deux lignes au besoin (« Mac · machine maison · cet appareil »). */}
                       <span className="min-w-0 break-words">{d.label}</span>
                       {d.id === current && (

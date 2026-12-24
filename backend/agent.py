@@ -919,8 +919,8 @@ class Agent:
             problem = await self._start_local_ai()
             if problem:
                 reply = (f"L'IA locale ({self.s.mac.label}) est coupée {problem}. Allume-la dans le panneau "
-                         "Machines (barre latérale), ou passe en mode Auto pour que Claude Code prenne le relais "
-                         "s'il est installé et connecté (Réglages > IA locale et cloud).")
+                         "Machines, ou passe en mode Auto pour que Claude Code prenne le relais "
+                         "s'il est installé et connecté (Réglages > IA locale).")
                 await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Routeur"})
                 await send({"type": "token", "message_id": msg_id, "text": reply})
                 await finish(reply, "Routeur")

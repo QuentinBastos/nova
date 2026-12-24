@@ -32,7 +32,15 @@ import type { Activity } from '../ActivityBar';
 import { BarActions } from '../PageHeader';
 import { profileNow, ticketPrompt } from '../profile';
 import { ticketRehypePlugins } from '../safeMarkdown';
-import { GlassMenu, IconButton, MenuItem, MenuSeparator, SectionHeader, cx } from '../ui';
+import {
+  GlassMenu,
+  IconButton,
+  MenuItem,
+  MenuSeparator,
+  SectionHeader,
+  cx,
+  smoothScroll,
+} from '../ui';
 import { LabelChip, Progress } from './Board';
 import { ClaudeSessionList, useClaudeSessions, useElsewhereSessions } from './ClaudeSessions';
 import { PullRequestList, ciLabel } from './PullRequests';
@@ -55,7 +63,7 @@ import {
 } from './api';
 import { macNow } from './clock';
 import { linkWouldCycle, parseLinkTarget, splitTicketBody, withDescription } from './rules';
-import { RECUR_LABELS, type Recur, parseWhen, stripWhen, whenInstant } from './when';
+import { RECUR_LABELS, type Recur, dayClockLabel, parseWhen, stripWhen, whenInstant } from './when';
 
 const LINK_KINDS = [
   ['bloqué par', 'Bloqué par'],
@@ -71,6 +79,14 @@ const STATUS_TONE: Record<TicketStatus, string> = {
   bloqué: 'bg-sys-red',
   fait: 'bg-sys-green',
 };
+
+/** Ticket ouvert dont un texte n'est pas encore envoyé. */
+let openDraft: number | null = null;
+/** Une notification va ouvrir autre chose : la fiche ouverte demande avant de perdre ce qui y est écrit. */
+export const canLeaveTicket = (to: number) =>
+  openDraft === null ||
+  openDraft === to ||
+  window.confirm('Abandonner ce que tu as écrit dans ce ticket ?');
 
 type AddKind = 'step' | 'part' | 'link' | 'file' | 'reminder';
 type FoldId = 'sessions' | 'parts' | 'prs' | 'attached' | 'journal';
@@ -1023,6 +1039,12 @@ export function TicketSheet({
     remTitle,
     linkNum,
   ].some((x) => (typeof x === 'string' ? x.trim() !== '' : x));
+  useEffect(() => {
+    openDraft = draftRef.current ? number : null;
+    return () => {
+      openDraft = null;
+    };
+  });
 
   /** Description modifiée : envoyée avec la version lue ; refusée (409) si le corps a changé entre-temps (étape
    * cochée ailleurs, Claude qui l'a réécrit). Le texte tapé reste alors dans le champ, la fiche est relue. */
@@ -1101,7 +1123,7 @@ export function TicketSheet({
     if (kind === 'step') setAllSteps(true);
     else setFolds((prev) => new Set(prev).add(kind === 'part' ? 'parts' : 'attached'));
     requestAnimationFrame(() =>
-      sectionRefs.current[kind]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      sectionRefs.current[kind]?.scrollIntoView({ block: 'nearest', behavior: smoothScroll() })
     );
   };
   /** Champ d'ajout refermé (Échap, Annuler) : son texte part avec lui, après une question s'il y en avait. Gardé
@@ -1164,7 +1186,7 @@ export function TicketSheet({
   const showActivity = () => {
     setFolds((prev) => new Set(prev).add('journal'));
     requestAnimationFrame(() =>
-      activityRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      activityRef.current?.scrollIntoView({ behavior: smoothScroll(), block: 'start' })
     );
   };
 
@@ -2206,12 +2228,7 @@ export function TicketSheet({
                             <p className="text-label-2 text-footnote">
                               {c.author && <span className="font-semibold">{c.author}</span>}
                               {c.author && ' · '}
-                              {new Date(c.at).toLocaleString('fr-FR', {
-                                day: 'numeric',
-                                month: 'short',
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
+                              {dayClockLabel(new Date(c.at))}
                             </p>
                             <div className={cx(MARKDOWN, 'mt-1')}>
                               <Streamdown rehypePlugins={ticketRehypePlugins}>{c.body}</Streamdown>

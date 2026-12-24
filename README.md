@@ -24,7 +24,7 @@ Guides : [IA locale, PC à GPU ou cloud](docs/ia-locale.md) ·
 
 <p align="center">
   <img src="docs/images/telephone-aujourdhui.png" width="200" alt="Aujourd'hui au téléphone : rappel du jour, semaine, barre du bas avec le bouton Nova">
-  <img src="docs/images/ordinateur-chat.png" width="440" alt="Chat à l'ordinateur : barre latérale, rappels du jour et raccourcis">
+  <img src="docs/images/ordinateur-chat.png" width="440" alt="Chat à l'ordinateur : barre latérale et raccourcis">
   <img src="docs/images/telephone-reglages.png" width="200" alt="Réglages au téléphone : rubriques groupées">
 </p>
 
@@ -330,7 +330,7 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   sans outils) envoie la conversation au modèle Privé (choisi dans Machines, sinon `desktop.private_model`), sur
   l'Ollama du PC, par exemple un modèle aux refus retirés tiré de Hugging Face. Le mode n'apparaît que si un
   modèle Privé est choisi ou déclaré et le PC configuré. Pour l'activer : installe le modèle sur le PC (`ollama pull hf.co/<auteur>/<modèle>-GGUF:Q4_K_M`),
-  puis choisis-le dans Machines > PC à GPU > « Modèle Privé » (liste des modèles installés sur le PC), ou renseigne-le dans Réglages > Configuration > « Relancer l'assistant de configuration », étape PC à GPU, champ « Modèle
+  puis choisis-le dans Machines > PC à GPU > « Modèle Privé » (liste des modèles installés sur le PC), ou renseigne-le dans Réglages > « Relancer l'assistant de configuration », étape PC à GPU, champ « Modèle
   Privé », ou à la main dans `config.local.yaml` :
   ```yaml
   desktop:
@@ -369,7 +369,7 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
 - **Partager vers Nova** (Android) : depuis n'importe quelle appli, « Partager » un lien ou un texte vers Nova
   pour en faire une tâche, une note dans la mémoire ou une demande. Réinstalle l'appli après une mise à jour
   pour qu'Android la propose.
-- **Notes** (onglet Notes, ⌘5), à la manière de Notion mais en Markdown et chez toi :
+- **Notes** (onglet Notes, ⌘5, ou ⌘4 sans les tickets), à la manière de Notion mais en Markdown et chez toi :
   - *Pages* : « Nouvelle page » crée une page vide ou depuis un modèle (réunion, cours, journal, projet, liste de
     tâches). On écrit en Markdown et la page prend forme en tapant, comme dans Notion (« ## » devient un
     sous-titre, « - » une liste, « [] » une case à cocher, « ``` » un bloc de code, `**gras**`…) ; elle
@@ -526,7 +526,7 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   `~/.bashrc`, `~/.profile` et les autres fichiers de démarrage du shell, `~/Library/LaunchAgents`, tout
   `.git/hooks` et `.git/config`, tout dossier `.claude`, `config.local.yaml`, données de Nova (`~/.nova`) ; ces
   fichiers-là sont validés à chaque fois, sans « Toujours ». Sûr par
-  défaut : en Auto, une commande de Claude que Nova ne comprend pas entièrement demande une validation. Seule
+  défaut : en Équilibré, une commande de Claude que Nova ne comprend pas entièrement demande une validation. Seule
   passe sans validation une commande de lecture faite de mots littéraux (ni `$…`, ni `` `…` ``, ni `~nom`, ni
   barre oblique inverse hors du motif de `grep` ou `rg`), sans `cd`, sans variable posée devant, sans autre
   redirection que `2>/dev/null`, `2>&1` ou `>/dev/null`, et dont chaque chemin a été vérifié.
@@ -626,7 +626,7 @@ car la commande `e` de GNU sed lance un programme (sauf l'affichage de lignes pa
 | Plus d'accès depuis le téléphone, aucun appareil connecté | Sur la machine maison (au besoin par SSH) : `.venv/bin/python -m backend.devices code` |
 | La page ne s'ouvre pas sur le téléphone, ou « Nova injoignable » | Tailscale connecté des deux côtés ? `tailscale serve status` sur la machine maison ; HTTPS activé dans la console Tailscale |
 | « Hors connexion » dans le Studio | Le backend est arrêté : voir « Services » ci-dessous et le journal `backend.log` |
-| L'IA locale ne répond pas | `ollama list` ; modèle trop gros pour la mémoire (Réglages > IA locale et cloud) ; sur Mac avec 16 Go, quitte Docker Desktop |
+| L'IA locale ne répond pas | `ollama list` ; modèle trop gros pour la mémoire (Réglages > IA locale) ; sur Mac avec 16 Go, quitte Docker Desktop |
 | Une tâche attend sans avancer | Une demande d'accord est ouverte dans le Studio : elle attend ta réponse 12 h (`security.confirm_timeout_s`), avec un rappel en notification après 1 min. Une commande peut durer 2 h (`security.shell_timeout_s`) ; « Arrêter » coupe le tour, fermer l'écran ne l'arrête pas (sauf un échange à la voix) |
 | Tickets vides ou « GitHub injoignable » | `gh auth status`, sinon `gh auth login` ; le dépôt doit être lisible par ce compte |
 | Pas de notification sur le téléphone | Adresse en HTTPS (Tailscale) ; appli installée ; iPhone : iOS 16.4+ ; Todo > « … » > Notifications activées |

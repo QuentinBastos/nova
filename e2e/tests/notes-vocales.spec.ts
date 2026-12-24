@@ -281,16 +281,16 @@ test.describe("micro simulé", () => {
       name: `Enregistrement : ${title}`,
     });
     await expect(feuille).toBeVisible();
-    await expect(page.getByRole("status")).toContainText(
+    await expect(feuille.getByRole("status")).toContainText(
       "Enregistrement en cours",
     );
     // Micro ouvert et MediaRecorder lancé (l'horloge avance) : avant, Pause n'a encore rien à mettre en pause.
     await expect(page.getByText(/^00:0[1-9]$/)).toBeVisible();
     // Pause puis reprise : l'horloge s'arrête et repart.
     await page.getByRole("button", { name: "Pause" }).click();
-    await expect(page.getByRole("status")).toContainText("En pause");
+    await expect(feuille.getByRole("status")).toContainText("En pause");
     await page.getByRole("button", { name: "Reprendre" }).click();
-    await expect(page.getByRole("status")).toContainText(
+    await expect(feuille.getByRole("status")).toContainText(
       "Enregistrement en cours",
     );
     // Réduite, l'enregistrement continue ; la capsule dit la durée et rouvre la feuille.
@@ -355,7 +355,7 @@ test.describe("micro simulé, réseau lent", () => {
       .getByPlaceholder("Ex. Cours de biologie : la photosynthèse")
       .fill(title);
     await dialog.getByRole("button", { name: "Enregistrer au micro" }).click();
-    await expect(page.getByRole("status")).toContainText(
+    await expect(dialog.getByRole("status")).toContainText(
       "Enregistrement en cours",
     );
     await page.waitForTimeout(1500);
@@ -363,7 +363,7 @@ test.describe("micro simulé, réseau lent", () => {
     // Réseau coupé au moment de terminer : le dernier morceau reste en attente.
     coupe = true;
     await page.getByRole("button", { name: "Terminer et transcrire" }).click();
-    await expect(page.getByRole("status")).toContainText(
+    await expect(dialog.getByRole("status")).toContainText(
       "garde la page ouverte",
     );
     // Six minutes passent (horloge simulée) : toujours pas de transcription lancée sans la fin du cours.
@@ -429,7 +429,7 @@ test.describe("micro simulé, Nova en erreur", () => {
       .getByPlaceholder("Ex. Cours de biologie : la photosynthèse")
       .fill(titre);
     await dialog.getByRole("button", { name: "Enregistrer au micro" }).click();
-    await expect(page.getByRole("status")).toContainText(
+    await expect(dialog.getByRole("status")).toContainText(
       "Enregistrement en cours",
     );
     // Un premier morceau arrive (toutes les 30 s), puis Nova tombe en panne.
@@ -439,7 +439,7 @@ test.describe("micro simulé, Nova en erreur", () => {
     }).toPass({ timeout: 20_000 });
     panne = true;
     await page.getByRole("button", { name: "Terminer et transcrire" }).click();
-    await expect(page.getByRole("status")).toContainText(
+    await expect(dialog.getByRole("status")).toContainText(
       "garde la page ouverte",
     );
     // Une minute d'erreurs (un redémarrage de Nova, par exemple) : on attend encore.
@@ -610,7 +610,9 @@ test("réduit pendant la fin de l'envoi : la note s'ouvre quand même ; en cours
   await page.keyboard.press("Escape");
   await capsule.click();
   await page.getByRole("button", { name: "Terminer et transcrire" }).click();
-  await expect(page.getByRole("status")).toContainText("Envoi des derniers");
+  await expect(page.getByRole("dialog").getByRole("status")).toContainText(
+    "Envoi des derniers",
+  );
   await reduire.click();
   await expect(capsule).toBeVisible();
   laisser();
@@ -619,6 +621,47 @@ test("réduit pendant la fin de l'envoi : la note s'ouvre quand même ; en cours
     page.getByRole("textbox", { name: "Titre de la page" }),
   ).toHaveValue(title);
   await expect(errorBox(page)).toBeVisible();
+});
+
+test("enregistrement réduit : revenu aux Notes par la barre, une fenêtre refermée laisse la page ouverte", async ({
+  page,
+}) => {
+  await avecTranscription(page);
+  await page.route(`**${API}/notes/*/audio?seq=*`, (route) =>
+    route.continue({ postData: COURT }),
+  );
+  const autre = unique("Page lue");
+  await page.request.post(`${API}/notes`, {
+    data: { source: "texte", title: autre, markdown: "Du texte." },
+  });
+  await page.goto("/?view=notes");
+  await enregistrer(page).click();
+  await page.getByRole("button", { name: "Enregistrer au micro" }).click();
+  await expect(page.getByText(/^00:0[1-9]$/)).toBeVisible();
+  await page.getByRole("button", { name: "Réduire" }).click();
+  await page
+    .getByRole("list", { name: "Pages", exact: true })
+    .getByRole("button", { name: autre, exact: true })
+    .click();
+  const titre = page.getByRole("textbox", { name: "Titre de la page" });
+  await expect(titre).toHaveValue(autre);
+  const vues = page.getByRole("navigation", { name: "Vues" });
+  await vues.getByRole("button", { name: /^Todo/ }).click();
+  await expect(titre).toBeHidden();
+  await vues.getByRole("button", { name: "Notes" }).click();
+  await expect(titre).toHaveValue(autre);
+  await page.getByRole("button", { name: "Actions de la page" }).click();
+  await page.getByRole("menuitem", { name: /^Supprimer/ }).click();
+  const fenetre = page.getByRole("dialog", { name: /^Supprimer/ });
+  await fenetre.getByText("Annuler", { exact: true }).click();
+  await expect(fenetre).toHaveCount(0);
+  await page.waitForTimeout(400); // le retour arrière de la fenêtre arrive après elle
+  await expect(titre).toHaveValue(autre);
+  await page
+    .getByRole("button", { name: /^Enregistrement en cours, 00:/ })
+    .click();
+  await page.getByRole("button", { name: "Terminer et transcrire" }).click();
+  await expect(page.getByRole("button", { name: "Réduire" })).toHaveCount(0);
 });
 
 test.describe("horloge avant le micro", () => {

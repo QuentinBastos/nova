@@ -54,7 +54,7 @@ function PagePicker({
     else if (q.trim()) onCreate(q.trim());
   };
   return (
-    <ModalDialog labelledBy="page-pick" onClose={onClose} closeLabel="Annuler">
+    <ModalDialog back labelledBy="page-pick" onClose={onClose} closeLabel="Annuler">
       <h2 id="page-pick" className="text-title3 font-semibold">
         Lier une page
       </h2>

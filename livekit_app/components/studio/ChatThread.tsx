@@ -1,6 +1,7 @@
 'use client';
 
 // Fil de la conversation : messages, récit des agents, outils, questions, limite d'une IA, accueil et raccourcis.
+import { useEffect, useRef, useState } from 'react';
 import { Loader2, Monitor } from 'lucide-react';
 import { Streamdown } from 'streamdown';
 import { AgentTodos } from './AgentTrace';
@@ -73,12 +74,46 @@ export function ChatThread({
   talking: boolean;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
 }) {
+  // Fin d'une réponse, dite aux lecteurs d'écran (le fil lui-même ne s'annonce pas : il serait lu mot à mot).
+  const [said, setSaid] = useState('');
+  const before = useRef({ streaming: false, cid: activeCid });
+  // Connexion perdue : Nova continue sans nous, sa réponse s'annoncera en arrivant.
+  const waiting = useRef(false);
+  const last = messages[messages.length - 1];
+  useEffect(() => {
+    const was = before.current;
+    before.current = { streaming: streamingHere, cid: activeCid };
+    if (streamingHere || was.cid !== activeCid) {
+      waiting.current = false;
+      setSaid('');
+    } else if (waiting.current && last?.role === 'assistant' && !last.status) {
+      waiting.current = false;
+      setSaid('Nova a répondu');
+    } else if (was.streaming && last?.role === 'assistant') {
+      waiting.current = last.status === 'interrupted';
+      setSaid(
+        last.status === 'error'
+          ? 'La réponse a échoué'
+          : last.status === 'stopped'
+            ? 'Réponse arrêtée'
+            : last.status === 'interrupted'
+              ? activeRunning
+                ? 'Connexion perdue, Nova continue'
+                : 'Réponse interrompue'
+              : 'Nova a répondu'
+      );
+    }
+  }, [streamingHere, activeCid, activeRunning, last]);
   return (
     <div
       ref={scrollRef}
       onScroll={onChatScroll}
-      className="flex flex-1 flex-col overflow-y-auto px-4 pt-4 pb-4 lg:px-8 lg:pt-10"
+      className="relative flex flex-1 flex-col overflow-y-auto px-4 pt-4 pb-4 lg:px-8 lg:pt-10"
     >
+      {messages.length > 0 && <h1 className="sr-only">Conversation</h1>}
+      <p role="status" className="sr-only">
+        {said}
+      </p>
       <div
         role="log"
         aria-live="off"
@@ -142,6 +177,7 @@ export function ChatThread({
             key={msg.id}
             className={cx('flex flex-col', msg.role === 'user' ? 'items-end' : 'items-start')}
           >
+            <span className="sr-only select-none">{msg.role === 'user' ? 'Toi :' : 'Nova :'}</span>
             {msg.role === 'user' ? (
               <div className="bg-sys-blue-fill max-w-[85%] rounded-[20px] rounded-br-[6px] px-4 py-2.5 text-[16px] leading-[22px] text-pretty [overflow-wrap:anywhere] whitespace-pre-wrap text-white lg:text-[15px]">
                 {msg.content}

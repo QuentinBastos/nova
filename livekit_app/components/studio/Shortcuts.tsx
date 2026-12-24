@@ -4,11 +4,11 @@
 // Les touches seules (« / », « ? ») ne valent que hors d'un champ de saisie ; les combinaisons
 // avec ⌘ (Ctrl ailleurs) marchent partout, sauf quand une fenêtre modale est ouverte.
 import { useEffect, useRef } from 'react';
-import { X } from 'lucide-react';
+import { type CloseSheet, Sheet } from './Sheet';
 
 export type ShortcutHandlers = {
-  view: (index: number) => void; // 0 Aujourd'hui, 1 Chat, 2 Tickets, 3 Todo, 4 Notes
-  focusComposer: () => void;
+  /** Rang de la vue dans la barre latérale (les Tickets n'y sont que si un dépôt est configuré). */
+  view: (index: number) => void;
   newChat: () => void;
   search: () => void;
   help: () => void;
@@ -37,9 +37,6 @@ export function useShortcuts(h: ShortcutHandlers) {
         if (!e.shiftKey && /^[1-5]$/.test(e.key)) {
           e.preventDefault();
           ref.current.view(Number(e.key) - 1);
-        } else if (!e.shiftKey && e.key.toLowerCase() === 'k') {
-          e.preventDefault();
-          ref.current.focusComposer();
         } else if (e.shiftKey && e.key.toLowerCase() === 'o') {
           e.preventDefault();
           ref.current.newChat();
@@ -81,90 +78,65 @@ function Keys({ keys }: { keys: string[] }) {
   );
 }
 
-export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
-  const closeRef = useRef<HTMLButtonElement | null>(null);
-  const close = useRef(onClose);
-  close.current = onClose;
+function Rows({ tickets, close }: { tickets: boolean; close: CloseSheet }) {
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    closeRef.current?.focus();
-    // Échap ferme l'aide même si le focus en est sorti (clic sur le texte de la fiche).
+    // « ? » ouvre l'aide, et la referme.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (e.key !== '?' || e.defaultPrevented) return;
       e.preventDefault();
-      close.current();
+      close();
     };
     window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      previous?.focus?.();
-    };
-  }, []);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [close]);
   const cmd = isMac() ? '⌘' : 'Ctrl';
+  const views = [
+    "Aujourd'hui",
+    'Chat',
+    ...(tickets ? ['Tickets'] : []),
+    'Todo',
+    'Notes',
+    ...(tickets ? [] : ['Sessions des IA']),
+  ];
   const rows: [string, string[]][] = [
-    ["Aujourd'hui", [cmd, '1']],
-    ['Chat', [cmd, '2']],
-    ['Tickets', [cmd, '3']],
-    ['Todo', [cmd, '4']],
-    ['Notes', [cmd, '5']],
-    ['Écrire à Nova', [cmd, 'K']],
+    ...views.map((v, i): [string, string[]] => [v, [cmd, String(i + 1)]]),
+    ['Rechercher partout', [cmd, 'K']],
     ['Nouvelle conversation', [cmd, '⇧', 'O']],
-    ['Rechercher un ticket', ['/']],
-    ['Nouveau ticket', ['N']],
+    ...(tickets
+      ? ([
+          ['Rechercher un ticket', ['/']],
+          ['Nouveau ticket', ['N']],
+        ] as [string, string[]][])
+      : []),
     ['Nouvelle tâche', ['T']],
     ['Menu d’une carte', ['clic droit']],
     ['Fermer une fiche ou un menu', ['Échap']],
     ['Cette aide', ['?']],
   ];
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="shortcuts-title"
-      onKeyDown={(e) => {
-        if (e.key === 'Escape' || e.key === '?') {
-          e.preventDefault();
-          e.stopPropagation();
-          onClose();
-        }
-        if (e.key === 'Tab') {
-          e.preventDefault();
-          closeRef.current?.focus();
-        }
-      }}
+    // Atteinte par Tab : les flèches font défiler la feuille quand la fenêtre est basse.
+    <ul
+      tabIndex={0}
+      aria-label="Raccourcis"
+      className="cell rounded-card divide-inset overflow-hidden"
     >
-      <button
-        type="button"
-        tabIndex={-1}
-        className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
-        onClick={onClose}
-        aria-label="Fermer"
-      />
-      <div className="glass-thick animate-rise relative w-full max-w-md rounded-t-[28px] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-[28px]">
-        <div className="mb-3 flex items-center justify-between">
-          <h2 id="shortcuts-title" className="text-title3 font-semibold">
-            Raccourcis clavier
-          </h2>
-          <button
-            ref={closeRef}
-            type="button"
-            onClick={onClose}
-            aria-label="Fermer"
-            className="bg-fill-2 text-label-2 hover:text-label focus-visible:ring-sys-blue flex h-8 w-8 items-center justify-center rounded-full outline-none focus-visible:ring-2"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <ul className="divide-y divide-white/[0.06]">
-          {rows.map(([label, keys]) => (
-            <li key={label} className="flex items-center justify-between gap-4 py-2.5">
-              <span className="text-callout text-label-2">{label}</span>
-              <Keys keys={keys} />
-            </li>
-          ))}
-        </ul>
-      </div>
-    </div>
+      {rows.map(([label, keys]) => (
+        <li
+          key={label}
+          className="flex min-h-11 items-center justify-between gap-4 px-4 py-2 lg:min-h-9 lg:py-1"
+        >
+          <span className="text-label text-body lg:text-subhead">{label}</span>
+          <Keys keys={keys} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function ShortcutsDialog({ tickets, onClose }: { tickets: boolean; onClose: () => void }) {
+  return (
+    <Sheet label="Raccourcis clavier" title="Raccourcis clavier" onClose={onClose}>
+      {(close) => <Rows tickets={tickets} close={close} />}
+    </Sheet>
   );
 }

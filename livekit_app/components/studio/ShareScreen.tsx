@@ -169,7 +169,7 @@ function SharedFiles({ ids, onDone }: { ids: string[]; onDone: (text: string) =>
           onClick={() =>
             void each('ticket', () => '/ticket', { number }, `Joint au ticket #${number}.`)
           }
-          className="text-sys-blue text-subhead font-semibold disabled:opacity-40"
+          className="text-sys-blue text-subhead hit-44 relative font-semibold disabled:opacity-40"
         >
           {busy === 'ticket' ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Joindre'}
         </button>

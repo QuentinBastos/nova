@@ -121,7 +121,7 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
               maxLength={6}
               placeholder="000000"
               aria-invalid={Boolean(error)}
-              className="bg-fill-2 text-label placeholder:text-label-4 focus-visible:ring-sys-blue w-full rounded-[12px] px-3.5 py-3 text-center font-mono text-[28px] tracking-[0.35em] outline-none focus-visible:ring-2"
+              className="bg-fill-2 text-label placeholder:text-label-3 focus-visible:ring-sys-blue w-full rounded-[12px] px-3.5 py-3 text-center font-mono text-[28px] tracking-[0.35em] outline-none focus-visible:ring-2"
             />
           </label>
           <label className="block space-y-1.5">

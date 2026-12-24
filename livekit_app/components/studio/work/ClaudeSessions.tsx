@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { Activity } from '../ActivityBar';
 import { cx } from '../ui';
+import { clockLabel, dayClockLabel } from './when';
 
 export type ClaudeSession = {
   conversation_id: string;
@@ -48,9 +49,7 @@ function when(ts: number): string {
   const d = new Date(ts * 1000);
   const today = new Date();
   const sameDay = d.toDateString() === today.toDateString();
-  return sameDay
-    ? `à ${d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`
-    : `le ${d.toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`;
+  return sameDay ? `à ${clockLabel(d)}` : `le ${dayClockLabel(d)}`;
 }
 
 function Dots() {

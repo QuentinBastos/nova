@@ -110,7 +110,10 @@ test("recherche : ouvrir une page de l'arbre la referme, et un texte en cours n'
   await expect(texte).toContainText("Suite pas encore partie.");
   await champ.fill(ouverte);
   await expect(page.getByRole("region", { name: "Résultats" })).toBeVisible();
-  await page.getByRole("tree", { name: "Pages" }).getByText(autre).click();
+  await page
+    .getByRole("list", { name: "Pages", exact: true })
+    .getByText(autre)
+    .click();
   await expect(
     page.getByRole("textbox", { name: "Titre de la page" }),
   ).toHaveValue(autre);

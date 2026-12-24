@@ -263,6 +263,7 @@ export function MusicView({
   const [devices, setDevices] = useState<Device[]>([]);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<Results | null>(null);
+  const [resultsFor, setResultsFor] = useState('');
   const [lists, setLists] = useState<Playlist[] | null>(null);
   const [volume, setVolume] = useState<number | null>(null);
   const searchSeq = useRef(0);
@@ -326,7 +327,11 @@ export function MusicView({
     }
     const timer = window.setTimeout(() => {
       api<Results>(`search?q=${encodeURIComponent(q)}`)
-        .then((r) => seq === searchSeq.current && setResults(r))
+        .then((r) => {
+          if (seq !== searchSeq.current) return;
+          setResults(r);
+          setResultsFor(q);
+        })
         .catch((e) => toast.error(`Recherche impossible : ${errorText(e)}`));
     }, 350);
     return () => window.clearTimeout(timer);
@@ -409,6 +414,14 @@ export function MusicView({
         </p>
       )}
     </div>
+  );
+  // Dit aux lecteurs d'écran que la recherche a répondu.
+  const spoken = (
+    <p role="status" className="sr-only">
+      {results &&
+        resultsFor === query.trim() &&
+        (none ? 'Aucun résultat' : `Résultats pour ${resultsFor}`)}
+    </p>
   );
   const playlists = (title?: string) =>
     status?.relink ? (
@@ -675,6 +688,7 @@ export function MusicView({
                   </Cells>
                 </div>
                 {searchField(false)}
+                {spoken}
                 {found || playlists('Tes playlists')}
                 <Cells label="À la voix">
                   <button
@@ -764,6 +778,7 @@ export function MusicView({
           {() => (
             <div className="min-h-[50dvh] space-y-6 pt-1">
               {searchField(true)}
+              {spoken}
               {found}
             </div>
           )}
@@ -810,27 +825,30 @@ export function MiniPlayer({
           <span className="text-label-2 text-footnote block truncate">{item.artists}</span>
         </span>
       </button>
-      <button
-        type="button"
-        aria-label="Pause"
-        onClick={() => {
-          setState((s) => ({ ...(s ?? {}), playing: false }));
-          void spotifyControl({ action: 'pause' }).then(() => void reload());
-        }}
-        className="text-label hit-44 relative"
-      >
-        <Pause className="h-5 w-5" />
-      </button>
-      <button
-        type="button"
-        aria-label="Morceau suivant"
-        onClick={() =>
-          void spotifyControl({ action: 'next' }).then(() => window.setTimeout(reload, 600))
-        }
-        className="text-label hit-44 relative"
-      >
-        <SkipForward className="h-5 w-5" />
-      </button>
+      {/* Zones de toucher côte à côte, sans se recouvrir. */}
+      <div className="-mr-2 flex shrink-0">
+        <button
+          type="button"
+          aria-label="Pause"
+          onClick={() => {
+            setState((s) => ({ ...(s ?? {}), playing: false }));
+            void spotifyControl({ action: 'pause' }).then(() => void reload());
+          }}
+          className="text-label hit-44 relative flex h-10 w-11 items-center justify-center"
+        >
+          <Pause className="h-5 w-5" />
+        </button>
+        <button
+          type="button"
+          aria-label="Morceau suivant"
+          onClick={() =>
+            void spotifyControl({ action: 'next' }).then(() => window.setTimeout(reload, 600))
+          }
+          className="text-label hit-44 relative flex h-10 w-11 items-center justify-center"
+        >
+          <SkipForward className="h-5 w-5" />
+        </button>
+      </div>
     </div>
   );
 }

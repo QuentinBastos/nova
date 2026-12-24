@@ -45,7 +45,6 @@ import { BarActions, DrawerContext, TopBar } from './PageHeader';
 import { type SearchHit, SearchPalette } from './SearchPalette';
 import { SessionPanel } from './SessionPanel';
 import { SettingsSheet } from './SettingsSheet';
-import { useSheetOpen } from './Sheet';
 import { ShortcutsDialog, useShortcuts } from './Shortcuts';
 import { SidebarConversations } from './SidebarConversations';
 /** Question d'une IA de code en attente (événement agent_question du backend). */
@@ -80,13 +79,13 @@ import type {
   StatusPayload,
   ToolInvocation,
 } from './types';
-import { CountBadge, IconButton, cx } from './ui';
+import { CountBadge, IconButton, afterBack, cx, isCoverEntry, useCovered } from './ui';
 import { useConversationList } from './useConversationList';
 import { useMachineControls } from './useMachineControls';
 import { useMorningMedia } from './useMorningMedia';
 import { useVoiceTalk } from './useVoiceTalk';
 import { type AiLimit, type AiProvider, AiSessionsView, LimitCard } from './work/AiSessions';
-import { TicketSheet } from './work/TicketSheet';
+import { TicketSheet, canLeaveTicket } from './work/TicketSheet';
 import { TodayView } from './work/TodayView';
 import {
   StaleBanner,
@@ -125,7 +124,7 @@ export function NovaStudio() {
   // Sans dépôt de tickets configuré, la vue Tickets disparaît (rien n'est masqué avant de le savoir).
   const ticketsOn = profile.tickets_enabled || !profile.known;
   const ticketsOnRef = useRef(ticketsOn);
-  const sheetOpen = useSheetOpen();
+  const covered = useCovered();
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Recherche globale (⌘K / Ctrl+K, loupe de la barre latérale).
   const [searchOpen, setSearchOpen] = useState(false);
@@ -348,10 +347,10 @@ export function NovaStudio() {
   const setView = useCallback((v: View, fromHistory = false) => {
     setSidebarOpen(false);
     if (v !== viewRef.current && !fromHistory) {
-      // Choisi depuis le tiroir ouvert : la vue remplace l'entrée du tiroir au lieu de s'empiler.
+      // Choisi depuis le tiroir ou une feuille : la vue remplace leur entrée au lieu de s'empiler dessus.
       // Adresse nue : une fiche ouverte juste avant (?ticket=N) ne doit pas coller à la vue.
       const url = window.location.pathname;
-      if (window.history.state?.drawer) window.history.replaceState({ view: v }, '', url);
+      if (isCoverEntry(window.history.state)) window.history.replaceState({ view: v }, '', url);
       else window.history.pushState({ view: v }, '', url);
     } else if (window.history.state?.drawer) {
       window.history.back();
@@ -381,7 +380,13 @@ export function NovaStudio() {
     }
     viewRef.current = initial;
     setViewState(initial);
-    window.history.replaceState({ ...(window.history.state ?? {}), view: initial }, '');
+    // Page rechargée Réglages ouverts (fin d'une mise à jour) : ils sont refermés, leurs entrées d'historique partent.
+    const { settings, settingsPage, settingsParent, settingsDepth, ...state } =
+      window.history.state ?? {};
+    void settingsPage;
+    void settingsParent;
+    window.history.replaceState({ ...state, view: initial }, '');
+    if (settings) window.history.go(-(settingsDepth ?? 0) - 1 - (state.modal ? 1 : 0));
     setReady(true);
     const onPop = (e: PopStateEvent) => {
       // Le menu d'une conversation se referme : on revient à l'entrée du tiroir, il reste ouvert.
@@ -426,6 +431,23 @@ export function NovaStudio() {
     };
   }, [view, ready]);
 
+  // Hauteur de ce qui est posé au-dessus des onglets (mise à jour, question, demande) : le micro des Notes se met
+  // plus haut, au lieu de couvrir leurs boutons.
+  const panels = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = panels.current;
+    if (!el) return;
+    const root = document.documentElement;
+    const watch = new ResizeObserver(() =>
+      root.style.setProperty('--panel-h', `${el.offsetHeight}px`)
+    );
+    watch.observe(el);
+    return () => {
+      watch.disconnect();
+      root.style.removeProperty('--panel-h');
+    };
+  }, []);
+
   // Liens des notifications et des raccourcis de l'icône : /?ticket=12 ouvre la fiche,
   // /?view=today|chat|tickets|todo une vue (work = ancien nom de la todo), /?new=chat une conversation
   // (&voice=1 : « Parler à Nova », dictée lancée), /?settings=maintenance les Réglages, /?flash=<id> le flash info
@@ -446,69 +468,87 @@ export function NovaStudio() {
     miniShown,
     setMiniShown,
   } = useMorningMedia();
+  const coveringRef = useRef({ ticket: false, settings: false, machines: false, search: false });
+  useEffect(() => {
+    coveringRef.current = {
+      ticket: openTicket !== null,
+      settings: settingsOpen,
+      machines: machinesOpen,
+      search: searchOpen,
+    };
+  });
   const openFromUrl = useCallback(
     (href: string) => {
       const params = new URL(href, window.location.origin).searchParams;
       const ticket = Number(params.get('ticket'));
       const v = params.get('view');
       const conv = params.get('c');
-      if (ticket && ticketsOnRef.current) {
-        setView('tickets');
-        setOpenTicket(ticket);
-      } else if (v === 'work') setView('todo');
-      else if (isView(v)) setView(v);
-      if ((ticket || v === 'tickets') && !ticketsOnRef.current) {
-        // Le profil gardé sur cet appareil dit « pas de tickets », mais il peut dater d'avant leur activation : on le
-        // relit avant de laisser tomber le lien (notification touchée sur un téléphone pas rouvert depuis).
-        void refreshProfile().then((p) => {
-          if (!p.tickets_enabled) return;
-          setView('tickets');
-          if (ticket) setOpenTicket(ticket);
-        });
-      }
-      // Notification d'une tâche longue finie ou d'une session qui attend ta réponse : ouvre sa conversation,
-      // devant une fiche ou des Réglages restés ouverts.
-      if (conv) {
-        setOpenTicket(null);
-        setSettingsOpen(false);
-        void openConversationRef.current?.(conv);
-      }
-      // Notification « Mise à jour de Nova disponible » : ouvre les Réglages sur la section Entretien.
-      if (params.get('settings')) {
-        setOpenTicket(null); // une fiche ouverte passerait devant les Réglages
-        setSettingsOpen(true);
-        // Lien vers une rubrique (?settings=maintenance : « Mise à jour disponible » ; ?settings=spotify : retour de
-        // la connexion à Spotify) : elle s'ouvre directement ; sinon la liste.
-        const wanted = params.get('settings');
-        setSettingsPage(wanted === 'maintenance' || wanted === 'spotify' ? wanted : null);
-      }
-      // Notification « Notes prêtes » : la note s'ouvre dans la vue Notes.
-      // La vue d'abord : la page s'inscrit ensuite dans l'entrée d'historique de la vue Notes (adresse gardée).
+      const wanted = params.get('settings');
       const note = params.get('note');
-      if (note && /^[0-9a-z-]{10,80}$/.test(note)) {
-        setView('notes');
-        requestNoteOpen(note);
-      }
       const fl = params.get('flash');
-      if (fl) {
-        setView('today');
-        setFlashReq({ id: flashIdFromUrl(fl) ?? undefined, n: Date.now() });
-      }
-      if (params.get('new') === 'chat') {
-        setView('chat');
-        streamOwnerRef.current++;
-        setActiveCid(null);
-        setMessages([]);
-        requestAnimationFrame(() => textareaRef.current?.focus());
-        // « Demander à Nova » depuis un partage : la demande attend dans le champ, à relire avant envoi.
-        const prompt = params.get('prompt');
-        if (prompt) setInput(prompt.slice(0, 4000));
-        // « Parler à Nova » (tuile, raccourci et bouton des écouteurs de l'appli Android, raccourci de la PWA) :
-        // conversation vocale, le micro écoute aussitôt.
-        if (params.get('voice') === '1') void talkHere();
-      }
+      const open = () => {
+        if (ticket && ticketsOnRef.current) {
+          setView('tickets');
+          setOpenTicket(ticket);
+        } else if (v === 'work') setView('todo');
+        else if (isView(v)) setView(v);
+        if ((ticket || v === 'tickets') && !ticketsOnRef.current) {
+          // Le profil gardé sur cet appareil dit « pas de tickets », mais il peut dater d'avant leur activation : on le
+          // relit avant de laisser tomber le lien (notification touchée sur un téléphone pas rouvert depuis).
+          void refreshProfile().then((p) => {
+            if (!p.tickets_enabled) return;
+            setView('tickets');
+            if (ticket) setOpenTicket(ticket);
+          });
+        }
+        // Notification d'une tâche longue finie ou d'une session qui attend ta réponse : ouvre sa conversation.
+        if (conv) void openConversationRef.current?.(conv);
+        // Notification « Mise à jour de Nova disponible » : ouvre les Réglages sur la section Entretien.
+        if (wanted) {
+          setSettingsOpen(true);
+          // Lien vers une rubrique (?settings=maintenance : « Mise à jour disponible » ; ?settings=spotify : retour de
+          // la connexion à Spotify) : elle s'ouvre directement ; sinon la liste.
+          setSettingsPage(wanted === 'maintenance' || wanted === 'spotify' ? wanted : null);
+        }
+        // Notification « Notes prêtes » : la note s'ouvre dans la vue Notes.
+        // La vue d'abord : la page s'inscrit ensuite dans l'entrée d'historique de la vue Notes (adresse gardée).
+        if (note && /^[0-9a-z-]{10,80}$/.test(note)) {
+          setView('notes');
+          requestNoteOpen(note);
+        }
+        if (fl) {
+          setView('today');
+          setFlashReq({ id: flashIdFromUrl(fl) ?? undefined, n: Date.now() });
+        }
+        if (params.get('new') === 'chat') {
+          setView('chat');
+          streamOwnerRef.current++;
+          setActiveCid(null);
+          setMessages([]);
+          requestAnimationFrame(() => textareaRef.current?.focus());
+          // « Demander à Nova » depuis un partage : la demande attend dans le champ, à relire avant envoi.
+          const prompt = params.get('prompt');
+          if (prompt) setInput(prompt.slice(0, 4000));
+          // « Parler à Nova » (tuile, raccourci et bouton des écouteurs de l'appli Android, raccourci de la PWA) :
+          // conversation vocale, le micro écoute aussitôt.
+          if (params.get('voice') === '1') void talkHere();
+        }
+      };
+      if (!(ticket || v || conv || wanted || note || fl || params.get('new') === 'chat')) return;
+      // Ce qui s'ouvre passe devant : une fiche, les Réglages ou une feuille restés ouverts le cacheraient. Leurs
+      // entrées d'historique partent d'abord, sinon elles resteraient dessous, ou emporteraient la nouvelle.
+      if (!canLeaveTicket(ticket)) return;
+      const over = coveringRef.current;
+      const closing =
+        (over.ticket && !ticket) || (over.settings && !wanted) || over.machines || over.search;
+      if (!ticket) setOpenTicket(null);
+      if (!wanted) closeSettings();
+      setMachinesOpen(false);
+      setSearchOpen(false);
+      if (closing && isCoverEntry(window.history.state)) afterBack(open);
+      else open();
     },
-    [setView, talkHere, setFlashReq]
+    [setView, talkHere, setFlashReq, closeSettings]
   );
   useEffect(() => {
     if (window.location.search) {
@@ -613,7 +653,7 @@ export function NovaStudio() {
   const settleUntil = useRef(0);
   useEffect(() => {
     const fil = scrollRef.current;
-    const content = fil?.firstElementChild;
+    const content = fil?.querySelector('[role="log"]');
     if (!fil || !content) return;
     const watch = new ResizeObserver(() => {
       if (pinnedRef.current && performance.now() < settleUntil.current)
@@ -1111,7 +1151,8 @@ export function NovaStudio() {
 
           if (ev.conversation_id && !streamCidRef.current)
             streamCidRef.current = ev.conversation_id;
-          setStreamCid(ev.conversation_id);
+          // Seuls le début et la fin disent la conversation : au premier mot, on la perdait, et « Arrêter » avec.
+          if (ev.conversation_id) setStreamCid(ev.conversation_id);
           // Nouvelle conversation, ou celle d'avant supprimée ailleurs (Nova en a ouvert une autre) : l'écran suit
           // la conversation où la réponse s'écrit, sinon chaque message suivant en recréerait une sans historique.
           if (
@@ -1470,10 +1511,17 @@ export function NovaStudio() {
   const streamingHere = streaming && streamCid === activeCid;
   // Question montrée à part : pas celle que la réponse en cours affiche déjà dans le chat.
   const floatingQuestion =
-    pendingQuestions.find((q) => !(streamingHere && q.conversation_id === activeCid)) ?? null;
+    pendingQuestions.find(
+      (q) =>
+        !(
+          view === 'chat' &&
+          streamingHere &&
+          q.conversation_id === activeCid &&
+          lastMsg?.agent?.some((e) => e.kind === 'question' && e.id === q.id)
+        )
+    ) ?? null;
   // Capsule du flash info, hors d'Aujourd'hui : en haut si le bas est pris, sinon au-dessus des onglets.
-  const flashTop =
-    view === 'chat' || Boolean(pendingConfirm || floatingQuestion) || updateCount > 0;
+  const flashTop = view === 'chat' || Boolean(pendingConfirm || floatingQuestion);
   const flashBottom = flashReq !== null && view !== 'today' && !flashTop;
   const isLive = (msg: ChatMessage) => streamingHere && !msg.status && msg.id === lastMsg?.id;
   const desk = status?.nodes.desktop;
@@ -1700,16 +1748,12 @@ export function NovaStudio() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [streaming, queueKick]);
 
-  // Raccourcis clavier (⌘1 à ⌘4, ⌘K, ⌘⇧O, « / », « ? ») et leur aide.
+  // Raccourcis clavier (⌘1 à ⌘5, ⌘⇧O, « / », « N », « T », « ? ») et leur aide ; ⌘K est plus haut.
   const [showShortcuts, setShowShortcuts] = useState(false);
   useShortcuts({
     view: (i) => {
       const v = VIEWS.filter((x) => x !== 'tickets' || ticketsOnRef.current)[i];
       if (v) setView(v);
-    },
-    focusComposer: () => {
-      setView('chat');
-      requestAnimationFrame(() => textareaRef.current?.focus());
     },
     newChat,
     search: () => {
@@ -1808,7 +1852,7 @@ export function NovaStudio() {
         inert={!isDesktop && !sidebarOpen}
         aria-label="Conversations et machines"
         className={cx(
-          'glass-thick fixed top-[max(env(safe-area-inset-top),8px)] bottom-2 left-2 z-40 flex w-[19rem] max-w-[calc(100vw-60px)] scrollbar-none flex-col overflow-y-auto overscroll-contain rounded-[26px] transition-transform duration-300 ease-[cubic-bezier(0.2,0.8,0.2,1)] lg:max-w-none',
+          'glass-thick fixed top-[max(env(safe-area-inset-top),8px)] bottom-2 left-2 z-40 flex w-[19rem] max-w-[calc(100vw-60px)] scrollbar-none flex-col overflow-y-auto overscroll-contain rounded-[26px] transition-transform duration-300 ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none lg:max-w-none',
           'lg:static lg:m-2.5 lg:mr-0 lg:w-[17.5rem] lg:translate-x-0',
           sidebarOpen ? 'translate-x-0' : '-translate-x-[110%]'
         )}
@@ -1913,8 +1957,9 @@ export function NovaStudio() {
             onRefresh={refreshFlash}
             slot={view === 'today' ? flashSlot : null}
             onShow={showToday}
-            // En bas, elle couvrirait les boutons d'une demande ou du bandeau de mise à jour.
+            // En bas, elle couvrirait les boutons d'une demande.
             place={flashTop ? 'top' : miniShown ? 'above-mini' : 'bottom'}
+            lower={notesRecording !== null && view !== 'notes'}
           />
         )}
         {view === 'today' && (
@@ -1954,7 +1999,11 @@ export function NovaStudio() {
                   <StaleBanner data={work} source="todos" detail="notes indisponibles" />
                 </div>
               )}
-              <NotesView refresh={notesRefresh} onRecording={onNotesRecording} />
+              <NotesView
+                refresh={notesRefresh}
+                shown={view === 'notes'}
+                onRecording={onNotesRecording}
+              />
             </div>
           </div>
         )}
@@ -1965,7 +2014,7 @@ export function NovaStudio() {
               setView('notes');
               window.dispatchEvent(new Event('nova:recorder'));
             }}
-            className="fixed top-[calc(env(safe-area-inset-top)+60px)] left-1/2 z-40 flex h-9 -translate-x-1/2 items-center gap-2 rounded-full bg-[#d70015] px-4 text-[13px] font-semibold whitespace-nowrap text-white shadow-lg lg:top-2.5"
+            className="hit-44 relative order-first my-1.5 flex h-9 shrink-0 items-center gap-2 self-center rounded-full bg-[#d70015] px-4 text-[13px] font-semibold whitespace-nowrap text-white shadow-lg lg:fixed lg:top-2.5 lg:left-1/2 lg:z-20 lg:-translate-x-1/2"
           >
             <span
               className={cx(
@@ -2076,65 +2125,67 @@ export function NovaStudio() {
 
         {/* Mise à jour de Nova prête (téléphone ; sur grand écran, en bas de la barre latérale). Une demande de
             validation, plus pressée, passe devant. */}
-        {!pendingConfirm && (
-          <UpdateBanner
-            available={updateCount > 0}
-            className={cx('px-4 lg:hidden', aboveTabs(view))}
-          />
-        )}
+        <div ref={panels} className="shrink-0">
+          {!pendingConfirm && (
+            <UpdateBanner
+              available={updateCount > 0}
+              className={cx('above-tabs px-4 lg:hidden', aboveTabs(view))}
+            />
+          )}
 
-        {/* Demande de validation, visible sur toutes les vues (au-dessus de la barre d'onglets) */}
-        {!pendingConfirm && floatingQuestion && (
-          <div className={cx('px-4 lg:px-8 lg:pb-2', aboveTabs(view))}>
-            <div
-              role="region"
-              aria-label="Question de Claude Code"
-              className="glass-thick animate-rise mx-auto max-h-[60vh] max-w-3xl overflow-y-auto rounded-[28px] p-4"
-            >
-              <p className="text-label-2 text-footnote mb-2 flex items-center gap-2">
-                <span className="min-w-0 flex-1 truncate">
-                  Claude Code attend ta réponse
-                  {floatingQuestion.title ? ` · ${floatingQuestion.title}` : ''}
-                </span>
-                {floatingQuestion.conversation_id !== activeCid && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setView('chat');
-                      void openConversation(floatingQuestion.conversation_id);
-                    }}
-                    className="text-sys-blue hit-44 relative font-semibold"
-                  >
-                    Ouvrir
-                  </button>
-                )}
-              </p>
-              <QuestionCard
-                key={floatingQuestion.id}
-                event={{
-                  kind: 'question',
-                  id: floatingQuestion.id,
-                  questions: floatingQuestion.questions,
-                  state: 'waiting',
-                }}
-                live
-                onAnswer={answerQuestion(floatingQuestion.conversation_id)}
-              />
+          {/* Demande de validation, visible sur toutes les vues (au-dessus de la barre d'onglets) */}
+          {!pendingConfirm && floatingQuestion && (
+            <div className={cx('above-tabs px-4 lg:px-8 lg:pb-2', aboveTabs(view))}>
+              <div
+                role="region"
+                aria-label="Question de Claude Code"
+                className="glass-thick animate-rise mx-auto max-h-[60vh] max-w-3xl overflow-y-auto rounded-[28px] p-4"
+              >
+                <p className="text-label-2 text-footnote mb-2 flex items-center gap-2">
+                  <span className="min-w-0 flex-1 truncate">
+                    Claude Code attend ta réponse
+                    {floatingQuestion.title ? ` · ${floatingQuestion.title}` : ''}
+                  </span>
+                  {floatingQuestion.conversation_id !== activeCid && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setView('chat');
+                        void openConversation(floatingQuestion.conversation_id);
+                      }}
+                      className="text-sys-blue hit-44 relative font-semibold"
+                    >
+                      Ouvrir
+                    </button>
+                  )}
+                </p>
+                <QuestionCard
+                  key={floatingQuestion.id}
+                  event={{
+                    kind: 'question',
+                    id: floatingQuestion.id,
+                    questions: floatingQuestion.questions,
+                    state: 'waiting',
+                  }}
+                  live
+                  onAnswer={answerQuestion(floatingQuestion.conversation_id)}
+                />
+              </div>
             </div>
-          </div>
-        )}
-        {pendingConfirm && (
-          <ConfirmPanel
-            key={pendingConfirm.id}
-            over={settingsOpen || openTicket !== null || sheetOpen}
-            confirmValues={confirmValues}
-            pendingConfirm={pendingConfirm}
-            pendingConfirms={pendingConfirms}
-            respondConfirm={respondConfirm}
-            setConfirmValues={setConfirmValues}
-            view={view}
-          />
-        )}
+          )}
+          {pendingConfirm && (
+            <ConfirmPanel
+              key={pendingConfirm.id}
+              over={settingsOpen || openTicket !== null || covered}
+              confirmValues={confirmValues}
+              pendingConfirm={pendingConfirm}
+              pendingConfirms={pendingConfirms}
+              respondConfirm={respondConfirm}
+              setConfirmValues={setConfirmValues}
+              view={view}
+            />
+          )}
+        </div>
 
         {/* Zone de saisie, avec le choix du cerveau et des permissions */}
         <Composer
@@ -2386,7 +2437,9 @@ export function NovaStudio() {
         />
       )}
 
-      {showShortcuts && <ShortcutsDialog onClose={() => setShowShortcuts(false)} />}
+      {showShortcuts && (
+        <ShortcutsDialog tickets={ticketsOn} onClose={() => setShowShortcuts(false)} />
+      )}
     </div>
   );
   return <DrawerContext.Provider value={drawer}>{page}</DrawerContext.Provider>;

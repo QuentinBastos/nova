@@ -16,12 +16,13 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { Sheet } from './Sheet';
 import type { AgentEvent, AgentTodo, TaskEvent } from './agentEvents';
 import { httpMessage } from './http';
 import { PERM_OPTIONS } from './studioOptions';
 import type { ChatMessage } from './types';
-import { SectionHeader, cx, openLayer } from './ui';
-import { shortDate } from './work/api';
+import { SectionHeader, cx } from './ui';
+import { type Todo, shortDate, todoBucket } from './work/api';
 import { LinkChip, gotoNote, gotoTodo } from './work/links';
 
 // ---------------------------------------------------------------- données du backend
@@ -239,15 +240,17 @@ function Section({
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <li className="flex min-h-11 items-start gap-3 px-4 py-2.5">
-      <span className="text-label-2 text-footnote w-20 shrink-0">{label}</span>
-      <span className="text-label text-footnote min-w-0 flex-1 [overflow-wrap:anywhere]">
+      <span className="text-label-2 text-subhead lg:text-footnote w-24 shrink-0 lg:w-20">
+        {label}
+      </span>
+      <span className="text-label text-subhead lg:text-footnote min-w-0 flex-1 [overflow-wrap:anywhere]">
         {children}
       </span>
     </li>
   );
 }
 
-const LIST = 'cell rounded-card divide-separator divide-y overflow-hidden';
+const LIST = 'cell rounded-card divide-inset overflow-hidden';
 
 // ---------------------------------------------------------------- sections
 function DiffLines({ text }: { text: string }) {
@@ -361,6 +364,9 @@ type LinkedTodo = {
   title: string;
   done: boolean;
   remind_at: string;
+  remind_ts?: number | null;
+  recur: Todo['recur'];
+  due: string;
   note?: string | null;
   note_title?: string | null;
   note_icon?: string;
@@ -398,14 +404,21 @@ function ConversationTasks({ cid }: { cid: string }) {
             >
               <span
                 className={cx(
-                  'text-footnote block [overflow-wrap:anywhere]',
+                  'text-body lg:text-footnote block [overflow-wrap:anywhere]',
                   t.done ? 'text-label-3 line-through' : 'text-label'
                 )}
               >
                 {t.title}
               </span>
               {t.remind_at && !t.done && (
-                <span className="text-sys-orange text-caption">{shortDate(t.remind_at)}</span>
+                <span
+                  className={cx(
+                    'text-footnote lg:text-caption',
+                    todoBucket(t) === 'retard' ? 'text-sys-red' : 'text-label-2'
+                  )}
+                >
+                  {shortDate(t.remind_at)}
+                </span>
               )}
             </button>
             {t.note && t.note_title && (
@@ -747,67 +760,30 @@ export function SessionPanel({
 }) {
   const shown = open && Boolean(cid);
   const { info, error, loading, reload } = useSessionInfo(cid, shown, running);
-  const closeRef = useRef<HTMLButtonElement | null>(null);
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  // Feuille du téléphone : focus sur Fermer, Échap la ferme, Tab tourne dedans, le focus revient au bouton.
-  useEffect(() => {
-    if (!shown || desktop) return;
-    const prev = document.activeElement as HTMLElement | null;
-    closeRef.current?.focus();
-    const layer = openLayer();
-    const onKey = (e: KeyboardEvent) => {
-      if (!layer.top()) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onCloseRef.current();
-        return;
-      }
-      if (e.key !== 'Tab') return;
-      const items = Array.from(
-        panelRef.current?.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'
-        ) ?? []
-      );
-      if (!items.length) return;
-      const i = items.indexOf(document.activeElement as HTMLElement);
-      const next = e.shiftKey ? (i <= 0 ? items.length - 1 : i - 1) : (i + 1) % items.length;
-      e.preventDefault();
-      items[next]?.focus();
-    };
-    document.addEventListener('keydown', onKey, true);
-    return () => {
-      document.removeEventListener('keydown', onKey, true);
-      layer.close();
-      prev?.focus?.();
-    };
-  }, [shown, desktop]);
-
   if (!shown || !cid) return null;
 
+  const refresh = (
+    <button
+      type="button"
+      onClick={reload}
+      aria-label="Actualiser"
+      title="Actualiser"
+      className="text-label-2 hover:text-label hit-44 relative flex h-10 w-10 items-center justify-center rounded-full lg:h-8 lg:w-8"
+    >
+      <RotateCw className={cx('h-4 w-4', loading && 'animate-spin')} aria-hidden />
+    </button>
+  );
   const header = (
     <div className="flex items-center gap-2 px-5 pt-5 pb-3">
       <h2 id="session-title" className="text-label text-headline flex-1 font-semibold">
         Session
       </h2>
+      {refresh}
       <button
-        type="button"
-        onClick={reload}
-        aria-label="Actualiser"
-        title="Actualiser"
-        className="text-label-2 hover:text-label hit-44 relative flex h-8 w-8 items-center justify-center rounded-full"
-      >
-        <RotateCw className={cx('h-4 w-4', loading && 'animate-spin')} aria-hidden />
-      </button>
-      <button
-        ref={closeRef}
         type="button"
         onClick={onClose}
-        aria-label={desktop ? 'Masquer le panneau Session' : 'Fermer'}
-        title={desktop ? 'Masquer le panneau' : 'Fermer'}
+        aria-label="Masquer le panneau Session"
+        title="Masquer le panneau"
         className="bg-fill-2 text-label-2 hit-44 relative flex h-8 w-8 items-center justify-center rounded-full"
       >
         <X className="h-4 w-4" aria-hidden />
@@ -839,26 +815,8 @@ export function SessionPanel({
     );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center">
-      <button
-        type="button"
-        tabIndex={-1}
-        aria-label="Fermer le panneau Session"
-        className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
-        onClick={onClose}
-      />
-      <div
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="session-title"
-        className="glass-thick animate-sheet-up relative flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-[28px]"
-      >
-        {header}
-        <div className="overflow-y-auto overscroll-contain px-4 pb-[max(env(safe-area-inset-bottom),24px)]">
-          {body}
-        </div>
-      </div>
-    </div>
+    <Sheet label="Session" title="Session" leading={refresh} onClose={onClose}>
+      {() => body}
+    </Sheet>
   );
 }

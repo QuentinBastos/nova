@@ -116,7 +116,7 @@ export function NotifySection({ open }: { open: boolean }) {
       <div className="cell rounded-card divide-inset overflow-hidden">
         <div className="flex items-center gap-3 px-4 py-3">
           <div className="min-w-0 flex-1">
-            <p className="text-label text-subhead">Alertes des agents</p>
+            <p className="text-label text-body lg:text-subhead">Alertes des agents</p>
             <p className="text-label-2 text-footnote">
               Session « Confier à Claude » finie, en échec ou qui attend ta réponse, tâche de plus
               de 3 min terminée, ticket passé à « bloqué » par un agent. Une nouvelle version de
@@ -132,7 +132,7 @@ export function NotifySection({ open }: { open: boolean }) {
         <div className="space-y-2 px-4 py-3">
           <div className="flex items-center gap-3">
             <div className="min-w-0 flex-1">
-              <p className="text-label text-subhead">Résumé du matin</p>
+              <p className="text-label text-body lg:text-subhead">Résumé du matin</p>
               <p className="text-label-2 text-footnote">
                 Rappels du jour, tickets en cours et bloqués, ce que les agents ont fait cette nuit.
                 {s.flash_time && s.flash_voice
@@ -164,7 +164,7 @@ export function NotifySection({ open }: { open: boolean }) {
                 type="button"
                 onClick={() => void tryMorning()}
                 disabled={busy}
-                className="hit-44 text-sys-blue text-subhead relative font-semibold disabled:opacity-50"
+                className="hit-44 text-sys-blue text-body lg:text-subhead relative font-semibold disabled:opacity-50"
               >
                 Essayer maintenant
               </button>
@@ -182,7 +182,7 @@ export function NotifySection({ open }: { open: boolean }) {
           <div className="space-y-2 px-4 py-3">
             <div className="flex items-center gap-3">
               <div className="min-w-0 flex-1">
-                <p className="text-label text-subhead">Flash info parlé</p>
+                <p className="text-label text-body lg:text-subhead">Flash info parlé</p>
                 <p className="text-label-2 text-footnote">
                   Météo, agenda, rappels et titres du jour lus par Nova, comme à la radio. La
                   notification ouvre le flash, qui se lance tout seul.
@@ -214,7 +214,7 @@ export function NotifySection({ open }: { open: boolean }) {
                   type="button"
                   onClick={() => void tryFlash()}
                   disabled={flashBusy}
-                  className="hit-44 text-sys-blue text-subhead relative font-semibold disabled:opacity-50"
+                  className="hit-44 text-sys-blue text-body lg:text-subhead relative font-semibold disabled:opacity-50"
                 >
                   Essayer maintenant
                 </button>

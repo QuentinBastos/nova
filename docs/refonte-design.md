@@ -167,7 +167,7 @@ Fichiers : `SettingsSheet.tsx`, `*Section.tsx`.
   « Voir les erreurs ».
 
 ### 3.9 Tiroir / Machines — *priorité 6*
-Fichiers : `SidebarConversations.tsx`, `SidebarMachines.tsx`.
+Fichiers : `SidebarConversations.tsx`, `MachinesSheet.tsx`.
 **Refonte**
 - Conversations : liste épurée (titre tronqué 1–2 lignes + extrait), groupes par jour discrets,
   recherche en haut. Suppression au swipe.

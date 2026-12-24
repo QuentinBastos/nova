@@ -188,6 +188,13 @@ export function SearchPalette({
           className="text-label placeholder:text-label-3 h-11 min-w-0 flex-1 bg-transparent text-[16px] outline-none lg:text-[14px]"
         />
       </label>
+      <p role="status" className="sr-only">
+        {q.trim().length < 2 || loading
+          ? ''
+          : error
+            ? 'La recherche a échoué'
+            : res && (flat.length ? `Résultats : ${flat.length}` : 'Aucun résultat')}
+      </p>
       <div
         ref={listRef}
         id="search-results"

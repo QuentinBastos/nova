@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { SwipeRow } from '../SwipeRow';
-import { SectionHeader, cx } from '../ui';
+import { SectionHeader, cx, smoothScroll } from '../ui';
 import { AgendaView } from './AgendaView';
 import { TodoSheet } from './TodoSheet';
 import {
@@ -160,7 +160,7 @@ export function TodoRail({
     requestAnimationFrame(() =>
       document
         .querySelector(`[data-todo="${id}"]`)
-        ?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        ?.scrollIntoView({ block: 'center', behavior: smoothScroll() })
     );
   }, [todos, loadTodos]);
 

@@ -5,7 +5,7 @@
 #   claude = Claude Code lancé par Nova (profil perso, voir claude.config_dir)
 #   gemini = Gemini CLI lancé par Nova
 # expose : pour le modèle local seulement, les outils montrés (un 9B se perd dans une longue liste).
-# risk   : niveau par outil pour les modes Demander / Auto / Sans limite (read par défaut,
+# risk   : niveau par outil pour les modes Demander / Équilibré / Sans limite (read par défaut,
 #          sinon déduit du nom : send/delete/post… = external_critical).
 # trust  : Gemini n'attend pas de validation pour ce serveur (sinon ses appels sont refusés en headless).
 # requires     : fichier qui doit exister, sinon le serveur est ignoré.

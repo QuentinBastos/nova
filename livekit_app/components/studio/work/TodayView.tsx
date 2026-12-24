@@ -62,7 +62,10 @@ function Skeleton({ rows }: { rows: number }) {
   return (
     <div aria-hidden className="space-y-2">
       {Array.from({ length: rows }, (_, i) => (
-        <div key={i} className="bg-fill-2 rounded-card h-[60px] animate-pulse" />
+        <div
+          key={i}
+          className="bg-fill-2 rounded-card h-[60px] animate-pulse motion-reduce:animate-none"
+        />
       ))}
     </div>
   );
@@ -71,7 +74,12 @@ function Skeleton({ rows }: { rows: number }) {
 /** La journée en une phrase : combien de choses à faire, et combien en retard. */
 function DayLine({ data }: { data: WorkData }) {
   if (data.todos === null)
-    return <span aria-hidden className="bg-fill-2 block h-6 w-3/4 animate-pulse rounded-full" />;
+    return (
+      <span
+        aria-hidden
+        className="bg-fill-2 block h-6 w-3/4 animate-pulse rounded-full motion-reduce:animate-none"
+      />
+    );
   const buckets = data.todos.map(todoBucket);
   const late = buckets.filter((b) => b === 'retard').length;
   const n = late + buckets.filter((b) => b === 'aujourdhui').length;

@@ -252,13 +252,13 @@
     --sous-barre: 208px;
   }
   #notes-top:has(.notes-mic) .nova-editor {
-    --sous-barre: 136px;
+    --sous-barre: max(136px, calc(var(--panel-h, 0px) + 64px - env(safe-area-inset-bottom)));
   }
   .mini-player-on #notes-top:has(.notes-mic) .nova-editor {
-    --sous-barre: 204px;
+    --sous-barre: max(204px, calc(var(--panel-h, 0px) + 64px - env(safe-area-inset-bottom)));
   }
   .two-bars #notes-top:has(.notes-mic) .nova-editor {
-    --sous-barre: 272px;
+    --sous-barre: max(272px, calc(var(--panel-h, 0px) + 64px - env(safe-area-inset-bottom)));
   }
 }
 /* Écran bas (paysage) : les styles sur une ligne, la liste sortirait par le haut. */

@@ -217,7 +217,7 @@ def test_machine_maison_garde_la_page_d_aide(sw, origin):
 
 
 def test_date_des_donnees_gardees(tmp_path):
-    """Appli rouverte sans réseau le lendemain : « 18:04 » seul passerait pour aujourd'hui."""
+    """Appli rouverte sans réseau le lendemain : « 18 h 04 » seul passerait pour aujourd'hui."""
     shutil.copy(STUDIO / "work" / "when.ts", tmp_path / "when.ts")
     (tmp_path / "essai.mts").write_text("""
 import { whenRead } from './when.ts';
@@ -232,7 +232,7 @@ console.log(JSON.stringify([at(2026, 9, 26, 8, 5), at(2026, 9, 25, 0, 30), at(20
     if p.returncode and "strip-types" in p.stderr:
         pytest.skip("Node trop ancien pour --experimental-strip-types")
     assert p.returncode == 0, p.stderr
-    assert json.loads(p.stdout) == ["08:05", "hier à 00:30", "24 oct. à 23:59"]
+    assert json.loads(p.stdout) == ["8\u00a0h\u00a005", "hier à 0\u00a0h\u00a030", "24 oct. à 23\u00a0h\u00a059"]
 
 
 def test_lien_tailscale_identique_dans_le_bandeau_et_la_page():

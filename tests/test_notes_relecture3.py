@@ -3,6 +3,7 @@
 caractère de contrôle, page ouverte gardée dans l'adresse."""
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -352,4 +353,4 @@ def test_page_ouverte_dans_l_adresse():
     # Page supprimée ou inconnue : l'accueil des notes, sans entrée d'historique en plus.
     assert "setOpenId(null, 'replace')" in nv and "onMissing" in nv
     # La vue passe d'abord sur Notes, puis la page s'inscrit dans son entrée d'historique.
-    assert studio.index("setView('notes');\n        requestNoteOpen(note);") > 0
+    assert re.search(r"setView\('notes'\);\s+requestNoteOpen\(note\);", studio)

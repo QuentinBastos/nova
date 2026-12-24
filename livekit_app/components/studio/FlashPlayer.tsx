@@ -75,6 +75,7 @@ export function FlashPlayer({
   slot,
   onShow,
   place,
+  lower = false,
 }: {
   /** Place réservée dans la carte d'Aujourd'hui ; null : une autre vue est affichée, le lecteur est une capsule. */
   slot: HTMLElement | null;
@@ -83,6 +84,8 @@ export function FlashPlayer({
   /** Où poser la capsule : sous la barre du haut (Chat, dont le bas est pris par la saisie), au-dessus des onglets,
    *  ou au-dessus du mini-lecteur de musique. */
   place: 'top' | 'bottom' | 'above-mini';
+  /** En haut, sous la capsule « Enregistrement en cours ». */
+  lower?: boolean;
   request: FlashRequest;
   onClose: () => void;
   /** Un bulletin tout neuf, avec les dernières infos. */
@@ -294,7 +297,9 @@ export function FlashPlayer({
         className={cx(
           'glass-thick animate-rise fixed inset-x-4 z-20 flex items-center gap-3 rounded-[20px] p-2 pr-3 lg:right-6 lg:left-auto lg:w-[360px]',
           place === 'top'
-            ? 'top-[calc(env(safe-area-inset-top)+60px)] lg:top-16'
+            ? lower
+              ? 'top-[calc(env(safe-area-inset-top)+108px)] lg:top-16'
+              : 'top-[calc(env(safe-area-inset-top)+60px)] lg:top-16'
             : place === 'bottom'
               ? 'bottom-[calc(max(env(safe-area-inset-bottom),10px)+62px)] lg:bottom-6'
               : 'bottom-[calc(max(env(safe-area-inset-bottom),10px)+130px)] lg:bottom-[92px]'

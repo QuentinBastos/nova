@@ -37,7 +37,7 @@ const ROWS: { key: keyof SystemInfo; label: string; off: string }[] = [
     label: 'Bac à sable du shell',
     off: 'Commandes de lecture sans bac à sable',
   },
-  { key: 'memory', label: 'Relevé de la mémoire', off: 'Panneau Mémoire masqué' },
+  { key: 'memory', label: 'Relevé de la mémoire', off: 'Mémoire absente de Machines' },
   { key: 'wake', label: 'Réveil du PC à GPU', off: 'Réveil indisponible' },
   { key: 'sleep', label: 'Mise en veille du PC à GPU', off: 'Veille indisponible' },
 ];
@@ -118,6 +118,15 @@ export type SettingsPage = {
   subTitle?: (sub: string) => string;
 };
 
+/** Ce que les Réglages retiennent dans l'historique. */
+type SettingsEntry = {
+  settings?: string;
+  settingsPage?: string | null;
+  settingsDepth?: number;
+  /** Page d'où l'on vient : « ‹ » n'y recule que si c'est bien là qu'il mène. */
+  settingsParent?: string | null;
+};
+
 export type SettingsGroup = { title: string; pages: SettingsPage[] };
 
 /**
@@ -147,6 +156,73 @@ export function SettingsSheet({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const drag = useSheetDrag(dialogRef, onClose);
+
+  // Retour (Android, navigateur) : une rubrique revient à la liste, la liste se ferme. Une entrée d'historique à
+  // l'ouverture, une de plus par page touchée ; fermés autrement, les Réglages les retirent toutes.
+  const [token] = useState(() => `settings-${Math.random().toString(36).slice(2)}`);
+  const entry = useCallback(() => {
+    const s = window.history.state as SettingsEntry | null;
+    return s?.settings === token ? s : null;
+  }, [token]);
+  const live = useRef({ onClose, onPage, page });
+  useEffect(() => {
+    live.current = { onClose, onPage, page };
+  });
+  const opened = useRef(0);
+  useEffect(() => {
+    if (!open) return;
+    const count = opened;
+    count.current++;
+    if (!entry())
+      window.history.pushState(
+        {
+          ...(window.history.state ?? {}),
+          settings: token,
+          settingsPage: live.current.page,
+          settingsDepth: 0,
+        },
+        ''
+      );
+    const onPop = () => {
+      const s = entry();
+      if (s) live.current.onPage(s.settingsPage ?? null);
+      else live.current.onClose();
+    };
+    window.addEventListener('popstate', onPop);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      count.current--;
+      setTimeout(() => {
+        const s = count.current === 0 ? entry() : null;
+        if (s) window.history.go(-(s.settingsDepth ?? 0) - 1);
+      }, 0);
+    };
+  }, [open, entry, token]);
+  // Page changée d'ailleurs (lien d'une notification) : l'entrée du moment la retient.
+  useEffect(() => {
+    const s = open ? entry() : null;
+    if (s && (s.settingsPage ?? null) !== page)
+      window.history.replaceState({ ...s, settingsPage: page }, '');
+  }, [open, page, entry]);
+  const go = (to: string) => {
+    const s = entry();
+    if (s)
+      window.history.pushState(
+        {
+          ...s,
+          settingsPage: to,
+          settingsParent: page,
+          settingsDepth: (s.settingsDepth ?? 0) + 1,
+        },
+        ''
+      );
+    onPage(to);
+  };
+  const up = (to: string | null) => {
+    const s = entry();
+    if (s?.settingsDepth && (s.settingsParent ?? null) === to) window.history.back();
+    else onPage(to);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -210,7 +286,7 @@ export function SettingsSheet({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 lg:items-center"
+      className="animate-fade fixed inset-0 z-50 flex items-end justify-center bg-black/60 lg:items-center"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       <div
@@ -218,7 +294,7 @@ export function SettingsSheet({
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
-        className="glass-thick settings-sheet flex h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-[28px] lg:h-[min(80dvh,760px)] lg:rounded-[28px]"
+        className="glass-thick settings-sheet animate-sheet-up lg:animate-rise flex h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-[28px] lg:h-[min(80dvh,760px)] lg:rounded-[28px]"
       >
         <div {...drag} className="shrink-0 touch-none lg:touch-auto">
           <div aria-hidden className="bg-fill mx-auto mt-2 h-[5px] w-9 rounded-full lg:hidden" />
@@ -226,7 +302,7 @@ export function SettingsSheet({
             {current ? (
               <button
                 type="button"
-                onClick={() => onPage(sub ? current.id : null)}
+                onClick={() => up(sub ? current.id : null)}
                 aria-label={back}
                 title={back}
                 className="glass glass-press text-label hit-44 relative flex h-10 w-10 items-center justify-center rounded-full lg:h-9 lg:w-9"
@@ -240,7 +316,7 @@ export function SettingsSheet({
               ref={titleRef}
               tabIndex={-1}
               id="settings-title"
-              className="text-label text-headline truncate text-center font-semibold outline-none"
+              className="text-label text-headline lg:text-subhead truncate text-center font-semibold outline-none"
             >
               {title}
             </h2>
@@ -262,7 +338,7 @@ export function SettingsSheet({
           {current ? (
             <div className="settings-page space-y-6">
               {typeof current.render === 'function'
-                ? current.render(sub, (s) => onPage(`${current.id}:${s}`))
+                ? current.render(sub, (s) => go(`${current.id}:${s}`))
                 : current.render}
             </div>
           ) : (
@@ -278,7 +354,7 @@ export function SettingsSheet({
                         <li key={p.id}>
                           <button
                             type="button"
-                            onClick={() => onPage(p.id)}
+                            onClick={() => go(p.id)}
                             className="hover:bg-cell-hover text-body lg:text-subhead flex min-h-[50px] w-full items-center gap-3 px-4 text-left transition-colors lg:min-h-11"
                           >
                             <span

@@ -144,9 +144,10 @@ export const QUICK_PROMPTS = [
 /** Groupe de date d'une conversation (liste de gauche) : Aujourd'hui, Hier, 7 derniers jours, Plus ancien. */
 export function dayGroup(updatedAtS: number): string {
   const d = new Date(updatedAtS * 1000);
+  // Arrondi : un jour de changement d'heure dure 23 ou 25 h.
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  const days = Math.floor((today.getTime() - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
+  const days = Math.round((today.getTime() - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
   if (days <= 0) return "Aujourd'hui";
   if (days === 1) return 'Hier';
   if (days < 7) return '7 derniers jours';
@@ -165,5 +166,5 @@ export const aboveTabs = (view: View) =>
   view === 'chat'
     ? 'pb-2'
     : view === 'todo'
-      ? 'pb-[var(--toast-bottom,calc(env(safe-area-inset-bottom)+5.5rem))]'
+      ? 'above-add pb-[var(--toast-bottom,calc(env(safe-area-inset-bottom)+5.5rem))]'
       : 'pb-[calc(env(safe-area-inset-bottom)+5.5rem)]';

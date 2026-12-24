@@ -61,7 +61,7 @@ le Studio selon le mode. Les autres n'ont pas ce pont ; leurs propres garde-fous
 | Mode de Nova | Codex | Antigravity |
 |--------------|-------|-------------|
 | Demander | `sandbox_mode="read-only"` | `--mode plan`, seules `ls` et `git status` |
-| Auto | `sandbox_mode="workspace-write"` (projet, sans réseau) | `--mode accept-edits`, commandes de lecture (`READ_COMMANDS`) |
+| Équilibré | `sandbox_mode="workspace-write"` (projet, sans réseau) | `--mode accept-edits`, commandes de lecture (`READ_COMMANDS`) |
 | Sans limite | `sandbox_mode="danger-full-access"` | `--dangerously-skip-permissions` |
 
 Sans terminal, Antigravity refuse ce qui demanderait une validation et s'arrête : `run_antigravity` dit ce qu'il

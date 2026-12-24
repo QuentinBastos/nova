@@ -26,7 +26,8 @@ import {
   groupSummary,
 } from './agentEvents';
 import { chatRehypePlugins } from './safeMarkdown';
-import { cx } from './ui';
+import { cx, smoothScroll } from './ui';
+import { clockLabel } from './work/when';
 
 /** Envoie la réponse à une question ; vrai si elle est partie (en direct ou comme message suivant). */
 export type AnswerQuestion = (
@@ -134,14 +135,7 @@ function TaskCard({ task, steps, live }: { task: TaskEvent; steps: ToolEvent[]; 
         aria-expanded={steps.length ? open : undefined}
         className={cx('flex w-full items-start gap-3 text-left', !steps.length && 'cursor-default')}
       >
-        <span
-          className={cx(
-            'flex h-8 w-8 shrink-0 items-center justify-center rounded-full',
-            task.task_type === 'subagent'
-              ? 'bg-sys-purple/15 text-sys-purple'
-              : 'bg-sys-indigo/15 text-sys-indigo'
-          )}
-        >
+        <span className="bg-fill-2 text-label-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-full">
           <Icon className="h-3.5 w-3.5" aria-hidden />
         </span>
         <span className="min-w-0 flex-1">
@@ -229,7 +223,7 @@ export function QuestionCard({
     <div
       role="group"
       aria-label="Question de l’IA"
-      className="glass-thin rounded-card border-sys-blue/30 border px-4 py-3.5"
+      className="cell rounded-card border-sys-blue/30 border px-4 py-3.5"
     >
       <p className="text-sys-blue text-caption mb-2.5 flex items-center gap-1.5 font-semibold">
         <MessageCircleQuestion className="h-3.5 w-3.5" aria-hidden />
@@ -367,7 +361,7 @@ function FilesLine({ files }: { files: { path: string; action: string }[] }) {
         />
       </button>
       {open && (
-        <ul className="cell divide-separator mt-1 divide-y overflow-hidden rounded-[14px]">
+        <ul className="cell divide-inset mt-1 overflow-hidden rounded-[14px] [--sep-inset:14px]">
           {files.map((f) => (
             <li
               key={f.path}
@@ -435,7 +429,7 @@ export function AgentTimeline({
           <p key={it.id} className="text-sys-orange text-footnote px-1">
             Limite d’utilisation atteinte
             {it.event.resets_at
-              ? `, retour prévu vers ${new Date(it.event.resets_at * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`
+              ? `, retour prévu vers ${clockLabel(new Date(it.event.resets_at * 1000))}`
               : ''}
             .
           </p>
@@ -463,7 +457,7 @@ export function AgentTodos({ events, live }: { events: AgentEvent[]; live: boole
           // Ouverte en bas du fil, la liste passerait sous la zone de saisie : on la montre.
           if (!shown)
             requestAnimationFrame(() =>
-              box.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+              box.current?.scrollIntoView({ block: 'nearest', behavior: smoothScroll() })
             );
         }}
         aria-expanded={shown}

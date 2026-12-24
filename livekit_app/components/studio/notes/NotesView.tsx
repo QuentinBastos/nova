@@ -45,6 +45,7 @@ import { Sheet } from '../Sheet';
 import { errorText, httpMessage } from '../http';
 import { notesRehypePlugins } from '../safeMarkdown';
 import {
+  DialogButtons,
   GlassMenu,
   IconButton,
   MenuItem,
@@ -53,7 +54,9 @@ import {
   ModalDialog,
   SectionHeader,
   Segmented,
+  afterModal,
   cx,
+  isCoverEntry,
 } from '../ui';
 import { fold, shortDate, todoBucket, todoWhenLabel } from '../work/api';
 import { macNow } from '../work/clock';
@@ -672,7 +675,7 @@ function TodoDialog({
   const [busy, setBusy] = useState(false);
   const count = picked.filter(Boolean).length;
   return (
-    <ModalDialog labelledBy="note-todo" onClose={onClose} closeLabel="Annuler">
+    <ModalDialog back labelledBy="note-todo" onClose={onClose} closeLabel="Annuler">
       <h2 id="note-todo" className="text-title3 font-semibold">
         Ajouter à la Todo
       </h2>
@@ -685,6 +688,7 @@ function TodoDialog({
             <label className="hover:bg-fill-3 flex cursor-pointer items-start gap-3 rounded-[12px] px-2 py-2">
               <input
                 type="checkbox"
+                autoFocus={i === 0}
                 checked={picked[i]}
                 onChange={(e) =>
                   setPicked((p) => p.map((v, j) => (j === i ? e.target.checked : v)))
@@ -696,54 +700,44 @@ function TodoDialog({
           </li>
         ))}
       </ul>
-      <div className="flex justify-end gap-2">
-        <button
-          type="button"
-          className="bg-fill-3 text-label text-footnote h-9 rounded-full px-4 font-medium"
-          onClick={onClose}
-        >
-          Annuler
-        </button>
-        <button
-          type="button"
-          disabled={!count || busy}
-          className="bg-sys-blue-fill text-footnote h-9 rounded-full px-4 font-semibold text-white disabled:opacity-50"
-          onClick={async () => {
-            setBusy(true);
-            let done = 0;
-            for (const [i, text] of items.entries()) {
-              if (!picked[i]) continue;
-              const when = parseWhen(text, macNow());
-              try {
-                await call('/todos', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    title: when ? stripWhen(text, when.match) || text : text,
-                    remind_at: when?.remindAt ?? '',
-                    remind_ts: whenInstant(when),
-                    recur: when?.recur ?? '',
-                    recur_anchor: when?.recurAnchor ?? '',
-                    notes: `Depuis la note « ${title} »`,
-                    project: 'perso',
-                    note: noteId,
-                  }),
-                });
-                done++;
-              } catch (e) {
-                toast.error(`« ${text.slice(0, 40)} » non ajoutée : ${(e as Error).message}`);
-              }
+      <DialogButtons
+        label={`Ajouter${count ? ` (${count})` : ''}`}
+        disabled={!count}
+        busy={busy}
+        onCancel={onClose}
+        onAction={async () => {
+          setBusy(true);
+          let done = 0;
+          for (const [i, text] of items.entries()) {
+            if (!picked[i]) continue;
+            const when = parseWhen(text, macNow());
+            try {
+              await call('/todos', {
+                method: 'POST',
+                body: JSON.stringify({
+                  title: when ? stripWhen(text, when.match) || text : text,
+                  remind_at: when?.remindAt ?? '',
+                  remind_ts: whenInstant(when),
+                  recur: when?.recur ?? '',
+                  recur_anchor: when?.recurAnchor ?? '',
+                  notes: `Depuis la note « ${title} »`,
+                  project: 'perso',
+                  note: noteId,
+                }),
+              });
+              done++;
+            } catch (e) {
+              toast.error(`« ${text.slice(0, 40)} » non ajoutée : ${(e as Error).message}`);
             }
-            setBusy(false);
-            if (done)
-              toast.success(
-                `${done} tâche${done > 1 ? 's' : ''} ajoutée${done > 1 ? 's' : ''} à la Todo`
-              );
-            onClose();
-          }}
-        >
-          Ajouter{count ? ` (${count})` : ''}
-        </button>
-      </div>
+          }
+          setBusy(false);
+          if (done)
+            toast.success(
+              `${done} tâche${done > 1 ? 's' : ''} ajoutée${done > 1 ? 's' : ''} à la Todo`
+            );
+          onClose();
+        }}
+      />
     </ModalDialog>
   );
 }
@@ -855,10 +849,10 @@ function PageTasks({ noteId, title }: { noteId: string; title: string }) {
                 onClick={() => void toggle(t)}
                 className={cx(
                   'hit-44 relative flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border-2 transition-colors',
-                  t.done ? 'bg-sys-blue border-sys-blue' : 'border-label-3 hover:border-sys-blue'
+                  t.done ? 'bg-sys-green border-sys-green' : 'border-label-3 hover:border-label-2'
                 )}
               >
-                {t.done && <Check className="h-3.5 w-3.5 text-white" strokeWidth={3} />}
+                {t.done && <Check className="h-3 w-3 text-black" strokeWidth={3.5} />}
               </button>
               <button
                 type="button"
@@ -1052,17 +1046,12 @@ function PageTree({
   const rows = kids.get(parent) ?? [];
   if (!rows.length) return null;
   return (
-    <ul role={depth ? 'group' : 'tree'} aria-label={depth ? undefined : 'Pages'}>
+    <ul aria-label={depth ? undefined : 'Pages'}>
       {rows.map((n) => {
         const sub = kids.get(n.id)?.length ?? 0;
         const isOpen = expanded.has(n.id);
         return (
-          <li
-            key={n.id}
-            role="treeitem"
-            aria-expanded={sub ? isOpen : undefined}
-            aria-selected={openId === n.id}
-          >
+          <li key={n.id}>
             <div
               className={cx(
                 'group flex items-center gap-1 rounded-[10px] pr-1',
@@ -1070,23 +1059,26 @@ function PageTree({
               )}
               style={{ paddingLeft: depth * 14 }}
             >
-              <button
-                type="button"
-                onClick={() => sub && onToggle(n.id)}
-                aria-label={sub ? (isOpen ? 'Replier' : 'Déplier') : undefined}
-                tabIndex={sub ? 0 : -1}
-                className={cx(
-                  'text-label-3 flex h-8 w-6 shrink-0 items-center justify-center',
-                  !sub && 'pointer-events-none opacity-0'
-                )}
-              >
-                <ChevronRight
-                  className={cx('h-3.5 w-3.5 transition-transform', isOpen && 'rotate-90')}
-                />
-              </button>
+              {sub ? (
+                <button
+                  type="button"
+                  onClick={() => onToggle(n.id)}
+                  aria-expanded={isOpen}
+                  aria-label={`${isOpen ? 'Replier' : 'Déplier'} « ${n.title} »`}
+                  className="text-label-3 flex h-8 w-6 shrink-0 items-center justify-center"
+                >
+                  <ChevronRight
+                    className={cx('h-3.5 w-3.5 transition-transform', isOpen && 'rotate-90')}
+                    aria-hidden
+                  />
+                </button>
+              ) : (
+                <span aria-hidden className="h-8 w-6 shrink-0" />
+              )}
               <button
                 type="button"
                 onClick={() => onOpen(n.id)}
+                aria-current={openId === n.id ? 'page' : undefined}
                 className="flex min-h-9 min-w-0 flex-1 items-center gap-2 py-1 text-left lg:min-h-8"
               >
                 <span className="flex w-5 shrink-0 justify-center">
@@ -1097,7 +1089,9 @@ function PageTree({
                   <span
                     className={cx(
                       'h-1.5 w-1.5 shrink-0 rounded-full',
-                      n.step === 'error' ? 'bg-sys-red' : 'bg-sys-blue animate-pulse'
+                      n.step === 'error'
+                        ? 'bg-sys-red'
+                        : 'bg-sys-blue animate-pulse motion-reduce:animate-none'
                     )}
                     aria-label={STEP_LABEL[n.step]}
                   />
@@ -1150,7 +1144,7 @@ function MoveDialog({
     .filter((n) => !q.trim() || fold(n.title).includes(fold(q.trim())))
     .slice(0, 50);
   return (
-    <ModalDialog labelledBy="note-move" onClose={onClose} closeLabel="Annuler">
+    <ModalDialog back labelledBy="note-move" onClose={onClose} closeLabel="Annuler">
       <h2 id="note-move" className="text-title3 font-semibold">
         Déplacer « {note.title} »
       </h2>
@@ -1228,7 +1222,7 @@ function TrashDialog({
     void load();
   }, [load]);
   return (
-    <ModalDialog labelledBy="note-trash" onClose={onClose} closeLabel="Fermer">
+    <ModalDialog back labelledBy="note-trash" onClose={onClose} closeLabel="Fermer">
       <h2 id="note-trash" className="text-title3 font-semibold">
         Corbeille
       </h2>
@@ -1292,37 +1286,28 @@ function TrashDialog({
               : ''}{' '}
             pour de bon ? Impossible à annuler.
           </p>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              className="bg-fill-3 text-label text-footnote h-8 rounded-full px-3 font-medium"
-              onClick={() => setPurging(null)}
-            >
-              Annuler
-            </button>
-            <button
-              type="button"
-              className="text-footnote h-8 rounded-full bg-[#d70015] px-3 font-semibold text-white"
-              onClick={async () => {
-                try {
-                  await call(`/notes/trash/${purging.id}`, { method: 'DELETE' });
-                  toast.success('Page supprimée définitivement');
-                } catch (e) {
-                  toast.error((e as Error).message);
-                }
-                setPurging(null);
-                void load();
-              }}
-            >
-              Supprimer définitivement
-            </button>
-          </div>
+          <DialogButtons
+            danger
+            label="Supprimer définitivement"
+            onCancel={() => setPurging(null)}
+            onAction={async () => {
+              try {
+                await call(`/notes/trash/${purging.id}`, { method: 'DELETE' });
+                toast.success('Page supprimée définitivement');
+              } catch (e) {
+                toast.error((e as Error).message);
+              }
+              setPurging(null);
+              void load();
+            }}
+          />
         </div>
       )}
       <div className="flex justify-end">
         <button
           type="button"
-          className="bg-fill-3 text-label text-footnote h-9 rounded-full px-4 font-medium"
+          autoFocus
+          className="bg-fill-3 text-label text-footnote hit-44 relative h-9 rounded-full px-4 font-medium"
           onClick={onClose}
         >
           Fermer
@@ -1543,7 +1528,7 @@ function PageSheet({
     ...(note.photos.length ? [['photos', 'Photos']] : []),
   ] as [typeof tab, string][];
   const action =
-    'bg-fill-3 hover:bg-fill-2 text-label text-footnote inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 font-medium disabled:opacity-50';
+    'bg-fill-3 hover:bg-fill-2 text-label text-footnote hit-44 relative inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 font-medium disabled:opacity-50';
   const canEdit = !working && note.step !== 'recording';
   const fresh = written && note.title === 'Sans titre' && !note.markdown;
   const showBody = written || note.markdown || note.transcript;
@@ -1907,6 +1892,7 @@ function PageSheet({
         actions={pageActions}
         className="sticky top-0 z-[15] -mx-4 lg:hidden"
       />
+      <h1 className="sr-only">Page de notes</h1>
       <div className="pb-10">
         <nav
           aria-label="Chemin"
@@ -1989,7 +1975,7 @@ function PageSheet({
                     requestAnimationFrame(focusPageText);
                 });
             }}
-            className="text-label text-title1 placeholder:text-label-4 min-w-0 flex-1 bg-transparent font-bold tracking-tight outline-none"
+            className="text-label text-title1 placeholder:text-label-3 min-w-0 flex-1 bg-transparent font-bold tracking-tight outline-none"
           />
         </div>
 
@@ -2032,7 +2018,7 @@ function PageSheet({
               <div
                 className={cx(
                   'bg-sys-blue h-full rounded-full transition-all',
-                  note.step !== 'transcribing' && 'animate-pulse'
+                  note.step !== 'transcribing' && 'animate-pulse motion-reduce:animate-none'
                 )}
                 style={{
                   width: `${note.step === 'writing' ? 100 : Math.max(4, Math.round(note.progress * 100))}%`,
@@ -2323,6 +2309,7 @@ function PageSheet({
         )}
         {picking && (
           <ModalDialog
+            back
             labelledBy="note-icon"
             onClose={() => setPicking(false)}
             closeLabel="Annuler"
@@ -2331,10 +2318,11 @@ function PageSheet({
               Icône de la page
             </h2>
             <div className="grid grid-cols-8 gap-1">
-              {ICONS.map((ic) => (
+              {ICONS.map((ic, i) => (
                 <button
                   key={ic}
                   type="button"
+                  autoFocus={note.icon && ICONS.includes(note.icon) ? note.icon === ic : i === 0}
                   aria-label={ic}
                   aria-pressed={note.icon === ic}
                   onClick={() => {
@@ -2366,6 +2354,7 @@ function PageSheet({
         )}
         {confirmDelete && (
           <ModalDialog
+            back
             labelledBy="note-del"
             onClose={() => setConfirmDelete(false)}
             closeLabel="Annuler"
@@ -2381,38 +2370,32 @@ function PageSheet({
                 return `La page${with_} part${n ? 'ent' : ''} dans la corbeille : tu peux ${n ? 'les' : 'la'} restaurer pendant 30 jours.`;
               })()}
             </p>
-            <div className="flex justify-end gap-2">
-              <button type="button" className={action} onClick={() => setConfirmDelete(false)}>
-                Annuler
-              </button>
-              <button
-                type="button"
-                className="text-footnote h-9 rounded-full bg-[#d70015] px-4 font-semibold text-white"
-                onClick={() =>
-                  void run('delete', async () => {
-                    await call(`/notes/${id}`, { method: 'DELETE' });
-                    setConfirmDelete(false);
-                    toast.success('Page mise à la corbeille', {
-                      action: {
-                        label: 'Annuler',
-                        onClick: () =>
-                          void call(`/notes/trash/${id}/restore`, { method: 'POST' })
-                            .then(() => {
-                              onChanged();
-                              onOpen(id);
-                            })
-                            .catch((e: Error) => toast.error(e.message)),
-                      },
-                    });
-                    onChanged();
-                    if (note.parent && list.some((n) => n.id === note.parent)) onOpen(note.parent);
-                    else onBack();
-                  })
-                }
-              >
-                Supprimer
-              </button>
-            </div>
+            <DialogButtons
+              danger
+              label="Supprimer"
+              onCancel={() => setConfirmDelete(false)}
+              onAction={() =>
+                void run('delete', async () => {
+                  await call(`/notes/${id}`, { method: 'DELETE' });
+                  setConfirmDelete(false);
+                  toast.success('Page mise à la corbeille', {
+                    action: {
+                      label: 'Annuler',
+                      onClick: () =>
+                        void call(`/notes/trash/${id}/restore`, { method: 'POST' })
+                          .then(() => {
+                            onChanged();
+                            onOpen(id);
+                          })
+                          .catch((e: Error) => toast.error(e.message)),
+                    },
+                  });
+                  onChanged();
+                  if (note.parent && list.some((n) => n.id === note.parent)) onOpen(note.parent);
+                  else onBack();
+                })
+              }
+            />
           </ModalDialog>
         )}
       </div>
@@ -2435,7 +2418,7 @@ function NewRecordingDialog({
   const field =
     'bg-fill-3 text-label text-callout w-full rounded-[12px] px-3 py-2.5 outline-none focus:ring-2 focus:ring-sys-blue/50';
   return (
-    <ModalDialog labelledBy="new-note" onClose={onClose} closeLabel="Annuler">
+    <ModalDialog back labelledBy="new-note" onClose={onClose} closeLabel="Annuler">
       <h2 id="new-note" className="text-title3 font-semibold">
         Enregistrer un cours ou une réunion
       </h2>
@@ -2499,9 +2482,12 @@ type Hit = { id: string; snippet: string };
 
 function NotesViewInner({
   refresh,
+  shown,
   onRecording,
 }: {
   refresh: number;
+  /** Vue à l'écran ; pendant un enregistrement, elle reste montée, cachée derrière une autre. */
+  shown: boolean;
   /** Titre de l'enregistrement en cours (null sinon) : le Studio garde la vue montée et montre une pastille. */
   onRecording?: (title: string | null, halted: boolean) => void;
 }) {
@@ -2559,9 +2545,10 @@ function NotesViewInner({
     // Vue Notes cachée (enregistrement en cours sur un autre onglet) : l'historique appartient à l'autre vue.
     if (how === 'none' || st.view !== 'notes') return;
     if (validNoteId(st.note) === openId) return;
-    const next = { ...st, view: 'notes', note: openId };
+    // Sans la marque d'une feuille ou d'une fenêtre : en se refermant, elle déferait la page qui vient de s'ouvrir.
+    const next = { view: 'notes', note: openId };
     const url = openId ? pageHref(openId) : window.location.pathname;
-    if (how === 'push') window.history.pushState(next, '', url);
+    if (how === 'push' && !isCoverEntry(st)) window.history.pushState(next, '', url);
     else window.history.replaceState(next, '', url);
   }, [openId]);
   useEffect(() => {
@@ -2585,9 +2572,9 @@ function NotesViewInner({
   const startingRef = useRef(false);
   // Feuille de l'enregistrement : réduite, il continue.
   const [recorderOpen, setRecorderOpen] = useState(true);
-  const showRecorder = useCallback(() => {
-    // Revenu par la capsule d'une autre vue : l'entrée d'historique ne dit pas encore quelle page est ouverte, et
-    // refermer la feuille la fermerait avec elle.
+  // Revenu d'une autre vue pendant un enregistrement : l'entrée d'historique ne dit pas quelle page est ouverte, et
+  // refermer une feuille ou une fenêtre la fermerait avec elle.
+  const syncEntry = useCallback(() => {
     const st = window.history.state;
     const id = openIdRef.current;
     if (st?.view === 'notes' && validNoteId(st.note) !== id)
@@ -2596,8 +2583,18 @@ function NotesViewInner({
         '',
         id ? pageHref(id) : window.location.pathname
       );
-    setRecorderOpen(true);
   }, []);
+  // Au retour seulement : à l'ouverture, l'adresse demandée s'inscrit d'elle-même.
+  const wasShown = useRef(shown);
+  useEffect(() => {
+    // Après la lecture de l'historique : revenu par Retour, c'est l'entrée qui dit la page, pas l'inverse.
+    if (shown && !wasShown.current) setTimeout(syncEntry, 0);
+    wasShown.current = shown;
+  }, [shown, syncEntry]);
+  const showRecorder = useCallback(() => {
+    syncEntry();
+    setRecorderOpen(true);
+  }, [syncEntry]);
   useEffect(() => {
     const show = () => showRecorder();
     window.addEventListener('nova:recorder', show);
@@ -2893,6 +2890,11 @@ function NotesViewInner({
   );
 
   const found = (hits ?? []).flatMap((h) => byId.get(h.id) ?? []);
+  const said =
+    hits !== null &&
+    (found.length
+      ? `Recherche, pages trouvées : ${found.length}`
+      : 'Recherche, aucune page trouvée');
   const results = hits !== null && (
     <section aria-label="Résultats">
       {heading(
@@ -3084,7 +3086,10 @@ function NotesViewInner({
           <div className="min-h-0 overflow-y-auto pr-1 pb-6">{nav}</div>
         </div>
       </aside>
-      <div className="mx-auto w-full max-w-3xl min-w-0">
+      <div className="relative mx-auto w-full max-w-3xl min-w-0">
+        <p role="status" className="sr-only">
+          {said}
+        </p>
         {/* Cachée pendant une recherche, pas démontée : un texte pas encore enregistré ne se perd pas. */}
         {openId && (
           <div className={results ? 'hidden' : 'contents'}>
@@ -3150,7 +3155,11 @@ function NotesViewInner({
         <NewRecordingDialog
           subjects={subjects}
           onClose={() => setRecordDialog(false)}
-          onStart={(title, subject) => void startRecording(title, subject, null)}
+          onStart={(title, subject) => {
+            setRecordDialog(false);
+            // La feuille de l'enregistrement pose sa propre entrée d'historique : celle-ci part d'abord.
+            afterModal(() => void startRecording(title, subject, null));
+          }}
         />
       )}
       {trashOpen && (

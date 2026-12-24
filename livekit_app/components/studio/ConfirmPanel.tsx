@@ -246,5 +246,5 @@ export function ConfirmPanel({
       </div>,
       document.body
     );
-  return <div className={cx('px-4 lg:px-8 lg:pb-2', aboveTabs(view))}>{card}</div>;
+  return <div className={cx('above-tabs px-4 lg:px-8 lg:pb-2', aboveTabs(view))}>{card}</div>;
 }

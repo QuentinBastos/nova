@@ -1,6 +1,6 @@
 'use client';
 
-// Réglages > IA locale et cloud : machine détectée, modèle conseillé, commandes d'installation d'Ollama et
+// Réglages > IA locale : machine détectée, modèle conseillé, commandes d'installation d'Ollama et
 // du modèle, état de Claude Code et des clés cloud. Le choix se change par l'assistant de configuration.
 import { useCallback, useEffect, useState } from 'react';
 import { Copy, RefreshCw } from 'lucide-react';
@@ -83,7 +83,7 @@ export function AiGuideSection({ open }: { open: boolean }) {
         }
       >
         <span id="settings-ai" className="text-label-2 text-footnote font-semibold uppercase">
-          IA locale et cloud
+          IA locale
         </span>
       </SectionHeader>
       {!hw ? (
@@ -97,7 +97,7 @@ export function AiGuideSection({ open }: { open: boolean }) {
           <ModelChoices hw={hw} value={model} />
           {!hw.ollama.installed && (
             <div className="space-y-1.5">
-              <p className="text-label text-subhead">
+              <p className="text-label text-body lg:text-subhead">
                 1. {hw.install.title} ({hw.install.note})
               </p>
               <Command text={hw.install.command} />
@@ -112,7 +112,7 @@ export function AiGuideSection({ open }: { open: boolean }) {
             (!hw.ollama.installed || (hw.ollama.running && !installed.has(model))) &&
             setup?.current.default_mode !== 'claude' && (
               <div className="space-y-1.5">
-                <p className="text-label text-subhead">
+                <p className="text-label text-body lg:text-subhead">
                   {hw.ollama.installed ? '' : '2. '}Télécharger le modèle choisi ({model}) et celui
                   de la recherche dans la mémoire
                 </p>
@@ -122,7 +122,7 @@ export function AiGuideSection({ open }: { open: boolean }) {
               </div>
             )}
           <div className="border-separator space-y-1 border-t pt-3">
-            <p className="text-label text-subhead">Cloud</p>
+            <p className="text-label text-body lg:text-subhead">Cloud</p>
             <p className="text-label-2 text-footnote [overflow-wrap:anywhere]">
               Claude Code :{' '}
               {setup?.tools.claude
@@ -139,7 +139,7 @@ export function AiGuideSection({ open }: { open: boolean }) {
           <button
             type="button"
             onClick={() => window.dispatchEvent(new Event('nova:reconfigure'))}
-            className="hit-44 text-sys-blue text-subhead relative font-semibold"
+            className="hit-44 text-sys-blue text-body lg:text-subhead relative font-semibold"
           >
             Changer de modèle ou d’IA…
           </button>

@@ -86,7 +86,7 @@ export function LocalModelCard({
   const pct = pull && pull.total > 0 ? Math.round((pull.completed / pull.total) * 100) : 0;
 
   return (
-    <div className="glass-thin rounded-card mb-6 px-4 py-3.5" role="status">
+    <div className="cell rounded-card mb-6 px-4 py-3.5" role="status">
       <p className="text-subhead lg:text-footnote text-label font-semibold">
         {chatMissing
           ? 'Le modèle de l’IA locale n’est pas encore téléchargé'

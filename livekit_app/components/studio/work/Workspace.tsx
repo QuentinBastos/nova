@@ -19,7 +19,17 @@ import { BarActions, PageHeader } from '../PageHeader';
 import { errorText } from '../http';
 import { TAILSCALE_ANDROID, canOpenTailscale } from '../offline';
 import { useProfile } from '../profile';
-import { GlassMenu, IconButton, MenuItem, MenuLabel, MenuSeparator, Segmented, cx } from '../ui';
+import {
+  GlassMenu,
+  IconButton,
+  MenuItem,
+  MenuLabel,
+  MenuSeparator,
+  Segmented,
+  cx,
+  useCovers,
+  useSheetDrag,
+} from '../ui';
 import { Board } from './Board';
 import { TodoRail } from './TodoRail';
 import {
@@ -352,7 +362,7 @@ function TicketsViewInner({
           </div>
         )}
 
-        <div className="lg:min-h-0 lg:flex-1 lg:pb-5">
+        <div className="board-page lg:min-h-0 lg:flex-1 lg:pb-5">
           {error && !board ? (
             <p className="text-sys-red text-subhead mt-16 text-center">
               {data.boardOffline ? 'Hors connexion' : 'GitHub injoignable'} : {error}
@@ -575,6 +585,8 @@ function TicketCreate({ onDone }: { onDone: (n?: number) => void }) {
   const [kind, setKind] = useState<'' | 'bug' | 'enhancement' | 'plan'>('');
   const [parent, setParent] = useState('');
   const [busy, setBusy] = useState(false);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  useCovers();
   // Échap ferme aussi quand le focus est sorti des champs (clic dans une zone vide de la feuille).
   // Fermer sans créer (Échap, voile touché par erreur) : on demande avant de perdre ce qui est écrit.
   const dirty = [title, body, steps, parent].some((x) => x.trim() !== '');
@@ -598,9 +610,12 @@ function TicketCreate({ onDone }: { onDone: (n?: number) => void }) {
   }, []);
   const cancel = () => {
     if (!dirty || window.confirm('Abandonner ce nouveau ticket ?')) closeThen(() => onDone());
+    // Gardé : tirée vers le bas, la feuille reprend sa place.
+    else if (formRef.current) formRef.current.style.transform = '';
   };
   const cancelRef = useRef(cancel);
   cancelRef.current = cancel;
+  const drag = useSheetDrag(formRef, cancel);
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
   useEffect(() => {
@@ -663,7 +678,7 @@ function TicketCreate({ onDone }: { onDone: (n?: number) => void }) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center"
+      className="animate-fade fixed inset-0 z-50 flex items-end justify-center lg:items-center"
       role="dialog"
       aria-modal
       aria-labelledby="ticket-create-title"
@@ -685,30 +700,37 @@ function TicketCreate({ onDone }: { onDone: (n?: number) => void }) {
     >
       <button
         tabIndex={-1}
-        className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
+        className="absolute inset-0 bg-black/60"
         onClick={cancel}
         aria-label="Fermer"
       />
       <form
+        ref={formRef}
         onSubmit={(e) => {
           e.preventDefault();
           void submit();
         }}
-        className="glass-thick animate-rise relative w-full max-w-lg space-y-3 rounded-t-[28px] p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:rounded-[28px]"
+        className="glass-thick animate-sheet-up lg:animate-rise relative max-h-[92dvh] w-full max-w-lg space-y-3 overflow-y-auto overscroll-contain rounded-t-[28px] px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] lg:rounded-[28px]"
       >
-        <span className="bg-fill mx-auto -mt-2 mb-1 block h-1.5 w-10 rounded-full sm:hidden" />
-        <div className="flex items-center justify-between">
-          <h2 id="ticket-create-title" className="text-label text-headline font-semibold">
-            Nouveau ticket
-          </h2>
-          <button
-            type="button"
-            onClick={cancel}
-            aria-label="Fermer"
-            className="bg-fill-2 text-label-2 hit-44 relative flex h-8 w-8 items-center justify-center rounded-full"
-          >
-            <X className="h-4 w-4" />
-          </button>
+        <div {...drag} className="touch-none lg:touch-auto">
+          <div aria-hidden className="bg-fill mx-auto mt-2 h-[5px] w-9 rounded-full lg:hidden" />
+          <div className="grid grid-cols-[40px_minmax(0,1fr)_40px] items-center gap-2 pt-2 lg:pt-3">
+            <span />
+            <h2
+              id="ticket-create-title"
+              className="text-label text-headline lg:text-subhead truncate text-center font-semibold"
+            >
+              Nouveau ticket
+            </h2>
+            <button
+              type="button"
+              onClick={cancel}
+              aria-label="Fermer"
+              className="glass glass-press text-label hit-44 relative flex h-10 w-10 items-center justify-center justify-self-end rounded-full lg:h-9 lg:w-9"
+            >
+              <X className="h-[18px] w-[18px]" aria-hidden />
+            </button>
+          </div>
         </div>
         <input
           autoFocus
@@ -761,7 +783,7 @@ function TicketCreate({ onDone }: { onDone: (n?: number) => void }) {
         <button
           type="submit"
           disabled={busy || !title.trim()}
-          className="btn-tint flex h-11 w-full items-center justify-center gap-2 rounded-full text-[15px] font-semibold"
+          className="btn-tint text-headline flex h-[50px] w-full items-center justify-center gap-2 rounded-full font-semibold lg:h-10 lg:text-[15px]"
         >
           {busy && <Loader2 className="h-4 w-4 animate-spin" />}
           Créer le ticket

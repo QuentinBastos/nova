@@ -1,7 +1,5 @@
 'use client';
 
-import { Container } from 'lucide-react';
-
 // Alerte « Docker tourne déjà » : texte en haut, jauge de RAM, choix en bas.
 // Rendue par toast.custom, donc sans le gabarit de sonner (titre et bouton sur une ligne).
 
@@ -23,52 +21,38 @@ export function DockerWarning({
   const overflow = docker + LOCAL_AI_GB >= TOTAL_GB;
 
   return (
-    <div className="w-[min(380px,calc(100vw-2rem))] rounded-2xl bg-zinc-950 p-4 text-zinc-100 shadow-2xl ring-1 ring-amber-500/30">
-      <div className="flex items-start gap-3">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 ring-1 ring-amber-500/30">
-          <Container className="h-4.5 w-4.5 text-amber-400" />
-        </div>
-        <div className="min-w-0">
-          <p className="text-sm font-semibold">Docker tourne déjà</p>
-          <p className="mt-1 text-xs leading-relaxed text-zinc-400">
-            Il garde {docker} Go de RAM. L’IA Mac en demande {LOCAL_AI_GB} de plus : le Mac va
-            saturer et tout ralentir. Laisse-la coupée, Nova passe par Claude en attendant.
-          </p>
-        </div>
-      </div>
+    <div className="glass-thick w-[min(380px,calc(100vw-2rem))] rounded-[22px] p-4">
+      <p className="text-label text-headline lg:text-subhead font-semibold">Docker tourne déjà</p>
+      <p className="text-label-2 text-subhead lg:text-footnote mt-1">
+        Il garde {docker} Go de RAM. L’IA Mac en demande {LOCAL_AI_GB} de plus : le Mac va saturer
+        et tout ralentir. Laisse-la coupée, Nova passe par Claude en attendant.
+      </p>
 
-      <div className="mt-3.5">
-        <div className="flex h-2 overflow-hidden rounded-full bg-white/8">
-          <div className="bg-amber-500" style={{ width: `${dockerPct}%` }} />
-          <div className="bg-fuchsia-500" style={{ width: `${aiPct}%` }} />
-        </div>
-        <div className="mt-1.5 flex items-center justify-between text-[10px] text-zinc-500">
-          <span className="flex items-center gap-3">
-            <span className="flex items-center gap-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-              Docker {docker} Go
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="h-1.5 w-1.5 rounded-full bg-fuchsia-500" />
-              IA Mac ~{LOCAL_AI_GB} Go
-            </span>
-          </span>
-          <span className={overflow ? 'font-medium text-amber-400' : ''}>
-            {docker + LOCAL_AI_GB} / {TOTAL_GB} Go
-          </span>
-        </div>
+      <div className="bg-fill-2 mt-3.5 flex h-1.5 overflow-hidden rounded-full" aria-hidden>
+        <div className="bg-label-2" style={{ width: `${dockerPct}%` }} />
+        <div className="bg-sys-orange" style={{ width: `${aiPct}%` }} />
       </div>
+      <p className="text-label-2 text-footnote mt-1.5 flex justify-between gap-3 tabular-nums">
+        <span>
+          Docker {docker} Go, IA Mac ~{LOCAL_AI_GB} Go
+        </span>
+        <span className={overflow ? 'text-sys-orange font-medium' : ''}>
+          {docker + LOCAL_AI_GB} / {TOTAL_GB} Go
+        </span>
+      </p>
 
-      <div className="mt-4 grid grid-cols-2 gap-2">
+      <div className="mt-4 flex flex-col gap-2">
         <button
+          type="button"
           onClick={onKeepOff}
-          className="rounded-lg bg-white/8 px-3 py-2 text-xs font-medium text-zinc-100 ring-1 ring-white/10 transition hover:bg-white/12"
+          className="btn-tint text-headline h-11 rounded-full font-semibold lg:h-9 lg:text-[14px]"
         >
           Laisser coupée
         </button>
         <button
+          type="button"
           onClick={onForce}
-          className="rounded-lg bg-amber-500 px-3 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-amber-400"
+          className="text-label-2 text-subhead hover:text-label hit-44 relative mx-auto min-h-9 px-4 transition-colors"
         >
           Allumer quand même
         </button>

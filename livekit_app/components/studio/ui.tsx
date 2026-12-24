@@ -8,9 +8,10 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, type LucideIcon } from 'lucide-react';
+import { Check, Loader2, type LucideIcon } from 'lucide-react';
 
 // Primitives « liquid glass » du Studio. Les matériaux (glass, glass-thick, glass-thin,
 // glass-selected, btn-tint) et les couleurs système (sys-*, label-*, fill-*) vivent dans
@@ -249,7 +250,7 @@ export function SectionHeader({
         className
       )}
     >
-      <h3 className="text-label-2 text-[12px] font-semibold">{children}</h3>
+      <h3 className="text-label-2 text-footnote font-semibold lg:text-[12px]">{children}</h3>
       {aside && <span className="ml-auto">{aside}</span>}
     </div>
   );
@@ -870,12 +871,97 @@ function returnTo(opener: HTMLElement | null) {
   };
 }
 
+// Feuilles et fenêtres ouvertes par-dessus la page : une demande de validation passe devant elles (NovaStudio).
+let covers = 0;
+const coverWatchers = new Set<() => void>();
+const countCover = (d: 1 | -1) => {
+  covers += d;
+  for (const fn of coverWatchers) fn();
+};
+/** Compte ce composant parmi ce qui couvre la page, tant qu'il est monté (et `active`). */
+export function useCovers(active = true) {
+  useEffect(() => {
+    if (!active) return;
+    countCover(1);
+    return () => countCover(-1);
+  }, [active]);
+}
+export const useCovered = () =>
+  useSyncExternalStore(
+    (fn) => {
+      coverWatchers.add(fn);
+      return () => coverWatchers.delete(fn);
+    },
+    () => covers > 0,
+    () => false
+  );
+
+/** Défilement doux, sauf pour qui a demandé moins d'animations. */
+export const smoothScroll = (): ScrollBehavior =>
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+
+/** Entrée d'historique posée par ce qui couvre la page (feuille, fenêtre, Réglages, fiche d'un ticket, tiroir) : une vue ou une page
+ *  ouverte par-dessus prend sa place, au lieu de s'empiler sur une feuille refermée. */
+export const isCoverEntry = (state: unknown) => {
+  const s = state as Record<string, unknown> | null;
+  return Boolean(s && (s.drawer || s.sheet || s.modal || s.settings || s.sheetId));
+};
+
+/** Bas d'une fenêtre de confirmation : l'action, puis « Annuler », assez grands pour le pouce. */
+export function DialogButtons({
+  label,
+  onAction,
+  onCancel,
+  danger = false,
+  disabled = false,
+  busy = false,
+}: {
+  label: string;
+  onAction: () => void;
+  onCancel: () => void;
+  /** Suppression : rouge plein, et le focus part sur « Annuler ». */
+  danger?: boolean;
+  disabled?: boolean;
+  busy?: boolean;
+}) {
+  return (
+    <div className="flex flex-col gap-2.5 pt-2">
+      <button
+        type="button"
+        disabled={disabled || busy}
+        onClick={onAction}
+        className={cx(
+          'text-headline flex h-[50px] items-center justify-center gap-2 rounded-full px-5 font-semibold disabled:opacity-50 lg:h-10 lg:text-[15px]',
+          danger ? 'bg-[#d70015] text-white' : 'btn-tint'
+        )}
+      >
+        {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden />}
+        {label}
+      </button>
+      <button
+        type="button"
+        autoFocus={danger}
+        disabled={busy}
+        onClick={onCancel}
+        className="text-label-2 text-subhead hover:text-label hit-44 relative mx-auto min-h-9 px-4 transition-colors disabled:opacity-50"
+      >
+        Annuler
+      </button>
+    </div>
+  );
+}
+
 /** Fenêtre de choix au-dessus de tout (Réglages compris) : feuille du bas au téléphone, centrée ailleurs. Le voile
  *  et Échap la ferment (onClose) ; Tab tourne dans la fenêtre, et le focus revient à ce qui l'a ouverte. */
 /** Lance `then` une fois la fenêtre (`back`) fermée et son entrée d'historique partie : ouvrir une vue ou une fiche
  *  pose la sienne, qui se mêlerait sinon à ce retour. */
 export function afterModal(then: () => void) {
   if (!window.history.state?.modal) return then();
+  afterBack(then);
+}
+
+/** Lance `then` au prochain retour arrière : ce qui se ferme retire d'abord ses entrées d'historique. */
+export function afterBack(then: () => void) {
   const go = () => {
     window.clearTimeout(fallback);
     window.removeEventListener('popstate', go);
@@ -904,6 +990,7 @@ export function ModalDialog({
   back?: boolean;
   children: React.ReactNode;
 }) {
+  useCovers();
   const panelRef = useRef<HTMLDivElement | null>(null);
   const [token] = useState(() => `modal-${Math.random().toString(36).slice(2)}`);
   const mounted = useRef(0);
@@ -962,7 +1049,7 @@ export function ModalDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-end justify-center sm:items-center"
+      className="fixed inset-0 z-[60] flex items-end justify-center lg:items-center"
       role="dialog"
       aria-modal="true"
       aria-labelledby={labelledBy}
@@ -976,7 +1063,7 @@ export function ModalDialog({
       />
       <div
         ref={panelRef}
-        className="glass-thick animate-sheet-up sm:animate-rise relative max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto overscroll-contain rounded-t-[28px] px-6 pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:rounded-[28px]"
+        className="glass-thick animate-sheet-up lg:animate-rise relative max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto overscroll-contain rounded-t-[28px] px-6 pt-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] lg:rounded-[28px]"
       >
         {children}
       </div>

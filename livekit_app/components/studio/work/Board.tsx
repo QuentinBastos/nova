@@ -23,6 +23,7 @@ import {
   MenuSeparator,
   SectionHeader,
   cx,
+  smoothScroll,
 } from '../ui';
 import { type OpenMenu, usePressMenu } from '../usePressMenu';
 import { prSpoken } from './PullRequests';
@@ -378,7 +379,7 @@ export function Board({
     return () => window.removeEventListener('resize', measureEdges);
   });
   const scrollCols = (dir: 1 | -1) =>
-    colsRef.current?.scrollBy({ left: dir * 300, behavior: 'smooth' });
+    colsRef.current?.scrollBy({ left: dir * 300, behavior: smoothScroll() });
 
   return (
     <div className="relative lg:h-full lg:min-h-0">
