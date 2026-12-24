@@ -200,30 +200,46 @@ def _under(repo: Path, path: Path) -> Path | None:
 _IN_TEXT = re.compile(r"(?<![\w:/.~\\-])~?(?:/(?:[\w.@+-]|\\[^\w\n])+)+")
 
 
-def localize(wt: dict[str, Any], text: str) -> str:
+# Sous Windows : lecteur, barres dans les deux sens, et « \\ » n'échappe rien.
+_IN_TEXT_WIN = re.compile(r"(?<!\w)(?:[A-Za-z]:|~)(?:[\\/]+[\w.@+~-]+)+")
+
+
+def is_path(text: str) -> bool:
+    """Commence comme un chemin complet, ou du dossier personnel."""
+    return text.startswith(("/", "~")) or re.match(r"[A-Za-z]:[\\/]", text) is not None
+
+
+def localize(wt: dict[str, Any], text: str, windows: bool = os.name == "nt") -> str:
     """Consigne pour l'IA : les chemins du projet d'origine y deviennent ceux de la copie."""
     def shell(path: str) -> str:
         return re.sub(r"([^\w/.~-])", r"\\\1", path)
 
     repo, home = wt["repo"], str(Path.home())
     for written in [repo, "~" + repo[len(home):]] if repo.startswith(home + os.sep) else [repo]:
-        # Tel quel, ou échappé comme dans un terminal (« Mon\\ projet »). Ni un dossier voisin (« site.fr » à côté de
-        # « site »), ni la fin d'un autre chemin.
-        for old, new in {written: wt["path"], shell(written): shell(wt["path"])}.items():
-            text = re.sub(rf"(?<![\w.~-]){re.escape(old)}(?![\w-]|\.\w)", lambda _m, n=new: n, text)
+        if windows:   # même dossier quelles que soient la casse et les barres
+            forms = {r"[\\/]+".join(map(re.escape, re.split(r"[\\/]+", written))): wt["path"]}
+        else:   # tel quel, ou échappé comme dans un terminal (« Mon\\ projet »)
+            forms = {re.escape(written): wt["path"], re.escape(shell(written)): shell(wt["path"])}
+        for old, new in forms.items():
+            # Ni un dossier voisin (« site.fr » à côté de « site »), ni la fin d'un autre chemin.
+            text = re.sub(rf"(?<![\w.~-]){old}(?![\w-]|\.\w)", lambda _m, n=new: n, text,
+                          flags=re.IGNORECASE if windows else 0)
 
     def other(m: re.Match[str]) -> str:
         """Même projet écrit autrement (lien, casse) : l'IA irait sinon travailler dans l'original."""
         written = m.group(0)
         end = written[len(written.rstrip(".")):]
-        plain = re.sub(r"\\(.)", r"\1", written.removesuffix(end) if end else written)
+        plain = written.removesuffix(end) if end else written
+        escaped = not windows and "\\" in plain
+        if escaped:
+            plain = re.sub(r"\\(.)", r"\1", plain)
         rel = _under(Path(repo), Path(os.path.expanduser(plain)))
         if rel is None:
             return written
         moved = str(Path(wt["path"]) / rel)
-        return (shell(moved) if "\\" in written else moved) + end
+        return (shell(moved) if escaped else moved) + end
 
-    return _IN_TEXT.sub(other, text)
+    return (_IN_TEXT_WIN if windows else _IN_TEXT).sub(other, text)
 
 
 def note(wt: dict[str, Any]) -> str:

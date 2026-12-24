@@ -421,12 +421,13 @@ def test_reprise_ratee_puis_refaite(projet, copie):
 def test_projet_ecrit_par_un_lien_ou_une_autre_casse(projet, copie, tmp_path):
     lien = tmp_path / "raccourci"
     lien.symlink_to(projet)
-    assert worktrees.localize(copie, f"corrige {lien}/app/a.txt.") == f"corrige {copie['path']}/app/a.txt."
-    assert worktrees.translate(copie, f"{lien}/app") == f"{copie['path']}/app"
+    cible = Path(copie["path"]) / "app"
+    assert worktrees.localize(copie, f"corrige {lien}/app/a.txt.") == f"corrige {cible / 'a.txt'}."
+    assert worktrees.translate(copie, f"{lien}/app") == str(cible)
     assert worktrees.localize(copie, "voir https://ex.org/a et ~30 euros") == "voir https://ex.org/a et ~30 euros"
     assert worktrees.translate(copie, "~30 euros") == "~30 euros"
     casse = str(projet).replace("Mon projet", "MON PROJET")
-    if Path(casse).is_dir():
+    if os.name != "nt" and Path(casse).is_dir():
         assert worktrees.localize(copie, f"cat {casse}/a".replace(" P", "\\ P")) == f"cat {copie['path']}/a"
 
 
@@ -455,8 +456,23 @@ def test_projet_deplace_ou_copie_deja_retiree(projet, copie):
     ("cat {shell}/a.txt", "cat {copie}/a.txt"),
 ])
 def test_chemins_dans_une_consigne(projet, copie, texte, attendu):
+    if os.name == "nt" and "{shell}" in texte:
+        pytest.skip("« \\ » n'échappe rien sous Windows")
     mots = {"repo": copie["repo"], "copie": copie["path"], "shell": copie["repo"].replace(" ", "\\ ")}
     assert worktrees.localize(copie, texte.format(**mots)) == attendu.format(**mots)
+
+
+@pytest.mark.parametrize("texte, attendu", [
+    (r"lis C:\dev\Mon projet\a.txt.", r"lis D:\copies\mon-projet\a.txt."),
+    (r"lis c:/DEV/mon projet/a.txt", r"lis D:\copies\mon-projet/a.txt"),
+    (r"voir C:\dev\Mon projet.fr\a", r"voir C:\dev\Mon projet.fr\a"),
+    (r"voir https://ex.org/a et C:\autre\a", r"voir https://ex.org/a et C:\autre\a"),
+])
+def test_chemins_windows_dans_une_consigne(texte, attendu):
+    """Essayé sur tous les systèmes : autre casse, barres dans l'autre sens, dossier voisin."""
+    wt = {"repo": r"C:\dev\Mon projet", "path": r"D:\copies\mon-projet"}
+    assert worktrees.localize(wt, texte, windows=True) == attendu
+    assert worktrees.is_path(r"C:\dev\a") and worktrees.is_path("c:/dev") and not worktrees.is_path("C: une note")
 
 
 # ---------------------------------------------------------------- dans une conversation de Nova
@@ -531,7 +547,7 @@ def test_conversation_dans_sa_copie(nova, projet, monkeypatch):
     cid = nova.ouvrir().json()["conversation_id"]
     copie = nova.meta(cid)["worktree"]["path"]
     recu = tour(nova, monkeypatch, cid, f"corrige {projet}/app/a.txt", Mode.CLAUDE,
-                lambda p: (p / "app" / "a.txt").write_text("corrigé\n"))
+                lambda p: (p / "app" / "a.txt").write_text("corrigé\n", encoding="utf-8"))
     # Le chemin du projet cité dans le message désigne le même fichier, dans la copie.
     assert recu["project"] == copie and recu["task"] == f"corrige {copie}/app/a.txt" and copie in recu["hint"]
     assert (projet / "app" / "a.txt").read_text().startswith("un")
@@ -546,7 +562,7 @@ def test_conversation_dans_sa_copie(nova, projet, monkeypatch):
     assert "corrigé" in nova.client.get(f"/api/conversations/{cid}/diff?file=app/a.txt").json()["diff"]
 
     r = nova.agir(cid, "merge")
-    assert r.json()["merged"] and (projet / "app" / "a.txt").read_text() == "corrigé\n"
+    assert r.json()["merged"] and (projet / "app" / "a.txt").read_text(encoding="utf-8") == "corrigé\n"
     # La suite travaille dans le projet, avec une session neuve : celle d'avant vivait dans la copie.
     recu = tour(nova, monkeypatch, cid, "et maintenant ?", Mode.CLAUDE)
     assert recu["project"] == str(projet) and recu["session_id"] is None and "hint" not in recu
@@ -571,11 +587,11 @@ def test_modele_local_commande_dans_la_copie(nova, projet):
     copie = wt["path"]
     assert _in_copy(wt, "run_shell", {"command": "ls"}) == {"command": "ls", "cwd": copie}
     a = _in_copy(wt, "run_shell", {"command": f"cat {projet}/app/a.txt", "cwd": f"{projet}/app"})
-    assert a == {"command": f"cat {copie}/app/a.txt", "cwd": f"{copie}/app"}
+    assert a == {"command": f"cat {copie}/app/a.txt", "cwd": str(Path(copie) / "app")}
     # Chemins dans des listes : l'original ne bouge pas non plus.
-    assert _in_copy(wt, "files_trash", {"paths": [f"{projet}/x"], "n": 1}) == {"paths": [f"{copie}/x"], "n": 1}
+    assert _in_copy(wt, "files_trash", {"paths": [f"{projet}/x"], "n": 1}) == {"paths": [str(Path(copie) / "x")], "n": 1}
     assert _in_copy(wt, "files_move_batch", {"operations": [{"src": f"{projet}/a", "dst": f"{projet}/b"}]}) == {
-        "operations": [{"src": f"{copie}/a", "dst": f"{copie}/b"}]}
+        "operations": [{"src": str(Path(copie) / "a"), "dst": str(Path(copie) / "b")}]}
     # Un texte n'est pas un chemin, même s'il commence comme un chemin.
     for texte in (f"{projet}/a.py : à revoir\nhttps://ex.org/b/../c", "~~barré~~", "~30 euros"):
         assert _in_copy(wt, "note_append", {"markdown": texte, "query": texte}) == {"markdown": texte, "query": texte}

@@ -2084,7 +2084,7 @@ def _in_copy(wt: dict[str, Any], name: str, args: dict[str, Any]) -> dict[str, A
         return {**args, key: here, "task": worktrees.localize(wt, str(args.get("task") or ""))}
     def moved(v: Any, key: str) -> Any:
         if isinstance(v, str):   # un texte libre qui commence par un chemin n'en est pas un
-            return worktrees.translate(wt, v) if _PATH_ARG.search(key) and v.startswith(("/", "~")) else v
+            return worktrees.translate(wt, v) if _PATH_ARG.search(key) and worktrees.is_path(v) else v
         if isinstance(v, list):
             return [moved(x, key) for x in v]
         return {k: moved(x, k) for k, x in v.items()} if isinstance(v, dict) else v
