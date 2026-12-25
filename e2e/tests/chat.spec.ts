@@ -138,6 +138,36 @@ test("outils de Nova : une ligne au-dessus de la réponse, un refus visible sans
   await expect(page.getByText("memory_search, 120 ms")).toBeVisible();
 });
 
+test("sous-agent : ses lectures tiennent sur une ligne, sa conclusion se lit au toucher", async ({
+  page,
+}) => {
+  const etape = (state: string, reste: object = {}) => ({
+    type: "tool",
+    name: "explore",
+    state,
+    ...reste,
+  });
+  await reponse(page, [
+    { type: "start", engine: "PC à GPU", model: "modele-essai" },
+    etape("running", { args: { task: "Comprendre le module de paiement" } }),
+    etape("progress", { text: "cherche dans tes fichiers · paiement" }),
+    etape("progress", { text: "lit un document · paiement.py (2)" }),
+    etape("done", {
+      ms: 42000,
+      preview: "Conclusion du sous-agent (2 lectures) :\nTout part de payer().",
+    }),
+    { type: "token", text: "Le paiement part de payer()." },
+    { type: "done", engine: "PC à GPU", model: "modele-essai" },
+  ]);
+  await page.getByRole("button", { name: /^1 outil/ }).click();
+  const ligne = page.getByRole("button", {
+    name: /^Sous-agent : Comprendre le module de paiement/,
+  });
+  await expect(ligne).toHaveCount(1);
+  await ligne.click();
+  await expect(page.getByText("Tout part de payer().")).toBeVisible();
+});
+
 test("récit d’une IA de code : replié, mais sa question et la limite restent visibles", async ({
   page,
 }) => {

@@ -13,6 +13,7 @@ import re
 import shutil
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -34,7 +35,19 @@ from mcp_servers.claude_delegate import _SHELL_RC_FILES, DATA_RULE
 from mcp_servers.registry import _OVERWRITE_TOOLS, REGISTRY, _is_destructive_shell, parse_args
 from mcp_servers.registry import call as call_tool
 
-from . import agent_events, ai_sessions, awaiting, compaction, llm, oskit, session_info, skills, work, worktrees
+from . import (
+    agent_events,
+    ai_sessions,
+    awaiting,
+    compaction,
+    explore,
+    llm,
+    oskit,
+    session_info,
+    skills,
+    work,
+    worktrees,
+)
 from .config import Settings, expand, settings
 from .events import Sender, current_conversation, current_permission_mode, progress_sink, waiting_for_user
 from .llm import EngineError
@@ -392,6 +405,7 @@ _TOOL_LABELS = {
     "delegate_to_gemini": "passe la main à Gemini",
     "bitwarden_unlock": "attend ton mot de passe Bitwarden (fenêtre sur le Mac)",
     "claude": "Claude travaille",
+    explore.NAME: "envoie un sous-agent chercher",
 }
 
 
@@ -404,7 +418,7 @@ def _tool_label(name: str, args: dict[str, Any]) -> str:
         label = "lit tes mails"
     else:
         label = f"utilise {name}"
-    detail = next((str(args[k]) for k in ("query", "path", "command", "name", "item_id_or_name") if args.get(k)), "")
+    detail = next((str(args[k]) for k in ("query", "path", "command", "name", "item_id_or_name", "task") if args.get(k)), "")
     return f"{label} · {detail[:60]}" if detail else label
 
 
@@ -435,6 +449,9 @@ Ce que tu délègues à `delegate_to_claude_code`, qui a les bons connecteurs : 
 sites concurrents), veille, recherche approfondie, rédaction longue, mails en masse, code et projets
 (dans {projects_dir}), tâches en plusieurs étapes sur la machine.
 Donne-leur une consigne complète et autonome, puis résume leur réponse.
+
+Une recherche large ou une longue lecture (comprendre un projet, comparer plusieurs fichiers, retrouver une information) :
+`explore` la confie à un sous-agent qui ne fait que lire et te rend sa conclusion. Tu gardes ainsi ta place.
 
 Règles :
 - Appelle les outils directement au lieu de décrire ce que tu vas faire. N'invente jamais un résultat.
@@ -698,7 +715,8 @@ class Agent:
     def tools(self) -> list[dict[str, Any]]:
         """Noyau d'outils maison + outils MCP locaux (Bitwarden…), pas plus : un petit modèle se perd au-delà."""
         names = [n for n in self.s.agent.local_tools if n != "delegate_to_gemini" or self.s.gemini.enabled]
-        core = [REGISTRY[n].openai_schema() for n in names if n in REGISTRY]
+        core = [spec.openai_schema() for n in names
+                if (spec := explore.SPEC if n == explore.NAME else REGISTRY.get(n)) is not None]
         return core + mcp_hub.openai_tools()
 
     async def handle(
@@ -987,7 +1005,7 @@ class Agent:
             elif state == "progress" and ev.get("text"):
                 # run_shell n'est pas une IA de code : sa progression s'affiche sans nom devant.
                 name = str(ev.get("name") or "").removeprefix("delegate_to_")
-                who = "" if name == "run_shell" else ai_sessions.NAMES.get(name, "Claude")
+                who = "" if name in {"run_shell", explore.NAME} else ai_sessions.NAMES.get(name, "Claude")
                 await self._set_activity(cid, {"label": f"{who} : {ev['text'][:120]}" if who else ev["text"][:120],
                                                "stage": "tool"})
             elif state in {"done", "denied"}:
@@ -2072,7 +2090,13 @@ class Agent:
                 results: list[str] = []
                 for call in tool_calls:
                     fn = call.get("function") or {}
-                    result = await self._execute_tool(fn.get("name", ""), fn.get("arguments") or {}, tool_ctx, msg_id, send)
+                    if fn.get("name") == explore.NAME and explore.NAME in self.s.agent.local_tools:
+                        result = await self._explore(
+                            fn.get("arguments") or {}, route, tool_ctx, msg_id, send,
+                            lambda: bool(self._added.get(cid)) and not for_other_ai())
+                    else:
+                        result = await self._execute_tool(fn.get("name", ""), fn.get("arguments") or {}, tool_ctx, msg_id,
+                                                          send)
                     messages.append({"role": "tool", "tool_name": fn.get("name", ""), "content": result})
                     ran += 1
                     results.append(_SECONDS.sub("", result))   # la durée change à chaque fois
@@ -2093,6 +2117,115 @@ class Agent:
                 fit_tool_context(messages, budget, added)
         finally:
             progress_sink.reset(token)
+
+    async def _explore(self, raw_args: Any, route: Any, ctx: dict[str, Any], msg_id: str, send: Sender,
+                       added: Callable[[], bool] = lambda: False) -> str:
+        """Sous-agent en lecture seule : même modèle, son propre contexte. Ses étapes s'affichent sur une seule ligne, et
+        seule sa conclusion revient dans la conversation. `added` : l'utilisateur a écrit entre-temps, il conclut avec
+        ce qu'il a et l'assistante lit le message."""
+        try:
+            task = parse_args(explore.SPEC, raw_args)["task"].strip()
+        except Exception as exc:  # noqa: BLE001 - rendu au modèle, qui corrige son appel
+            return json.dumps({"error": f"Arguments invalides : {exc}"}, ensure_ascii=False)
+        card = {"type": "tool", "message_id": msg_id, "name": explore.NAME}
+        started = time.perf_counter()
+        await send({**card, "state": "running", "args": {"task": task}, "risk": "read"})
+        reads = 0
+
+        async def say(text: str) -> None:
+            await send({**card, "state": "progress", "text": text})
+
+        async def show(name: str, args: Any) -> None:
+            label = _tool_label(name, args if isinstance(args, dict) else {})
+            await say(f"{label} ({reads + 1})" if reads else label)
+
+        async def quiet(_ev: dict[str, Any]) -> None:
+            return None   # ni carte ni progression par lecture : la ligne du sous-agent suffit
+
+        token = progress_sink.set(quiet)
+        try:
+            system = explore.prompt() + (f"\n{worktrees.note(ctx['worktree'])}\n" if ctx.get("worktree") else "")
+            messages: list[dict[str, Any]] = [{"role": "system", "content": system}, {"role": "user", "content": task}]
+            names = explore.allowed(self.s.agent.local_tools)
+            tools = [REGISTRY[n].openai_schema() for n in names]
+            smallest = min(e.num_ctx for e in route.engines)
+            budget = max(smallest - len(json.dumps(tools, ensure_ascii=False)) // 3 - 2048, smallest // 3)
+            step, repeats, last = 0, 0, ""
+            while True:
+                step += 1
+                closing = step > explore.MAX_STEPS or repeats >= _REPEAT_WARN or (step > 1 and added())
+                if closing:
+                    messages.append({"role": "system", "content": explore.CLOSE})
+                content, calls = await self._explore_step(route, messages, [] if closing else tools, say)
+                if closing or not calls:
+                    break
+                messages.append({"role": "assistant", "content": content, "tool_calls": calls})
+                results = []
+                for call in calls:
+                    fn = call.get("function") or {}
+                    name, args = str(fn.get("name") or ""), fn.get("arguments") or {}
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args)
+                        except ValueError:
+                            args = {}
+                    await show(name, args)
+                    if (wt := ctx.get("worktree")) and isinstance(args, dict):
+                        args = _in_copy(wt, name, args)
+                    why = explore.refusal(name, args, names)
+                    # La politique du Studio s'applique ensuite comme pour l'assistante (en Demander, elle demande).
+                    result = json.dumps({"error": why}, ensure_ascii=False) if why else \
+                        await self._execute_tool(name, args, {**ctx, "worktree": None}, msg_id, quiet)
+                    messages.append({"role": "tool", "tool_name": name, "content": result})
+                    reads += not why
+                    results.append(_SECONDS.sub("", result))
+                this = json.dumps([[c.get("function") for c in calls], results], ensure_ascii=False)
+                repeats, last = repeats + 1 if this == last else 1, this
+                fit_tool_context(messages, budget)
+            conclusion = content.strip()
+            result = (f"Conclusion du sous-agent ({reads} lecture{'s' if reads > 1 else ''}) :\n"
+                      f"{conclusion[:explore.MAX_CONCLUSION]}" if conclusion
+                      else json.dumps({"error": "Le sous-agent n'a rien conclu : fais la recherche toi-même."},
+                                      ensure_ascii=False))
+        except EngineError as exc:
+            result = json.dumps({"error": f"Le sous-agent s'est arrêté ({exc}) : fais la recherche toi-même."},
+                                ensure_ascii=False)
+        finally:
+            progress_sink.reset(token)
+        await send({**card, "state": "done", "ms": int((time.perf_counter() - started) * 1000), "preview": result[:2000]})
+        return result
+
+    async def _explore_step(self, route: Any, messages: list[dict[str, Any]], tools: list[dict[str, Any]],
+                            say: Callable[[str], Awaitable[None]]) -> tuple[str, list[dict[str, Any]]]:
+        """Une étape du sous-agent, relancée comme celles de l'assistante quand le moteur se tait ou s'arrête."""
+        attempt = 0
+        while True:
+            content, calls, engine, waited = "", [], None, False
+            try:
+                async for ev in self.router.stream(route, messages, tools, **({"patience": 2.0} if attempt else {})):
+                    if ev.kind == "waiting" and ev.engine:
+                        waited = True
+                        await say(f"attend que {ev.engine.label} ait fini ailleurs")
+                    elif ev.kind == "fallback" and ev.engine:
+                        content, calls = "", []   # un autre moteur reprend l'étape de zéro
+                        await say(f"continue avec {ev.engine.label}")
+                    elif ev.kind == "engine":
+                        engine, content, calls = ev.engine, "", []
+                        if waited:
+                            await say("reprend sa recherche")
+                    elif ev.kind == "chunk" and ev.chunk:
+                        content += ev.chunk.content
+                        calls.extend(ev.chunk.tool_calls)
+                if engine is not None:   # celui qui répond passe devant, pour la suite et pour l'assistante
+                    route.engines = [engine, *[e for e in route.engines if e.key != engine.key]]
+                return content, calls
+            except EngineError as exc:
+                attempt += 1
+                if attempt > _ENGINE_RETRIES:
+                    raise
+                await say(f"étape relancée ({attempt} sur {_ENGINE_RETRIES})")
+                if not exc.stalled:
+                    await asyncio.sleep(5 * attempt)
 
     async def _execute_tool(self, name: str, raw_args: Any, ctx: dict[str, Any], msg_id: str, send: Sender) -> str:
         spec = REGISTRY.get(name) or mcp_hub.specs.get(name)

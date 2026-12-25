@@ -217,6 +217,7 @@ class AgentCfg(BaseModel):
     # Outils montrés au modèle local. Un petit modèle local se perd dans une longue liste : le reste passe par
     # Claude / Gemini et les serveurs MCP de mcp.yaml.
     local_tools: list[str] = Field(default_factory=lambda: [
+        "explore",   # sous-agent en lecture seule (backend/explore.py)
         "memory_search", "memory_read", "memory_write",
         "files_search", "files_read_document", "files_move_batch", "files_trash",
         "list_installed_apps", "apps_memory_usage", "quit_app", "run_shell", "web_search",

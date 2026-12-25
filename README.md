@@ -292,6 +292,10 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   locale devient presque trop longue, Nova en résume le début **toute seule** après sa réponse, garde les derniers
   échanges mot pour mot, et s'interrompt si tu écris (interrupteur dans `/context`). Un texte qui commence par « / »
   sans être une de ces commandes part comme un message.
+  **Sous-agent** : pour une recherche large ou une longue lecture, l'IA locale peut envoyer un sous-agent, qui travaille
+  dans son propre contexte et ne lui rend que sa conclusion. Il lit les fichiers, la mémoire, les notes et le web, et
+  n'écrit rien : une commande qui modifie quelque chose lui est refusée, quel que soit le mode de permission. Ses étapes
+  défilent sur une seule ligne. Pour s'en passer, retire `explore` de `agent.local_tools`.
   **Skills** : `/skills` range tes **recettes**, des consignes que tu écris une fois et que tu relances par leur nom avec
   n'importe quelle IA (`/relis mon texte` ; ce qui suit le nom s'ajoute à la fin, ou à la place de `$ARGUMENTS`). La
   conversation garde ce que tu as tapé, l'IA reçoit la consigne entière. Les skills de Claude Code (profil de Nova et

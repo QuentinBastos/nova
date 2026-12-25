@@ -8,6 +8,7 @@ import {
   KeyRound,
   type LucideIcon,
   Mail,
+  ScanSearch,
   Search,
   SquareTerminal,
   Wrench,
@@ -27,6 +28,7 @@ const NAMES: Record<string, [string, LucideIcon]> = {
   memory_read: ['Mémoire, lecture', Search],
   memory_write: ['Mémoire, note', Search],
   memory_edit: ['Mémoire, correction', Search],
+  explore: ['Sous-agent', ScanSearch],
   delegate_to_claude_code: ['Confié à Claude', Globe],
   delegate_to_gemini: ['Confié à Gemini', Globe],
   claude: ['Claude', Globe],
@@ -41,7 +43,7 @@ const PREFIXES: [string, string, LucideIcon][] = [
   ['playwright_', 'Navigateur', Globe],
 ];
 // Même ordre que la barre d'activité (backend/agent.py, _tool_label).
-const DETAILS = ['query', 'path', 'command', 'name', 'item_id_or_name'];
+const DETAILS = ['query', 'path', 'command', 'name', 'item_id_or_name', 'task'];
 
 export function toolTitle(name: string, args?: Record<string, unknown>) {
   const prefix = PREFIXES.find(([p]) => name.startsWith(p));
