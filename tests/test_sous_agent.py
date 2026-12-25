@@ -3,6 +3,7 @@ que la conclusion. Il ne fait que lire, quel que soit le mode de permission."""
 
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -191,10 +192,10 @@ def test_moteur_qui_reprend_et_attente(banc, monkeypatch):
 
 @pytest.mark.skipif(oskit.IS_WIN, reason="chaque commande est validée sous Windows, donc refusée ici")
 def test_commande_de_lecture(banc):
-    (banc.dossier / "a.txt").write_text("aiguille", encoding="utf-8")
-    commande = [appel("run_shell", command=f"grep -r aiguille {banc.dossier}")]
-    banc.tour([commande, "Trouvé."])
-    assert "a.txt" in banc.sous[1][0][-1]["content"] and not banc.demandes
+    """Un fichier du dépôt : sous Linux, le bac à sable montre un /tmp vide aux commandes."""
+    source = Path(explore.__file__)
+    banc.tour([[appel("run_shell", command=f"grep -n MAX_STEPS {source.name}", cwd=str(source.parent))], "Trouvé."])
+    assert "MAX_STEPS = " in banc.sous[1][0][-1]["content"] and not banc.demandes
 
 
 @pytest.mark.skipif(oskit.IS_WIN, reason="chaque commande est validée sous Windows, donc refusée ici")
