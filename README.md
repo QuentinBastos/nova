@@ -288,7 +288,9 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   `/context` (ce que l'IA relit avant chaque réponse, et la place qui reste), `/model`, `/permissions`, `/resume`,
   `/session`, `/worktree`, `/skills`, `/copy`, `/stop`, `/help`. Un résumé n'efface rien : les messages restent, un repère marque l'endroit et
   s'ouvre pour le lire. L'IA locale résume les conversations locales (le modèle Privé, celles du mode Privé), Claude
-  Code sa propre session ; Codex, Antigravity et Gemini gèrent leur contexte seuls. Un texte qui commence par « / »
+  Code sa propre session ; Codex, Antigravity et Gemini gèrent leur contexte seuls. Quand une conversation avec l'IA
+  locale devient presque trop longue, Nova en résume le début **toute seule** après sa réponse, garde les derniers
+  échanges mot pour mot, et s'interrompt si tu écris (interrupteur dans `/context`). Un texte qui commence par « / »
   sans être une de ces commandes part comme un message.
   **Skills** : `/skills` range tes **recettes**, des consignes que tu écris une fois et que tu relances par leur nom avec
   n'importe quelle IA (`/relis mon texte` ; ce qui suit le nom s'ajoute à la fin, ou à la place de `$ARGUMENTS`). La

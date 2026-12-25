@@ -114,6 +114,7 @@ class Router:
         self._power_alive: tuple[bool, float] = (False, 0.0)
         self._desktop_loaded: tuple[list[dict[str, Any]] | None, float] = (None, 0.0)
         self._sleep_task: asyncio.Task[None] | None = None
+        self._sleep_put_off = False   # veille prévue, repoussée par la tâche en cours
         self.sleep_callback: Callable[[], Awaitable[Any]] | None = None
         self.extra_status: Callable[[], dict[str, Any]] | None = None
         # Choix du Studio réparé par keep_installed_choice (modèle retiré du PC) : main.py le garde en mémoire et
@@ -533,6 +534,7 @@ class Router:
 
     def cancel_auto_sleep(self) -> None:
         """Réveil ou préchargement à la main : la veille automatique prévue n'a plus lieu d'être."""
+        self._sleep_put_off = False
         if self._sleep_task and not self._sleep_task.done():
             self._sleep_task.cancel()
 
@@ -540,20 +542,27 @@ class Router:
         self._desktop_active += 1
         if self._sleep_task and not self._sleep_task.done():
             self._sleep_task.cancel()
+            self._sleep_put_off = True
 
     def _desktop_end(self, duration_s: float) -> None:
         self._desktop_active = max(0, self._desktop_active - 1)
+        if self._desktop_active:
+            return
+        # Une tâche courte (résumé automatique, petite question) repousse la veille prévue, elle ne l'annule pas.
+        put_off, self._sleep_put_off = self._sleep_put_off, False
+        heavy = duration_s >= self.s.router.heavy_task_min_s
         # Jamais quand le PC tournait déjà avant que Nova s'en serve : quelqu'un joue peut-être dessus.
-        if (self.auto_sleep and self.desktop_woken_by_nova and self._desktop_active == 0
-                and duration_s >= self.s.router.heavy_task_min_s and self.sleep_callback):
-            self._sleep_task = asyncio.create_task(self._sleep_after_idle())
+        if self.auto_sleep and self.desktop_woken_by_nova and (heavy or put_off) and self.sleep_callback:
+            self._sleep_task = asyncio.create_task(self._sleep_after_idle(announce=heavy))
 
-    async def _sleep_after_idle(self) -> None:
+    async def _sleep_after_idle(self, announce: bool = True) -> None:
         delay = self.s.router.auto_sleep_idle_s
-        await self.broadcast({
-            "type": "notice", "level": "info",
-            "text": f"Veille automatique du PC dans {delay // 60 or delay} {'min' if delay >= 60 else 's'} sans nouvelle tâche.",
-        })
+        if announce:   # repoussée : déjà dit
+            await self.broadcast({
+                "type": "notice", "level": "info",
+                "text": f"Veille automatique du PC dans {delay // 60 or delay} {'min' if delay >= 60 else 's'} sans "
+                        "nouvelle tâche.",
+            })
         await asyncio.sleep(delay)
         if self._desktop_active == 0 and self.auto_sleep and self.desktop_woken_by_nova and self.sleep_callback:
             await self.sleep_callback()

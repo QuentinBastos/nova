@@ -81,6 +81,7 @@ import {
   type ConversationSummary,
   type Mode,
   type PermissionMode,
+  SUMMARY,
   type StatusPayload,
   type ToolInvocation,
   isSummary,
@@ -128,6 +129,8 @@ type Compacted = {
   /** Jetons du contexte, avant et après. */
   before?: number | null;
   after?: number;
+  /** Résumé fait par Nova toute seule, quand la place manquait. */
+  auto?: boolean;
 };
 
 type PendingQuestion = {
@@ -1808,7 +1811,44 @@ export function NovaStudio() {
         },
       });
   };
+  // Résumée toute seule : seul le repère s'ajoute, le fil affiché ne bouge pas.
+  const shownCid = useRef(activeCid);
+  shownCid.current = activeCid;
+  const shownMessages = useRef(messages);
+  shownMessages.current = messages;
+  const showMark = async (cid: string) => {
+    try {
+      const r = await fetch(`/backend/api/conversations/${encodeURIComponent(cid)}`);
+      if (!r.ok) return;
+      const all = (await r.json()).messages as { role: string; content: string; engine?: string }[];
+      const last = all.at(-1);
+      // Une réponse a commencé, ou une autre conversation est à l'écran : il sera là à la prochaine lecture.
+      if (last?.engine !== SUMMARY || shownCid.current !== cid || streamCidRef.current === cid)
+        return;
+      // Écran en retard (téléphone sorti de veille) : des échanges manquent au-dessus, tout est relu.
+      const asked = (l: { role: string }[]) => l.filter((m) => m.role === 'user').length;
+      if (asked(all) > asked(shownMessages.current)) {
+        if (viewRef.current === 'chat') void openConversation(cid);
+        else stale.current = cid;
+        return;
+      }
+      const mark: ChatMessage = {
+        id: `resume-${Date.now()}`,
+        role: 'assistant',
+        content: last.content,
+        engine: SUMMARY,
+      };
+      setMessages((prev) => (prev.at(-1)?.engine === SUMMARY ? prev : [...prev, mark]));
+    } catch {
+      /* Nova injoignable : relu avec la conversation */
+    }
+  };
   compactedRef.current = (e) => {
+    window.dispatchEvent(new Event('nova:compacted'));
+    if (e.auto) {
+      if (e.conversation_id === activeCid) void showMark(activeCid);
+      return;
+    }
     if (!e.ok) compactFailed.current(e.conversation_id, e.error ?? 'Le résumé a échoué');
     else if (compactAsked.current.delete(e.conversation_id))
       toast.success('Conversation résumée', {

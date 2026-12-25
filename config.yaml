@@ -140,6 +140,7 @@ voice:
 agent:
   max_steps: 200                  # étapes d'outils par demande (IA locale) avant un bilan et une pause ; 0 = sans plafond
   history_messages: 30
+  auto_compact: true              # résume seule le début d'une conversation locale presque trop longue (/context)
   rag_auto_inject: true
   rag_min_score: 0.55
   rag_top_k: 4

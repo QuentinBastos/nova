@@ -206,9 +206,10 @@ class MemoryStore:
 
     def add_message(self, cid: str, role: str, content: str, engine: str | None = None,
                     model: str | None = None, tokens_per_s: float | None = None,
-                    agent: list[dict[str, Any]] | None = None) -> bool:
+                    agent: list[dict[str, Any]] | None = None, touch: bool = True) -> bool:
         """Ajoute un message. Faux, sans erreur, quand la conversation a été supprimée entre-temps (suppression
-        pendant une réponse en cours) : le message n'a plus où aller, ce n'est pas une panne."""
+        pendant une réponse en cours) : le message n'a plus où aller, ce n'est pas une panne. `touch` faux : la
+        conversation garde sa place dans la liste (résumé automatique)."""
         now = time.time()
         trace = json.dumps(agent, ensure_ascii=False) if agent else None
         try:
@@ -219,8 +220,15 @@ class MemoryStore:
                 raise
             log.info("Message %s non gardé : la conversation %s a été supprimée pendant la réponse", role, cid)
             return False
-        self._q("UPDATE conversations SET updated_at=? WHERE id=?", (now, cid))
+        if touch:
+            self._q("UPDATE conversations SET updated_at=? WHERE id=?", (now, cid))
         return True
+
+    def history_ids(self, cid: str, after: int = 0) -> list[int]:
+        """Rangs des messages rendus par `history`, dans le même ordre."""
+        return [int(r["id"]) for r in self._q(
+            "SELECT id FROM messages WHERE conversation_id=? AND id>? AND COALESCE(engine,'') NOT IN (?,?) ORDER BY id",
+            (cid, after, *compaction.MARKERS))]
 
     def history(self, cid: str, limit: int, after: int = 0) -> list[dict[str, str]]:
         """Derniers messages, dans l'ordre, après le message `after` ; sans les repères de résumé (compaction.py)."""

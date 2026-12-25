@@ -610,6 +610,9 @@ async def _memory_hint() -> str:
 
 # ====================================================================== agent
 # Moteur d'une réponse (colonne engine des messages) -> IA de code, pour lui renvoyer la réponse à sa question.
+AUTO_PAUSE_S = 2.0   # après une réponse, avant un résumé automatique : un message qui suit aussitôt passe d'abord
+VOICE_PAUSE_S = 60.0   # pendant un appel, seulement après une minute sans parole
+_NEARLY = 0.8        # part de la place à partir de laquelle il se fait
 _AI_OF_ENGINE = {"Claude Code": "claude", "Codex": "codex", "Antigravity": "antigravity", "Gemini CLI": "gemini"}
 
 
@@ -644,6 +647,14 @@ class Agent:
         # Messages envoyés pendant un tour, pas encore lus (conversation -> [{id, text}]). La clé n'existe que tant que
         # le tour peut encore les prendre : après, le message part normalement.
         self._added: dict[str, list[dict[str, str]]] = {}
+        # Résumé automatique : conversations à regarder (avec leur mode), et la tâche de fond qui s'en charge. Elle
+        # laisse la place dès que le modèle local a une réponse à écrire, et reprend après.
+        self.auto_compact = bool(memory.kv_get("auto_compact", settings.agent.auto_compact))
+        self._due: dict[str, Mode] = {}
+        self._auto: asyncio.Task[None] | None = None
+        self._auto_stops = 0       # arrêts demandés (stop_auto) : un tour en cours ne remet rien en attente derrière
+        self._voice_until = 0.0    # appel vocal : pas de résumé avant cette heure, repoussée à chaque phrase
+        self._local_turns: set[str] = set()   # conversations où le modèle local répond (ou « /compact ») en ce moment
 
     # ------------------------------------------------------------------ messages ajoutés pendant un tour
     async def add_to_turn(self, cid: str, item_id: str, text: str) -> bool:
@@ -712,6 +723,12 @@ class Agent:
         cid = self.memory.ensure_conversation(
             conversation_id, first_user if isinstance(first_user, str) else text.strip(), create_with_id=history is not None
         )
+        if spoken:
+            self._voice_until = time.monotonic() + VOICE_PAUSE_S
+        due, stops = self._due.pop(cid, None), self._auto_stops
+        if due:   # reprise : son résumé attendra la fin de ce tour, les autres continuent
+            self._pause_auto()
+            self._start_auto()
         started = time.time()
         current_conversation.set(cid)   # demandes de validation de ce tour (et des sessions qu'il lance)
         meta = self.memory.get_meta(cid)
@@ -746,7 +763,7 @@ class Agent:
         # dans la conversation, et tout ce qui avait été écrit était perdu).
         # Même lecture que le Studio : une bascule de moteur reprend l'étape (le début abandonné n'est pas gardé),
         # reply_reset / reply_set remplacent la réponse, un appel d'outil clôt l'étape écrite jusque-là.
-        partial: dict[str, Any] = {"text": "", "engine": "", "done": False, "base": ""}
+        partial: dict[str, Any] = {"text": "", "engine": "", "done": False, "base": "", "local": False}
 
         async def tracked(ev: dict[str, Any]) -> None:
             kind = ev.get("type")
@@ -762,6 +779,13 @@ class Agent:
                 partial["base"] = shown + "\n\n" if shown and not shown.endswith("\n\n") else shown
             elif kind == "start":
                 partial["engine"] = str(ev.get("engine") or partial["engine"])
+                # Un modèle, et pas une IA de code : c'est lui qui relit la conversation (les règles n'en ont pas).
+                partial["local"] = bool(ev.get("model")) and partial["engine"] not in _AI_OF_ENGINE
+                if partial["local"]:
+                    self._local_turns.add(cid)
+                    self._pause_auto()
+                else:
+                    self._local_turns.discard(cid)
             elif kind == "done":
                 partial["done"], partial["text"] = True, ""
                 if ev.get("declined"):
@@ -859,7 +883,16 @@ class Agent:
                 self.memory.set_meta(cid, awaiting_ai=(waiting or {}).get("ai") or None)
             if ticket is not None:
                 self.memory.set_meta(cid, ticket_state=state, ticket_ended=time.time())
+            self._local_turns.discard(cid)
             await self._set_activity(cid, {"active": False})
+            # À la voix, non : la phrase suivante arrive tout de suite. Un client qui tient son historique le garde.
+            if state in {"done", "awaiting"} and partial["local"] and history is None and not spoken:
+                self._due[cid] = chosen
+            elif due and stops == self._auto_stops:   # arrêté, ou répondu sans le modèle local : elle est toujours presque trop longue
+                self._due.setdefault(cid, due)
+            if spoken:
+                self._voice_until = time.monotonic() + VOICE_PAUSE_S
+            self._start_auto()
             # Limite d'utilisation atteinte pendant ce tour (_limit_reached) : ni fini ni en échec. « De nouveau »
             # quand le tour reprenait déjà une session arrêtée par sa limite (relance automatique).
             alert_state = state
@@ -1656,15 +1689,20 @@ class Agent:
         system = private_prompt() if private else system_prompt(engines[0].label, self.permission_mode)
         summary, history = self._past(cid)
         fixed = _approx_tokens(system + summary)
-        kept = trim_history(history, max(int(size * 0.7) - fixed - 2048, 1024))
+        room = max(int(size * 0.7) - fixed - 2048, 1024)
+        kept = trim_history(history, room)
         _, after = self.memory.last_summary(cid)
+        total = len(self.memory.history(cid, 100_000, after))
         parts = [("system", _approx_tokens(system)),
                  ("tools", 0 if private else len(json.dumps(self.tools(), ensure_ascii=False)) // 3),
                  ("summary", _approx_tokens(summary) if summary else 0),
                  ("messages", sum(_approx_tokens(m.get("content") or "") for m in kept))]
         return {"target": "local", "engine": engines[0].label, "used": sum(n for _, n in parts), "window": size,
                 "parts": [{"id": k, "tokens": n} for k, n in parts if n],
-                "forgotten": len(self.memory.history(cid, 100_000, after)) - len(kept), "can_compact": bool(history)}
+                "forgotten": total - len(kept), "can_compact": bool(history), "auto": self.auto_compact, "room": room,
+                # Bientôt, le modèle ne relira plus les premiers messages (trop de texte, ou trop de messages).
+                "full": total > len(kept) or parts[-1][1] > room * _NEARLY
+                or total > self.s.agent.history_messages * _NEARLY}
 
     async def compact(self, cid: str, mode: Mode, focus: str = "") -> dict[str, Any]:
         """Résume la conversation pour la suite. Les messages restent à l'écran ; un repère les suit. Rien n'est
@@ -1673,6 +1711,10 @@ class Agent:
         task = asyncio.current_task()
         if task is not None:
             self.turns.add(task)
+        busy = f"/compact {cid}"   # autre clé que la conversation : la fin d'un tour ne l'enlève pas
+        self._local_turns.add(busy)
+        self._due.pop(cid, None)   # demandé à la main : l'automatique ne le refait pas derrière, même arrêté
+        self._pause_auto()
         focus = " ".join(focus.split())
         out: dict[str, Any] = {"ok": False, "error": "Le résumé a échoué (détail dans le journal de Nova)"}
         try:
@@ -1702,9 +1744,68 @@ class Agent:
             log.exception("Résumé de la conversation %s", cid)
         finally:
             self.turns.discard(task)
+            self._local_turns.discard(busy)
             await self._set_activity(cid, {"active": False})
             await self.broker.broadcast({"type": "compacted", "conversation_id": cid, **out})
+            self._start_auto()
         return out
+
+    # Résumé automatique : sans rien montrer d'autre que le repère, et sans jamais faire attendre une réponse.
+    def set_auto_compact(self, on: bool) -> None:
+        self.auto_compact = on
+        self.memory.kv_set("auto_compact", on)
+        if not on:
+            self._due.clear()
+            self._pause_auto()
+
+    def _pause_auto(self) -> None:
+        """Le modèle local est demandé ailleurs : le résumé en cours s'arrête sans rien changer, et reprendra."""
+        if self._auto is not None and not self._auto.done():
+            self._auto.cancel()
+
+    async def stop_auto(self) -> None:
+        """Le PC va dormir ou libérer sa mémoire : le résumé en cours s'arrête, et la carte est rendue au retour. Il se
+        fera après la prochaine réponse."""
+        self._due.clear()
+        self._auto_stops += 1
+        if self._auto is not None and not self._auto.done():
+            self._auto.cancel()
+            await asyncio.wait({self._auto}, timeout=2)
+
+    def _start_auto(self) -> None:
+        if not self._due or not self.auto_compact or self._local_turns:
+            return
+        if self._auto is not None and not self._auto.done() and not self._auto.cancelling():
+            return   # il lira la liste à jour
+        self._auto = asyncio.create_task(self._auto_compact())
+        self.turns.add(self._auto)
+        self._auto.add_done_callback(self.turns.discard)
+
+    async def _auto_compact(self) -> None:
+        await asyncio.sleep(AUTO_PAUSE_S)
+        while self._due:
+            if (wait := self._voice_until - time.monotonic()) > 0:
+                await asyncio.sleep(wait)
+                continue   # une phrase a pu repousser l'heure, ou une conversation partir
+            cid, mode = next(iter(self._due.items()))
+            try:
+                if await self._compact_if_full(cid, mode):
+                    await self.broker.broadcast({"type": "compacted", "conversation_id": cid, "ok": True, "auto": True})
+            except EngineError as exc:
+                log.info("Résumé automatique remis à la prochaine réponse : %s", exc)
+            except Exception:  # noqa: BLE001 - la conversation n'a pas changé
+                log.exception("Résumé automatique de la conversation %s", cid)
+            self._due.pop(cid, None)
+
+    async def _compact_if_full(self, cid: str, mode: Mode) -> bool:
+        if not self.memory.has_conversation(cid):
+            return False
+        if self.memory.get_meta(cid).get("private") and mode != Mode.PRIVE:
+            return False
+        usage = await self.context_usage(cid, mode)
+        if usage["target"] != "local" or not usage["full"]:
+            return False
+        return bool((await self._compact_local(cid, mode, "", keep=int(usage["room"] * 0.4)))["ok"])
 
     async def _compact_claude(self, cid: str, focus: str) -> dict[str, Any]:
         meta = self.memory.get_meta(cid)
@@ -1726,11 +1827,17 @@ class Agent:
                                     "retrouve de la place.", compaction.CLAUDE_SUMMARY)
         return out
 
-    async def _compact_local(self, cid: str, mode: Mode, focus: str) -> dict[str, Any]:
-        """Résumé par le modèle local du mode choisi, jamais par une IA en ligne (conversation privée ou non)."""
+    async def _compact_local(self, cid: str, mode: Mode, focus: str, keep: int | None = None) -> dict[str, Any]:
+        """Résumé par le modèle local du mode choisi, jamais par une IA en ligne (conversation privée ou non). `keep` :
+        résumé automatique, qui laisse les derniers échanges tels quels (en jetons) et ne s'annonce pas."""
         summary, after = self.memory.last_summary(cid)
         upto = self.memory.last_id(cid)
-        text = compaction.transcript(self.memory.history(cid, 100_000, after))
+        history = self.memory.history(cid, 100_000, after)
+        if keep is not None:
+            start = compaction.tail_start(history, [_approx_tokens(m["content"]) for m in history], keep)
+            upto = self.memory.history_ids(cid, after)[start - 1] if start else after
+            history = history[:start]
+        text = compaction.transcript(history)
         if len(text) < compaction.MIN_CHARS:
             return {"ok": False, "error": "Rien à résumer : ce qui s'est dit " +
                     ("depuis le dernier résumé " if summary else "") + "tient en quelques lignes"}
@@ -1744,7 +1851,7 @@ class Agent:
         parts = compaction.split(text, room * 3)
         engine = route.engines[0]
         for i, part in enumerate(parts):
-            if len(parts) > 1:
+            if len(parts) > 1 and keep is None:
                 await self._set_activity(cid, {"label": f"Nova résume la conversation ({i + 1} sur {len(parts)})"})
             written = ""
             async for ev in self.router.stream(route, compaction.request(part, summary, focus), None):
@@ -1755,7 +1862,7 @@ class Agent:
             if not written.strip():
                 return {"ok": False, "error": f"{engine.label} n'a rien écrit : la conversation n'a pas changé"}
             summary = written.strip()
-        self.memory.add_message(cid, "assistant", summary, compaction.SUMMARY, engine.model)
+        self.memory.add_message(cid, "assistant", summary, compaction.SUMMARY, engine.model, touch=keep is None)
         self.memory.set_meta(cid, summary_upto=upto)
         return {"ok": True}
 
@@ -1796,6 +1903,9 @@ class Agent:
         return [{"role": "system", "content": system}, *kept]
 
     async def prime(self, mode: Mode, spoken: bool = True, greeting: str | None = None) -> float | None:
+        self._pause_auto()   # quelqu'un va parler : la carte graphique est pour lui
+        self._voice_until = time.monotonic() + VOICE_PAUSE_S
+        self._start_auto()
         # Mode Privé : pas de préchauffage avec la consigne et les outils de Nova (le modèle sans filtre n'en voit
         # jamais).
         if mode in {Mode.CLAUDE, Mode.GEMINI, Mode.CODEX, Mode.ANTIGRAVITY, Mode.PRIVE}:

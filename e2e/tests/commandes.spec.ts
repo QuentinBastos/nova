@@ -203,6 +203,86 @@ test("/context : de quoi le contexte est fait, et le résumer depuis là", async
   expect(resumes[0]).toMatchObject({ focus: "" });
 });
 
+test("/context : le résumé automatique se coupe et se remet ; refusé, l'interrupteur revient", async ({
+  page,
+}) => {
+  const { etat } = await ouvrir(page);
+  etat.mesure = { ...MESURE, auto: true };
+  const demandes: boolean[] = [];
+  await page.route("**/backend/api/settings/auto-compact", (route) => {
+    const { enabled } = route.request().postDataJSON();
+    demandes.push(enabled);
+    if (demandes.length > 1) return route.fulfill({ status: 500, json: {} });
+    // La mesure relue ensuite est encore l'ancienne : c'est la réponse de Nova qui compte.
+    return route.fulfill({ json: { auto_compact: enabled } });
+  });
+  await champ(page).fill("/context");
+  await champ(page).press("Enter");
+  const auto = page
+    .getByRole("dialog", { name: "Contexte" })
+    .getByRole("switch", { name: "Résumé automatique" });
+  await expect(auto).toBeChecked();
+  await page.route("**/backend/api/conversations/essai-0/context*", (route) =>
+    route.abort(),
+  );
+  await auto.click();
+  await expect(auto).not.toBeChecked();
+  await expect(auto).toBeEnabled();
+  expect(demandes).toEqual([false]);
+  await auto.click();
+  await expect.poll(() => demandes).toEqual([false, true]);
+  await expect(auto).toBeEnabled();
+  await expect(auto).not.toBeChecked();
+});
+
+test("résumé fait par Nova toute seule : son repère arrive dans le fil, sans message ni attente", async ({
+  page,
+}) => {
+  const { etat, envoyes, diffuser } = await ouvrir(page);
+  const repere = page.getByRole("group", { name: "Conversation résumée" });
+  // Celui d'une autre conversation ne change rien ici.
+  await diffuser({
+    type: "compacted",
+    conversation_id: "essai-1",
+    ok: true,
+    auto: true,
+  });
+  etat.messages.push({
+    role: "assistant",
+    content: "Tu ranges tes photos par année.",
+    engine: "Résumé",
+  });
+  await champ(page).fill("Je suis en train d'écrire");
+  await diffuser({ type: "compacted", ok: true, auto: true });
+  await expect(repere).toHaveCount(1);
+  await expect(champ(page)).toHaveValue("Je suis en train d'écrire");
+  await expect(page.getByText("Range mes photos")).toBeVisible();
+  await expect(toast(page, "Conversation résumée")).toHaveCount(0);
+  await repere.getByRole("button", { name: "Conversation résumée" }).click();
+  await expect(repere).toContainText("Tu ranges tes photos par année.");
+  // Annoncé deux fois (reconnexion) : un seul repère ; et on écrit comme d'habitude.
+  await diffuser({ type: "compacted", ok: true, auto: true });
+  await champ(page).press("Enter");
+  await expect.poll(() => envoyes).toEqual(["Je suis en train d'écrire"]);
+  await expect(repere).toHaveCount(1);
+});
+
+test("résumé automatique sur un écran en retard : la conversation est relue, le repère n'est pas au mauvais endroit", async ({
+  page,
+}) => {
+  const { etat, diffuser } = await ouvrir(page);
+  etat.messages.push(
+    { role: "user", content: "Et mes vidéos ?" },
+    { role: "assistant", content: "Rangées aussi.", engine: "IA locale" },
+    { role: "assistant", content: "Tout est rangé.", engine: "Résumé" },
+  );
+  await diffuser({ type: "compacted", ok: true, auto: true });
+  await expect(page.getByText("Rangées aussi.")).toBeVisible();
+  await expect(
+    page.getByRole("group", { name: "Conversation résumée" }),
+  ).toHaveCount(1);
+});
+
 test("/compact : on voit qu'elle résume, puis le repère et ce qu'on y gagne ; les messages restent", async ({
   page,
 }) => {

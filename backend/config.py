@@ -208,6 +208,9 @@ class AgentCfg(BaseModel):
     # continuer. 0 = aucun plafond.
     max_steps: int = 200
     history_messages: int = 30
+    # Conversation avec l'IA locale presque trop longue : Nova en résume le début toute seule, après sa réponse.
+    # Interrupteur dans « /context », qui remplace cette valeur.
+    auto_compact: bool = True
     rag_auto_inject: bool = True
     rag_min_score: float = 0.55
     rag_top_k: int = 4

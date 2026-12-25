@@ -4,10 +4,11 @@
 // Montré par « /context » et dans le panneau Session.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
+import { toast } from 'sonner';
 import { Sheet } from './Sheet';
 import { errorText, httpMessage } from './http';
 import type { Mode } from './types';
-import { cx } from './ui';
+import { Switch, cx } from './ui';
 
 export interface ContextUsage {
   /** Qui répondra au prochain message : le modèle local, ou une IA de code (qui tient son propre contexte). */
@@ -21,6 +22,8 @@ export interface ContextUsage {
   /** Messages qui ne tiennent plus dans le contexte. */
   forgotten: number;
   can_compact: boolean;
+  /** Modèle local seulement : Nova résume-t-elle seule quand la place manque ? */
+  auto?: boolean;
 }
 
 export function useContextUsage(cid: string | null, mode: Mode, enabled: boolean, busy: boolean) {
@@ -54,7 +57,22 @@ export function useContextUsage(cid: string | null, mode: Mode, enabled: boolean
   useEffect(() => {
     if (enabled) void load();
   }, [enabled, busy, load]);
-  return { usage, error };
+  // Résumée toute seule pendant qu'on regarde : la mesure change.
+  useEffect(() => {
+    if (!enabled) return;
+    const onCompacted = () => void load();
+    window.addEventListener('nova:compacted', onCompacted);
+    return () => window.removeEventListener('nova:compacted', onCompacted);
+  }, [enabled, load]);
+  // Valeur enregistrée par Nova : juste même si la mesure n'est pas relue.
+  const setAuto = useCallback(
+    (auto: boolean) => {
+      setUsage((u) => (u ? { ...u, auto } : u));
+      void load();
+    },
+    [load]
+  );
+  return { usage, error, setAuto };
 }
 
 const PARTS: Record<ContextUsage['parts'][number]['id'], { label: string; color: string }> = {
@@ -164,6 +182,44 @@ export function ContextCard({
   );
 }
 
+/** Nova résume seule le début d'une conversation locale presque trop longue. */
+function AutoCompact({ on, onSaved }: { on: boolean; onSaved: (on: boolean) => void }) {
+  const [wanted, setWanted] = useState<boolean | null>(null);
+  const change = async () => {
+    const next = !(wanted ?? on);
+    setWanted(next);
+    try {
+      const r = await fetch('/backend/api/settings/auto-compact', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: next }),
+      });
+      if (!r.ok) throw new Error(httpMessage(r.status, true));
+      onSaved(((await r.json()) as { auto_compact: boolean }).auto_compact);
+    } catch (e) {
+      toast.error(errorText(e, true));
+    } finally {
+      setWanted(null);
+    }
+  };
+  return (
+    <div className="cell rounded-card flex items-center gap-3 px-4 py-3">
+      <div className="min-w-0 flex-1">
+        <p className="text-label text-body lg:text-subhead">Résumé automatique</p>
+        <p className="text-label-2 text-footnote">
+          Quand la place manque, Nova résume le début et garde les derniers échanges.
+        </p>
+      </div>
+      <Switch
+        on={wanted ?? on}
+        disabled={wanted !== null}
+        onChange={() => void change()}
+        label="Résumé automatique"
+      />
+    </div>
+  );
+}
+
 /** Feuille ouverte par « /context ». */
 export function ContextSheet({
   cid,
@@ -178,7 +234,7 @@ export function ContextSheet({
   onCompact: () => void;
   onClose: () => void;
 }) {
-  const { usage, error } = useContextUsage(cid, mode, true, busy);
+  const { usage, error, setAuto } = useContextUsage(cid, mode, true, busy);
   return (
     <Sheet label="Contexte" title="Contexte" onClose={onClose}>
       {(close) => (
@@ -190,6 +246,7 @@ export function ContextSheet({
               {error ?? 'Mesure en cours…'}
             </p>
           )}
+          {usage?.auto !== undefined && <AutoCompact on={usage.auto} onSaved={setAuto} />}
           <p className="text-label-2 text-footnote px-4">
             Le contexte est ce que l’IA relit avant chaque réponse. Un résumé libère de la place, et
             tes messages restent dans la conversation.

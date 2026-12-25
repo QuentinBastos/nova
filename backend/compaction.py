@@ -37,6 +37,15 @@ def transcript(messages: list[dict[str, Any]]) -> str:
                        if m.get("role") in who and str(m.get("content") or "").strip())
 
 
+def tail_start(messages: list[dict[str, Any]], sizes: list[int], budget: int, exchanges: int = 2) -> int:
+    """Début des derniers échanges, qu'un résumé automatique laisse mot pour mot : le dernier toujours, le précédent
+    s'il tient avec lui dans `budget` jetons (`sizes` : ceux de chaque message)."""
+    starts = [i for i, m in enumerate(messages) if m.get("role") == "user"][-exchanges:]
+    if not starts:
+        return len(messages)
+    return next((i for i in starts[:-1] if sum(sizes[i:]) <= budget), starts[-1])
+
+
 def split(text: str, size: int) -> list[str]:
     """Morceaux d'au plus `size` caractères, coupés entre deux messages, lignes ou mots quand c'est possible."""
     parts: list[str] = []

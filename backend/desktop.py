@@ -9,6 +9,7 @@ import shlex
 import shutil
 import socket
 import time
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -152,6 +153,8 @@ class DesktopPower:
         self.waking = False
         self.wake_progress = 0
         self.wake_stage = ""
+        # Travail de fond à arrêter avant de rendre la carte graphique (résumé automatique, main.py).
+        self.before_free: Callable[[], Awaitable[None]] | None = None
         self.awake_offline_at: float | None = None   # dernier réveil : allumé à la maison, hors Tailscale
 
     def status_extra(self) -> dict[str, Any]:
@@ -266,6 +269,8 @@ class DesktopPower:
         token = self.s.token()
         if not token:
             return {"ok": False, "error": "Jeton de veille absent (~/.nova/power_token)"}
+        if self.before_free is not None:
+            await self.before_free()
         try:
             resp = await llm.client().post(
                 f"{self.s.power_url}/sleep", json={"force": force},
@@ -300,6 +305,8 @@ class DesktopPower:
             return {"ok": False, "error": f"{self.s.label} non configuré"}
         if not (await self.router.check("desktop", force=True)).online:
             return {"ok": False, "error": f"{self.s.label} : Ollama ne répond pas"}
+        if self.before_free is not None:
+            await self.before_free()
         if self.router.desktop_busy:
             return {"ok": False, "busy": True, "error": f"Nova répond en ce moment avec {self.s.label}"}
         loaded = await self.router.desktop_loaded(force=True)

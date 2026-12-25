@@ -91,6 +91,7 @@ agent = Agent(settings, router, memory, broker)
 voice = Voice(settings.voice)
 
 router.extra_status = desktop.status_extra
+desktop.before_free = agent.stop_auto
 router.auto_sleep = bool(memory.kv_get("auto_sleep", settings.router.auto_sleep_after_heavy_task))
 # Modèle Privé choisi dans le Studio : remplace celui de la config (vide = celui de la config).
 saved_private = memory.kv_get("private_model")
@@ -903,6 +904,10 @@ class AgentAnswerBody(BaseModel):
 
 
 class AutoSleepBody(BaseModel):
+    enabled: bool
+
+
+class AutoCompactBody(BaseModel):
     enabled: bool
 
 
@@ -2118,6 +2123,13 @@ async def set_auto_sleep(body: AutoSleepBody) -> dict[str, Any]:
     memory.kv_set("auto_sleep", body.enabled)
     await _broadcast_all(await router.status_payload())
     return {"auto_sleep": router.auto_sleep}
+
+
+@app.post("/api/settings/auto-compact")
+async def set_auto_compact(body: AutoCompactBody) -> dict[str, bool]:
+    """Résumé automatique des conversations avec l'IA locale (interrupteur de « /context »)."""
+    agent.set_auto_compact(body.enabled)
+    return {"auto_compact": agent.auto_compact}
 
 
 @app.get("/api/desktop/models")
