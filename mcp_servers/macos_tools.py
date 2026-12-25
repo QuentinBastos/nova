@@ -382,7 +382,9 @@ def _writes_without_sandbox(prog: str, args: list[str]) -> bool:
     if prog == "sort":
         return any(_short_opt(a, "o") or _long_opt(a, "--output") for a in args)
     if prog == "uniq":
-        return len([a for a in args if not a.startswith("-")]) >= 2
+        # « - » est l'entrée standard, donc un fichier ; un motif ou des accolades peuvent en donner deux.
+        files = [a for a in args if a == "-" or not a.startswith("-")]
+        return len(files) >= 2 or "--" in args or any(c in a for a in files for c in "*?[{$")
     if prog == "tree":
         return any(_short_opt(a, "oR") or _long_opt(a, "--output") for a in args)
     if prog == "file":
@@ -817,7 +819,7 @@ def git_repo_risk(command: str, cwd: str = "~") -> str | None:
 
     base = expand(cwd) if cwd else Path.home()
     for target in _git_dir_args(command, base):
-        if not target.is_dir():
+        if not os.path.isdir(target):   # Path.is_dir lève sur un dossier interdit
             continue
         try:
             out = subprocess.run(["git", "-C", str(target), "config", "--list", "--show-scope", "-z"],
@@ -851,7 +853,7 @@ def _follow_cd(command: str, cwd: str) -> tuple[str, str]:
     if target.startswith("-") or (m.group(3) is None and target.startswith("~")):
         return command, cwd
     folder = expand(cwd) / target
-    return (command[m.end():], str(folder.resolve())) if folder.is_dir() else (command, cwd)
+    return (command[m.end():], str(folder.resolve())) if os.path.isdir(folder) else (command, cwd)
 
 
 def _shell_reason(args: dict[str, Any]) -> str | None:

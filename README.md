@@ -535,6 +535,8 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
 - **Modes de permission** : *Demander* (tout est validé), *Équilibré* (lecture et rangement libres, le reste validé),
   *Sans limite* (avec confirmation des actions critiques externes, réglable). Mots de passe, fiches de paie et
   banque ne partent jamais dans le cloud sans demande explicite (`@claude`, `@gemini`, mode Claude ou Gemini).
+  Ranger des fichiers est libre en *Équilibré*, sauf pour en écraser un ou en déplacer un qui fait partie d'un projet
+  (dépôt git), ou un dossier qui en contient un juste en dessous (deux niveaux) : là, Nova demande.
   Le mode vaut aussi pour Claude Code et Gemini CLI quand l'assistant local leur délègue une tâche : en
   *Demander*, Claude Code passe en `default` (ses éditions sont validées). Gemini CLI garde
   `gemini.approval_mode` (sans personne pour lui répondre, `default` ne le laisserait rien modifier) : en

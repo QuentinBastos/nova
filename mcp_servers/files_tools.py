@@ -16,7 +16,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, Field
 
 from backend.config import expand
-from mcp_servers.registry import build_fastmcp, tool
+from mcp_servers.registry import PROJECT_MOVE, build_fastmcp, tool
 
 log = logging.getLogger("nova.files")
 
@@ -272,10 +272,34 @@ def _move_target(src: Path, dst: Path) -> Path:
     return Path(os.path.normpath(dst / src.name if dst.is_dir() else dst))
 
 
-def _confirm_overwrite_moves(args: dict[str, Any], _ctx: dict[str, Any]) -> str | None:
+def _project_of(src: Path) -> Path | None:
+    """Projet (dépôt git) que ce déplacement toucherait : celui qui contient `src`, ou un projet rangé dans ce dossier
+    (deux niveaux, comme ~/Developer). Un dossier personnel lui-même suivi par git n'en est pas un : sinon, ranger les
+    téléchargements demanderait un accord à chaque fois."""
+    try:
+        if not src.exists():
+            return None
+        path = src.parent.resolve() / src.name   # un lien se déplace lui-même, pas ce qu'il vise
+        home = Path.home().resolve()
+        for folder in (path, *path.parents):
+            if folder == home or folder in home.parents:
+                break
+            if (folder / ".git").exists():
+                return folder
+        if path.is_dir() and not path.is_symlink():
+            return next((g.parent for pattern in ("*/.git", "*/*/.git") for g in path.glob(pattern)), None)
+    except (OSError, RuntimeError):
+        pass
+    return None
+
+
+def _confirm_moves(args: dict[str, Any], _ctx: dict[str, Any]) -> str | None:
+    """Un rangement est libre, sauf s'il écrase un fichier ou touche à un projet : un fichier de code sorti de son
+    dossier casse ce qui s'en sert."""
     if args.get("dry_run"):
         return None
     seen: set[Path] = set()
+    projects: dict[Path, list[str]] = {}
     overwritten: list[str] = []
     clash: str | None = None
     for op in args.get("operations") or []:
@@ -283,25 +307,32 @@ def _confirm_overwrite_moves(args: dict[str, Any], _ctx: dict[str, Any]) -> str 
             op = op.model_dump()
         if not isinstance(op, dict):
             continue
-        target = _move_target(expand(str(op.get("src", ""))), expand(str(op.get("dst", ""))))
+        src = expand(str(op.get("src", "")))
+        target = _move_target(src, expand(str(op.get("dst", ""))))
+        if (project := _project_of(src)) is not None:
+            projects.setdefault(project, []).append(str(src))
         if target.is_file():
             if str(target) not in overwritten:
                 overwritten.append(str(target))
         elif target in seen and clash is None:
             clash = target.name
         seen.add(target)
+    project_move = ""
+    if projects:
+        moved = [p for paths in projects.values() for p in paths]
+        shown = ", ".join(moved[:10]) + (f" et {len(moved) - 10} autre(s)" if len(moved) > 10 else "")
+        names = ", ".join(f"« {p.name} »" for p in projects)
+        project_move = f"{PROJECT_MOVE}{'u projet' if len(projects) == 1 else 'es projets'} {names} ({shown})"
     if overwritten:
         # Toutes les cibles écrasées sont nommées : la validation porte sur chacune.
         shown = ", ".join(overwritten[:10]) + (f" et {len(overwritten) - 10} autre(s)" if len(overwritten) > 10 else "")
-        if len(overwritten) == 1:
-            return f"Écraser un fichier existant lors du déplacement ({shown})"
-        return f"Écraser {len(overwritten)} fichiers existants lors du déplacement ({shown})"
-    if clash:
-        return f"Plusieurs éléments du lot vont au même endroit ({clash})"
-    return None
+        what = "un fichier existant" if len(overwritten) == 1 else f"{len(overwritten)} fichiers existants"
+        return f"Écraser {what} lors du déplacement ({shown})" + (f". {project_move}" if project_move else "")
+    same = f"Plusieurs éléments du lot vont au même endroit ({clash})" if clash else ""
+    return ". ".join(filter(None, (project_move, same))) or None
 
 
-@tool(group=GROUP, risk="write_local", confirm=_confirm_overwrite_moves)
+@tool(group=GROUP, risk="write_local", confirm=_confirm_moves)
 def files_move_batch(
     operations: Annotated[list[MoveOp], Field(description="Liste de déplacements/renommages {src, dst}")],
     dry_run: Annotated[bool, Field(description="Prévisualiser sans déplacer")] = False,

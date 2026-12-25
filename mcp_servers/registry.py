@@ -22,6 +22,8 @@ from pydantic import BaseModel, ValidationError, create_model
 RiskLevel = Literal["read", "write_local", "secret", "external_critical"]
 # Outils dont la raison « Écraser … » annonce une perte définitive (rien ne va à la Corbeille).
 _OVERWRITE_TOOLS = {"files_move_batch", "memory_write"}
+# Début de la raison d'un déplacement qui touche à un projet (files_tools.py) : un « Toujours » à part.
+PROJECT_MOVE = "Déplacer des fichiers d"
 ConfirmRule = bool | Callable[[dict[str, Any], dict[str, Any]], str | None]
 
 
@@ -53,7 +55,7 @@ class ToolSpec:
         # « Toujours » donné pour un « brew install » ne couvre pas un « sudo » ou un « rm -rf » ensuite, ni celui
         # donné pour un déplacement sans risque un lot qui écrase des fichiers (perdus, comme avec « mv »).
         destructive = self.destructive(args, custom_reason)
-        if self.name in session_allowed and self.risk not in ("external_critical", "secret") and not destructive:
+        if self.session_key(custom_reason) in session_allowed and self.risk not in ("external_critical", "secret") and not destructive:
             return None
 
         if perm_mode == "unrestricted":
@@ -77,6 +79,11 @@ class ToolSpec:
         if self.risk in {"secret", "external_critical"}:
             return f"Confirmer l'action ({self.risk}) : {self.name}"
         return None
+
+    def session_key(self, reason: str | None) -> str:
+        """Ce que « Toujours » autorise jusqu'à la fin de la conversation. Donné pour ranger des téléchargements, il ne
+        vaut pas pour sortir un fichier de projet."""
+        return f"{self.name}:projet" if str(reason or "").startswith(PROJECT_MOVE) else self.name
 
     def destructive(self, args: dict[str, Any], reason: str | None) -> bool:
         """La demande perd des données (commande destructive, fichier écrasé) : jamais couverte par « Toujours »,

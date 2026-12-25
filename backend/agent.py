@@ -2116,7 +2116,7 @@ class Agent:
                 return json.dumps({"error": "L'utilisateur a refusé cette action."}, ensure_ascii=False)
             # Un secret (coffre de mots de passe) ou une action externe critique se valide à chaque fois.
             if dec.always_session and spec.risk not in ("external_critical", "secret"):
-                ctx["session_allowed_tools"].add(name)
+                ctx["session_allowed_tools"].add(spec.session_key(reason))
             if isinstance(spec, McpToolSpec) and mcp_hub.specs.get(name) is not spec:
                 # Connecteur coupé ou relancé pendant la validation : l'appel n'est pas envoyé.
                 await send({"type": "tool", "message_id": msg_id, "name": name, "state": "denied"})
