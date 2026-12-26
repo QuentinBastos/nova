@@ -34,6 +34,7 @@ class Presence:
         self.told = bool(kept.get("told"))                     # sa disparition a été signalée
         self.silent_since: float | None = kept.get("silent_since")   # premier silence constaté
         self._live = bool(kept.get("live"))                    # Nova l'a vu partir
+        self.here = ""                                         # ce qui empêche cette machine-ci de le voir
         self.elsewhere = False                                 # allumé, mais absent de Tailscale (dernier réveil)
         self.waking = False                                    # réveil en cours (desktop.py) : son retour est attendu
         self._returned = False
@@ -60,7 +61,7 @@ class Presence:
         if not self.waking:
             self._returned = self._returned or self.told or self.wake_failed
         self.silent_since, self.asked, self.wake_failed, self.told = None, None, False, False
-        self.elsewhere = False
+        self.elsewhere, self.here = False, ""
         if news or now - self._saved > _SAVE_S:
             self._save(now)
 
@@ -89,7 +90,7 @@ class Presence:
         réveil en cours ou raté : l'utilisateur le sait déjà."""
         now = time.time() if now is None else now
         return (self.silent_since is not None and self._live and self.asked is None and not self.told
-                and not self.waking and not self.wake_failed
+                and not self.waking and not self.wake_failed and not self.here
                 and now - self.silent_since >= LOST_AFTER_S)
 
     def tell(self) -> None:
@@ -103,10 +104,12 @@ class Presence:
 
     def payload(self) -> dict[str, Any]:
         return {"seen_at": self.seen, "sleep_asked": self.asked is not None and not self.wake_failed,
-                "unreachable": self.wake_failed}
+                "unreachable": self.wake_failed, "here": self.here}
 
     def describe(self, label: str) -> str:
         """Début d'une réponse quand il est muet."""
+        if self.here:
+            return f"Nova ne voit plus {label} : {self.here}."
         if self.wake_failed:
             seen = f"vu pour la dernière fois {when(self.seen)}, et " if self.seen else ""
             return (f"{label} est injoignable : {seen}le dernier réveil est resté sans réponse. Il faut sans doute "

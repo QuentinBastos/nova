@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from . import llm
+from . import llm, oskit
 from .events import report_progress
 
 if TYPE_CHECKING:
@@ -185,6 +185,11 @@ class DesktopPower:
             return {"ok": False, "error": "Adresse MAC absente (desktop.wol.mac_address)"}
         if self._wake_lock.locked():
             return {"ok": False, "error": "Réveil déjà en cours"}
+        if (problem := await oskit.tailscale_problem(self.s.tailscale_ip.strip())):
+            # Réveillé ou non, Nova ne le verrait pas : le PC n'y est pour rien.
+            self.router.presence.here = problem
+            return {"ok": False, "error": f"{problem}. Rallume-le, puis réessaie" if "arrêté" in problem
+                    else f"{problem}. Vérifie sa connexion, puis réessaie"}
 
         async with self._wake_lock:
             self.waking = self.router.presence.waking = True

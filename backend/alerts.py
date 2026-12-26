@@ -349,10 +349,11 @@ async def _daily_forever(time_key: str, sent_key: str, send: Any, what: str) -> 
 async def watch_desktop(presence: Presence) -> None:
     """Une alerte quand le PC à GPU cesse de répondre sans que Nova l'ait endormi, une autre quand il revient. Jamais
     parce que cette machine-ci a perdu le réseau : Tailscale doit la dire en ligne, et le PC absent."""
-    on, label = get_settings()["desktop"], settings.desktop.label
+    on, label, ip = get_settings()["desktop"], settings.desktop.label, settings.desktop.tailscale_ip.strip()
+    presence.here = await oskit.tailscale_problem(ip) if presence.silent_since is not None and ip else ""
     if presence.take_return() and on:
         await _notify(f"{label} répond de nouveau", "Nova peut s'en servir.", "/", "desktop")
-    if on and presence.lost() and await oskit.tailscale_peer_online(settings.desktop.tailscale_ip.strip()) is False \
+    if on and presence.lost() and await oskit.tailscale_peer_online(ip) is False \
             and presence.lost():   # revenu pendant la question
         presence.tell()
         await _notify(f"{label} ne répond plus", f"Vu pour la dernière fois {when(presence.seen or 0)}. Nova ne l'a pas "
@@ -361,11 +362,11 @@ async def watch_desktop(presence: Presence) -> None:
 
 async def watch_desktop_forever(presence: Presence) -> None:
     while True:
-        await asyncio.sleep(30)
         try:
             await watch_desktop(presence)
         except Exception:  # noqa: BLE001 - la boucle continue
             log.exception("surveillance du PC")
+        await asyncio.sleep(30)
 
 
 async def morning_forever() -> None:

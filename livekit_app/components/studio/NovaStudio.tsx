@@ -2020,12 +2020,14 @@ export function NovaStudio() {
               ? 'allumé, IA coupée'
               : desk.awake_offline
                 ? 'hors Tailscale'
-                : desk.sleep_asked
-                  ? 'en veille'
-                  : desk.unreachable
-                    ? 'injoignable'
-                    : 'ne répond pas',
-            warn: Boolean(desk.power_on || desk.awake_offline || desk.unreachable),
+                : desk.here
+                  ? 'hors de portée'
+                  : desk.sleep_asked
+                    ? 'en veille'
+                    : desk.unreachable
+                      ? 'injoignable'
+                      : 'ne répond pas',
+            warn: Boolean(desk.power_on || desk.awake_offline || desk.unreachable || desk.here),
           },
         ]
       : []),

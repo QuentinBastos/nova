@@ -32,3 +32,11 @@ def studio_source() -> str:
     folder = Path(__file__).resolve().parents[1] / "livekit_app" / "components" / "studio"
     return "\n".join(p.read_text(encoding="utf-8") for p in sorted([*folder.glob("*.tsx"), *folder.glob("*.ts")]))
 
+
+
+@pytest.fixture(autouse=True)
+def _sans_vrai_tailscale(monkeypatch):
+    """Aucun test ne dépend du Tailscale de la machine qui les lance (arrêté, il fait échouer un réveil simulé)."""
+    from backend import oskit
+
+    monkeypatch.setattr(oskit, "_tailscale_bin", lambda: None)

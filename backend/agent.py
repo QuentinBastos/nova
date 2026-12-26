@@ -1183,9 +1183,12 @@ class Agent:
             # Proposé, jamais fait d'office ; pas pour un texte privé, qui demande de choisir Claude soi-même.
             claude = not private and self.router._cli_available(self.s.claude.binary)
             presence = self.router.presence
-            asleep = await self._desktop_asleep() and not presence.elsewhere
+            asleep = await self._desktop_asleep() and not presence.elsewhere and not presence.here
             retry = asleep and presence.wake_failed
-            if presence.elsewhere:
+            if presence.here:
+                fix = "Rallume-le" if "arrêté" in presence.here else "Vérifie sa connexion"
+                reply = f"{presence.describe(label)} {fix}, puis renvoie ton message"
+            elif presence.elsewhere:
                 reply = (f"{label} est allumé mais absent de Tailscale : ouvre une session Windows dessus, puis renvoie "
                          "ton message")
             elif not asleep:   # allumé (souvent en jeu) mais son IA ne répond pas : le réveiller ne servirait à rien

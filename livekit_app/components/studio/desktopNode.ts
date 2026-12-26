@@ -33,6 +33,7 @@ export function desktopState(d: DesktopNode): { text: string; tone?: 'warn' } {
   }
   if (d.power_on) return { text: 'Allumé, IA coupée', tone: 'warn' };
   if (d.awake_offline) return { text: 'Allumé, hors Tailscale', tone: 'warn' };
+  if (d.here) return { text: d.here[0].toUpperCase() + d.here.slice(1), tone: 'warn' };
   if (d.sleep_asked) return { text: 'En veille' };
   const seen = d.seen_at ? `, vu ${seenWhen(d.seen_at)}` : '';
   // Un réveil est resté sans réponse : il faut sans doute l'allumer sur place.

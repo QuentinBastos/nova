@@ -293,7 +293,8 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   échanges mot pour mot, et s'interrompt si tu écris (interrupteur dans `/context`). Un texte qui commence par « / »
   sans être une de ces commandes part comme un message.
   **PC à GPU muet** : Nova dit ce qu'elle sait vraiment (« En veille » si elle l'a endormi, « Ne répond pas, vu hier à
-  7 h 29 » sinon, « Injoignable » quand un réveil reste sans réponse). Sous la réponse, « Demander à Claude » lui confie
+  7 h 29 » sinon, « Injoignable » quand un réveil reste sans réponse, ou « Tailscale est arrêté sur cette machine » quand le
+  PC n'y est pour rien). Sous la réponse, « Demander à Claude » lui confie
   la question ; jamais d'office, et pas proposé pour un texte privé. Une notification prévient quand le PC cesse de
   répondre sans que Nova l'ait endormi (cinq minutes de silence, confirmées par Tailscale) et quand il revient :
   Réglages > Notifications > PC à GPU.

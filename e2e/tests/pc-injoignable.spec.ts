@@ -29,6 +29,12 @@ for (const [cas, noeud, ligne, resume] of [
     "ne répond pas",
   ],
   ["endormi par Nova", { sleep_asked: true }, "En veille", "en veille"],
+  [
+    "Tailscale arrêté ici",
+    { here: "Tailscale est arrêté sur cette machine", seen_at: hier() },
+    "Tailscale est arrêté sur cette machine",
+    "hors de portée",
+  ],
 ] as const)
   test(`Machines, ${cas} : « ${ligne} »`, async ({ page }) => {
     await machinesSimulees(page, { ...MUET, ...noeud });

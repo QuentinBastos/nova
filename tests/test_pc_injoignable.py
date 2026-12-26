@@ -40,21 +40,21 @@ def test_en_veille_seulement_si_nova_l_a_endormi(memoire):
     p = Presence(memoire)
     p.observe(True, T)
     p.observe(False, T + 10)
-    assert p.payload() == {"seen_at": T, "sleep_asked": False, "unreachable": False}
+    assert p.payload() == {"seen_at": T, "sleep_asked": False, "unreachable": False, "here": ""}
     assert p.describe("Tour").startswith("Tour ne répond pas (éteint ou en veille, vu pour la dernière fois")
     p.observe(True, T + 100)
     p.sleep_asked(T + 110)
     p.observe(True, T + 115)        # il répond encore un instant
     p.observe(False, T + 125)
-    assert p.payload() == {"seen_at": T + 115, "sleep_asked": True, "unreachable": False}
+    assert p.payload() == {"seen_at": T + 115, "sleep_asked": True, "unreachable": False, "here": ""}
     assert p.describe("Tour") == "Tour est en veille."
     p.wake_unanswered()
     assert p.payload()["unreachable"] and not p.payload()["sleep_asked"] and "injoignable" in p.describe("Tour")
     # Un redémarrage de Nova n'oublie rien ; la première réponse efface tout.
     p = Presence(memoire)
-    assert p.payload() == {"seen_at": T + 115, "sleep_asked": False, "unreachable": True}
+    assert p.payload() == {"seen_at": T + 115, "sleep_asked": False, "unreachable": True, "here": ""}
     p.observe(True, T + 900)
-    assert Presence(memoire).payload() == {"seen_at": T + 900, "sleep_asked": False, "unreachable": False}
+    assert Presence(memoire).payload() == {"seen_at": T + 900, "sleep_asked": False, "unreachable": False, "here": ""}
 
 
 def test_jamais_vu():
@@ -99,7 +99,7 @@ def test_allume_hors_tailscale():
     p.sleep_asked(T + 5)
     p.wake_unanswered()
     p.on_elsewhere()
-    assert p.payload() == {"seen_at": T, "sleep_asked": False, "unreachable": False} and not p.lost(T + 5000)
+    assert p.payload() == {"seen_at": T, "sleep_asked": False, "unreachable": False, "here": ""} and not p.lost(T + 5000)
 
 
 @pytest.fixture
@@ -119,6 +119,12 @@ def alerte(memoire, monkeypatch):
         assert ip == "100.64.0.9"
         return b.vu
     monkeypatch.setattr(oskit, "tailscale_peer_online", en_ligne)
+    b.souci = ""
+
+    async def souci(ip):
+        assert ip == "100.64.0.9"
+        return b.souci
+    monkeypatch.setattr(oskit, "tailscale_problem", souci)
     b.regarder = lambda: asyncio.run(alerts.watch_desktop(b.p))
     maintenant = time.time()
     b.p.observe(True, maintenant - 400)
@@ -145,6 +151,30 @@ def test_pas_d_alerte_si_c_est_nova_qui_n_a_plus_de_reseau(alerte, vu):
     alerte.vu = False   # le réseau revenu, le PC manque toujours
     alerte.regarder()
     assert len(alerte.envois) == 1
+
+
+def test_tailscale_arrete_ici(alerte):
+    """Le PC n'y est pour rien : dit à l'écran, pas d'alerte ; elle part si le PC manque encore une fois Tailscale revenu."""
+    alerte.souci = "Tailscale est arrêté sur cette machine"
+    alerte.regarder()
+    assert not alerte.envois and alerte.p.payload()["here"] == alerte.souci
+    assert alerte.p.describe("Tour") == "Nova ne voit plus Tour : Tailscale est arrêté sur cette machine."
+    alerte.souci = ""
+    alerte.regarder()
+    assert len(alerte.envois) == 1 and alerte.p.payload()["here"] == ""
+
+
+@pytest.mark.parametrize("etat, en_ligne, ip, attendu", [
+    ("Running", True, "100.64.0.9", ""), ("Stopped", False, "100.64.0.9", "Tailscale est arrêté sur cette machine"),
+    ("NeedsLogin", False, "100.64.0.9", "Tailscale est arrêté sur cette machine"),
+    ("Running", False, "100.64.0.9", "cette machine n'arrive plus à joindre Tailscale"),
+    ("Stopped", False, "192.168.1.20", ""), ("Stopped", False, "", "")])
+def test_souci_de_cette_machine(monkeypatch, etat, en_ligne, ip, attendu):
+    async def run(*_a, **_k):
+        return 0, "avertissement\n" + json.dumps({"BackendState": etat, "Self": {"Online": en_ligne}})
+    monkeypatch.setattr(oskit, "_tailscale_bin", lambda: "tailscale")
+    monkeypatch.setattr(oskit, "run", run)
+    assert asyncio.run(oskit.tailscale_problem(ip)) == attendu
 
 
 def test_alerte_coupee_et_retour_apres_un_reveil_rate(alerte):
@@ -295,6 +325,11 @@ def test_textes_selon_ce_que_nova_sait(banc):
     reponse = banc.demander("b")[0]
     assert "injoignable" in reponse and "7 h 29" in reponse and "allumer sur place" in reponse
     assert reponse.endswith("Tu peux retenter un réveil, ou demander à Claude (bouton ci-dessous, ou cerveau Claude).")
+    banc.agent.router.presence.here = "Tailscale est arrêté sur cette machine"
+    texte, fin = banc.demander("ici")
+    assert texte.startswith("Nova ne voit plus Tour : Tailscale est arrêté sur cette machine. Rallume-le")
+    assert fin["offer_wake"] is False and fin["offer_claude"] is True
+    banc.agent.router.presence.here = ""
     banc.agent.router.presence.on_elsewhere()
     texte, fin = banc.demander("c")
     assert "allumé mais absent de Tailscale" in texte and fin["offer_wake"] is False

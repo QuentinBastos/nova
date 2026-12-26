@@ -669,9 +669,7 @@ async def remote_urls(ui_url: str) -> list[str]:
     return [f"https://{dns}:{port}/"] if dns.endswith(".ts.net") else []
 
 
-async def tailscale_peer_online(ip: str) -> bool | None:
-    """Cet appareil est-il en ligne d'après Tailscale ? None quand on ne peut pas le dire : Tailscale absent, appareil
-    inconnu, ou cette machine elle-même hors ligne (c'est alors elle qui ne voit plus personne)."""
+async def _tailscale_status() -> dict[str, Any] | None:
     import json
 
     ts = _tailscale_bin()
@@ -679,13 +677,41 @@ async def tailscale_peer_online(ip: str) -> bool | None:
         return None
     try:
         code, out = await run(ts, "status", "--json", timeout=5)
-        data = json.loads(out) if code == 0 else {}
-        if not data["Self"]["Online"]:
-            return None
-        return next((bool(p.get("Online")) for p in (data.get("Peer") or {}).values()
-                     if ip in (p.get("TailscaleIPs") or [])), None)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        data = json.loads(out[out.index("{"):]) if code == 0 else None
+    except (OSError, ValueError):
         return None
+    return data if isinstance(data, dict) and isinstance(data.get("Self"), dict) else None
+
+
+def _on_tailnet(ip: str) -> bool:
+    import ipaddress
+
+    try:
+        return ipaddress.ip_address(ip) in ipaddress.ip_network("100.64.0.0/10")
+    except (ValueError, TypeError):
+        return False
+
+
+async def tailscale_problem(ip: str) -> str:
+    """Pourquoi cette machine-ci ne peut pas joindre `ip` par Tailscale, quoi que fasse l'autre bout ; "" quand tout va
+    bien, ou qu'on ne peut pas le dire (Tailscale absent, adresse du réseau local)."""
+    data = await _tailscale_status() if _on_tailnet(ip) else None
+    if data is None:
+        return ""
+    if data.get("BackendState") not in {None, "Running", "Starting"}:
+        return "Tailscale est arrêté sur cette machine"
+    return "" if data["Self"].get("Online") is not False else "cette machine n'arrive plus à joindre Tailscale"
+
+
+async def tailscale_peer_online(ip: str) -> bool | None:
+    """Cet appareil est-il en ligne d'après Tailscale ? None quand on ne peut pas le dire : Tailscale absent, appareil
+    inconnu, ou cette machine elle-même hors ligne (c'est alors elle qui ne voit plus personne)."""
+    data = await _tailscale_status()
+    if data is None or not data["Self"].get("Online"):
+        return None
+    peers = data.get("Peer")
+    return next((bool(p.get("Online")) for p in (peers.values() if isinstance(peers, dict) else ())
+                 if ip in (p.get("TailscaleIPs") or [])), None)
 
 
 # ====================================================================== heure

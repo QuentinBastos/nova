@@ -558,3 +558,16 @@ def test_reveil_windows_sans_ollama(monkeypatch, tmp_path):
     result = asyncio.run(power.wake())
     assert "Ollama n'y répond pas" in result["error"] and not power.router.presence.wake_failed
     assert power.router.presence.waking is False
+
+
+def test_reveil_quand_tailscale_est_arrete_ici(monkeypatch, tmp_path):
+    """Dit tout de suite, sans attendre deux minutes ni accuser le PC."""
+    power, stages = _desktop(monkeypatch, tmp_path)
+    power.router.presence = Presence()
+
+    async def souci(_ip):
+        return "Tailscale est arrêté sur cette machine"
+    monkeypatch.setattr(desktop.oskit, "tailscale_problem", souci)
+    result = asyncio.run(power.wake())
+    assert result == {"ok": False, "error": "Tailscale est arrêté sur cette machine. Rallume-le, puis réessaie"}
+    assert not stages and not power.router.presence.wake_failed

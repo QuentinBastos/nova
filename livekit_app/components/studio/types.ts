@@ -73,6 +73,8 @@ export interface StatusPayload {
        *  réveil est resté sans réponse. Ni l'un ni l'autre : elle ne sait pas s'il dort ou s'il est éteint. */
       seen_at?: number | null;
       sleep_asked?: boolean;
+      /** Ce qui empêche la machine maison elle-même de le voir (« Tailscale est arrêté sur cette machine »). */
+      here?: string;
       unreachable?: boolean;
       /** Le PC est allumé (Ollama ou l'agent d'alimentation répond), qu'Ollama tourne ou non. */
       power_on?: boolean;
