@@ -16,6 +16,7 @@ from typing import Any
 from . import llm
 from .config import Settings
 from .llm import ChatChunk, Engine, EngineError, ModelMissingError
+from .presence import Presence
 
 log = logging.getLogger("nova.router")
 
@@ -116,6 +117,7 @@ class Router:
         self._sleep_task: asyncio.Task[None] | None = None
         self._sleep_put_off = False   # veille prévue, repoussée par la tâche en cours
         self.sleep_callback: Callable[[], Awaitable[Any]] | None = None
+        self.presence = Presence()   # main.py y branche la mémoire
         self.extra_status: Callable[[], dict[str, Any]] | None = None
         # Choix du Studio réparé par keep_installed_choice (modèle retiré du PC) : main.py le garde en mémoire et
         # diffuse le nouvel état. Reçoit les champs changés (desktop_model, private_model, mode).
@@ -179,6 +181,7 @@ class Router:
         self._power_alive = (False, now)
         self._desktop_loaded = ([], now)
         self.desktop_woken_by_nova = self.desktop_woken_for_task = False
+        self.presence.sleep_asked()
 
     def forget_desktop_loaded(self) -> None:
         """Modèle chargé ou déchargé : le prochain état relit /api/ps."""
@@ -234,7 +237,8 @@ class Router:
             if not power_on:
                 # Le PC dort (ou a été éteint à la main) : le prochain allumage n'est plus celui de Nova.
                 self.desktop_woken_by_nova = self.desktop_woken_for_task = False
-        return {"state": state, "power_on": power_on, "loaded_models": loaded, "model_loaded": model_loaded,
+        self.presence.observe(power_on)
+        return {**self.presence.payload(), "state": state, "power_on": power_on, "loaded_models": loaded, "model_loaded": model_loaded,
                 "private_loaded": private_loaded, "woken_by_nova": self.desktop_woken_by_nova}
 
     async def desktop_catalog(self) -> dict[str, Any]:

@@ -4,6 +4,7 @@
   à la fin, voir awaiting.py), ou d'une tâche de plus de 3 minutes. Une session arrêtée (bouton « Arrêter »,
   relance du backend) ne notifie pas.
 - Un agent (Claude, Gemini, outil) passe un ticket à « bloqué » ; quand c'est toi, pas d'alerte.
+- Le PC à GPU cesse de répondre sans que Nova l'ait endormi, puis répond de nouveau (presence.py).
 - Résumé du matin à l'heure choisie : tâches du jour ou en retard, tickets, ce que les agents ont fait cette nuit.
 - Flash info parlé à l'heure choisie (flash.py) : la notification l'ouvre dans le Studio, qui le lit.
 - Nouvelle version de Nova (vérification horaire, une alerte par version, seulement si « Mettre à jour » marche).
@@ -21,6 +22,7 @@ from typing import Any
 
 from . import feries, flash, morning_extras, oskit, push, work
 from .config import settings
+from .presence import Presence, when
 
 log = logging.getLogger("nova.alerts")
 
@@ -42,15 +44,19 @@ def get_settings() -> dict[str, Any]:
         "morning_weekdays": bool(_memory.kv_get("morning_weekdays", False)) if _memory else False,
         "flash_weekdays": bool(_memory.kv_get("flash_weekdays", False)) if _memory else False,
         "flash_voice": flash.available(),
+        # PC à GPU qui disparaît ou revient (null : aucun PC configuré, rien à régler).
+        "desktop": (bool(_memory.kv_get("notify_desktop", True)) if _memory else True) if settings.desktop.enabled
+        else None,
     }
 
 
 def save_settings(agents: bool | None = None, morning_time: str | None = None,
                   flash_time: str | None = None, morning_weekdays: bool | None = None,
-                  flash_weekdays: bool | None = None) -> dict[str, Any]:
+                  flash_weekdays: bool | None = None, desktop: bool | None = None) -> dict[str, Any]:
     if agents is not None:
         _memory.kv_set("notify_agents", bool(agents))
-    for key, on in (("morning_weekdays", morning_weekdays), ("flash_weekdays", flash_weekdays)):
+    for key, on in (("morning_weekdays", morning_weekdays), ("flash_weekdays", flash_weekdays),
+                    ("notify_desktop", desktop)):
         if on is not None:
             _memory.kv_set(key, bool(on))
     for key, raw in (("morning_time", morning_time), ("flash_time", flash_time)):
@@ -338,6 +344,28 @@ async def _daily_forever(time_key: str, sent_key: str, send: Any, what: str) -> 
         except Exception:  # noqa: BLE001 - un envoi raté ne doit pas tuer la boucle
             log.exception(what)
         await asyncio.sleep(30)
+
+
+async def watch_desktop(presence: Presence) -> None:
+    """Une alerte quand le PC à GPU cesse de répondre sans que Nova l'ait endormi, une autre quand il revient. Jamais
+    parce que cette machine-ci a perdu le réseau : Tailscale doit la dire en ligne, et le PC absent."""
+    on, label = get_settings()["desktop"], settings.desktop.label
+    if presence.take_return() and on:
+        await _notify(f"{label} répond de nouveau", "Nova peut s'en servir.", "/", "desktop")
+    if on and presence.lost() and await oskit.tailscale_peer_online(settings.desktop.tailscale_ip.strip()) is False \
+            and presence.lost():   # revenu pendant la question
+        presence.tell()
+        await _notify(f"{label} ne répond plus", f"Vu pour la dernière fois {when(presence.seen or 0)}. Nova ne l'a pas "
+                      "mis en veille : il s'est éteint, endormi, ou n'a plus de réseau.", "/", "desktop")
+
+
+async def watch_desktop_forever(presence: Presence) -> None:
+    while True:
+        await asyncio.sleep(30)
+        try:
+            await watch_desktop(presence)
+        except Exception:  # noqa: BLE001 - la boucle continue
+            log.exception("surveillance du PC")
 
 
 async def morning_forever() -> None:

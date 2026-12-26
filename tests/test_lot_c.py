@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from backend import desktop, maintenance, oskit, updater, work
+from backend.presence import Presence
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -379,6 +380,7 @@ def _desktop(monkeypatch, tmp_path, enabled=True):
         s = type("S", (), {"desktop": cfg})()
 
         desktop_woken_by_nova = False
+        presence = Presence()
 
         async def check(self, *_a, **_kw):
             return type("H", (), {"online": False})()
@@ -542,3 +544,17 @@ def test_delai_apres_creation_d_une_etiquette_rattrape(monkeypatch):
                      label_first=True)
     out = asyncio.run(work.ticket_create("Plan", labels=["plan"]))
     assert out["number"] == 9 and calls.count("issue create") == 2
+
+
+def test_reveil_windows_sans_ollama(monkeypatch, tmp_path):
+    """Windows a démarré, pas Ollama : ni « resté sans réponse », ni « à allumer sur place »."""
+    power, _stages = _desktop(monkeypatch, tmp_path)
+    power.router.presence = Presence()
+    reponses = iter([False])
+
+    async def alive(force=False):
+        return next(reponses, True)
+    monkeypatch.setattr(power.router, "power_agent_alive", alive)
+    result = asyncio.run(power.wake())
+    assert "Ollama n'y répond pas" in result["error"] and not power.router.presence.wake_failed
+    assert power.router.presence.waking is False

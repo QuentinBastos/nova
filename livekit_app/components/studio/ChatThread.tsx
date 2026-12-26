@@ -2,7 +2,7 @@
 
 // Fil de la conversation : messages, récit des agents, outils, questions, limite d'une IA, accueil et raccourcis.
 import { useEffect, useRef, useState } from 'react';
-import { ChevronRight, Loader2, Monitor } from 'lucide-react';
+import { ChevronRight, Globe, Loader2, Monitor } from 'lucide-react';
 import { Streamdown } from 'streamdown';
 import { AgentTodos } from './AgentTrace';
 import type { AnswerQuestion } from './AgentTrace';
@@ -99,6 +99,7 @@ export function ChatThread({
           ticket?: number | undefined;
           conversationId?: string | undefined;
           spoken?: boolean | undefined;
+          again?: boolean | undefined;
         }
       | undefined
   ) => Promise<string>;
@@ -146,6 +147,9 @@ export function ChatThread({
       );
     }
   }, [streamingHere, activeCid, activeRunning, last]);
+  // « Demander à Claude » : sous la dernière réponse seulement.
+  const canAskClaude = (msg: ChatMessage) =>
+    Boolean(msg.offerClaude && msg === last && !streamingHere && !activeRunning);
   return (
     <div
       ref={scrollRef}
@@ -285,10 +289,10 @@ export function ChatThread({
                   {/* Pendant le tour, la liste des tâches reste sous la réponse ; ensuite, elle rejoint le travail replié. */}
                   {msg.agent && isLive(msg) && <AgentTodos events={msg.agent} live />}
 
-                  {/* Modes Privé et PC à GPU, PC en veille : rien n'est parti ailleurs, on propose de le réveiller. */}
-                  {msg.offerWake && desk?.configured && !desk.online && (
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      {desk.waking ? (
+                  {/* Modes Privé et PC à GPU, PC muet : rien n'est parti ailleurs. On propose de le réveiller, ou Claude. */}
+                  {((msg.offerWake && desk?.configured && !desk.online) || canAskClaude(msg)) && (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                      {!(msg.offerWake && desk?.configured && !desk.online) ? null : desk.waking ? (
                         <span
                           role="status"
                           className="text-label-2 text-footnote flex items-center gap-2"
@@ -306,6 +310,18 @@ export function ChatThread({
                         >
                           <Monitor className="h-3.5 w-3.5" aria-hidden />
                           Réveiller {desk.label}
+                        </button>
+                      )}
+                      {canAskClaude(msg) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void sendMessage(msg.offerClaude, { mode: 'claude', again: true })
+                          }
+                          className="bg-fill-3 text-sys-blue hit-44 relative inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 py-1 text-[13px] font-medium"
+                        >
+                          <Globe className="h-3.5 w-3.5" aria-hidden />
+                          Demander à Claude
                         </button>
                       )}
                     </div>
@@ -335,10 +351,15 @@ export function ChatThread({
                             // La paire en échec laisse la place au nouvel envoi.
                             setMessages((prev) => {
                               const i = prev.findIndex((m) => m.id === msg.id);
-                              return i > 0 ? [...prev.slice(0, i - 1), ...prev.slice(i + 1)] : prev;
+                              // Sa question est plus haut, elle reste.
+                              const from = msg.retryAgain ? i : i - 1;
+                              return i > 0 ? [...prev.slice(0, from), ...prev.slice(i + 1)] : prev;
                             });
                             if (input === retry) setInput('');
-                            void sendMessage(retry);
+                            void sendMessage(
+                              retry,
+                              msg.retryAgain ? { mode: 'claude', again: true } : undefined
+                            );
                           }}
                           className="text-sys-blue hit-44 relative font-semibold"
                         >

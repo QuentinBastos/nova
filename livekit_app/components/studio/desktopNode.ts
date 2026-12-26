@@ -13,6 +13,17 @@ export function gigabytes(bytes: number): string {
   return go >= 10 ? `${Math.round(go)} Go` : `${go.toFixed(1).replace('.', ',')} Go`;
 }
 
+/** « à 7 h 29 », « hier à 7 h 29 », « le 25 décembre à 7 h 29 » (backend : presence.when). */
+export function seenWhen(at: number, now = Date.now()): string {
+  const then = new Date(at * 1000);
+  const yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const hour = `à ${then.getHours()} h ${String(then.getMinutes()).padStart(2, '0')}`;
+  if (then.toDateString() === new Date(now).toDateString()) return hour;
+  if (then.toDateString() === yesterday.toDateString()) return `hier ${hour}`;
+  return `le ${then.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })} ${hour}`;
+}
+
 /** État du PC en trois mots ; `tone` : « warn » quand il y a quelque chose à savoir. */
 export function desktopState(d: DesktopNode): { text: string; tone?: 'warn' } {
   if (d.waking) return { text: 'Réveil en cours' };
@@ -22,7 +33,11 @@ export function desktopState(d: DesktopNode): { text: string; tone?: 'warn' } {
   }
   if (d.power_on) return { text: 'Allumé, IA coupée', tone: 'warn' };
   if (d.awake_offline) return { text: 'Allumé, hors Tailscale', tone: 'warn' };
-  return { text: 'En veille' };
+  if (d.sleep_asked) return { text: 'En veille' };
+  const seen = d.seen_at ? `, vu ${seenWhen(d.seen_at)}` : '';
+  // Un réveil est resté sans réponse : il faut sans doute l'allumer sur place.
+  if (d.unreachable) return { text: `Injoignable${seen}`, tone: 'warn' };
+  return { text: `Ne répond pas${seen}` };
 }
 
 /** Place prise en mémoire vidéo par les modèles chargés (« 18 Go »), vide si on ne la connaît pas. */

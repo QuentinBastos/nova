@@ -69,6 +69,11 @@ export interface StatusPayload {
        *  en cours pas en mémoire vidéo ; loaded : en mémoire vidéo (modèle de Nova, ou modèle Privé en mode
        *  Privé). */
       state?: 'unconfigured' | 'asleep' | 'no_ollama' | 'ready' | 'loaded';
+      /** Dernière réponse du PC (secondes), et ce que Nova sait de son silence : elle l'a endormi elle-même, ou un
+       *  réveil est resté sans réponse. Ni l'un ni l'autre : elle ne sait pas s'il dort ou s'il est éteint. */
+      seen_at?: number | null;
+      sleep_asked?: boolean;
+      unreachable?: boolean;
       /** Le PC est allumé (Ollama ou l'agent d'alimentation répond), qu'Ollama tourne ou non. */
       power_on?: boolean;
       /** Modèles en mémoire vidéo et leur place (octets). */
@@ -148,6 +153,10 @@ export interface ChatMessage {
   agent?: AgentEvent[];
   /** Mode Privé avec le PC en veille ou injoignable : la réponse propose de le réveiller. */
   offerWake?: boolean;
+  /** Le PC ne répond pas : question entière que la réponse propose de confier à Claude. */
+  offerClaude?: string;
+  /** L'envoi en échec était celui-là : « Réessayer » le refait vers Claude, sans répéter la question. */
+  retryAgain?: boolean;
 }
 
 /** Repères laissés dans le fil par « /compact » (backend/compaction.py) : ni réponse, ni moteur. */

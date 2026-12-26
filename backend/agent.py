@@ -53,6 +53,7 @@ from .events import Sender, current_conversation, current_permission_mode, progr
 from .llm import EngineError
 from .mcp_hub import _CRITICAL, _READ, INPUT_TIMEOUT_S, McpToolSpec, mcp_hub
 from .memory import MemoryStore, conversation_title
+from .presence import when
 from .router import Mode, Router
 from .spoken import plain
 
@@ -627,6 +628,7 @@ async def _memory_hint() -> str:
 
 # ====================================================================== agent
 # Moteur d'une réponse (colonne engine des messages) -> IA de code, pour lui renvoyer la réponse à sa question.
+_TURN_FAILED = "*(Réponse interrompue par une erreur : "
 AUTO_PAUSE_S = 2.0   # après une réponse, avant un résumé automatique : un message qui suit aussitôt passe d'abord
 VOICE_PAUSE_S = 60.0   # pendant un appel, seulement après une minute sans parole
 _NEARLY = 0.8        # part de la place à partir de laquelle il se fait
@@ -729,11 +731,14 @@ class Agent:
         spoken: bool = False,
         ticket: int | None = None,
         skill: bool = False,
+        again: bool = False,
     ) -> str:
         """Traite un message et diffuse en direct ce que Nova est en train de faire (Studio, téléphone).
 
         `skill` : le message lance une skill de Claude, il lui revient quel que soit `mode`. Lui seul : ce qui est ajouté
         pendant la réponse suit `mode`. Jamais en Privé, ni un texte privé quand le cerveau choisi l'aurait gardé ici.
+        `again` : la dernière question, à laquelle Nova n'a pu que dire que le PC ne répondait pas ; elle est déjà dans
+        la conversation.
 
         `ticket` : la conversation part d'un ticket (« Confier à Claude »). Elle reste rattachée au
         ticket, suites comprises, et la fiche du ticket suit son état (en cours, finie, échouée)."""
@@ -827,7 +832,8 @@ class Agent:
             await self._set_activity(
                 cid, {"active": True, "since": started, "engine": "", "label": "Nova lit ta demande", "ticket": ticket}
             )
-            result = await self._handle(text, cid, mode, tracked, history, spoken, kept=kept)
+            result = await self._handle(text, cid, mode, tracked, history, spoken, kept=kept,
+                                        stored=again and self._unanswered(cid, text))
             # Messages que la réponse n'a pas pu lire en route (IA de code, règle locale) : ils partent maintenant, à la
             # même IA. Pas après une limite d'utilisation : ils reviennent dans le champ.
             coder = partial["engine"]   # IA de code du tour : la suite lui revient, même après un message gardé en local
@@ -875,8 +881,7 @@ class Agent:
                 try:
                     self.memory.add_message(
                         cid, "assistant",
-                        (f"{written}\n\n" if written else "") + f"*(Réponse interrompue par une erreur : "
-                                                                  f"{type(exc).__name__})*",
+                        (f"{written}\n\n" if written else "") + f"{_TURN_FAILED}{type(exc).__name__})*",
                         partial["engine"] or "Nova")
                 except Exception:  # noqa: BLE001
                     log.exception("Réponse en échec non gardée")
@@ -935,6 +940,16 @@ class Agent:
                     continue
             out.append(m)
         return out
+
+    def _unanswered(self, cid: str, text: str) -> bool:
+        """La conversation finit-elle sur cette question, suivie du seul « le PC ne répond pas » ?"""
+        rows = self.memory.messages(cid)
+        # Un premier envoi à l'autre IA a pu tomber en erreur : « Réessayer » porte toujours sur la même question.
+        while rows and rows[-1]["role"] == "assistant" and _TURN_FAILED in rows[-1]["content"]:
+            rows.pop()
+        last = rows[-2:]
+        return (len(last) == 2 and last[0]["role"] == "user" and last[0]["content"].strip() == text.strip()
+                and last[1]["role"] == "assistant" and last[1].get("engine") == "Routeur")
 
     def _limited_since(self, cid: str, started: float) -> bool:
         """Limite d'utilisation d'une IA atteinte pendant ce tour ?"""
@@ -1164,19 +1179,32 @@ class Agent:
 
         if route.desktop_offline:
             label = self.s.desktop.label
-            if not await self._desktop_asleep():
-                # Allumé (souvent en jeu) mais son IA ne répond pas : le réveiller ne servirait à rien.
-                reply = (f"{label} est allumé mais son IA ne répond pas pour l'instant. Renvoie ton message dans "
-                         "un moment, ou passe en mode Auto, Claude ou Gemini.")
-                asleep = False
+            private = self.s.router.privacy_keep_local and is_private(text)
+            # Proposé, jamais fait d'office ; pas pour un texte privé, qui demande de choisir Claude soi-même.
+            claude = not private and self.router._cli_available(self.s.claude.binary)
+            presence = self.router.presence
+            asleep = await self._desktop_asleep() and not presence.elsewhere
+            retry = asleep and presence.wake_failed
+            if presence.elsewhere:
+                reply = (f"{label} est allumé mais absent de Tailscale : ouvre une session Windows dessus, puis renvoie "
+                         "ton message")
+            elif not asleep:   # allumé (souvent en jeu) mais son IA ne répond pas : le réveiller ne servirait à rien
+                reply = f"{label} est allumé mais son IA ne répond pas pour l'instant. Renvoie ton message dans un moment"
+            elif retry:
+                reply = f"{presence.describe(label)} Tu peux retenter un réveil"
             else:
-                reply = (f"{label} est en veille. Réveille-le (bouton ci-dessous, interrupteur du Studio ou "
-                         "« réveille le PC »), puis renvoie ton message, ou passe en mode Auto, Claude ou Gemini.")
-                asleep = True
+                reply = (f"{presence.describe(label)} Réveille-le (bouton ci-dessous, interrupteur du Studio ou "
+                         "« réveille le PC ») puis renvoie ton message")
+            if claude:
+                reply += f", ou {'demander' if retry else 'demande'} à Claude (bouton ci-dessous, ou cerveau Claude)."
+            elif private:
+                reply += ". Ton message touche des données privées : Nova ne propose pas de l'envoyer ailleurs."
+            else:
+                reply += f", ou {'passer' if retry else 'passe'} en mode Auto."
             await send({"type": "start", "message_id": msg_id, "conversation_id": cid, "engine": "Routeur"})
             await send({"type": "token", "message_id": msg_id, "text": reply})
             await send({"type": "desktop_offline"})
-            await finish(reply, "Routeur", offer_wake=asleep)
+            await finish(reply, "Routeur", offer_wake=asleep, offer_claude=claude)
             return cid
 
         await self._run_llm(text, cid, msg_id, route, send, finish, history, spoken, auto=mode == Mode.AUTO, said=said)
@@ -1226,7 +1254,8 @@ class Agent:
                           "par lui : rien n'a été envoyé à un autre moteur. Renvoie ton message dans un moment.")
                 return
             await send({"type": "desktop_offline", "private": True})
-            await say(f"{label} est en veille ou injoignable. Le mode Privé ne passe que par lui : rien n'a été "
+            seen = self.router.presence.seen
+            await say(f"{label} est en veille ou injoignable{f' (vu {when(seen)})' if seen else ''}. Le mode Privé ne passe que par lui : rien n'a été "
                       "envoyé à un autre moteur. Réveille-le (bouton ci-dessous, interrupteur du PC ou "
                       "« réveille le PC »), puis renvoie ton message.", offer_wake=True)
             return

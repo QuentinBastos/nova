@@ -282,7 +282,7 @@ def test_mode_pc_gpu_pc_en_veille_propose_le_reveil(tmp_path, world):
     world.online["pc.test"] = False
     events = _turn_mode(_agent(tmp_path, _settings()), "Bonjour", Mode.PC_FIXE)
     assert world.calls == []
-    assert "Tour de jeu est en veille" in _text(events) and _done(events)["offer_wake"] is True
+    assert "Tour de jeu ne répond pas (éteint ou en veille)" in _text(events) and _done(events)["offer_wake"] is True
 
 
 def test_mode_pc_gpu_pc_allume_sans_ia_ne_propose_pas_le_reveil(tmp_path, world):

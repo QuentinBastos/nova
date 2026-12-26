@@ -292,6 +292,11 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   locale devient presque trop longue, Nova en résume le début **toute seule** après sa réponse, garde les derniers
   échanges mot pour mot, et s'interrompt si tu écris (interrupteur dans `/context`). Un texte qui commence par « / »
   sans être une de ces commandes part comme un message.
+  **PC à GPU muet** : Nova dit ce qu'elle sait vraiment (« En veille » si elle l'a endormi, « Ne répond pas, vu hier à
+  7 h 29 » sinon, « Injoignable » quand un réveil reste sans réponse). Sous la réponse, « Demander à Claude » lui confie
+  la question ; jamais d'office, et pas proposé pour un texte privé. Une notification prévient quand le PC cesse de
+  répondre sans que Nova l'ait endormi (cinq minutes de silence, confirmées par Tailscale) et quand il revient :
+  Réglages > Notifications > PC à GPU.
   **Sous-agent** : pour une recherche large ou une longue lecture, l'IA locale peut envoyer un sous-agent, qui travaille
   dans son propre contexte et ne lui rend que sa conclusion. Il lit les fichiers, la mémoire, les notes et le web, et
   n'écrit rien : une commande qui modifie quelque chose lui est refusée, quel que soit le mode de permission. Ses étapes
@@ -514,7 +519,8 @@ des tâches à faire, et une tuile des réglages rapides « Parler à Nova » ou
   l'Explorateur, le bureau et les processus de Nova ne sont jamais fermés). Un serveur vocal à moitié lancé (LiveKit sans
   l'agent vocal) ne s'affiche pas comme allumé : l'interrupteur le relance en entier. Le Studio lui-même ne
   s'éteint pas depuis le Studio (il couperait le backend qui répond). La ligne du PC
-  distingue « En veille », « Allumé, IA coupée » (Windows répond, pas Ollama), « Allumé, modèle pas chargé »
+  distingue « En veille » (Nova l'a endormi), « Ne répond pas » et « Injoignable » (avec l'heure où il a été vu),
+  « Allumé, IA coupée » (Windows répond, pas Ollama), « Allumé, modèle pas chargé »
   et « Allumé, modèle chargé » (la place prise est écrite à côté de « Libérer la mémoire vidéo »).
   Son interrupteur ne règle que l'alimentation (un allumage à la
   main ne charge pas le modèle) ; à côté, « Charger le modèle » ou « Libérer la mémoire vidéo » (le PC reste

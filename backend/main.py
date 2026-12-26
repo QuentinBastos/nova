@@ -69,6 +69,7 @@ from .memory import get_store
 from .ollama_api import build_router as build_ollama_router
 from .openai_api import VOICE_IDLE_S, voice_live
 from .openai_api import build_router as build_openai_router
+from .presence import Presence
 from .router import Mode, Router
 from .spoken import MODE_NAMES
 from .voice import STT_MISSING, TTS_MISSING, Voice, suffix_for
@@ -90,6 +91,7 @@ broker = ConfirmBroker(hub.broadcast, settings.security.confirm_timeout_s)
 agent = Agent(settings, router, memory, broker)
 voice = Voice(settings.voice)
 
+router.presence = Presence(memory)
 router.extra_status = desktop.status_extra
 desktop.before_free = agent.stop_auto
 router.auto_sleep = bool(memory.kv_get("auto_sleep", settings.router.auto_sleep_after_heavy_task))
@@ -237,6 +239,7 @@ async def lifespan(_: FastAPI):
     sharing.cleanup()   # fichiers partagés de plus de 24 h (aussi toutes les heures, reminders_forever)
     tasks = [
         asyncio.create_task(router.poll_forever(), name="poll"),
+        asyncio.create_task(alerts.watch_desktop_forever(router.presence), name="desktop_watch"),
         asyncio.create_task(memory.reindex_forever(300), name="reindex"),
         # Notes (cours, réunions) : transcription puis rédaction, une à la fois ; reprises après un redémarrage.
         asyncio.create_task(notes.worker_forever(lambda: _broadcast_all({"type": "notes"}), alerts.note_ready),
@@ -871,6 +874,7 @@ class ChatBody(BaseModel):
     conversation_id: str | None = None
     mode: str | None = None
     ticket: int | None = Field(default=None, gt=0)  # « Confier à Claude » depuis ce ticket
+    again: bool = False    # question restée sans réponse (PC muet), confiée à une autre IA : elle n'est pas répétée
     skill: bool = False    # skill de Claude : ce message lui revient, quel que soit le mode (sauf Privé)
     spoken: bool = False   # conversation vocale (écouteurs) : réponse courte, sans Markdown, faite pour être lue
 
@@ -1085,6 +1089,7 @@ class NotifySettings(BaseModel):
     flash_time: str | None = Field(default=None, max_length=5)
     morning_weekdays: bool | None = None
     flash_weekdays: bool | None = None
+    desktop: bool | None = None
 
 
 @app.get("/api/notify/settings")
@@ -1096,7 +1101,7 @@ async def get_notify_settings() -> dict[str, Any]:
 async def post_notify_settings(body: NotifySettings) -> dict[str, Any]:
     try:
         return alerts.save_settings(body.agents, body.morning_time, body.flash_time, body.morning_weekdays,
-                                   body.flash_weekdays)
+                                   body.flash_weekdays, body.desktop)
     except ValueError as exc:
         raise HTTPException(400, "Heure attendue sous la forme HH:MM") from exc
 
@@ -1536,7 +1541,8 @@ async def chat_sse(body: ChatBody, request: Request) -> StreamingResponse:
 
     async def run() -> None:
         try:
-            await agent.handle(text, cid, mode, send, spoken=body.spoken, ticket=body.ticket, skill=body.skill)
+            await agent.handle(text, cid, mode, send, spoken=body.spoken, ticket=body.ticket, skill=body.skill,
+                               again=body.again)
         except asyncio.CancelledError:
             await queue.put({"type": "cancelled"})
         except Exception as exc:  # noqa: BLE001

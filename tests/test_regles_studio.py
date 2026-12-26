@@ -228,7 +228,8 @@ def test_machines_en_une_ligne(tmp_path):
     """Sous « Machines » : tout va, la seule qui manque, ou combien sont allumées ; état du PC en trois mots."""
     shutil.copy(WORK_UI.parent / "desktopNode.ts", tmp_path / "desktopNode.ts")
     (tmp_path / "essai.mts").write_text("""
-import { desktopState, desktopVram, machinesSummary } from './desktopNode.ts';
+import { desktopState, desktopVram, machinesSummary, seenWhen } from './desktopNode.ts';
+const midi = +new Date(2026, 11, 26, 12), hier = (() => { const h = new Date(); h.setDate(h.getDate() - 1); h.setHours(7, 29); return +h / 1000; })();
 const m = (label, on, off) => ({ label, on, off });
 const ia = (on) => m('IA locale', on, 'coupée'), pc = (on) => m('PC', on, 'en veille'), c = (on) => m('Claude', on, 'hors ligne');
 const d = (x) => desktopState({ online: true, power_on: true, ...x }).text;
@@ -238,7 +239,11 @@ console.log(JSON.stringify({
            [ia(false), { ...m('PC', false, 'allumé, IA coupée'), warn: true }, c(true)]].map(machinesSummary),
   pc: [d({ model_loaded: true }), d({ loaded_models: [{ name: 'x', vram_bytes: 1 }], private_loaded: true }), d({}),
        d({ online: false }), d({ waking: true }), d({ online: false, power_on: false }),
-       d({ online: false, power_on: false, awake_offline: true })],
+       d({ online: false, power_on: false, awake_offline: true }), d({ online: false, power_on: false, sleep_asked: true }),
+       d({ online: false, power_on: false, seen_at: hier, unreachable: true }),
+       d({ online: false, power_on: false, seen_at: hier })],
+  vu: [seenWhen(+new Date(2026, 11, 26, 7, 9) / 1000, midi), seenWhen(+new Date(2026, 11, 25, 7, 29) / 1000, midi),
+       seenWhen(+new Date(2026, 11, 3, 23, 5) / 1000, midi)],
   place: [desktopVram({ loaded_models: [{ name: 'x', vram_bytes: 18 * 2 ** 30 }] }), desktopVram({})],
 }));
 """, encoding="utf-8")
@@ -251,5 +256,7 @@ console.log(JSON.stringify({
     assert out["lignes"] == ["Tout est allumé", "PC en veille", "1 sur 3 allumée", "2 sur 4 allumées",
                              "Tout est éteint", "PC allumé, IA coupée"]
     assert out["pc"] == ["Allumé, modèle chargé", "Allumé, modèle Privé chargé", "Allumé, modèle pas chargé",
-                         "Allumé, IA coupée", "Réveil en cours", "En veille", "Allumé, hors Tailscale"]
+                         "Allumé, IA coupée", "Réveil en cours", "Ne répond pas", "Allumé, hors Tailscale", "En veille",
+                         "Injoignable, vu hier à 7 h 29", "Ne répond pas, vu hier à 7 h 29"]
+    assert out["vu"] == ["à 7 h 09", "hier à 7 h 29", "le 3 décembre à 23 h 05"]
     assert out["place"] == ["18 Go", ""]

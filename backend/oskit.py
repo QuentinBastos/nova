@@ -669,6 +669,25 @@ async def remote_urls(ui_url: str) -> list[str]:
     return [f"https://{dns}:{port}/"] if dns.endswith(".ts.net") else []
 
 
+async def tailscale_peer_online(ip: str) -> bool | None:
+    """Cet appareil est-il en ligne d'après Tailscale ? None quand on ne peut pas le dire : Tailscale absent, appareil
+    inconnu, ou cette machine elle-même hors ligne (c'est alors elle qui ne voit plus personne)."""
+    import json
+
+    ts = _tailscale_bin()
+    if not ts:
+        return None
+    try:
+        code, out = await run(ts, "status", "--json", timeout=5)
+        data = json.loads(out) if code == 0 else {}
+        if not data["Self"]["Online"]:
+            return None
+        return next((bool(p.get("Online")) for p in (data.get("Peer") or {}).values()
+                     if ip in (p.get("TailscaleIPs") or [])), None)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 # ====================================================================== heure
 def timezone_name() -> str | None:
     """Fuseau IANA de la machine maison (« Europe/Paris »), ou None si le système ne le dit pas."""

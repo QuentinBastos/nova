@@ -1174,6 +1174,8 @@ export function NovaStudio() {
       conversationId?: string;
       /** Conversation vocale : réponse courte faite pour être lue (rendue en fin de tour). */
       spoken?: boolean;
+      /** Question déjà affichée, restée sans réponse (PC muet) : confiée à une autre IA, elle n'est pas répétée. */
+      again?: boolean;
     }
   ): Promise<string> => {
     const text = (overrideText ?? input).trim();
@@ -1252,7 +1254,7 @@ export function NovaStudio() {
       content: '',
       tools: [],
     };
-    setMessages((prev) => [...prev, userMsg, assistantMsg]);
+    setMessages((prev) => [...prev, ...(opts?.again ? [] : [userMsg]), assistantMsg]);
     setStreaming(true);
     setLimitState(null);
     stoppingRef.current = false;
@@ -1265,6 +1267,7 @@ export function NovaStudio() {
     const finishAs = (status: 'error' | 'interrupted' | 'stopped', errorText?: string) => {
       failed = true;
       const [aid, retry] = [assistantId, asked];
+      const retryAgain = status === 'error' && Boolean(opts?.again) && asked === text;
       setMessages((prev) =>
         prev.map((m) =>
           m.id === aid
@@ -1273,6 +1276,7 @@ export function NovaStudio() {
                 status,
                 errorText,
                 retryText: status === 'error' ? retry : undefined,
+                retryAgain,
                 tools: (m.tools || []).map((tl) =>
                   tl.state === 'pending' || tl.state === 'running' || tl.state === 'progress'
                     ? { ...tl, state: 'interrupted' as const }
@@ -1297,6 +1301,7 @@ export function NovaStudio() {
           conversation_id: cid,
           mode: opts?.mode ?? (modeKnown.current ? mode : undefined),
           skill: toClaude,
+          again: Boolean(opts?.again),
           ticket: opts?.ticket ?? null,
           spoken: Boolean(opts?.spoken),
         }),
@@ -1481,6 +1486,7 @@ export function NovaStudio() {
             gotDone = true;
             if (ev.limit && ev.conversation_id)
               setLimitState({ cid: ev.conversation_id, limit: ev.limit, resumeAt: null });
+            const toAsk = ev.offer_claude ? asked : undefined;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === aid
@@ -1491,6 +1497,7 @@ export function NovaStudio() {
                       tokens_per_s: ev.tokens_per_s,
                       duration_ms: ev.duration_ms,
                       offerWake: Boolean(ev.offer_wake),
+                      offerClaude: toAsk,
                       // La réponse est finie : une étape restée « en cours » (progression de Claude,
                       // qui n'envoie jamais d'état final) l'est aussi.
                       tools: (m.tools || []).map((t) =>
@@ -2013,8 +2020,12 @@ export function NovaStudio() {
               ? 'allumé, IA coupée'
               : desk.awake_offline
                 ? 'hors Tailscale'
-                : 'en veille',
-            warn: Boolean(desk.power_on || desk.awake_offline),
+                : desk.sleep_asked
+                  ? 'en veille'
+                  : desk.unreachable
+                    ? 'injoignable'
+                    : 'ne répond pas',
+            warn: Boolean(desk.power_on || desk.awake_offline || desk.unreachable),
           },
         ]
       : []),

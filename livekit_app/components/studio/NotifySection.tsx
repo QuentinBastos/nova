@@ -14,6 +14,8 @@ type Settings = {
   morning_weekdays: boolean;
   flash_weekdays: boolean;
   flash_voice: boolean;
+  /** null : aucun PC configuré. Absent : Nova d'avant ce réglage. */
+  desktop?: boolean | null;
 };
 
 // « En semaine seulement » sous l'heure : rien le samedi, le dimanche ni les jours fériés.
@@ -129,6 +131,21 @@ export function NotifySection({ open }: { open: boolean }) {
             label="Alertes des agents"
           />
         </div>
+        {s.desktop !== null && s.desktop !== undefined && (
+          <div className="flex items-center gap-3 px-4 py-3">
+            <div className="min-w-0 flex-1">
+              <p className="text-label text-body lg:text-subhead">PC à GPU</p>
+              <p className="text-label-2 text-footnote">
+                Quand il cesse de répondre sans que Nova l’ait mis en veille, et quand il revient.
+              </p>
+            </div>
+            <Switch
+              on={s.desktop}
+              onChange={() => void save({ desktop: !s.desktop })}
+              label="Alertes du PC à GPU"
+            />
+          </div>
+        )}
         <div className="space-y-2 px-4 py-3">
           <div className="flex items-center gap-3">
             <div className="min-w-0 flex-1">

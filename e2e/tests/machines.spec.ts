@@ -81,7 +81,7 @@ test("machines : la mémoire se lit d'un coup d'œil, les applis se déplient, f
   });
   await page.goto("/?view=today");
   await expect(page.getByRole("button", { name: /^Machines/ })).toContainText(
-    "en veille",
+    "ne répond pas",
   );
   const feuille = await ouvrir(page);
   await expect(feuille.getByText(/11,2 Go sur 16/)).toBeVisible();

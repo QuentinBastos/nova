@@ -187,7 +187,7 @@ class DesktopPower:
             return {"ok": False, "error": "Réveil déjà en cours"}
 
         async with self._wake_lock:
-            self.waking = True
+            self.waking = self.router.presence.waking = True
             started = time.monotonic()
             try:
                 # Windows répond déjà (Ollama coupé ou en train de démarrer) : le PC ne dormait pas.
@@ -218,7 +218,8 @@ class DesktopPower:
                                          f"Attente du PC et d'Ollama… {int(elapsed)} s")
                     await asyncio.sleep(self.s.wol.poll_interval_s)
                 else:
-                    if was_on:
+                    # Windows a pu démarrer entre-temps, sans Ollama.
+                    if was_on or await self.router.power_agent_alive(force=True):
                         await self._progress(0, "")
                         return {"ok": False, "error": f"{self.s.label} est allumé mais Ollama n'y répond pas : lance "
                                                      "Ollama sur le PC (ou windows_node\\setup_windows.ps1)"}
@@ -227,7 +228,10 @@ class DesktopPower:
                         await self._progress(88, "Vérification sur le réseau de la maison…")
                         present = bool(await lan_presence_via_relay(self.s.wol.ssh_relay, self.s.wol.mac_address))
                     await self._progress(0, "")
+                    if not present:
+                        self.router.presence.wake_unanswered()
                     if present:
+                        self.router.presence.on_elsewhere()
                         # Affiche tout de suite « Allumé, hors Tailscale » sans attendre le prochain sondage
                         self.awake_offline_at = time.monotonic()
                         self.waking = False
@@ -236,11 +240,13 @@ class DesktopPower:
                                 "Le PC est allumé (il répond sur le réseau de la maison) mais absent de Tailscale : "
                                 "ouvre une session Windows dessus, ou active une fois le mode sans session "
                                 "(sur le PC : tailscale set --unattended)"}
-                    return {"ok": False, "error": f"Le PC n'a pas répondu en {timeout} s : vérifie sur le PC le Wake-on-LAN du "
-                                               "BIOS et de la carte réseau, le « démarrage rapide » de Windows "
-                                               "(à couper) et le câble Ethernet"}
+                    return {"ok": False, "error": f"il n'a pas répondu en {timeout} s. Il est sans doute éteint, débranché "
+                                               "ou sans réseau : il faut l'allumer sur place. S'il ne se réveille "
+                                               "jamais, vérifie le Wake-on-LAN (BIOS et carte réseau) et coupe le "
+                                               "« démarrage rapide » de Windows"}
 
                 result: dict[str, Any] = {"ok": True, "boot_s": round(time.monotonic() - started, 1)}
+                self.router.presence.woken()
                 if not was_on:
                     self.router.desktop_woken_by_nova = True
                     self.router.desktop_woken_for_task = for_task
@@ -255,7 +261,7 @@ class DesktopPower:
                 await self.router.broadcast(await self.router.status_payload(force=True))
                 return result
             finally:
-                self.waking = False
+                self.waking = self.router.presence.waking = False
                 asyncio.get_running_loop().call_later(3, self._reset_progress)
 
     def _reset_progress(self) -> None:

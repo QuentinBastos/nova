@@ -14,7 +14,7 @@ def _client() -> TestClient:
 def test_reponse_parlee_transmise_a_l_agent(monkeypatch):
     seen = []
 
-    async def handle(text, cid, mode, send, history=None, spoken=False, ticket=None, skill=False):
+    async def handle(text, cid, mode, send, history=None, spoken=False, ticket=None, skill=False, again=False):
         seen.append((text, spoken))
         await send({"type": "token", "text": "Il pleut."})
         await send({"type": "done"})
@@ -38,7 +38,7 @@ def test_sans_mode_le_backend_garde_celui_choisi(monkeypatch):
 
     seen = []
 
-    async def handle(text, cid, mode, send, history=None, spoken=False, ticket=None, skill=False):
+    async def handle(text, cid, mode, send, history=None, spoken=False, ticket=None, skill=False, again=False):
         seen.append(mode)
         await send({"type": "done"})
         return cid
